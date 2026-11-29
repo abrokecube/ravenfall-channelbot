@@ -81,6 +81,7 @@ skills = [
     "Healing",
     "Gathering",
     "Alchemy",
+    "Taming",
 ]
 item_stat_names = [
     ("weaponAim", 0),
@@ -218,6 +219,7 @@ async def _fetch_raw_item_data(rf: RavenNest):
             "enchantments": 0,
             "soulbound": item["soulbound"],
             "modified": item["modified"],
+            "gear_stats": item.get("stats"),
             "craft_skill": None,
             "craft_level": 0,
             "min_success_rate": 0,
@@ -396,6 +398,9 @@ class Item:
         self.buy_price: int = data.get("buy_price", 0)
         self.enchantments: int = data.get("enchantments", 0)
         self.soulbound: bool = data.get("soulbound", False)
+        # Every gear stat in RavenNest's GearStats text form
+        # ("MELEE_POWER:120;MELEE_ACCURACY:95;FIRE_DAMAGE:30%"), None for older data.
+        self.gear_stats: str | None = data.get("gear_stats")
         self.craft_skill: Skills | None = _getenum_or_none(data["craft_skill"], Skills)
         self.craft_level: int = data.get("craft_level", 0)
         self.min_success_rate: float = data.get("min_success_rate", 0.0)
@@ -543,17 +548,54 @@ class CharacterClan:
         return f"CharacterClan({self.name}, level {self.level}, {self.experience}xp)"
 
 
+def _enchantment_from_name(name: str) -> Enchantments | None:
+    """Map a RavenNest attribute name (STRENGTH, CRIT_CHANCE) to Enchantments."""
+    return Enchantments.__members__.get(
+        "".join(part.capitalize() for part in name.strip().split("_"))
+    )
+
+
 class ItemEnchantment:
     """An enchantment that can be applied to an item."""
 
     def __init__(self, enchant_string: str):
         stat, percentage = enchant_string.split(":")
         self.percentage: float = float(percentage.rstrip("%")) / 100
-        self.stat: Enchantments = Enchantments[stat.capitalize()]
+        found = _enchantment_from_name(stat)
+        if found is None:
+            msg = f"Unknown enchantment attribute {stat!r}"
+            raise ValueError(msg)
+        self.stat: Enchantments = found
 
     @override
     def __repr__(self):
         return f"ItemEnchantment({self.stat.name}, {self.percentage * 100}%)"
+
+
+def _parse_enchantments(enchantment: str | None) -> list[ItemEnchantment]:
+    """Parse an item's enchantment text ("STRENGTH:5%;CRIT_CHANCE:3%").
+
+    Attributes this module doesn't know yet are skipped, so a new one on the
+    server doesn't stop a whole character from parsing.
+    """
+    out: list[ItemEnchantment] = []
+    if not enchantment:
+        return out
+    for part in enchantment.split(";"):
+        if not part.strip():
+            continue
+        try:
+            out.append(ItemEnchantment(part))
+        except ValueError:
+            LOGGER.warning(f"Skipping enchantment {part!r}")
+    return out
+
+
+def _parse_sockets(sockets: str | None) -> list[str]:
+    """Parse an item's sockets text: a gem item id per socket, joined by commas."""
+    if not sockets:
+        return []
+    return [x.strip() for x in sockets.split(",") if x.strip()]
 
 
 class CharacterItem:
@@ -564,12 +606,12 @@ class CharacterItem:
         self.amount: int = kwargs.get("amount", 0)
         self.equipped: bool = kwargs.get("equipped", False)
         self.soulbound: bool = kwargs.get("soulbound", False)
-        enchantment: str = cast("str", kwargs.get("enchantment", ""))
-        self.enchantments: list[ItemEnchantment] = []
+        self.enchantments: list[ItemEnchantment] = _parse_enchantments(
+            cast("str | None", kwargs.get("enchantment"))
+        )
+        # Gem item ids, one per filled socket.
+        self.sockets: list[str] = _parse_sockets(cast("str | None", kwargs.get("sockets")))
         self.active: bool = False
-        if enchantment:
-            for item in enchantment.split(";"):
-                self.enchantments.append(ItemEnchantment(item))
 
     @override
     def __repr__(self):
@@ -690,6 +732,11 @@ class CharacterEquipment:
     def __repr__(self):
         return "CharacterEquipment"
 
+
+# Enchantments that raise a skill's level, with the skill they raise.
+_skill_enchantments: dict[Enchantments, Skills] = {
+    e: Skills[e.name] for e in Enchantments if e.name in Skills.__members__
+}
 
 fighting_replacements = {
     "Atk": "Attack",
@@ -842,6 +889,11 @@ class Character:
             data["skills"]["alchemy"],  # pyright: ignore[reportAny]
             data["skills"]["alchemyLevel"],  # pyright: ignore[reportAny]
         )
+        self.taming: CharacterStat = CharacterStat(
+            Skills.Taming,
+            data["skills"].get("taming", 0),  # pyright: ignore[reportAny]
+            data["skills"].get("tamingLevel", 1),  # pyright: ignore[reportAny]
+        )
         self.combat_level: int = int(
             (
                 (
@@ -872,6 +924,7 @@ class Character:
             self.healing,
             self.gathering,
             self.alchemy,
+            self.taming,
         ]
         self._skill_dict: dict[Skills, CharacterStat] = {
             Skills.Attack: self.attack,
@@ -891,7 +944,11 @@ class Character:
             Skills.Healing: self.healing,
             Skills.Gathering: self.gathering,
             Skills.Alchemy: self.alchemy,
+            Skills.Taming: self.taming,
         }
+        # Combat v2 skill trees and the v0.9.7 outfits, in RavenNest's text forms.
+        self.skill_build: str | None = data.get("skillBuild")
+        self.outfits: str | None = data.get("outfits")
 
         state: dict[str, Any] = data["state"]  # pyright: ignore [reportAny, reportExplicitAny]
         self.hp: int = state["health"]
@@ -971,14 +1028,9 @@ class Character:
             if not item.active:
                 continue
             for enchant in item.enchantments:
-                if enchant.stat not in {
-                    Enchantments.Power,
-                    Enchantments.Aim,
-                    Enchantments.Armor,
-                }:
-                    self.get_skill(Skills(enchant.stat.value))._add_enchant(
-                        enchant.percentage
-                    )
+                skill = _skill_enchantments.get(enchant.stat)
+                if skill is not None:
+                    self.get_skill(skill)._add_enchant(enchant.percentage)
 
         self.status_effects: list[CharacterStatusEffect] = []
         effects: list[dict[str, Any]] = cast(  # pyright: ignore [reportExplicitAny]
@@ -1119,9 +1171,13 @@ class MarketplaceItem:
         self.created: datetime = _parse_time(
             cast("str", kwargs.get("created", _ISO_EPOCH))
         )
-        self.enchantment: ItemEnchantment | None = _class_or_none(
-            kwargs.get("enchantment"), ItemEnchantment
+        self.enchantments: list[ItemEnchantment] = _parse_enchantments(
+            cast("str | None", kwargs.get("enchantment"))
         )
+        self.enchantment: ItemEnchantment | None = (
+            self.enchantments[0] if self.enchantments else None
+        )
+        self.sockets: list[str] = _parse_sockets(cast("str | None", kwargs.get("sockets")))
 
     async def get_seller(self) -> Character:
         """Get the character that is selling this item."""

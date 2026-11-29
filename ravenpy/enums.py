@@ -88,6 +88,111 @@ class ItemMaterials(Enum):
     ElderEther = 26
     ElderAncient = 27
     ElderAtlarus = 28
+    # Class gear lines (v0.9.7), eight tiers each, in RavenNest's order.
+    Apprentice = 29
+    Adept = 30
+    Conjurer = 31
+    Sorcerer = 32
+    Warlock = 33
+    Archmage = 34
+    Voidweaver = 35
+    Starcaller = 36
+    Acolyte = 37
+    Mender = 38
+    Cleric = 39
+    Priest = 40
+    Hierophant = 41
+    Saint = 42
+    Seraph = 43
+    Lightbringer = 44
+    Scout = 45
+    Tracker = 46
+    Hunter = 47
+    Stalker = 48
+    Pathfinder = 49
+    Warden = 50
+    Windrunner = 51
+    Hawkeye = 52
+    Footman = 53
+    Mercenary = 54
+    Duelist = 55
+    Reaver = 56
+    Champion = 57
+    Warlord = 58
+    Bloodsworn = 59
+    Godslayer = 60
+    Guard = 61
+    Sentinel = 62
+    Defender = 63
+    Bastion = 64
+    Juggernaut = 65
+    Templar = 66
+    Ironclad = 67
+    Aegis = 68
+    Cutpurse = 69
+    Footpad = 70
+    Prowler = 71
+    Shadowblade = 72
+    Nightstalker = 73
+    Assassin = 74
+    Wraithwalker = 75
+    Nightfall = 76
+    Brute = 77
+    Raider = 78
+    Marauder = 79
+    Berserker = 80
+    Ravager = 81
+    Warchief = 82
+    Stormborn = 83
+    Worldbreaker = 84
+    Ashigaru = 85
+    Ronin = 86
+    Bushi = 87
+    Hatamoto = 88
+    Kensei = 89
+    Daimyo = 90
+    Shogun = 91
+    Tenno = 92
+    Initiate = 93
+    Crusader = 94
+    Justicar = 95
+    Vindicator = 96
+    Protector = 97
+    Exemplar = 98
+    Lightsworn = 99
+    Archon = 100
+    Blackguard = 101
+    Dreadknight = 102
+    Oathbreaker = 103
+    Doomguard = 104
+    Deathlord = 105
+    Nightlord = 106
+    Voidknight = 107
+    Abyssal = 108
+    Seeker = 109
+    Inquisitor = 110
+    Purifier = 111
+    Exorcist = 112
+    Witchfinder = 113
+    Demonhunter = 114
+    Nightwatch = 115
+    Vanquisher = 116
+    Novice = 117
+    Disciple = 118
+    Ascetic = 119
+    Sage = 120
+    Mystic = 121
+    Enlightened = 122
+    Transcendent = 123
+    Celestial = 124
+    Fledgling = 125
+    Trapper = 126
+    Houndmaster = 127
+    Falconer = 128
+    Wildheart = 129
+    Packlord = 130
+    Primal = 131
+    Wyrmkin = 132
 
 
 class Skills(Enum):
@@ -108,6 +213,7 @@ class Skills(Enum):
     Healing = 14
     Gathering = 15
     Alchemy = 16
+    Taming = 17
     Melee = 900
     All = 999
 
@@ -134,6 +240,17 @@ class Enchantments(Enum):
     Power = 17
     Aim = 18
     Armor = 19
+    # Combat v2 magical attributes (RavenNest GameData.MagicalAttributes) and the
+    # pre-rolled Substitution. On the wire they are CRIT_CHANCE, LIFE_STEAL, ...
+    CritChance = 20
+    CritDamage = 21
+    AttackSpeed = 22
+    ArmorPenetration = 23
+    LifeSteal = 24
+    Thorns = 25
+    Threat = 26
+    DamageReduction = 27
+    Substitution = 28
 
 
 class Stat(Enum):
@@ -197,6 +314,8 @@ class Islands(Enum):
     Ravebridge = 9
     Sea = 10
     War = 11
+    # RavenNest's Island.Tower is 11; War is the game's own name, so Tower takes 12 here.
+    Tower = 12
 
     def __bool__(self):
         # Unknown/Sailing/Ferry/Sea mean "not on an island", so `if char.island:` keeps working.
@@ -205,6 +324,7 @@ class Islands(Enum):
 
 class ClanSkill(Enum):
     Enchanting = 1
+    Rookery = 2
 
 
 class ClanRole(Enum):

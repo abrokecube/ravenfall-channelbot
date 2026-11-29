@@ -1,4 +1,4 @@
-from typing import NamedTuple, TypedDict
+from typing import NamedTuple, NotRequired, TypedDict
 
 
 class ItemStatJson(TypedDict):
@@ -58,6 +58,7 @@ class InternalItemData(TypedDict):
     enchantments: int
     soulbound: bool
     modified: str | None
+    gear_stats: NotRequired[str | None]
     craft_skill: str | None
     craft_level: int
     min_success_rate: int
@@ -111,6 +112,7 @@ class RFItemJson(TypedDict):
     shopSellPrice: int
     soulbound: bool
     modified: str
+    stats: NotRequired[str | None]
 
 
 class RFItemDropJson(TypedDict):
