@@ -83,7 +83,7 @@ class Player(TypedDict):
     stats: Dict[Literal[
         "combatlevel", "attack", "defense", "strength", "health", "woodcutting",
         "fishing", "mining", "crafting", "cooking", "farming", "slayer", "magic", "ranged",
-        "sailing", "healing", "gathering", "alchemy"
+        "sailing", "healing", "gathering", "alchemy", "taming"
     ], Union[int, PlayerStat]]
 
 class Village(TypedDict):

@@ -301,6 +301,8 @@ class InfoCog(Cog):
             where = "in a duel"
         if char.in_dungeon:
             where = "in a dungeon"
+        if char.in_tower:
+            where = "in the tower"
         if char.in_onsen:
             where = "in the onsen"
 
@@ -335,7 +337,7 @@ class InfoCog(Cog):
             where_island = "in a raid war"
         elif char.island:
             where_island = f"at {char.island.name.capitalize()}"
-        elif not (char.in_raid or char.in_dungeon):
+        elif not (char.in_raid or char.in_dungeon or char.in_tower):
             where_island = "sailing the seas"
             
         rested = ""
@@ -377,12 +379,12 @@ class InfoCog(Cog):
         if has_exp_data:
             s = TimeSize.SMALL_SPACES
             train_time_format = format_timedelta(training_time_exp, s)
-            if char.island and not char.in_onsen:
+            if (char.island or char.in_tower) and not char.in_onsen:
                 if training_time_exp.total_seconds() > 60*60*24*100:  # 99 days
                     train_time = f"Level in ∞"
                 else:
                     train_time = f"Level in {train_time_format}"
-            if char.island and not char.in_onsen:
+            if (char.island or char.in_tower) and not char.in_onsen:
                 exp_per_hr = f"{char_exp_per_h:,.0f} exp/hr"
             
         coins = f"{utils.pl(char.coins, 'coin')}"
@@ -543,10 +545,10 @@ class InfoCog(Cog):
 
         def status_rank(c: Character) -> int:
             # Same precedence as the STATUS column below: later checks win there.
-            for rank, flag in enumerate((c.in_onsen, c.in_dungeon, c.in_duel, c.in_arena, c.in_raid)):
+            for rank, flag in enumerate((c.in_onsen, c.in_tower, c.in_dungeon, c.in_duel, c.in_arena, c.in_raid)):
                 if flag:
                     return rank
-            return 5
+            return 6
 
         def training_key(c: Character):
             if not c.training:
@@ -559,7 +561,9 @@ class InfoCog(Cog):
                 return (0, c.island.value)
             if c.is_sailing:
                 return (1, 0)
-            return (2, 0)
+            if c.in_tower:
+                return (2, 0)
+            return (3, 0)
 
         match sort_by:
             case "name":
@@ -583,7 +587,7 @@ class InfoCog(Cog):
         
         match group_by:
             case "training":
-                for a in ["Attack", "Defense", "Strength", "Health", "Magic", "Ranged", "Woodcutting", "Fishing", "Mining", "Crafting", "Cooking", "Farming", "Slayer", "Sailing", "Healing", "Gathering", "Alchemy", "Not training"]:
+                for a in ["Attack", "Defense", "Strength", "Health", "Magic", "Ranged", "Woodcutting", "Fishing", "Mining", "Crafting", "Cooking", "Farming", "Slayer", "Sailing", "Healing", "Gathering", "Alchemy", "Taming", "Not training"]:
                     players_grouped[a] = []
 
                 for p in players_parsed:
@@ -592,13 +596,15 @@ class InfoCog(Cog):
                     else:
                         players_grouped["Not training"].append(p)
             case "island":
-                for a in ["Home", "Away", "Ironhill", "Kyo", "Heim", "Atria", "Eldara", "Mangrove", "Ravebridge", "Sea", "War", "Unknown"]:
+                for a in ["Home", "Away", "Ironhill", "Kyo", "Heim", "Atria", "Eldara", "Mangrove", "Ravebridge", "Sea", "War", "Tower", "In the tower", "Unknown"]:
                     players_grouped[a] = []
                 for p in players_parsed:
                     if p.island == ravenpy.Islands.Sea:
                         players_grouped["Sea"].append(p)
                     elif p.island:
                         players_grouped[p.island.name].append(p)
+                    elif p.in_tower:
+                        players_grouped["In the tower"].append(p)
                     else:
                         players_grouped["Unknown"].append(p)                
             case _:
@@ -630,7 +636,7 @@ class InfoCog(Cog):
         char_actions = {}
         for char in players_parsed:
             action_symbol = " "
-            is_event_island = char.island in (ravenpy.Islands.Mangrove, ravenpy.Islands.Ravebridge, ravenpy.Islands.War)
+            is_event_island = char.island in (ravenpy.Islands.Mangrove, ravenpy.Islands.Ravebridge, ravenpy.Islands.War, ravenpy.Islands.Tower)
             training_skill_is_maxed = False
             training_skill_at_999 = False
             if char.training:
@@ -646,7 +652,8 @@ class InfoCog(Cog):
             rec_island = ""
             sailing_and_fishing = char.is_sailing and char.training == Skills.Fishing
             if char.training and not char.training == Skills.Sailing and not is_event_island and not char.in_duel and not sailing_and_fishing:
-                if not (char.in_raid or char.in_dungeon):
+                # The tower pays the island's rate, so there is no island to advise.
+                if not (char.in_raid or char.in_dungeon or char.in_tower):
                     if char.training in (Skills.All, Skills.Health):
                         skill = max(char.attack, char.defense, char.strength, key=lambda x: x.level)
                     else:
@@ -722,6 +729,8 @@ class InfoCog(Cog):
                     where = "duel"
                 if char.in_dungeon:
                     where = "dungeon"
+                if char.in_tower:
+                    where = "tower"
                 if char.in_onsen:
                     where = "resting"
 

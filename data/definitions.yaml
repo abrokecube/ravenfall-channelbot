@@ -95,8 +95,12 @@ game_not_ready: Game is not ready yet!
 command_cooldown: "You must wait another {cooldown} secs to use that command."
 not_playing: "You are not currently playing. Use !join to start playing!"
 
-equip_stats: "{armorPower} Armor, {weaponPower} Melee Weapon Power, {weaponAim} Melee Weapon Aim, {magicPower} Magic/Healing Power, {magicAim} Magic Aim, {rangedPower} Ranged Weapon Power, {rangedAim} Ranged Weapon Aim"
-equip_stats_format: "{armorPower} Armor, {weaponPower} Melee Weapon Power, {weaponAim} Melee Weapon Aim, {magicPower} Magic/Healing Power, {magicAim} Magic Aim, {rangedPower} Ranged Weapon Power, {rangedAim} Ranged Weapon Aim"
+equip_stats:
+ - "{armorPower} Armor, {weaponPower} Melee Power, {weaponAim} Melee Accuracy, {magicPower} Magic/Healing Power, {magicAim} Magic Accuracy, {rangedPower} Ranged Power, {rangedAim} Ranged Accuracy"
+ - "{armorPower} Armor, {weaponPower} Melee Weapon Power, {weaponAim} Melee Weapon Aim, {magicPower} Magic/Healing Power, {magicAim} Magic Aim, {rangedPower} Ranged Weapon Power, {rangedAim} Ranged Weapon Aim"
+equip_stats_format:
+ - "{armorPower} Armor, {weaponPower} Melee Power, {weaponAim} Melee Accuracy, {magicPower} Magic/Healing Power, {magicAim} Magic Accuracy, {rangedPower} Ranged Power, {rangedAim} Ranged Accuracy"
+ - "{armorPower} Armor, {weaponPower} Melee Weapon Power, {weaponAim} Melee Weapon Aim, {magicPower} Magic/Healing Power, {magicAim} Magic Aim, {rangedPower} Ranged Weapon Power, {rangedAim} Ranged Weapon Aim"
 player_equipment: "You have the following items equipped: {itemList}. These items gives the total of {armorPower} Armor"
 stats: "Combat level {combatLevel}, {skills} -- TOTAL {total} --"
 skill: "{skill}, {currenExp} / {requiredExp} EXP."
@@ -299,9 +303,15 @@ craft_requirement_equippable_uncraftable: "{itemName} requires {equipRequirement
 craft_requirement_uncraftable: "{itemName} is not an item that can be created."
 craft_requirement_equippable: "{name} requires level {level} {skillname} and {requirements}. To equip this item you require {equipRequirements}"
 craft_requirement: "{name} requires level {level} {skillname} and {requirements}"
-craft_cancel: "Your ongoing crafting has been cancelled."
-brew_cancel: "Your ongoing brewing has been cancelled."
-cook_cancel: "Your ongoing cooking has been cancelled."
+craft_cancel:
+ - "Your ongoing crafting has been canceled."
+ - "Your ongoing crafting has been cancelled."
+brew_cancel:
+ - "Your ongoing brewing has been canceled."
+ - "Your ongoing brewing has been cancelled."
+cook_cancel:
+ - "Your ongoing cooking has been canceled."
+ - "Your ongoing cooking has been cancelled."
 craft_failed_level: "You can't craft this item, it requires level {reqCraftingLevel} crafting."
 craft_failed_not_craftable: "{itemName} is not a craftable item."
 craft_failed_res: "Insufficient resources to craft {itemName}"
@@ -490,7 +500,9 @@ raid_skill: "Your raid skill is set to {{skill}}"
 raid_skill_missing_skill: "You need to specify a combat skill to set. Example: !raid skill magic"
 raid_skill_set: "Your combat skill during raids has been set to {skill}."
 raid_skill_reset: 'The skill used for raids has been reset.'
-invalid_skill: "No such combat skill: {skill}"
+invalid_skill:
+ - "{skill} is not a combat skill for raids and dungeons. Use attack, defense, strength, all, ranged, magic or healing."
+ - "No such combat skill: {skill}"
 auto_rest_invalid_value: "Failed to set auto rest values. Make sure the start value is lower than the stop value."
 auto_rest_activate: "Auto Rest has been activated, every time you start resting will cost you {coins} coins per second you rest."
 auto_rest_status_inactive: "Auto rest is currently inactive. Use !auto rest <start minute> <stop minute> to activate."

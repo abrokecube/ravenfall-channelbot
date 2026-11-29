@@ -1962,7 +1962,8 @@ class RFChannel:
                     continue
                 training = char_data['training']
                 if (not training) or training == "None":
-                    if (not char_data['island']) or char_data['sailing']:
+                    # No island and no ferry is a dungeon or the tower, not sailing.
+                    if char_data['sailing']:
                         training = "Sailing"
                     else:
                         continue
@@ -1987,7 +1988,8 @@ class RFChannel:
                 return
             training = char['training']
             if (not training) or training == "None":
-                if (not char['island']) or char['sailing']:
+                # No island and no ferry is a dungeon or the tower, not sailing.
+                if char['sailing']:
                     training = "Sailing"
                 else:
                     return

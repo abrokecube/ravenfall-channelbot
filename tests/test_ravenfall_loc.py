@@ -45,6 +45,22 @@ class DefinitionMatchingTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(loc.identify_string(text).key, key)
 
+    def test_strings_reworded_in_0_9_7_are_identified(self):
+        loc = RavenfallLocalization("data/definitions.yaml")
+        for text, key in [
+            # equip_stats has the same text, and the last definition wins.
+            ("{armorPower} Armor, {weaponPower} Melee Power, {weaponAim} Melee Accuracy, {magicPower} Magic/Healing Power, "
+             "{magicAim} Magic Accuracy, {rangedPower} Ranged Power, {rangedAim} Ranged Accuracy", "equip_stats_format"),
+            ("Your ongoing crafting has been canceled.", "craft_cancel"),
+            ("Your ongoing brewing has been canceled.", "brew_cancel"),
+            ("Your ongoing cooking has been canceled.", "cook_cancel"),
+            ("{skill} is not a combat skill for raids and dungeons. Use attack, defense, strength, all, ranged, magic or healing.", "invalid_skill"),
+            # The older wording still matches.
+            ("Your ongoing cooking has been cancelled.", "cook_cancel"),
+        ]:
+            with self.subTest(text=text):
+                self.assertEqual(loc.identify_string(text).key, key)
+
 
 if __name__ == "__main__":
     unittest.main()

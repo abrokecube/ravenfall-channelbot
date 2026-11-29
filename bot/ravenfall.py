@@ -5,7 +5,7 @@ from typing import Dict, List
 from ravenpy import Skills, Islands
 import aiohttp
 import logging
-from typing import Any
+from typing import Any, Mapping
 
 from .clients.session import get_session
 
@@ -24,6 +24,19 @@ class CharacterStat:
     def _add_enchant(self, percent):
         self.enchant_percent += percent
         self.enchant_levels = round(self.level * self.enchant_percent)
+
+_NO_STAT: PlayerStat = {'level': 1, 'currentvalue': 1, 'maxlevel': 1, 'experience': 0.0}
+
+
+def is_away(player: Mapping[str, Any]) -> bool:
+    """Whether a `players` row is away from the islands: in a dungeon or the world tower.
+
+    The game takes a player off their island for both (AwayPlace in the game) and
+    the query has no column for the tower, so a player who is on no island and not
+    on the ferry is in one of them.
+    """
+    return not player.get('island') and not player.get('sailing')
+
 
 def _skill_or_none(name: str | None) -> Skills | None:
     if not name:
@@ -60,12 +73,14 @@ class Character:
         self.healing = CharacterStat(Skills.Healing, data['stats']['healing'])
         self.gathering = CharacterStat(Skills.Gathering, data['stats']['gathering'])
         self.alchemy = CharacterStat(Skills.Alchemy, data['stats']['alchemy'])
+        # Taming came with 0.9.7; older games have no such column.
+        self.taming = CharacterStat(Skills.Taming, data['stats'].get('taming') or _NO_STAT)
         self.combat_level = int(((self.attack.level + self.defense.level + self.health.level + self.strength.level) / 4) + ((self.ranged.level + self.magic.level + self.healing.level) / 8))
         self.stats = [
             self.attack, self.defense, self.strength, self.health, self.magic,
             self.ranged, self.woodcutting, self.fishing, self.mining, self.crafting,
             self.cooking, self.farming, self.slayer, self.sailing, self.healing,
-            self.gathering, self.alchemy
+            self.gathering, self.alchemy, self.taming
         ]
         self._skill_dict = {
             Skills.Attack: self.attack,
@@ -84,7 +99,8 @@ class Character:
             Skills.Sailing: self.sailing,
             Skills.Healing: self.healing,
             Skills.Gathering: self.gathering,
-            Skills.Alchemy: self.alchemy
+            Skills.Alchemy: self.alchemy,
+            Skills.Taming: self.taming,
         }
         self.hp: int = data['stats']["health"]["currentvalue"]
         self.in_raid: bool = data['inraid']
@@ -101,6 +117,9 @@ class Character:
         island_name = data.get('island') or ''
         if island_name:
             self.island = Islands.__members__.get(island_name) or Islands.__members__.get(island_name.capitalize())
+        # In the world tower (0.9.7) or a dungeon: the game takes the player off their island.
+        self.is_away: bool = is_away(data)
+        self.in_tower: bool = self.is_away and not self.in_dungeon
 
         self.rested_time = timedelta(seconds=int(data['restedtime']))
         self.target_item: ravenpy.CharacterItem | None = None
@@ -128,7 +147,8 @@ class Character:
                 self.target_item = inv_item
 
         if not self.training:
-            if (not self.island) or self.is_sailing:
+            # Not on an island but not on the ferry either is a dungeon or the tower.
+            if self.is_sailing:
                 self.training = Skills.Sailing
                 
         self.training_stats: List[CharacterStat] = []
