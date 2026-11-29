@@ -51,7 +51,12 @@ def make_town() -> RFChannel:
     town = RFChannel.__new__(RFChannel)
     town.manager = SimpleNamespace(
         middleman_connected=True,
-        game_updater=SimpleNamespace(holding_restarts=False, holding_scrolls=False),
+        game_updater=SimpleNamespace(
+            holding_restarts=False,
+            holding_scrolls=False,
+            blocks_restart=lambda *_args, **_kwargs: False,
+            note_version=lambda *_args: None,
+        ),
         town_shutdown=SimpleNamespace(held=set()),
     )
     town.channel_name = "town"

@@ -342,10 +342,48 @@ class RFGameUpdater:
         self.status = "idle"
         self._run_task: asyncio.Task | None = None
         self._restart_tasks: list[RFRestartTask] = []
+        # The newest version the game's server knows of, and the last version
+        # each town said it runs, so that offline towns still count
+        self.latest_version: str | None = None
+        self.known_versions: dict[str, str] = {}
 
     @property
     def in_progress(self) -> bool:
         return self._run_task is not None and not self._run_task.done()
+
+    def note_version(self, channel: RFChannel, version: str | None) -> None:
+        if version:
+            self.known_versions[channel.channel_name] = version
+
+    def note_latest_version(self, version: str | None) -> None:
+        if version:
+            self.latest_version = version
+
+    async def refresh_latest_version(self) -> None:
+        try:
+            async with get_session().get(VERSION_URL, timeout=aiohttp.ClientTimeout(total=20)) as response:
+                response.raise_for_status()
+                self.note_latest_version((await response.json()).get("version"))
+        except Exception as e:
+            logger.warning(f"Failed to check the latest game version: {e}")
+
+    @property
+    def update_available(self) -> bool:
+        """Whether any town is known to run an older version than the newest one."""
+        if not self.latest_version:
+            return False
+        latest = normalize_version(self.latest_version)
+        return any(normalize_version(version) != latest for version in self.known_versions.values())
+
+    def blocks_restart(self, reason: RestartReason | None, force: bool = False) -> bool:
+        """Whether a restart has to wait for the game update.
+
+        A game that starts while an update is out goes to its update screen and
+        launches RavenWeave, which was removed, so the town would stay down.
+        """
+        if force or reason in (RestartReason.GAME_UPDATE, RestartReason.SHUTDOWN):
+            return False
+        return self.update_available
 
     async def installed_versions(self, channels: list[RFChannel] | None = None) -> dict[str, str | None]:
         """Asks each town, or only these, what it is running. Towns that are offline map to None."""
@@ -354,10 +392,13 @@ class RFGameUpdater:
             *(channel.get_query("select * from session", 5, suppress_timeout_error=True) for channel in channels),
             return_exceptions=True,
         )
-        return {
+        versions = {
             channel.channel_name: session.get("gameversion") or None if isinstance(session, dict) else None
             for channel, session in zip(channels, sessions)
         }
+        for channel in channels:
+            self.note_version(channel, versions[channel.channel_name])
+        return versions
 
     def start(self, release: GameRelease, seconds: int, report: Report) -> bool:
         """Runs the update in the background. Returns False if one is already running."""
@@ -432,6 +473,7 @@ class RFGameUpdater:
             await say(f"RavenBot failed to start for: {', '.join(failed)}")
 
     async def _update(self, release: GameRelease, seconds: int, work_folder: Path, say: Report) -> None:
+        self.note_latest_version(release.version)
         game_folder, ravenbot_folder, box_folders = self._paths()
         game_archive = work_folder / GAME_ASSET
         ravenbot_archive = work_folder / RAVENBOT_ASSET

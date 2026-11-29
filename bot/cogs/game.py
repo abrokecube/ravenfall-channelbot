@@ -306,7 +306,7 @@ class GameCog(Cog):
         Args:
             seconds: Restart countdown, which starts once all dungeons and raids have finished.
             check: Only report whether there is an update.
-            force: Install even if the towns look up to date, or if none are online to ask.
+            force: Install even if the towns look up to date.
             cancel: Cancel a running update, if the towns have not been stopped yet.
         """
         updater = self.global_context.ravenfall_manager.game_updater
@@ -330,11 +330,15 @@ class GameCog(Cog):
 
         installed = await updater.installed_versions()
         versions = ", ".join(sorted({version or "offline" for version in installed.values()}))
-        outdated = release.is_newer_than(installed)
+        # Offline towns count with the version they last ran
+        outdated = release.is_newer_than({
+            name: version or updater.known_versions.get(name) for name, version in installed.items()
+        })
         status = f"Latest version: {release.version}, towns are on: {versions}."
-        if check or (outdated is not True and not force):
+        # None means no town is up to say what it runs, so installing costs no downtime
+        if check or not (outdated or outdated is None or force):
             if outdated is None:
-                status += " No town is online to compare with, use --force to install anyway."
+                status += " No town is online to compare with."
             elif not outdated:
                 status += " Already up to date."
             await ctx.message.reply(status)

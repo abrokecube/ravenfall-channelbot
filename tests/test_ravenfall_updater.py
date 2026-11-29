@@ -710,5 +710,53 @@ class UpdateFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.manager.global_restart_lock.locked())
 
 
+class UpdateAvailableTests(unittest.IsolatedAsyncioTestCase):
+    """A town restarted while an update is out gets stuck on the game's update screen."""
+
+    async def asyncSetUp(self):
+        speed_up_time(self)
+        self.log: list[str] = []
+        self.manager = FakeManager()
+        self.game_updater = self.manager.game_updater
+        self.town = make_town(self.manager, "a", "0.9.7.0", self.log)
+        await self.game_updater.installed_versions()
+
+    async def asyncTearDown(self):
+        if self.town.restart_task:
+            self.town.restart_task.cancel()
+
+    async def test_up_to_date_town_can_restart(self):
+        self.game_updater.note_latest_version("0.9.7.0a")
+        self.assertFalse(self.game_updater.update_available)
+        self.assertIsNotNone(self.town.queue_restart(300, reason=RestartReason.AUTO))
+
+    async def test_restarts_are_refused_while_an_update_is_out(self):
+        self.game_updater.note_latest_version("0.9.8.0a")
+        self.assertTrue(self.game_updater.update_available)
+        for reason in (RestartReason.AUTO, RestartReason.UNRESPONSIVE, RestartReason.MEMORY_USE, RestartReason.USER):
+            self.assertIsNone(self.town.queue_restart(300, reason=reason))
+        self.assertIsNotNone(self.town.queue_restart(300, reason=RestartReason.USER, force=True))
+        self.assertIsNotNone(self.town.queue_restart(300, reason=RestartReason.GAME_UPDATE))
+
+    async def test_offline_town_counts_with_its_last_version(self):
+        self.town.get_query = mock.AsyncMock(return_value=None)
+        self.assertEqual(await self.game_updater.installed_versions(), {"a": None})
+        self.game_updater.note_latest_version("0.9.8.0a")
+        self.assertTrue(self.game_updater.update_available)
+
+    async def test_pending_restart_is_cancelled_once_an_update_is_out(self):
+        task = self.town.queue_restart(300, label="Scheduled restart", reason=RestartReason.AUTO)
+        self.game_updater.note_latest_version("0.9.8.0a")
+        await asyncio.wait_for(task.wait(), 30)
+        self.assertTrue(task.finished())
+        self.assertNotIn("stop a", self.log)
+
+    async def test_forced_restart_goes_ahead(self):
+        task = self.town.queue_restart(300, reason=RestartReason.USER, force=True)
+        self.game_updater.note_latest_version("0.9.8.0a")
+        await asyncio.sleep(5)
+        self.assertFalse(task.finished())
+
+
 if __name__ == "__main__":
     unittest.main()

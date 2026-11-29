@@ -50,6 +50,8 @@ differently. `pausemon` and `resumemon` stop and start the whole `RFChannel`, wh
 `bot/ravenfallrestarttask.py`. It refuses and returns nothing in these cases:
 
 - `holding_restarts` is set, except for `GAME_UPDATE`
+- `blocks_restart`: an update is available, except for `GAME_UPDATE`, `SHUTDOWN` and
+  forced restarts. A restart already counting down is cancelled when one shows up
 - the town is in `town_shutdown.held`, except for `SHUTDOWN`
 - `monitoring_paused` is set, except for `USER`, `GAME_UPDATE` and `SHUTDOWN`
 - a task with the same reason exists and `overwrite_same_reason` is false
@@ -166,6 +168,14 @@ module docstring has the details. In short:
    are down and the install has run. The last town to stop runs the install.
 6. `install_files` copies files after `wait_for_unlocked_files`. `install_ravenbot`
    updates RavenBot once per box, through `_ravenbot_channels`.
+
+While any town runs an older version than the newest one, no town restarts
+(`blocks_restart`), because a game that starts with an update out goes to its update
+screen and launches RavenWeave, which isn't there, so the town stays down.
+`latest_version` comes from the version check endpoint (`latest_version_routine` and
+`check_update_endpoint`), and `known_versions` holds the last version each town
+reported, so offline towns still count. `rfupdate` compares offline towns by their
+last version too, and installs without asking when no town has ever reported one.
 
 RavenWeave must not be installed, because the game moves anything in `updater/` into
 its own folder on startup. `iter_update_files` skips `updater/`, and `install_files`

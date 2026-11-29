@@ -187,6 +187,15 @@ class RFRestartTask:
                 if self.force:
                     continue
 
+                if self.manager.game_updater.blocks_restart(self.reason):
+                    logger.info(f"Cancelling the restart of {self.channel.channel_name}, a game update is available")
+                    if self.sent_initial_announcement:
+                        await self.channel.send_chat_message(
+                            f"{action} cancelled, a game update is available.", ignore_error=True
+                        )
+                    self.cancel()
+                    return
+
                 time_left = self.get_time_left()
                 try:
                     if self.channel.sub_event == RFChannelSubEvent.DUNGEON_PREPARE:

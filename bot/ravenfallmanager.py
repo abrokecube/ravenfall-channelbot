@@ -81,6 +81,7 @@ class RFChannelManager:
         self.mult_check_routine.start()
         self.resync_routine.start()
         self.update_boosts_routine.start()
+        self.latest_version_routine.start()
         settings = get_settings()
         msg_processor_host = settings.rf_middleman_processor_host
         msg_processor_port = settings.rf_middleman_processor_port
@@ -107,6 +108,7 @@ class RFChannelManager:
             await channel.stop()
         self.mult_check_routine.cancel()
         self.resync_routine.cancel()
+        self.latest_version_routine.cancel()
         if self.rf_message_processor:
             await self.rf_message_processor.astop()
         await self.item_alert_monitor.stop()
@@ -231,12 +233,17 @@ class RFChannelManager:
     async def check_update_endpoint(self):
         try:
             async with get_session().get(f"https://www.ravenfall.stream/api/version/check", ssl=False, timeout=RAVENNEST_TIMEOUT) as response:
-                __ = await response.text()
-                if response.status == 200:  
-                    return True
-                return False
+                if response.status != 200:
+                    return False
+                latest = await response.json(content_type=None)
+            self.game_updater.note_latest_version(latest.get("version"))
+            return True
         except Exception:
             return False
+
+    @routine(delta=timedelta(minutes=5), max_attempts=99999)
+    async def latest_version_routine(self):
+        await self.game_updater.refresh_latest_version()
 
     async def get_desync_info(self) -> Dict[str, float]:
         ch_desyncs: Dict[str, float] = {}

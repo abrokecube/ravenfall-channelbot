@@ -1371,6 +1371,7 @@ class RFChannel:
         uptime = None
         if game_session:
             uptime = game_session['secondssincestart']
+            self.manager.game_updater.note_version(self, game_session.get('gameversion'))
         if uptime is None:
             logger.warning(f"{self.channel_name} seems to be offline...")
             self.queue_restart(2, label="Ravenfall may have crashed...", reason=RestartReason.UNRESPONSIVE)
@@ -1648,6 +1649,9 @@ class RFChannel:
                 asked_to_retry = True
                 
                 await self.send_chat_message(resp_user_retry)
+            elif attempts_remaining == 0 and self.manager.game_updater.blocks_restart(RestartReason.UNRESPONSIVE):
+                # Restarting would leave the town stuck on the game's update screen
+                await self.send_chat_message(resp_giveup)
             elif attempts_remaining == 0:
                 await self.send_chat_message(resp_restart_ravenfall)
                 restart_task = self.queue_restart(
@@ -1672,6 +1676,9 @@ class RFChannel:
     def queue_restart(self, time_to_restart: int | None = None, mute_countdown: bool = False, label: str = "", reason: RestartReason | None = None, overwrite_same_reason: bool = False, force: bool = False, before_start: Callable[[], Awaitable[None]] | None = None):
         if self.manager.game_updater.holding_restarts and reason != RestartReason.GAME_UPDATE:
             logger.info(f"Not queuing restart for {self.channel_name} because a game update is in progress.")
+            return
+        if self.manager.game_updater.blocks_restart(reason, force):
+            logger.debug(f"Not queuing restart for {self.channel_name} because a game update is available.")
             return
         if self in self.manager.town_shutdown.held and reason != RestartReason.SHUTDOWN:
             logger.info(f"Not queuing restart for {self.channel_name} because the town is shut down.")
