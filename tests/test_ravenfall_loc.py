@@ -2,7 +2,7 @@
 
 import unittest
 
-from bot.ravenfallloc import Match, RavenfallLocalization, round_skill_bonuses
+from bot.ravenfallloc import Match, RavenfallLocalization, decode_obscured, round_skill_bonuses
 
 
 class RoundSkillBonusesTest(unittest.TestCase):
@@ -25,6 +25,33 @@ class RoundSkillBonusesTest(unittest.TestCase):
     def test_leaves_whole_bonuses_and_other_text_alone(self):
         for text in ("Mining 608 [+36] (37%)", "Cost 1.23456 coins", "[+abc]"):
             self.assertEqual(round_skill_bonuses(text), text)
+
+
+class DecodeObscuredTest(unittest.TestCase):
+    def test_int_split_from_a_tame_reply(self):
+        # !tame bunny at Taming 26: the game sent player.Stats.Taming.Level as its ObscuredIntSplit
+        level = {"a": -900230815, "b": 900230841, "c": -34636909, "s": 2007405262, "i": True, "oc": 7, "or": 18}
+        self.assertEqual(decode_obscured(level), 26)
+
+    def test_int_split_wraps_like_csharp(self):
+        # partB = value - partA in unchecked int arithmetic, so the sum overflows back
+        self.assertEqual(decode_obscured({"a": 2**31 - 5, "b": -(2**31) + 15, "c": 0, "s": 1, "i": True, "oc": 0, "or": 4}), 10)
+        self.assertEqual(decode_obscured({"a": 2**31 - 1, "b": 11, "c": 0, "s": 1, "i": True, "oc": 0, "or": 4}), -(2**31) + 10)
+
+    def test_long_split(self):
+        a = 7_000_000_000_000_000_000
+        self.assertEqual(decode_obscured({"a": a, "b": 123 - a, "c": 0, "s": 1, "i": True, "oc": 0, "or": 4}), 123)
+
+    def test_float_split(self):
+        import struct
+        bits = struct.unpack("<i", struct.pack("<f", 1.5))[0]
+        key, a = 0x1234567, -0x7654321
+        arg = {"a": a, "b": bits ^ key ^ a, "k": key, "c": 0, "s": 1, "i": True, "oc": 0, "or": 4}
+        self.assertEqual(decode_obscured(arg), 1.5)
+
+    def test_leaves_other_args_alone(self):
+        for arg in (26, "26", None, {"a": 1, "b": 2}, {"a": 1, "b": 2, "c": 0, "s": 1, "i": True, "oc": 0, "or": 4, "x": 1}):
+            self.assertEqual(decode_obscured(arg), arg)
 
 
 class DefinitionMatchingTest(unittest.TestCase):

@@ -2,6 +2,7 @@ from typing import Iterable, List, Dict, NamedTuple, Optional, Pattern
 from enum import Enum
 import re
 import os
+import struct
 import logging
 from ruamel.yaml import YAML
 from ruamel import yaml as yamllib
@@ -75,6 +76,41 @@ def round_skill_bonuses(text: str) -> str:
         rounded = f"{float(mo.group(1)):.2f}".rstrip("0").rstrip(".")
         return f"[+{rounded}]"
     return SKILL_BONUS.sub(_round, text)
+
+
+_SPLIT_KEYS = {"a", "b", "c", "s", "i", "oc", "or"}
+
+
+def _wrap(value: int, bits: int) -> int:
+    value &= (1 << bits) - 1
+    return value - (1 << bits) if value >> (bits - 1) else value
+
+
+def decode_obscured(arg):
+    """The number in an obscured game value the game sent as its struct instead of as a number.
+
+    The game keeps some stats (skill levels among them) in ObscuredIntSplit, ObscuredLongSplit and
+    ObscuredFloatSplit, from Core/Obscured/ObscuredSplits.cs. Passed to SendReply as they are, they reach
+    the wire as {"a": ..., "b": ..., "c": ..., "s": ..., "i": ..., "oc": ..., "or": ...} (the float adds "k").
+    RavenBot turns that into indented JSON, and its line break cuts the chat message short.
+    Anything else comes back unchanged.
+    """
+    if not isinstance(arg, dict):
+        return arg
+    keys = set(arg)
+    a, b = arg.get("a"), arg.get("b")
+    if not (isinstance(a, int) and isinstance(b, int)):
+        return arg
+    if keys == _SPLIT_KEYS:
+        # int split: partA + partB as an int; a long split's parts don't both fit in 32 bits
+        if all(-2**31 <= v < 2**31 for v in (a, b)):
+            return _wrap(a + b, 32)
+        return _wrap(a + b, 64)
+    if keys == _SPLIT_KEYS | {"k"} and isinstance(arg.get("k"), int):
+        bits = (a ^ b ^ arg["k"]) & 0xFFFFFFFF
+        value = struct.unpack("<f", bits.to_bytes(4, "little"))[0]
+        return float(f"{value:.6g}")
+    return arg
 
 
 class RavenfallLocalization:
