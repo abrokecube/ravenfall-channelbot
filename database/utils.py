@@ -2,9 +2,10 @@ import json
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession
 from database.models import (
     User, Channel, Character, SenderData, TwitchAuth, UserCredits, UserCreditTransaction, ControlLog,
+    ControlSwitch,
 )
 from typing import Any, Iterable, Union, Optional, Tuple
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 from datetime import datetime
 
 
@@ -422,3 +423,24 @@ async def get_recent_control_logs(
     stmt = stmt.order_by(ControlLog.id.desc()).limit(limit)
     result = await session.execute(stmt)
     return list(result.scalars())
+
+
+CONTROL_SWITCH_GLOBAL = "global"
+
+
+async def load_control_switches(session: AsyncSession) -> dict[str, bool]:
+    """Every saved !control switch, keyed by scope ("global" or a channel id)."""
+    rows = (await session.execute(select(ControlSwitch))).scalars()
+    return {row.scope: bool(row.enabled) for row in rows}
+
+
+async def save_control_switch(session: AsyncSession, scope: Union[int, str], enabled: bool) -> None:
+    """Save one !control switch."""
+    await session.merge(ControlSwitch(scope=str(scope), enabled=enabled))
+    await session.flush()
+
+
+async def clear_town_control_switches(session: AsyncSession) -> None:
+    """Remove every per-town !control switch, leaving the global one."""
+    await session.execute(delete(ControlSwitch).where(ControlSwitch.scope != CONTROL_SWITCH_GLOBAL))
+    await session.flush()

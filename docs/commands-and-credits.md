@@ -186,8 +186,11 @@ that only produce a RavenBot chat reply (`!help`, `!pubsub`) and the debug-only
 
 - **Usage**: `!control <character> !<game command ...>` (takes `-c`/`--channel`,
   defaulting to the current room).
-- **Kill switch (defaults to OFF)**: on startup `!control` is disabled globally
-  and in every town, so deploying does nothing until an admin turns it on.
+- **Kill switch (defaults to OFF)**: the switches are saved in the
+  `control_switches` table (`scope` is `global` or a channel id) and loaded on
+  first use, so they survive restarts. With no saved rows, as on a fresh deploy,
+  `!control` is off everywhere until an admin turns it on. If the table can't be
+  read, it stays off and tries again on the next use.
   Admins (`UserRole.ADMINISTRATOR`) use `!control enable` / `!control disable`
   (aliases `on`/`off`/`kill`, with `-c` for a specific town or `--all`/`--global`
   and `all`/`global` subcommands for every town) and `!control status`. Turning
@@ -206,7 +209,9 @@ that only produce a RavenBot chat reply (`!help`, `!pubsub`) and the debug-only
   (`observe`, `set_player_scale`) use a short timeout and treat a timeout as
   completed. Refusals reply directly with the `CommandRefused` reason.
 - **Limits**: per-user cooldown configured by `CONTROL_COOLDOWN_RATE` (default
-  `1`) and `CONTROL_COOLDOWN_SECONDS` (default `10.0`), plus a per-character
+  `1`) and `CONTROL_COOLDOWN_SECONDS` (default `10.0`). Every attempt in an
+  enabled town uses it, refused or not, since each one queries multichat and the
+  town and writes a log row. There's also a per-character
   `asyncio.Lock` so one character runs one controlled command at a time.
   `gift_item` and `send_item` also take `gift_lock(channel)` so they serialize
   with the credit system's stock gifts.

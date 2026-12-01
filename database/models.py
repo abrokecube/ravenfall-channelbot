@@ -213,6 +213,17 @@ class ControlLog(Base):
     refusal_reason = Column(String, nullable=True)
 
 
+class ControlSwitch(Base):
+    """The !control on/off switch, kept across restarts.
+
+    `scope` is "global" or a town's channel id. No row means off.
+    """
+    __tablename__ = 'control_switches'
+
+    scope = Column(String, primary_key=True)
+    enabled = Column(Boolean, nullable=False)
+
+
 async def create_all_tables():
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)

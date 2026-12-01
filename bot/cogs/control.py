@@ -4,7 +4,7 @@ Translates chat text through `bot/gamecommands/` and sends the game message dire
 through the middleman (`bot/gameio.py:send_ravenfall`) with a safe sender
 (`get_sender_str(..., safe=True)`). Never posts chat through multichat.
 
-Defaults to OFF globally and per town on startup until an administrator enables it.
+The on/off switch is saved in the database; with nothing saved it is off everywhere.
 """
 
 import asyncio
@@ -33,7 +33,14 @@ from bot.message_builders import RavenBotMessageBuilder
 from bot.multichat_command import get_char_info
 from bot.ravenfallchannel import RFChannel
 from database.session import get_async_session
-from database.utils import get_channel_sender_map, record_control_log
+from database.utils import (
+    CONTROL_SWITCH_GLOBAL,
+    clear_town_control_switches,
+    get_channel_sender_map,
+    load_control_switches,
+    record_control_log,
+    save_control_switch,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -97,9 +104,12 @@ class ControlCog(Cog):
         self._cooldown_seconds = cooldown_seconds
         self._user_cooldown: Cooldown | None = None
         self._character_locks: dict[str, asyncio.Lock] = {}
-        # Kill switch: defaults to OFF everywhere on startup.
+        # Kill switch: saved in control_switches and loaded on first use. With no
+        # saved rows (a fresh deploy) it is off everywhere.
         self._global_enabled: bool = False
         self._town_enabled: dict[str, bool] = {}
+        self._switches_loaded = False
+        self._switches_lock = asyncio.Lock()
 
     def _get_user_cooldown(self) -> Cooldown:
         if self._user_cooldown is None:
@@ -117,6 +127,23 @@ class ControlCog(Cog):
             self._character_locks[key] = lock
         return lock
 
+    async def _ensure_switches_loaded(self) -> None:
+        """Load the saved switches once. On a database error stay off and retry next time."""
+        if self._switches_loaded:
+            return
+        async with self._switches_lock:
+            if self._switches_loaded:
+                return
+            try:
+                async with get_async_session() as session:
+                    saved = await load_control_switches(session)
+            except Exception:
+                logger.error("Failed to load !control switches; treating !control as off", exc_info=True)
+                return
+            self._global_enabled = saved.pop(CONTROL_SWITCH_GLOBAL, False)
+            self._town_enabled = saved
+            self._switches_loaded = True
+
     def is_enabled(self, channel_id: str | int) -> bool:
         """Whether `!control` is currently enabled in `channel_id`."""
         cid = str(channel_id)
@@ -124,13 +151,20 @@ class ControlCog(Cog):
             return self._town_enabled[cid]
         return self._global_enabled
 
-    def set_global_enabled(self, enabled: bool) -> None:
-        """Turn `!control` on or off globally, clearing per-town overrides."""
+    async def set_global_enabled(self, enabled: bool) -> None:
+        """Turn `!control` on or off globally, clearing per-town overrides, and save it."""
+        await self._ensure_switches_loaded()
+        async with get_async_session() as session:
+            await clear_town_control_switches(session)
+            await save_control_switch(session, CONTROL_SWITCH_GLOBAL, enabled)
         self._global_enabled = enabled
         self._town_enabled.clear()
 
-    def set_town_enabled(self, channel_id: str | int, enabled: bool) -> None:
-        """Turn `!control` on or off for one town."""
+    async def set_town_enabled(self, channel_id: str | int, enabled: bool) -> None:
+        """Turn `!control` on or off for one town, and save it."""
+        await self._ensure_switches_loaded()
+        async with get_async_session() as session:
+            await save_control_switch(session, channel_id, enabled)
         self._town_enabled[str(channel_id)] = enabled
 
     def _cooldown_message(self, retry_after: float) -> str:
@@ -197,11 +231,11 @@ class ControlCog(Cog):
     ) -> None:
         state_word = "enabled" if enabled else "disabled"
         if all_ or channel is None:
-            self.set_global_enabled(enabled)
+            await self.set_global_enabled(enabled)
             logger.info(f"!control {state_word} globally by {ctx.message.author_login}")
             await ctx.message.reply(f"!control is now {state_word} globally.")
             return
-        self.set_town_enabled(channel.channel_id, enabled)
+        await self.set_town_enabled(channel.channel_id, enabled)
         logger.info(f"!control {state_word} for {channel.channel_name} by {ctx.message.author_login}")
         await ctx.message.reply(f"!control is now {state_word} for {channel.channel_name}.")
 
@@ -284,6 +318,7 @@ class ControlCog(Cog):
         Args:
             channel: Target channel.
         """
+        await self._ensure_switches_loaded()
         town_state = "enabled" if self.is_enabled(channel.channel_id) else "disabled"
         global_state = "enabled" if self._global_enabled else "disabled"
         await ctx.message.reply(
@@ -311,6 +346,7 @@ class ControlCog(Cog):
         raw_text = ctx.message.text or game_command
         raw_char = character.lstrip("@").lower()
 
+        await self._ensure_switches_loaded()
         if not self.is_enabled(channel.channel_id):
             await self._refuse(ctx, channel, raw_char, raw_text, "!control is currently disabled.")
             return
@@ -320,6 +356,9 @@ class ControlCog(Cog):
         if retry_after > 0:
             await self._refuse(ctx, channel, raw_char, raw_text, self._cooldown_message(retry_after))
             return
+        # Every attempt uses the cooldown, refused or not: each one queries
+        # multichat and the town and writes a log row.
+        cd.update_rate_limit(ctx)
 
         try:
             char_name = player_name(character)
@@ -407,12 +446,6 @@ class ControlCog(Cog):
             logger.error(f"Unexpected error translating !control command {game_command!r}", exc_info=True)
             await self._refuse(ctx, channel, char_lower, raw_text, "Could not process that command.")
             return
-
-        retry_after = cd.get_retry_after(ctx)
-        if retry_after > 0:
-            await self._refuse(ctx, channel, char_lower, raw_text, self._cooldown_message(retry_after))
-            return
-        cd.update_rate_limit(ctx)
 
         sender_target = (game_cmd.sender_name or char_lower).lower()
 

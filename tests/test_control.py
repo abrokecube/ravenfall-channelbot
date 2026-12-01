@@ -293,11 +293,38 @@ class KillSwitchTests(ControlTestBase):
         status = await self.dispatch("!control status -c=town2", user="admin", roles={UserRole.ADMINISTRATOR})
         self.assertEqual(status, ["!control is disabled for town2 (global: enabled)."])
 
+    async def test_switches_survive_a_restart(self):
+        await self.dispatch("!control enable all", user="admin", roles={UserRole.ADMINISTRATOR})
+        await self.dispatch("!control off -c=town2", user="admin", roles={UserRole.ADMINISTRATOR})
+
+        restarted = ControlCog(self.event_manager)
+        await restarted._ensure_switches_loaded()
+        self.assertTrue(restarted.is_enabled(self.town1.channel_id))
+        self.assertFalse(restarted.is_enabled(self.town2.channel_id))
+
+        # A global disable also removes the saved per-town switches.
+        await self.dispatch("!control enable", user="admin", roles={UserRole.ADMINISTRATOR})
+        await self.dispatch("!control disable all", user="admin", roles={UserRole.ADMINISTRATOR})
+        restarted = ControlCog(self.event_manager)
+        await restarted._ensure_switches_loaded()
+        self.assertFalse(restarted.is_enabled(self.town1.channel_id))
+        self.assertFalse(restarted.is_enabled(self.town2.channel_id))
+
+    async def test_switch_stays_off_when_the_database_cannot_be_read(self):
+        await self.cog.set_town_enabled(self.town1.channel_id, True)
+        restarted = ControlCog(self.event_manager)
+        with mock.patch.object(control, "load_control_switches", mock.AsyncMock(side_effect=RuntimeError("db down"))):
+            await restarted._ensure_switches_loaded()
+        self.assertFalse(restarted.is_enabled(self.town1.channel_id))
+        # It retries on the next use.
+        await restarted._ensure_switches_loaded()
+        self.assertTrue(restarted.is_enabled(self.town1.channel_id))
+
 
 class TargetValidationAndTranslationTests(ControlTestBase):
     async def asyncSetUp(self):
         await super().asyncSetUp()
-        self.cog.set_town_enabled(self.town1.channel_id, True)
+        await self.cog.set_town_enabled(self.town1.channel_id, True)
 
     async def test_refuses_non_owner_character(self):
         replies = await self.dispatch("!control stranger !train fishing")
@@ -354,7 +381,7 @@ class TargetValidationAndTranslationTests(ControlTestBase):
 class SafeSenderAndRoutingTests(ControlTestBase):
     async def asyncSetUp(self):
         await super().asyncSetUp()
-        self.cog.set_town_enabled(self.town1.channel_id, True)
+        await self.cog.set_town_enabled(self.town1.channel_id, True)
 
     async def test_uses_safe_sender_with_elevated_flags_cleared_and_logs_success(self):
         await self.seed_sender(
@@ -518,7 +545,7 @@ class SafeSenderAndRoutingTests(ControlTestBase):
 class CooldownAndLockingTests(ControlTestBase):
     async def asyncSetUp(self):
         await super().asyncSetUp()
-        self.cog.set_town_enabled(self.town1.channel_id, True)
+        await self.cog.set_town_enabled(self.town1.channel_id, True)
 
     async def test_per_user_cooldown_blocks_same_user_but_not_other_users(self):
         # First command succeeds
@@ -544,13 +571,15 @@ class CooldownAndLockingTests(ControlTestBase):
         self.assertIn("Please wait", logs[1].refusal_reason)
         self.assertTrue(logs[2].allowed)
 
-    async def test_refused_command_does_not_burn_user_cooldown(self):
+    async def test_refused_command_uses_the_user_cooldown(self):
         replies1 = await self.dispatch("!control stock1 !kick bob", user="alice")
         self.assertEqual(replies1, ["!kick is not allowed"])
 
         replies2 = await self.dispatch("!control stock1 !train fishing", user="alice")
-        self.assertEqual(replies2, [])
-        self.assertEqual(len(self.sent_calls), 1)
+        self.assertEqual(len(replies2), 1)
+        self.assertIn("Please wait", replies2[0])
+        self.assertEqual(len(self.sent_calls), 0)
+        self.char_info_mock.assert_awaited_once()
 
     async def test_per_character_lock_serializes_same_character_and_allows_parallel_characters(self):
         events: list[str] = []
