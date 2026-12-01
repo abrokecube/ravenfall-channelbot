@@ -196,6 +196,11 @@ that only produce a RavenBot chat reply (`!help`, `!pubsub`) and the debug-only
   and `all`/`global` subcommands for every town) and `!control status`. Turning
   it off globally clears any per-town enables; disabling one town overrides a
   global enable.
+- **Blacklist**: admins use `!control block <character>`, `!control unblock
+  <character>` and `!control blocked`. Blocked characters are saved in
+  `control_blocked_characters` and loaded with the switches, so `!control` stays
+  off until both load. A blocked character can't be controlled but can still
+  receive gifts from the others.
 - **Target validation**: `<character>` must be one of the streamer's characters
   (from multichat's `get_char_info()` plus `OWNER_TWITCH_USERNAME`) AND present
   in the town (`channel.get_players()`). Both lookups fail closed if unavailable.

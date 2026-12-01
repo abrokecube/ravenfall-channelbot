@@ -35,6 +35,9 @@ from bot.ravenfallchannel import RFChannel
 from database.session import get_async_session
 from database.utils import (
     CONTROL_SWITCH_GLOBAL,
+    block_control_character,
+    load_control_blocked_characters,
+    unblock_control_character,
     clear_town_control_switches,
     get_channel_sender_map,
     load_control_switches,
@@ -108,6 +111,9 @@ class ControlCog(Cog):
         # saved rows (a fresh deploy) it is off everywhere.
         self._global_enabled: bool = False
         self._town_enabled: dict[str, bool] = {}
+        # Characters !control may not drive, from control_blocked_characters.
+        # Loaded with the switches: until both load, !control stays off.
+        self._blocked: set[str] = set()
         self._switches_loaded = False
         self._switches_lock = asyncio.Lock()
 
@@ -137,12 +143,18 @@ class ControlCog(Cog):
             try:
                 async with get_async_session() as session:
                     saved = await load_control_switches(session)
+                    blocked = await load_control_blocked_characters(session)
             except Exception:
                 logger.error("Failed to load !control switches; treating !control as off", exc_info=True)
                 return
             self._global_enabled = saved.pop(CONTROL_SWITCH_GLOBAL, False)
             self._town_enabled = saved
+            self._blocked = blocked
             self._switches_loaded = True
+
+    def is_blocked(self, character: str) -> bool:
+        """Whether `character` is on the !control blacklist."""
+        return character.lower() in self._blocked
 
     def is_enabled(self, channel_id: str | int) -> bool:
         """Whether `!control` is currently enabled in `channel_id`."""
@@ -325,6 +337,59 @@ class ControlCog(Cog):
             f"!control is {town_state} for {channel.channel_name} (global: {global_state})."
         )
 
+    @command(name="control block", aliases=["control blacklist"])
+    @checks(MinPermissionLevel(UserRole.ADMINISTRATOR))
+    async def control_block(self, ctx: CommandEvent, character: str):
+        """Stops !control from driving one of the streamer's characters.
+
+        Args:
+            character: The character to block.
+        """
+        try:
+            name = player_name(character).lower()
+        except CommandRefused as e:
+            await ctx.message.reply(str(e))
+            return
+        await self._ensure_switches_loaded()
+        async with get_async_session() as session:
+            await block_control_character(session, name, ctx.message.author_login)
+        self._blocked.add(name)
+        logger.info(f"!control blocked {name} (by {ctx.message.author_login})")
+        await ctx.message.reply(f"{name} can no longer be controlled.")
+
+    @command(name="control unblock", aliases=["control unblacklist"])
+    @checks(MinPermissionLevel(UserRole.ADMINISTRATOR))
+    async def control_unblock(self, ctx: CommandEvent, character: str):
+        """Lets !control drive a blocked character again.
+
+        Args:
+            character: The character to unblock.
+        """
+        try:
+            name = player_name(character).lower()
+        except CommandRefused as e:
+            await ctx.message.reply(str(e))
+            return
+        await self._ensure_switches_loaded()
+        async with get_async_session() as session:
+            removed = await unblock_control_character(session, name)
+        self._blocked.discard(name)
+        if not removed:
+            await ctx.message.reply(f"{name} was not blocked.")
+            return
+        logger.info(f"!control unblocked {name} (by {ctx.message.author_login})")
+        await ctx.message.reply(f"{name} can be controlled again.")
+
+    @command(name="control blocked", aliases=["control blacklisted"])
+    @checks(MinPermissionLevel(UserRole.ADMINISTRATOR))
+    async def control_blocked(self, ctx: CommandEvent):
+        """Lists the characters !control may not drive."""
+        await self._ensure_switches_loaded()
+        if not self._blocked:
+            await ctx.message.reply("No characters are blocked from !control.")
+            return
+        await ctx.message.reply("Blocked from !control: " + ", ".join(sorted(self._blocked)))
+
     @command(name="control")
     @parameter("game_command", greedy=True)
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
@@ -366,6 +431,10 @@ class ControlCog(Cog):
             await self._refuse(ctx, channel, raw_char, raw_text, str(e))
             return
         char_lower = char_name.lower()
+
+        if self.is_blocked(char_lower):
+            await self._refuse(ctx, channel, char_lower, raw_text, f"{char_name} can't be controlled.")
+            return
 
         owner_characters = await get_owner_characters()
         if owner_characters is None:

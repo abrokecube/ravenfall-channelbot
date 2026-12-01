@@ -2,7 +2,7 @@ import json
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession
 from database.models import (
     User, Channel, Character, SenderData, TwitchAuth, UserCredits, UserCreditTransaction, ControlLog,
-    ControlSwitch,
+    ControlSwitch, ControlBlockedCharacter,
 )
 from typing import Any, Iterable, Union, Optional, Tuple
 from sqlalchemy import delete, func, select, update
@@ -444,3 +444,24 @@ async def clear_town_control_switches(session: AsyncSession) -> None:
     """Remove every per-town !control switch, leaving the global one."""
     await session.execute(delete(ControlSwitch).where(ControlSwitch.scope != CONTROL_SWITCH_GLOBAL))
     await session.flush()
+
+
+async def load_control_blocked_characters(session: AsyncSession) -> set[str]:
+    """The lowercase names of every character !control may not drive."""
+    rows = (await session.execute(select(ControlBlockedCharacter))).scalars()
+    return {row.name for row in rows}
+
+
+async def block_control_character(session: AsyncSession, name: str, added_by: Optional[str] = None) -> None:
+    """Stop !control from driving `name`."""
+    await session.merge(ControlBlockedCharacter(name=name.lower(), added_by=added_by, added_at=datetime.now()))
+    await session.flush()
+
+
+async def unblock_control_character(session: AsyncSession, name: str) -> bool:
+    """Let !control drive `name` again. False if it wasn't blocked."""
+    result = await session.execute(
+        delete(ControlBlockedCharacter).where(ControlBlockedCharacter.name == name.lower())
+    )
+    await session.flush()
+    return result.rowcount > 0

@@ -224,6 +224,15 @@ class ControlSwitch(Base):
     enabled = Column(Boolean, nullable=False)
 
 
+class ControlBlockedCharacter(Base):
+    """A streamer character that !control may not drive. Gifts to it still work."""
+    __tablename__ = 'control_blocked_characters'
+
+    name = Column(String, primary_key=True)  # lowercase login
+    added_by = Column(String, nullable=True)
+    added_at = Column(DateTime, nullable=True)
+
+
 async def create_all_tables():
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)

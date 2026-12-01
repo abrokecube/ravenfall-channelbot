@@ -321,6 +321,58 @@ class KillSwitchTests(ControlTestBase):
         self.assertTrue(restarted.is_enabled(self.town1.channel_id))
 
 
+class BlacklistTests(ControlTestBase):
+    ADMIN = {UserRole.ADMINISTRATOR}
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        await self.cog.set_town_enabled(self.town1.channel_id, True)
+
+    async def test_blocked_character_is_refused_and_logged(self):
+        replies = await self.dispatch("!control block @Stock1", user="admin", roles=self.ADMIN)
+        self.assertEqual(replies, ["stock1 can no longer be controlled."])
+
+        replies = await self.dispatch("!control STOCK1 !train fishing")
+        self.assertEqual(replies, ["STOCK1 can't be controlled."])
+        self.send_mock.assert_not_awaited()
+        self.char_info_mock.assert_not_awaited()
+        logs = await self.control_logs()
+        self.assertFalse(logs[-1].allowed)
+        self.assertEqual(logs[-1].character, "stock1")
+
+        # Other characters are unaffected, and the blocked one can still receive gifts.
+        replies = await self.dispatch("!control stock2 !gift stock1 rune sword", user="u2")
+        self.assertEqual(replies, [])
+        self.assertEqual(len(self.sent_calls), 1)
+
+    async def test_unblock_and_list(self):
+        await self.dispatch("!control block stock1", user="admin", roles=self.ADMIN)
+        await self.dispatch("!control block stock2", user="admin", roles=self.ADMIN)
+        replies = await self.dispatch("!control blocked", user="admin", roles=self.ADMIN)
+        self.assertEqual(replies, ["Blocked from !control: stock1, stock2"])
+
+        replies = await self.dispatch("!control unblock stock1", user="admin", roles=self.ADMIN)
+        self.assertEqual(replies, ["stock1 can be controlled again."])
+        replies = await self.dispatch("!control unblock stock1", user="admin", roles=self.ADMIN)
+        self.assertEqual(replies, ["stock1 was not blocked."])
+
+        replies = await self.dispatch("!control stock1 !train fishing")
+        self.assertEqual(replies, [])
+        self.assertEqual(len(self.sent_calls), 1)
+
+    async def test_blacklist_survives_a_restart(self):
+        await self.dispatch("!control block stock1", user="admin", roles=self.ADMIN)
+        restarted = ControlCog(self.event_manager)
+        await restarted._ensure_switches_loaded()
+        self.assertTrue(restarted.is_blocked("Stock1"))
+        self.assertFalse(restarted.is_blocked("stock2"))
+
+    async def test_only_admins_can_change_the_blacklist(self):
+        for role in (UserRole.USER, UserRole.MODERATOR):
+            await self.dispatch("!control block stock1", user=f"u_{role.value}", roles={role})
+        self.assertFalse(self.cog.is_blocked("stock1"))
+
+
 class TargetValidationAndTranslationTests(ControlTestBase):
     async def asyncSetUp(self):
         await super().asyncSetUp()
