@@ -495,6 +495,16 @@ class TargetValidationAndTranslationTests(ControlTestBase):
         self.assertIsNone(logs[0].content)
         self.assertEqual(logs[0].refusal_reason, "!kick is not allowed")
 
+    async def test_the_streamer_and_admins_get_the_same_refusals(self):
+        # No role gets around the allowlist: !control is limited for everyone.
+        for user, role in (("abrokecube", UserRole.BOT_ADMINISTRATOR), ("admin", UserRole.ADMINISTRATOR)):
+            with self.subTest(role=role):
+                replies = await self.dispatch("!control stock1 !kick bob", user=user, roles={role})
+                self.assertEqual(replies, ["!kick is not allowed"])
+                replies = await self.dispatch("!control stock1 !gift bob rune sword", user=f"{user}2", roles={role})
+                self.assertEqual(len(replies), 1)
+        self.send_mock.assert_not_awaited()
+
     async def test_refuses_gift_to_non_owner(self):
         replies = await self.dispatch("!control stock1 !gift stranger 5 rune sword")
         self.assertEqual(replies, ["Only the streamer's own characters can be given things"])
