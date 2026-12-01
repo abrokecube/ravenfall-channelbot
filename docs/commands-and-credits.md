@@ -218,11 +218,8 @@ that only produce a RavenBot chat reply (`!help`, `!pubsub`) and the debug-only
   a duplicate bot confirmation. Visual-only commands that emit no reply
   (`observe`, `set_player_scale`) use a short timeout and treat a timeout as
   completed. Refusals reply directly with the `CommandRefused` reason.
-- **Limits**: per-user cooldown configured by `CONTROL_COOLDOWN_RATE` (default
-  `1`) and `CONTROL_COOLDOWN_SECONDS` (default `10.0`). Every attempt in an
-  enabled town uses it, refused or not, since each one queries multichat and the
-  town and writes a log row. There's also a per-character
-  `asyncio.Lock` so one character runs one controlled command at a time.
+- **Limits**: no cooldown. A per-character `asyncio.Lock` makes one character
+  run one controlled command at a time.
   `gift_item` and `send_item` also take `gift_lock(channel)` so they serialize
   with the credit system's stock gifts.
 - **Audit log**: every allowed and refused invocation writes a `ControlLog` row

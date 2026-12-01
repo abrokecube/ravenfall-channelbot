@@ -1,7 +1,7 @@
 """Run with: python -m unittest tests.test_control
 
 Tests for the !control cog: target validation, safe sender flags, !inspect
-sender_name routing, !duel find_user lookup, cooldowns, per-character lock,
+sender_name routing, !duel find_user lookup, no cooldown, per-character lock,
 gift_lock serialization, admin kill switch (global and per-town), and
 control_logs database persistence.
 """
@@ -84,8 +84,6 @@ class ControlTestBase(unittest.IsolatedAsyncioTestCase):
         set_env(
             self,
             OWNER_TWITCH_USERNAME="ownerchar",
-            CONTROL_COOLDOWN_RATE="1",
-            CONTROL_COOLDOWN_SECONDS="10",
         )
         self.engine = create_async_engine("sqlite+aiosqlite://", poolclass=StaticPool)
         async with self.engine.begin() as conn:
@@ -675,44 +673,17 @@ class SafeSenderAndRoutingTests(ControlTestBase):
         self.assertIn("middleman down", logs[1].refusal_reason)
 
 
-class CooldownAndLockingTests(ControlTestBase):
+class LockingTests(ControlTestBase):
     async def asyncSetUp(self):
         await super().asyncSetUp()
         await self.cog.set_town_enabled(self.town1.channel_id, True)
 
-    async def test_per_user_cooldown_blocks_same_user_but_not_other_users(self):
-        # First command succeeds
-        replies1 = await self.dispatch("!control stock1 !train fishing", user="alice")
-        self.assertEqual(replies1, [])
-        self.assertEqual(len(self.sent_calls), 1)
-
-        # Second command by same user immediately hits cooldown
-        replies2 = await self.dispatch("!control stock1 !train mining", user="alice")
-        self.assertEqual(len(replies2), 1)
-        self.assertIn("Please wait", replies2[0])
-        self.assertEqual(len(self.sent_calls), 1)
-
-        # Different user is not blocked
-        replies3 = await self.dispatch("!control stock1 !train mining", user="bob")
-        self.assertEqual(replies3, [])
-        self.assertEqual(len(self.sent_calls), 2)
-
-        logs = await self.control_logs()
-        self.assertEqual(len(logs), 3)
-        self.assertTrue(logs[0].allowed)
-        self.assertFalse(logs[1].allowed)
-        self.assertIn("Please wait", logs[1].refusal_reason)
-        self.assertTrue(logs[2].allowed)
-
-    async def test_refused_command_uses_the_user_cooldown(self):
-        replies1 = await self.dispatch("!control stock1 !kick bob", user="alice")
-        self.assertEqual(replies1, ["!kick is not allowed"])
-
-        replies2 = await self.dispatch("!control stock1 !train fishing", user="alice")
-        self.assertEqual(len(replies2), 1)
-        self.assertIn("Please wait", replies2[0])
-        self.assertEqual(len(self.sent_calls), 0)
-        self.char_info_mock.assert_awaited_once()
+    async def test_there_is_no_cooldown(self):
+        for skill in ("fishing", "mining", "cooking"):
+            self.assertEqual(await self.dispatch(f"!control stock1 !train {skill}", user="alice"), [])
+        self.assertEqual(await self.dispatch("!control stock1 !kick bob", user="alice"), ["!kick is not allowed"])
+        self.assertEqual(await self.dispatch("!control stock1 !train farming", user="alice"), [])
+        self.assertEqual(len(self.sent_calls), 4)
 
     async def test_per_character_lock_serializes_same_character_and_allows_parallel_characters(self):
         events: list[str] = []
@@ -785,17 +756,6 @@ class CooldownAndLockingTests(ControlTestBase):
         self.assertEqual(len(self.sent_calls), 1)
         self.assertEqual(self.sent_calls[0]["message"]["Identifier"], "send_item")
         self.assertEqual(json.loads(self.sent_calls[0]["message"]["Content"]), "2 Rune Sword 5")
-
-    async def test_cooldown_reads_env_settings(self):
-        set_env(self, OWNER_TWITCH_USERNAME="ownerchar", CONTROL_COOLDOWN_RATE="2", CONTROL_COOLDOWN_SECONDS="30")
-        self.cog._user_cooldown = None  # force re-reading from settings
-
-        self.assertEqual(await self.dispatch("!control stock1 !train fishing", user="alice"), [])
-        self.assertEqual(await self.dispatch("!control stock1 !train mining", user="alice"), [])
-        replies3 = await self.dispatch("!control stock1 !train cooking", user="alice")
-        self.assertEqual(len(replies3), 1)
-        self.assertIn("Please wait", replies3[0])
-        self.assertEqual(len(self.sent_calls), 2)
 
 
 class ControlModuleImportTests(unittest.TestCase):

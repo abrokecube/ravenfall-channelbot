@@ -23,8 +23,6 @@ class SettingsFromEnv(unittest.TestCase):
         self.assertEqual(settings.pastebin_provider, "pastes")
         self.assertEqual(settings.max_ravenfall_total_mib, 10240)
         self.assertEqual(settings.max_ravenfall_mib, 5120)
-        self.assertEqual(settings.control_cooldown_rate, 1)
-        self.assertEqual(settings.control_cooldown_seconds, 10.0)
         self.assertIsNone(settings.state_data_backup_retention_count)
 
     def test_values_keep_their_env_names(self):
@@ -35,8 +33,6 @@ class SettingsFromEnv(unittest.TestCase):
             "WATCHER_URLS": "http://a:1,http://b:2",
             "PASTEBIN_PROVIDER": "BorkedBin",
             "BORKEDBIN_HOST": "https://bin.example/",
-            "CONTROL_COOLDOWN_RATE": "3",
-            "CONTROL_COOLDOWN_SECONDS": "25.5",
         })
         self.assertEqual(settings.bot_user_id, "1")
         self.assertEqual(settings.private_server_port, 7110)
@@ -44,8 +40,6 @@ class SettingsFromEnv(unittest.TestCase):
         self.assertEqual(settings.watcher_urls, ("http://a:1", "http://b:2"))
         self.assertEqual(settings.pastebin_provider, "borkedbin")
         self.assertEqual(settings.borkedbin_host, "https://bin.example")
-        self.assertEqual(settings.control_cooldown_rate, 3)
-        self.assertEqual(settings.control_cooldown_seconds, 25.5)
 
     def test_flags(self):
         for value, expected in (("1", True), ("true", True), ("TRUE", True), ("0", False), ("", False)):

@@ -10,7 +10,6 @@ The on/off switch is saved in the database; with nothing saved it is off everywh
 import asyncio
 from contextlib import AsyncExitStack
 import logging
-import math
 import re
 
 from twitchAPI.helper import first
@@ -18,9 +17,8 @@ from twitchAPI.helper import first
 from bot.commands.checks import MinPermissionLevel
 from bot.commands.cog import Cog
 from bot.commands.converters import RFChannelConverter
-from bot.commands.cooldown import Cooldown
 from bot.commands.decorators import checks, command, parameter
-from bot.commands.enums import BucketType, UserRole
+from bot.commands.enums import UserRole
 from bot.commands.events import CommandEvent
 from bot.config import get_settings
 from bot.gamecommands import CommandRefused, TranslateContext, translate
@@ -103,17 +101,8 @@ async def get_owner_characters() -> set[str] | None:
 class ControlCog(Cog):
     """Cog for `!control <character> !<game command ...>` and its admin kill switch."""
 
-    def __init__(
-        self,
-        event_manager,
-        *,
-        cooldown_rate: int | None = None,
-        cooldown_seconds: float | None = None,
-    ):
+    def __init__(self, event_manager):
         super().__init__(event_manager)
-        self._cooldown_rate = cooldown_rate
-        self._cooldown_seconds = cooldown_seconds
-        self._user_cooldown: Cooldown | None = None
         self._character_locks: dict[str, asyncio.Lock] = {}
         # Kill switch: saved in control_switches and loaded on first use. With no
         # saved rows (a fresh deploy) it is off everywhere.
@@ -126,14 +115,6 @@ class ControlCog(Cog):
         self._banned: dict[str, str | None] = {}
         self._switches_loaded = False
         self._switches_lock = asyncio.Lock()
-
-    def _get_user_cooldown(self) -> Cooldown:
-        if self._user_cooldown is None:
-            settings = get_settings()
-            rate = settings.control_cooldown_rate if self._cooldown_rate is None else self._cooldown_rate
-            seconds = settings.control_cooldown_seconds if self._cooldown_seconds is None else self._cooldown_seconds
-            self._user_cooldown = Cooldown(rate, seconds, BucketType.USER)
-        return self._user_cooldown
 
     def _character_lock(self, character: str) -> asyncio.Lock:
         key = character.lower()
@@ -206,10 +187,6 @@ class ControlCog(Cog):
         async with get_async_session() as session:
             await save_control_switch(session, channel_id, enabled)
         self._town_enabled[str(channel_id)] = enabled
-
-    def _cooldown_message(self, retry_after: float) -> str:
-        wait = max(1, math.ceil(retry_after))
-        return f"Please wait {wait}s before using !control again."
 
     async def _log_attempt(
         self,
@@ -496,15 +473,6 @@ class ControlCog(Cog):
         if self.is_banned(ctx.message.author_login, ctx.message.author_id):
             await self._refuse(ctx, channel, raw_char, raw_text, "You can't use !control.")
             return
-
-        cd = self._get_user_cooldown()
-        retry_after = cd.get_retry_after(ctx)
-        if retry_after > 0:
-            await self._refuse(ctx, channel, raw_char, raw_text, self._cooldown_message(retry_after))
-            return
-        # Every attempt uses the cooldown, refused or not: each one queries
-        # multichat and the town and writes a log row.
-        cd.update_rate_limit(ctx)
 
         try:
             char_name = player_name(character)
