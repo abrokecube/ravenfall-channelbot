@@ -124,15 +124,35 @@ class HelpCog(Cog):
     | --- | --- |
     | `<arg>` | Required positional argument |
     | `(arg)` | Optional positional argument |
-    | `(--flag)` | Optional named flag (short aliases use a single dash, e.g. `-c`) |
-    | `arg: Type` | Expected input type (e.g. `Text`, `Number`, `Item`, `RFChannel`) |
+    | `(--flag)` | Optional named flag (cannot be passed positionally) |
+    | `arg: Type` | Expected input type (e.g. `Text`, `Number`, `Boolean`, `Item`, `RFChannel`) |
+
+    **How arguments work:**
+
+    - **Positional arguments** are separated by spaces in the order shown (e.g. `!credits buy "rune sword" 5`).
+    - **Multi-word values:** Wrap values with spaces in `"double quotes"` or `'single quotes'` (escape inner quotes with `\\"` or `\\'`). Some trailing text or item arguments automatically accept multiple words without quotes.
+    - **Flags & named arguments** can be placed anywhere after the command name, and even positional arguments can be passed by name:
+        - **Value flags must use `=` or `:` with no spaces** — e.g. `--channel=town1`, `--channel:town1`, `-c=town1`, or `-c:town1` (writing `--channel town1` with a space will not attach the value).
+        - For parameter names of 3 or more letters, leading dashes are optional: `channel=town1` or `channel:town1`. Single-letter aliases need a leading `-` (e.g. `-c=town1`).
+        - Quote multi-word flag values after `=` or `:`: `--reason="scheduled update"`.
+        - **Boolean flags** act as switches: `-a` or `--all` sets the flag to `true`. You can also pass an explicit value like `--all=false` (`true`, `yes`, `1`, `on` are true; anything else is false).
+
+    **Examples:**
+
+    ```text
+    !help -a
+    !help queuescroll scroll_type
+    !stock "rune sword" -c=town1
+    !credits buy item="rune sword" count=5 --channel:town1
+    !playerlist --sort=level -r
+    ```
 
     **Tips:**
 
     - Run `!help <command>` in chat for a quick one-line summary.
     - Run `!help <command> <arg>` for details on a specific argument.
     - Run `!help -a` (or `!help --all`) to include commands restricted to mods/admins.
-    - Most town-scoped commands accept `-c` / `--channel` and default to the current channel.
+    - Most town-scoped commands accept `-c=<town>` / `--channel=<town>` and default to the current channel.
     """
 
     async def _get_visible_commands_by_category(

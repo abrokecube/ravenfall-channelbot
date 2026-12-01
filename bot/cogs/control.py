@@ -120,7 +120,7 @@ class ControlCog(Cog):
     """Cog for `!control <character> !<game command ...>` and its admin kill switch."""
 
     help_doc = """
-    Run allowlisted Ravenfall game commands on the streamer's own characters in a town: `!control <character> !<game command ...>` (add `-c <town>` to target another town).
+    Run allowlisted Ravenfall game commands on the streamer's own characters in a town: `!control <character> !<game command ...>` (add `-c=<town>` to target another town).
 
     **Finding Characters**
 
