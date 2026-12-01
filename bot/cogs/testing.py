@@ -18,19 +18,22 @@ class TestingCog(Cog):
 
     Includes basic chat commands and sample redeems used in CI/manual testing.
     """    
-    @command(name="test", help="Test command")
+    @command(name="test")
     @checks(MinPermissionLevel(UserRole.BOT_ADMINISTRATOR))
     async def test(self, ctx: CommandEvent):
+        """Reply with a hello message and the parsed command arguments."""
         await ctx.message.reply("Hello, world! Args: " + str(ctx.parsed_args.args))
 
-    @command(name="test_error", help="Test error command")
+    @command(name="test_error")
     @checks(MinPermissionLevel(UserRole.BOT_ADMINISTRATOR))
     async def test_error(self, ctx: CommandEvent):
+        """Raise an unhandled Exception to test bot error handling."""
         raise Exception("Test error")
 
-    @command(name="test_error_listener", help="Test error command")
+    @command(name="test_error_listener")
     @checks(MinPermissionLevel(UserRole.BOT_ADMINISTRATOR))
     async def test_error_listener(self, ctx: CommandEvent):
+        """Raise a CommandError to test command error listener handling."""
         raise CommandError("Test error but cool")
     
     @on_twitch_redeem(lambda e: e.redeem_name.lower() == "test redeem")
@@ -41,9 +44,9 @@ class TestingCog(Cog):
     async def test_error_redeem(self, ctx: TwitchRedemptionEvent, match_result: bool):
         raise CommandError("boom i exploded")
 
-    @command(name="ping", help="Pong!")
+    @command(name="ping")
     async def ping(self, ctx: CommandEvent):
-        """Simple ping command that replies with 'Pong!'."""
+        """Reply with "Pong!" to verify the bot is responsive."""
         await ctx.message.reply("Pong!")
 
     @on_message(lambda e: re.match(r"^\?ping", e.text, re.IGNORECASE))
@@ -61,11 +64,7 @@ class TestingCog(Cog):
 
     @command()
     async def roles(self, ctx: CommandEvent):
-        """Show your current roles.
-        
-        Examples:
-            !roles
-        """
+        """Display your current permission roles in chat."""
         role_names = [role.value for role in ctx.message.author_roles]
         await ctx.message.reply(f"Your roles: {', '.join(role_names)}")
 

@@ -55,6 +55,28 @@ class GameCog(Cog):
     Includes commands for restarting Ravenfall, managing monitoring and backups,
     and small utility actions such as refreshing town boosts.
     """
+
+    help_doc = """
+    Overview:
+      Scroll usage, stream camera focus, town boosts, and town lifecycle
+      controls (restarts, shutdowns, and updates).
+
+    Viewer Commands:
+      - Scrolls: use the streamer's Dungeon (!ds), Raid (!rs), EXP multiplier
+        (!exps), or Ferry (!fs) scrolls, or check stock with !channelscrolls.
+      - Town & camera: !showuser <player> focuses the stream camera on a
+        player; !updateboost refreshes the town boost; !rfrestartstatus shows
+        any scheduled restart countdown.
+
+    Moderator / Admin Controls:
+      - Schedule, postpone, or cancel restarts (!rfrestart, !rfrestartpostpone,
+        !rfrestartcancel), toggle auto-restarts/quests/Ravebridge, shut down or
+        start towns (!rfshutdown, !rfstart, !rfstopall, !rfstartall), and run
+        Ravenfall/RavenBot updates (!rfupdate).
+
+    Note:
+      Commands in this category also accept a "?" prefix in chat (e.g. ?ds, ?rs).
+    """
     def __init__(self, event_manager, rf_webops_url="http://pc2-mobile:7102"):
         super().__init__(event_manager)
         self.rf_webops = WebOpsClient(rf_webops_url)
@@ -65,11 +87,11 @@ class GameCog(Cog):
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
     @cooldown(1, 20, [BucketType.CHANNEL])
     async def update(self, ctx: CommandEvent, *, channel: RFChannel = 'this', all_: bool = False):
-        """Refreshes the town boost
-        
+        """Re-send the active town boost command in chat.
+
         Args:
-            channel: Target channel.
-            all_: Refresh for all channels.
+            channel: Target channel (defaults to the current channel).
+            all_: Refresh the town boost in every town.
         """
         channels = []
         if all_:
@@ -97,10 +119,10 @@ class GameCog(Cog):
     )
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
     async def rfrestartstatus(self, ctx: CommandEvent, *, channel: RFChannel = 'this'):
-        """Reports the current Ravenfall restart task.
-        
+        """Show the current Ravenfall restart status for a town.
+
         Args:
-            channel: Target channel.
+            channel: Target channel (defaults to the current channel).
         """
         restart_task = channel.restart_task
         ch = 'locked' if channel.channel_restart_lock.locked() else 'unlocked'
@@ -142,10 +164,12 @@ class GameCog(Cog):
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
     @checks(MinPermissionLevel(UserRole.ADMINISTRATOR))
     async def rfrestarttoggle(self, ctx: CommandEvent, *, channel: RFChannel = 'this'):
-        """Toggles the auto restart scheduler.
-        
+        """Toggle scheduled automatic Ravenfall restarts for a town.
+
+        Disabling auto-restart also cancels any pending automatic restart.
+
         Args:
-            channel: Target channel.
+            channel: Target channel (defaults to the current channel).
         """
         old_value = channel.auto_restart
         channel.auto_restart = not channel.auto_restart
@@ -168,10 +192,10 @@ class GameCog(Cog):
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
     @checks(MinPermissionLevel(UserRole.ADMINISTRATOR))
     async def rfravebridgetoggle(self, ctx: CommandEvent, *, channel: RFChannel = 'this'):
-        """Toggles automatically ending Ravebridge when it starts.
-        
+        """Toggle automatically ending Ravebridge when it starts.
+
         Args:
-            channel: Target channel, e.g. --channel=borkedcube.
+            channel: Target channel (defaults to the current channel).
         """
         channel.auto_end_ravebridge = not channel.auto_end_ravebridge
         await ctx.message.reply(
@@ -191,10 +215,12 @@ class GameCog(Cog):
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
     @checks(MinPermissionLevel(UserRole.MODERATOR))
     async def rfquesttoggle(self, ctx: CommandEvent, *, channel: RFChannel = 'this'):
-        """Toggles automatically starting stream quests, until the bot restarts.
+        """Toggle automatically starting stream quests for a town.
+
+        This setting only lasts until the bot restarts.
 
         Args:
-            channel: Target channel, e.g. --channel=borkedcube.
+            channel: Target channel (defaults to the current channel).
         """
         channel.auto_stream_quests = not channel.auto_stream_quests
         await ctx.message.reply(
@@ -212,10 +238,12 @@ class GameCog(Cog):
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
     @checks(MinPermissionLevel(UserRole.ADMINISTRATOR))
     async def rfrestartcancel(self, ctx: CommandEvent, *, channel: RFChannel = 'this'):
-        """Cancels the current restart task.
-        
+        """Cancel the active Ravenfall restart task for a town.
+
+        Does not cancel restarts held by a game update or town shutdown.
+
         Args:
-            channel: Target channel.
+            channel: Target channel (defaults to the current channel).
         """
         if self.global_context.ravenfall_manager.game_updater.holding_restarts:
             await ctx.message.reply("A game update is in progress, use rfupdate --cancel instead.")
@@ -230,7 +258,6 @@ class GameCog(Cog):
 
     @command(
         name='rfrestartpostpone',
-        help='Postpones a restart task',
         aliases=[
             'rfrestart postpone',
             'rf restart postpone',
@@ -239,10 +266,11 @@ class GameCog(Cog):
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
     @checks(MinPermissionLevel(UserRole.MODERATOR))
     async def rfrestartpostpone(self, ctx: CommandEvent, seconds: int = 5*60, *, channel: RFChannel = 'this'):
-        """Postpones the current restart task.
-        
+        """Postpone the active Ravenfall restart task for a town.
+
         Args:
-            channel: Target channel.
+            seconds: Seconds to delay the restart by (defaults to 300).
+            channel: Target channel (defaults to the current channel).
         """
         restart_task = channel.restart_task
         if restart_task is None:
@@ -263,11 +291,13 @@ class GameCog(Cog):
     @parameter("force", aliases=["f"])
     @checks(MinPermissionLevel(UserRole.MODERATOR))
     async def rfrestart(self, ctx: CommandEvent, seconds: int = 30, *, reason: str = "User restart", channel: RFChannel = 'this', all_: bool = False, force: bool = False):
-        """Creates a new restart task.
+        """Queue a Ravenfall restart for one or all towns.
 
         Args:
-            channel: Target channel.
-            all_: Restart every town.
+            seconds: Countdown in seconds before the restart begins (defaults to 30).
+            reason: Label shown as the restart reason.
+            channel: Target channel (defaults to the current channel).
+            all_: Queue the restart for every town.
             force: Force the restart even during dungeons, raids, or server issues.
         """
         towns = self.global_context.ravenfall_manager.channels if all_ else [channel]
@@ -298,16 +328,16 @@ class GameCog(Cog):
     @parameter("cancel", aliases=["x"])
     @checks(MinPermissionLevel(UserRole.ADMINISTRATOR))
     async def rfupdate(self, ctx: CommandEvent, seconds: int = 120, *, check: bool = False, force: bool = False, cancel: bool = False):
-        """Updates Ravenfall and RavenBot to the latest release and restarts every town.
+        """Update Ravenfall and RavenBot and restart every town.
 
-        Scroll uses are paused for the whole update, and towns only go down once
-        every dungeon and raid has finished.
+        Scroll uses are paused during the update, and towns wait for active
+        dungeons and raids to finish before going down.
 
         Args:
-            seconds: Restart countdown, which starts once all dungeons and raids have finished.
-            check: Only report whether there is an update.
-            force: Install even if the towns look up to date.
-            cancel: Cancel a running update, if the towns have not been stopped yet.
+            seconds: Restart countdown in seconds after all dungeons and raids finish (defaults to 120).
+            check: Only check and report whether an update is available.
+            force: Install the latest release even if towns appear up to date.
+            cancel: Cancel an in-progress update before towns are stopped.
         """
         updater = self.global_context.ravenfall_manager.game_updater
         if cancel:
@@ -360,13 +390,13 @@ class GameCog(Cog):
     @parameter("force", aliases=["f"])
     @checks(MinPermissionLevel(UserRole.ADMINISTRATOR))
     async def rfshutdown(self, ctx: CommandEvent, seconds: int = 120, *, channel: RFChannel = 'this', all_: bool = False, force: bool = False):
-        """Shuts down Ravenfall in this town, and keeps it down until rfstart.
+        """Shut down Ravenfall in one or all towns until started again.
 
         Args:
-            seconds: Shutdown countdown, at least 25 seconds.
-            channel: Target channel.
+            seconds: Countdown in seconds before shutdown, minimum 25 (defaults to 120).
+            channel: Target channel (defaults to the current channel).
             all_: Shut down every town.
-            force: Shut down even during dungeons and raids.
+            force: Shut down even during active dungeons and raids.
         """
         await self._stop_towns(ctx, None if all_ else channel, seconds, force)
 
@@ -381,11 +411,11 @@ class GameCog(Cog):
     @parameter("force", aliases=["f"])
     @checks(MinPermissionLevel(UserRole.ADMINISTRATOR))
     async def rfstopall(self, ctx: CommandEvent, seconds: int = 120, *, force: bool = False):
-        """Shuts down Ravenfall in every town, and keeps it down until rfstartall.
+        """Shut down Ravenfall in every town until started again.
 
         Args:
-            seconds: Shutdown countdown, at least 25 seconds.
-            force: Shut down even during dungeons and raids.
+            seconds: Countdown in seconds before shutdown, minimum 25 (defaults to 120).
+            force: Shut down even during active dungeons and raids.
         """
         await self._stop_towns(ctx, None, seconds, force)
 
@@ -400,11 +430,13 @@ class GameCog(Cog):
     @parameter("all_", display_name="all", aliases=["a"])
     @checks(MinPermissionLevel(UserRole.ADMINISTRATOR))
     async def rfshutdowncancel(self, ctx: CommandEvent, *, channel: RFChannel = 'this', all_: bool = False):
-        """Cancels a shutdown that hasn't finished yet. Towns already down stay down.
+        """Cancel a pending Ravenfall shutdown before the town stops.
+
+        Towns that have already finished shutting down remain stopped.
 
         Args:
-            channel: Target channel.
-            all_: Cancel for every town.
+            channel: Target channel (defaults to the current channel).
+            all_: Cancel pending shutdowns for every town.
         """
         manager = self.global_context.ravenfall_manager
         pending = manager.town_shutdown.pending(manager.channels if all_ else [channel])
@@ -425,11 +457,11 @@ class GameCog(Cog):
     @parameter("all_", display_name="all", aliases=["a"])
     @checks(MinPermissionLevel(UserRole.ADMINISTRATOR))
     async def rfstart(self, ctx: CommandEvent, *, channel: RFChannel = 'this', all_: bool = False):
-        """Starts this town if it isn't running, and lifts its shutdown.
+        """Start Ravenfall in a stopped town and lift its shutdown.
 
         Args:
-            channel: Target channel.
-            all_: Start every town.
+            channel: Target channel (defaults to the current channel).
+            all_: Start every stopped town.
         """
         manager = self.global_context.ravenfall_manager
         await self._start_towns(ctx, manager.channels if all_ else [channel])
@@ -444,7 +476,7 @@ class GameCog(Cog):
     )
     @checks(MinPermissionLevel(UserRole.ADMINISTRATOR))
     async def rfstartall(self, ctx: CommandEvent):
-        """Starts every town that isn't running, and lifts any shutdown."""
+        """Start Ravenfall in all stopped towns and lift any shutdowns."""
         await self._start_towns(ctx, self.global_context.ravenfall_manager.channels)
 
     async def _stop_towns(self, ctx: CommandEvent, channel: RFChannel | None, seconds: int, force: bool):
@@ -486,17 +518,16 @@ class GameCog(Cog):
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
     @checks(MinPermissionLevel(UserRole.MODERATOR))
     async def rfbotrestart(self, ctx: CommandEvent, *, channel: RFChannel = 'this'):
-        """Restarts RavenBot.
-        
+        """Restart the RavenBot process for a town.
+
         Args:
-            channel: Target channel.
+            channel: Target channel (defaults to the current channel).
         """
         await channel.restart_ravenbot()
         await ctx.message.reply("Okay")
     
     @command(
         name='togglebotmonitor',
-        help='Toggles the bot monitoring',
         aliases=[
             'toggle bot monitor',
             'botmonitor toggle',
@@ -506,10 +537,13 @@ class GameCog(Cog):
     @parameter("all_", display_name="all", aliases=["a"])
     @checks(MinPermissionLevel(UserRole.ADMINISTRATOR))
     async def togglebotmonitor(self, ctx: CommandEvent, *, channel: RFChannel = 'this', all_: bool = False):
-        """Toggles the RavenBot monitor.
-        
+        """Pause or resume RavenBot responsiveness monitoring.
+
+        When using --all, every town is set to the target channel's new state.
+
         Args:
-            channel: Target channel.
+            channel: Target channel (defaults to the current channel).
+            all_: Apply the new monitoring state to every town.
         """
         channel.monitoring_paused = not channel.monitoring_paused
         if all_:
@@ -529,10 +563,14 @@ class GameCog(Cog):
     @parameter("all_", display_name="all", aliases=["a"])
     @checks(MinPermissionLevel(UserRole.ADMINISTRATOR))
     async def backupstate(self, ctx: CommandEvent, *, channel: RFChannel = 'this', all_: bool = False):
-        """Creates a copy of the current state_data.json.
-        
+        """Back up Ravenfall state data for one or all towns.
+
+        Sends a resync command when RavenNest is online, then saves a dated copy
+        of state-data.json.
+
         Args:
-            channel: Target channel.
+            channel: Target channel (defaults to the current channel).
+            all_: Back up state data for every town.
         """
         if all_:
             tasks = []
@@ -547,10 +585,13 @@ class GameCog(Cog):
     @command(name="ds")
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
     async def ds(self, ctx: CommandEvent, *, channel: RFChannel = 'this'):
-        """Use one of my Dungeon scrolls.
+        """Use a shared Dungeon Scroll in the target town.
+
+        Requires an empty scroll queue, no active dungeon or raid, and more than
+        60 seconds before a restart.
 
         Args:
-            channel: Target channel.
+            channel: Target channel (defaults to the current channel).
         """
         queue_len = channel.get_scroll_queue_length()
         if queue_len > 0:
@@ -571,10 +612,13 @@ class GameCog(Cog):
     @command(name="rs")
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
     async def rs(self, ctx: CommandEvent, *, channel: RFChannel = 'this'):
-        """Uses one of my Raid scrolls.
+        """Use a shared Raid Scroll in the target town.
+
+        Requires an empty scroll queue, no active dungeon or raid, and more than
+        60 seconds before a restart.
 
         Args:
-            channel: Target channel.
+            channel: Target channel (defaults to the current channel).
         """
         queue_len = channel.get_scroll_queue_length()
         if queue_len > 0:
@@ -595,10 +639,14 @@ class GameCog(Cog):
     @command(name="exps")
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
     async def exps(self, ctx: CommandEvent, count: int = 99, *, channel: RFChannel = 'this'):
-        """Uses my exp multiplier scroll(s).
+        """Use shared Exp Multiplier Scrolls to reach a 100x boost.
+
+        Only spends the exact number of scrolls needed to reach 100x, and refuses
+        if the current boost has under 80% time left or exceeds your limit.
 
         Args:
-            channel: Target channel.
+            count: Maximum number of scrolls to spend to reach 100x (defaults to 99).
+            channel: Target channel (defaults to the current channel).
         """
         
         tasks = [
@@ -659,10 +707,12 @@ class GameCog(Cog):
     @command(name="fs")
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
     async def fs(self, ctx: CommandEvent, *, channel: RFChannel = 'this'):
-        """Use one of my ferry scrolls.
+        """Use a shared Ferry Scroll in the target town.
+
+        Fails if a ferry boost is already active or Ravenfall is offline.
 
         Args:
-            channel: Target channel.
+            channel: Target channel (defaults to the current channel).
         """
         f = await channel.get_query("select * from ferry")
         if not f:
@@ -679,10 +729,10 @@ class GameCog(Cog):
     @command(name="channelscrolls", aliases=['sharedscrolls'])
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
     async def scrolls(self, ctx: CommandEvent, *, channel: RFChannel = 'this'):
-        """Lists the available scroll stock.
+        """Show the available shared scroll stock for a town.
 
         Args:
-            channel: Target channel.
+            channel: Target channel (defaults to the current channel).
         """
         scrolls = await get_scroll_counts(channel.channel_id)
         scroll_names = {
@@ -713,11 +763,11 @@ class GameCog(Cog):
     @command(name="showuser", aliases=["showchar", "showcharacter"])
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
     async def showuser(self, ctx: CommandEvent, user: TwitchUsername, *, channel: RFChannel = 'this'):
-        """Shows a character's stats.
+        """Focus the in-game camera on a player's character.
 
         Args:
-            user: The username of the character to show.
-            channel: Target channel.
+            user: Twitch username of the player to observe.
+            channel: Target channel (defaults to the current channel).
         """
         if not user or not isinstance(user, str) or len(user) == 0:
             raise CommandError("You must specify a username.")
@@ -729,12 +779,15 @@ class GameCog(Cog):
     @parameter("item", regex=r"^([a-zA-Z ]|2[hH])+$", converter=RFItemConverter)
     @checks(MinPermissionLevel(UserRole.MODERATOR))
     async def restockscrolls(self, ctx: CommandEvent, item: Item, count: int, *, channel: RFChannel = 'this'):
-        """Restocks scrolls in the loyalty shop.
+        """Redeem scrolls from the loyalty shop to restock shared stock.
+
+        Supports Exp Multiplier, Raid, and Dungeon Scrolls; exp scrolls draw from
+        all towns while raid and dungeon scrolls use the target town.
 
         Args:
-            item: The scroll item to restock.
-            count: The amount to restock.
-            channel: Target channel.
+            item: Scroll item to redeem (Exp Multiplier, Raid, or Dungeon Scroll).
+            count: Number of scrolls to redeem.
+            channel: Target channel (defaults to the current channel).
         """
         if self.web_op_lock.locked():
             raise CommandError("There is currently an ongoing operation. Try again later.")
@@ -784,10 +837,13 @@ class GameCog(Cog):
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
     @checks(MinPermissionLevel(UserRole.MODERATOR))
     async def countloyaltypoints(self, ctx: CommandEvent, *, channel: RFChannel = 'this'):
-        """Gets the total loyalty points across characters in a channel. Will take a few minutes to count.
-        
+        """Count loyalty points across all tracked characters.
+
+        Takes a few minutes to run and posts a paste link breaking down points
+        in the target town and across all towns.
+
         Args:
-            channel: Target channel.
+            channel: Target channel (defaults to the current channel).
         """
         if self.web_op_lock.locked():
             raise CommandError("There is currently an ongoing operation. Try again later.")
@@ -846,11 +902,15 @@ class GameCog(Cog):
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
     @checks(MinPermissionLevel(UserRole.MODERATOR))
     async def healbump(self, ctx: CommandEvent, user: str, *, channel: RFChannel = 'this'):
-        """Fix a player who is not earning exp. Executes commands on the player's behalf.
-        
+        """Unstick a player who stopped earning exp by re-sending sail and train.
+
+        Sends sail and train commands as the player and returns them to their
+        original island if needed; skips players who are sailing, dueling, or on
+        Mangrove or Ravebridge.
+
         Args:
-            user: Target user.
-            channel: Target channel.
+            user: Username of the player to unstick.
+            channel: Target channel (defaults to the current channel).
         """
         query_result = await channel.get_query(f"select id, island, training, sailing, induel from players where name = '{user}'")
         if not query_result:

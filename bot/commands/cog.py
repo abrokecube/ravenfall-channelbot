@@ -9,6 +9,8 @@ import logging
 LOGGER = logging.getLogger(__name__)
 
 class Cog:
+    help_doc: str | None = None
+
     def __init__(self, event_manager: EventManager):
         self.event_manager = event_manager
         self.global_context = event_manager.global_context

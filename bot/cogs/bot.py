@@ -30,7 +30,7 @@ class BotStuffCog(Cog):
              
     @command(name='sourcecode', aliases=["github", "source"])
     async def github_link(self, ctx: CommandEvent):
-        """https://github.com/abrokecube/ravenfall-channelbot"""
+        """Post the link to the bot's GitHub source code repository."""
         await ctx.message.reply("Source code on GitHub: https://github.com/abrokecube/ravenfall-channelbot")
 
     @command(name="reload_strings", aliases=["reloadstrings"])
@@ -38,11 +38,11 @@ class BotStuffCog(Cog):
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
     @checks(MinPermissionLevel(UserRole.ADMINISTRATOR))
     async def reload_strings(self, ctx: CommandEvent, *, all_: bool = False, channel: RFChannel = 'this'):
-        """Reloads Ravenfall bot translation strings.
-        
-        Args: 
-            all: Reloads strings for all channels.
-            channel: Channel to reload strings for.
+        """Reload Ravenfall localization definitions and translations.
+
+        Args:
+            all_: Reload strings for all managed channels.
+            channel: Ravenfall channel to reload strings for.
         """
         rf_manager = self.global_context.ravenfall_manager
         if all_:
@@ -60,10 +60,10 @@ class BotStuffCog(Cog):
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
     @checks(MinPermissionLevel(UserRole.ADMINISTRATOR))
     async def pause_monitoring(self, ctx: CommandEvent, *, channel: RFChannel = 'this'):
-        """Pause channel monitoring
-        
-        Args: 
-            channel: Channel to pause monitoring for.
+        """Pause Ravenfall monitoring for a channel.
+
+        Args:
+            channel: Ravenfall channel to pause monitoring for.
         """
         if channel.monitoring_paused:
             await ctx.message.reply("Channel monitoring is already paused.")
@@ -76,10 +76,10 @@ class BotStuffCog(Cog):
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
     @checks(MinPermissionLevel(UserRole.ADMINISTRATOR))
     async def resume_monitoring(self, ctx: CommandEvent, *, channel: RFChannel = 'this'):
-        """Resume channel monitoring
-        
+        """Resume Ravenfall monitoring for a channel.
+
         Args:
-            channel: Channel to resume monitoring for.
+            channel: Ravenfall channel to resume monitoring for.
         """
         if not channel.monitoring_paused:
             await ctx.message.reply("Channel monitoring is not paused.")
@@ -92,10 +92,10 @@ class BotStuffCog(Cog):
     @parameter(name="process_name", greedy=True)
     @checks(MinPermissionLevel(UserRole.BOT_ADMINISTRATOR))
     async def start_process(self, ctx: CommandEvent, process_name: str):
-        """Start a process
-        
+        """Start a registered process via the process watchdog.
+
         Args:
-            process_name: A registered process name.
+            process_name: Registered process name to start.
         """
         for watcher in self.watchers:
             try:
@@ -112,10 +112,10 @@ class BotStuffCog(Cog):
     @parameter(name="process_name", greedy=True)
     @checks(MinPermissionLevel(UserRole.BOT_ADMINISTRATOR))
     async def stop_process(self, ctx: CommandEvent, process_name: str):
-        """Stop a process
-        
+        """Stop a registered process via the process watchdog.
+
         Args:
-            process_name: A registered process name.
+            process_name: Registered process name to stop.
         """
         for watcher in self.watchers:
             try:
@@ -132,10 +132,10 @@ class BotStuffCog(Cog):
     @parameter(name="process_name", greedy=True)
     @checks(MinPermissionLevel(UserRole.BOT_ADMINISTRATOR))
     async def restart_process(self, ctx: CommandEvent, process_name: str):
-        """Restart a process
-        
+        """Restart a registered process via the process watchdog.
+
         Args:
-            process_name: A registered process name.
+            process_name: Registered process name to restart.
         """
         for watcher in self.watchers:
             try:
@@ -151,7 +151,7 @@ class BotStuffCog(Cog):
     @command(name="listproc", aliases=["listprocess", "listprocesses", "list_processes", "proclist"])
     @checks(MinPermissionLevel(UserRole.BOT_ADMINISTRATOR))
     async def list_processes(self, ctx: CommandEvent):
-        """List all registered processes."""
+        """List all registered processes and their current status."""
         try:
             processes = {}
             for watcher in self.watchers:
@@ -184,11 +184,14 @@ class BotStuffCog(Cog):
     @parameter(name="restart", aliases=['r'])
     @checks(MinPermissionLevel(UserRole.BOT_ADMINISTRATOR))
     async def pull_process(self, ctx: CommandEvent, process_name: str, *, restart: bool = False):
-        """Runs "git pull" in a process' directory.
-        
+        """Run git pull in a registered process's directory.
+
+        Reports the latest commit if updated, and optionally restarts the
+        process when changes are pulled.
+
         Args:
-            process_name: A registered process name.
-            restart: Restart the process if a change has happened.
+            process_name: Registered process name to update.
+            restart: Restart the process if new commits were pulled.
         """
         for watcher in self.watchers:
             try:
@@ -214,7 +217,7 @@ class BotStuffCog(Cog):
     @command(name="reloadwatchdog")
     @checks(MinPermissionLevel(UserRole.BOT_ADMINISTRATOR))
     async def reload_watchdog_conf(self, ctx: CommandEvent):
-        """Reloads config for all watchdog instances."""
+        """Reload configuration for all process watchdog instances."""
         had_errored = False
         for watcher in self.watchers:
             try:
@@ -241,6 +244,7 @@ class BotStuffCog(Cog):
         
     @command(name="restart ravenhelper")
     async def restart_ravenhelper_command(self, ctx: CommandEvent):
+        """Restart the RavenHelperBot process via the process watchdog."""
         for watcher in self.watchers:
             try:
                 await ctx.message.send("Please wait...")

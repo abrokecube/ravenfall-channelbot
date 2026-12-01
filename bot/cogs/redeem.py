@@ -16,15 +16,15 @@ from ..commands.checks import TwitchOnly, MinPermissionLevel
 
 class RedeemCog(Cog):
     """Cog exposing simple reward management commands for Twitch channels."""
-    @command(name="createreward", help="Create a custom channel point reward")
+    @command(name="createreward")
     @checks(TwitchOnly, MinPermissionLevel(UserRole.MODERATOR))
     async def createreward(self, ctx: CommandEvent, title: str = "New reward", cost: int = 1000, prompt: str = None):
-        """Create a custom channel point reward.
+        """Create a custom Twitch channel point reward.
 
         Args:
-            title: Reward title.
-            cost: Cost in channel points.
-            prompt: Optional prompt/description.
+            title: Title of the channel point reward.
+            cost: Cost of the reward in channel points.
+            prompt: Optional description shown to viewers when redeeming.
         """
         m: TwitchMessageEvent = ctx.message
         await m.channel_twitch.create_custom_reward(

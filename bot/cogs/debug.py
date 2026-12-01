@@ -16,10 +16,16 @@ import logging
 logger = logging.getLogger(__name__)
 
 class DebugCog(Cog):
-    @command(name="debug global", help="Get properties of the global context")
+    @command(name="debug global")
     @checks(MinPermissionLevel(UserRole.BOT_ADMINISTRATOR))
     async def debug_manager(self, ctx: CommandEvent, property: str):
-        """Return a property value from the RFChannelManager for debugging."""
+        """Inspect an attribute on the bot's global context.
+
+        Uploads the output to a paste link if the result exceeds 300 characters.
+
+        Args:
+            property: Attribute name on GlobalContext to inspect.
+        """
         result = getattr(self.global_context, property, "Invalid property")
         result_text = f"{property}: {result}"
         if len(result_text) > 300:
@@ -28,14 +34,18 @@ class DebugCog(Cog):
         else:
             await ctx.message.reply(result_text)
     
-    @command(name="eval", help="Eval a Python expression with access to the global context, rfchannel, and the command event")
+    @command(name="eval")
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
     @parameter("expr", display_name="expression", greedy=True)
     @checks(MinPermissionLevel(UserRole.BOT_ADMINISTRATOR))
     async def eval_rf(self, ctx: CommandEvent, expr: str, *, channel: RFChannel = 'this'):
-        """Evaluate `expr` in a restricted local context for debugging.
+        """Evaluate a Python expression in the bot debugging context.
 
-        WARNING: owner-only and can execute arbitrary code.
+        Exposes g_ctx, channel, and ctx, awaits awaitable results, and uploads output over 300 characters to a paste link.
+
+        Args:
+            expr: Python expression to evaluate.
+            channel: Target Ravenfall channel exposed as channel.
         """
         local_ctx = {
             "g_ctx": self.global_context,
@@ -61,12 +71,20 @@ class DebugCog(Cog):
         else:
             await ctx.message.reply(result_text)
             
-    @command(name="translate", help="Translate a string")
+    @command(name="translate")
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
     @parameter("string", greedy=True)
     @checks(MinPermissionLevel(UserRole.BOT_ADMINISTRATOR))
     async def translate_string(self, ctx: CommandEvent, string: str, *, channel: RFChannel = 'this', **kwargs):
-        """Translate `string` using the channel's localization system."""
+        """Translate a Ravenfall string using a channel's localization rules.
+
+        Reports the matched localization key, replacement status, and translated output.
+
+        Args:
+            string: Input string to identify and translate.
+            channel: Target Ravenfall channel whose localization config is used.
+            kwargs: Named formatting values passed to the translation template.
+        """
         matched = channel.rfloc.identify_string(string)
         key_name = "No match"
         if matched:

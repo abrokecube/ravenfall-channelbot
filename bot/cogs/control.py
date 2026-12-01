@@ -119,6 +119,44 @@ async def get_owner_characters(entries: list[dict] | None = None) -> set[str] | 
 class ControlCog(Cog):
     """Cog for `!control <character> !<game command ...>` and its admin kill switch."""
 
+    help_doc = """
+    Overview:
+      Run allowlisted Ravenfall game commands on the streamer's own characters
+      in a town: !control <character> !<game command ...> (add -c <town> to
+      target another town).
+
+    Finding Characters:
+      - Use !control list (alias !controllable) to see which streamer
+        characters are currently in the town and available (shown with their
+        #1-#3 character slot).
+
+    Allowed vs. Restricted Commands:
+      - Allowed: movement & training (!train, !sail, !travel, !ferry, !onsen,
+        !teleport), gathering & crafting (!craft, !brew, !cook, !gather, !mine,
+        !farm, !chop, !fish), gear & looks (!equip, !unequip, !outfit, !toggle,
+        !diaper, !pet, !title, !loadout, !big, !small, !show), items (!use,
+        !enchant, !disenchant, !count, !value, !req, !usage, !examine, and
+        !gift/!send to other streamer characters only), events & tavern games
+        (!dungeon, !raid, !arena, !hero, !ravebridge, !tower, !boat, !duel,
+        !quest, !exp, !tictactoe, !race, !dig, !banana, !regatta), plus !claim,
+        !redeem, !shop, and !weather.
+      - Blocked: streamer/mod-only, destructive, and economy-risk commands
+        (!marketplace, !sell, !buy, !vendor, !clan, !join, !leave, !auto,
+        !village, !kick, !appearance, !raidwar, !pirates, etc.). All controlled
+        commands run without streamer/mod game permissions.
+
+    Limits & Moderation:
+      - Each character runs one controlled command at a time; item transfers
+        serialize with the credit system's stock gifts.
+      - Admins can enable/disable !control per town or globally (!control status),
+        block specific characters, or ban users. All attempts are logged.
+
+    Examples:
+      !control list
+      !control stock0 !train fishing 90
+      !control stock0 !craft rune sword 5
+    """
+
     def __init__(self, event_manager):
         super().__init__(event_manager)
         self._character_locks: dict[str, asyncio.Lock] = {}
@@ -288,11 +326,11 @@ class ControlCog(Cog):
         channel: RFChannel = "this",
         all_: bool = False,
     ):
-        """Enables !control for this town or globally (--all).
+        """Enable !control for a town or globally across all towns.
 
         Args:
-            channel: Target channel.
-            all_: Enable for every town.
+            channel: Target Ravenfall channel.
+            all_: Enable !control globally and clear per-town overrides.
         """
         await self._apply_switch(ctx, channel=channel, all_=all_, enabled=True)
 
@@ -302,7 +340,7 @@ class ControlCog(Cog):
     )
     @checks(MinPermissionLevel(UserRole.ADMINISTRATOR))
     async def control_enable_all(self, ctx: CommandEvent):
-        """Enables !control globally across all towns."""
+        """Enable !control globally across all towns."""
         await self._apply_switch(ctx, channel=None, all_=True, enabled=True)
 
     @command(
@@ -319,11 +357,11 @@ class ControlCog(Cog):
         channel: RFChannel = "this",
         all_: bool = False,
     ):
-        """Disables !control for this town or globally (--all).
+        """Disable !control for a town or globally across all towns.
 
         Args:
-            channel: Target channel.
-            all_: Disable for every town.
+            channel: Target Ravenfall channel.
+            all_: Disable !control globally and clear per-town overrides.
         """
         await self._apply_switch(ctx, channel=channel, all_=all_, enabled=False)
 
@@ -338,7 +376,7 @@ class ControlCog(Cog):
     )
     @checks(MinPermissionLevel(UserRole.ADMINISTRATOR))
     async def control_disable_all(self, ctx: CommandEvent):
-        """Disables !control globally across all towns."""
+        """Disable !control globally across all towns."""
         await self._apply_switch(ctx, channel=None, all_=True, enabled=False)
 
     @command(
@@ -348,10 +386,10 @@ class ControlCog(Cog):
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
     @checks(MinPermissionLevel(UserRole.ADMINISTRATOR))
     async def control_status(self, ctx: CommandEvent, *, channel: RFChannel = "this"):
-        """Reports whether !control is enabled in this town and globally.
+        """Report whether !control is enabled in a town and globally.
 
         Args:
-            channel: Target channel.
+            channel: Target Ravenfall channel.
         """
         await self._ensure_switches_loaded()
         town_state = "enabled" if self.is_enabled(channel.channel_id) else "disabled"
@@ -363,10 +401,12 @@ class ControlCog(Cog):
     @command(name="control list", aliases=["control who", "controllable"])
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
     async def control_list(self, ctx: CommandEvent, *, channel: RFChannel = "this"):
-        """Lists the characters !control can drive in this town.
+        """List the streamer's characters that !control can drive in a town.
+
+        Excludes blocked characters and notes when !control is currently disabled.
 
         Args:
-            channel: Target channel.
+            channel: Target Ravenfall channel.
         """
         await self._ensure_switches_loaded()
         entries = await get_owner_char_entries()
@@ -424,10 +464,10 @@ class ControlCog(Cog):
     @command(name="control ban")
     @checks(MinPermissionLevel(UserRole.ADMINISTRATOR))
     async def control_ban(self, ctx: CommandEvent, user: str):
-        """Bans a Twitch user from using !control.
+        """Ban a Twitch user from running !control commands.
 
         Args:
-            user: The Twitch user to ban.
+            user: Twitch username to ban from !control.
         """
         login = user.lstrip("@").lower()
         if not TWITCH_LOGIN_RE.match(login):
@@ -444,10 +484,10 @@ class ControlCog(Cog):
     @command(name="control unban")
     @checks(MinPermissionLevel(UserRole.ADMINISTRATOR))
     async def control_unban(self, ctx: CommandEvent, user: str):
-        """Lifts a !control ban.
+        """Unban a Twitch user so they can use !control again.
 
         Args:
-            user: The Twitch user to unban.
+            user: Twitch username to unban from !control.
         """
         login = user.lstrip("@").lower()
         await self._ensure_switches_loaded()
@@ -463,7 +503,7 @@ class ControlCog(Cog):
     @command(name="control banned")
     @checks(MinPermissionLevel(UserRole.ADMINISTRATOR))
     async def control_banned(self, ctx: CommandEvent):
-        """Lists the users banned from !control."""
+        """List all Twitch users currently banned from !control."""
         await self._ensure_switches_loaded()
         if not self._banned:
             await ctx.message.reply("No one is banned from !control.")
@@ -473,10 +513,10 @@ class ControlCog(Cog):
     @command(name="control block", aliases=["control blacklist"])
     @checks(MinPermissionLevel(UserRole.ADMINISTRATOR))
     async def control_block(self, ctx: CommandEvent, character: str):
-        """Stops !control from driving one of the streamer's characters.
+        """Block one of the streamer's characters from !control.
 
         Args:
-            character: The character to block.
+            character: Streamer character name to block from !control.
         """
         try:
             name = player_name(character).lower()
@@ -493,10 +533,10 @@ class ControlCog(Cog):
     @command(name="control unblock", aliases=["control unblacklist"])
     @checks(MinPermissionLevel(UserRole.ADMINISTRATOR))
     async def control_unblock(self, ctx: CommandEvent, character: str):
-        """Lets !control drive a blocked character again.
+        """Unblock a character so !control can drive it again.
 
         Args:
-            character: The character to unblock.
+            character: Streamer character name to unblock.
         """
         try:
             name = player_name(character).lower()
@@ -516,7 +556,7 @@ class ControlCog(Cog):
     @command(name="control blocked", aliases=["control blacklisted"])
     @checks(MinPermissionLevel(UserRole.ADMINISTRATOR))
     async def control_blocked(self, ctx: CommandEvent):
-        """Lists the characters !control may not drive."""
+        """List all characters currently blocked from !control."""
         await self._ensure_switches_loaded()
         if not self._blocked:
             await ctx.message.reply("No characters are blocked from !control.")
@@ -534,12 +574,14 @@ class ControlCog(Cog):
         *,
         channel: RFChannel = "this",
     ):
-        """Runs an allowlisted Ravenfall command on one of the streamer's characters.
+        """Run an allowlisted Ravenfall command on one of the streamer's characters.
+
+        Verifies the target character is in town and not blocked, then sends the command directly to Ravenfall.
 
         Args:
-            character: The streamer's character in this town.
-            game_command: The Ravenfall command to run, e.g. !train fishing 90.
-            channel: Target channel.
+            character: Streamer character name currently in the target town.
+            game_command: Allowlisted Ravenfall command to run, e.g. !train fishing 90.
+            channel: Target Ravenfall channel.
         """
         raw_text = ctx.message.text or game_command
         raw_char = character.lstrip("@").lower()

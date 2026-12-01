@@ -106,6 +106,36 @@ class RedeemRFCog(Cog):
 
     Manages stock queries and redeem handlers that give coins, items or credits.
     """
+
+    help_doc = """
+    Item Credits:
+      - Earn credits passively by idling in a town's Twitch chat, or through
+        Channel Point redeems ("Get N item credits" and "lurking").
+      - Check your balance with !credits balance, look up an item's price with
+        !credits value <item>, and buy items from town stock with
+        !credits buy <item> [count].
+      - Credits are only deducted after the in-game gift succeeds. If a bulk
+        order can only be partially delivered, you are charged only for the
+        items actually sent. Soulbound and 0-credit items cannot be redeemed.
+
+    Stock:
+      - !stock <item>, !stock coins, and !stock all inspect combined sendable
+        inventory across the town's stock characters.
+
+    Scroll Queue:
+      - Queue dungeon or raid scrolls with !queuescroll <dungeon|raid> [count]
+        (alias !qs) or via Channel Point redeems.
+      - Cost: 80 item credits per queued scroll. The first scroll queued when
+        the queue is empty and no event is running is free.
+      - Limits: up to 20 scrolls in the queue at once, capped by the town's
+        available scroll stock.
+      - Execution: scrolls fire automatically one by one when no event,
+        restart, or shutdown is active. If stock runs out before a scroll
+        fires, it is automatically refunded.
+      - Refunds: !qs refund removes and refunds all credit-paid scrolls you
+        have waiting in the queue (not the scroll currently firing, free
+        scrolls, or Channel Point redeems).
+    """
     def __init__(self, event_manager):
         super().__init__(event_manager)
         self.item_price_dict = {}
@@ -296,7 +326,7 @@ class RedeemRFCog(Cog):
     )
     @checks(TwitchOnly)
     async def credits_balance(self, ctx: CommandEvent):
-        """Gets your current credits balance."""
+        """Check your current item credits balance."""
         async with get_async_session() as session:
             credits = await get_user_credits(session, ctx.message.author_id)
             await ctx.message.reply(f"You have {credits:,} item {pl(credits, 'credit', 'credits')}.")
@@ -317,11 +347,10 @@ class RedeemRFCog(Cog):
     )
     @parameter("item", regex=r"^([a-zA-Z ]|2[hH])+$", converter=RFItemConverter)
     async def credits_value(self, ctx: CommandEvent, item: Item):
-        """Get the value of an item in credits.
-        
+        """Look up an item's value in item credits.
+
         Args:
-            item: An item name
-            channel: Target channel.
+            item: Name of the item to look up.
         """
         if item.soulbound:
             await ctx.message.reply(f"{item.name} is soulbound and cannot be redeemed.")
@@ -353,12 +382,12 @@ class RedeemRFCog(Cog):
     @parameter("count", converter=RangeInt(1, None))
     @checks(TwitchOnly)
     async def credits_buy(self, ctx: CommandEvent, item: Item, count: int = 1, *, channel: RFChannel = 'this'):
-        """Buy an item using your item credits.
-        
+        """Buy items with your item credits and receive them in-game.
+
         Args:
-            item: An item name.
-            count: Amount of items to buy.
-            channel: Target channel.
+            item: Name of the item to buy.
+            count: Number of items to buy.
+            channel: Ravenfall channel to receive the items in.
         """
         if item.soulbound:
             await ctx.message.reply(f"{item.name} is soulbound and cannot be redeemed.")
@@ -445,10 +474,10 @@ class RedeemRFCog(Cog):
     )
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
     async def stock_coins(self, ctx: CommandEvent, *, channel: RFChannel = 'this'):
-        """Gets the number of coins in stock.
-        
+        """Check how many coins are currently in stock.
+
         Args:
-            channel: Target channel.
+            channel: Ravenfall channel to check stock for.
         """
         count = await get_coins_count(channel)
         await ctx.message.reply(
@@ -467,11 +496,11 @@ class RedeemRFCog(Cog):
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
     @parameter("item", regex=r"^([a-zA-Z ]|2[hH])+$", converter=RFItemConverter)
     async def stock_item(self, ctx: CommandEvent, item: Item, *, channel: RFChannel = 'this'):
-        """Gets the stock count of an item.
-        
+        """Check how many of an item are currently in stock.
+
         Args:
-            item: An item name.
-            channel: Target channel.
+            item: Name of the item to check.
+            channel: Ravenfall channel to check stock for.
         """
         warning = ""
         if item.soulbound:
@@ -486,10 +515,13 @@ class RedeemRFCog(Cog):
     @command(name="stock all")
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
     async def stock_all(self, ctx: CommandEvent, *, channel: RFChannel = 'this'):
-        """Gets a catalog of available items.
-        
+        """Generate a full stock and price list for a channel.
+
+        Uploads a categorized list of all items, their current stock counts,
+        and credit prices to a link.
+
         Args:
-            channel: Target channel.
+            channel: Ravenfall channel to list stock for.
         """
         item_counts = await get_all_item_count(channel)
         out_str = [
@@ -574,13 +606,13 @@ class RedeemRFCog(Cog):
     @parameter("item_name", regex=r"^[a-zA-Z ]+$")
     @checks(MinPermissionLevel(UserRole.ADMINISTRATOR))
     async def giftto(self, ctx: CommandEvent, recipient_name: TwitchUsername, item_name: str, count: int, *, channel: RFChannel = 'this'):
-        """Gift items to a user.
-        
+        """Gift items or coins from stock to a player in-game.
+
         Args:
             recipient_name: Twitch username of the recipient.
-            item: An item name.
-            count: Amount of items to gift.
-            channel: Target channel.
+            item_name: Name of the item to gift, or "coins".
+            count: Number of items or coins to gift (0 defaults to 1).
+            channel: Ravenfall channel to send the gift in.
         """
         if count == 0:
             count = 1
@@ -623,11 +655,11 @@ class RedeemRFCog(Cog):
     )
     @checks(MinPermissionLevel(UserRole.ADMINISTRATOR))
     async def addcredits(self, ctx: CommandEvent, recipient_name: TwitchUsername, amount: int):
-        """Give item credits to a user.
-        
+        """Add item credits to a user's credit balance.
+
         Args:
             recipient_name: Twitch username of the recipient.
-            amount: Amount of credits to give.
+            amount: Number of item credits to add.
         """
         user = await first(self.global_context.ravenfall_manager.chat.twitch.get_users(logins=[recipient_name]))
         if user is None:
@@ -733,11 +765,16 @@ class RedeemRFCog(Cog):
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
     @parameter("scroll_type", aliases=["type", "t"], converter=Choice(['dungeon', 'raid', 'refund']))
     async def queuescroll(self, ctx: CommandEvent, scroll_type: str, count: int = 1, *, channel: RFChannel = 'this'):
-        """Queue one or more scrolls to be used, or use "refund" to refund your queued scrolls
-        
+        """Queue dungeon or raid scrolls, or refund your queued scrolls.
+
+        Each queued scroll costs 80 item credits, except the first scroll when
+        the queue and active event are empty. Use "refund" to remove your
+        queued scrolls and get your credits back.
+
         Args:
-            scroll_type: The type of scroll to queue, or "refund"
-            channel: The channel to queue the scroll in
+            scroll_type: Scroll type ("dungeon" or "raid"), or "refund".
+            count: Number of scrolls to queue.
+            channel: Ravenfall channel whose scroll queue to modify.
         """
         if channel is None:
             await ctx.message.reply("Channel not found.")
@@ -866,7 +903,11 @@ class RedeemRFCog(Cog):
     @command(aliases=['scroll_queue', 'sq'])
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
     async def scrollqueue(self, ctx: CommandEvent, *, channel: RFChannel = 'this'):
-        """Lists scrolls in the scroll queue."""
+        """View the scrolls currently in the scroll queue.
+
+        Args:
+            channel: Ravenfall channel whose scroll queue to inspect.
+        """
         total = channel.get_scroll_queue_length()
         queue_content_text = []
         last = ScrollType.NONE
@@ -901,11 +942,11 @@ class RedeemRFCog(Cog):
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
     @checks(MinPermissionLevel(UserRole.MODERATOR))
     async def clearscrollqueue(self, ctx: CommandEvent, start_pos: int = 0, *, channel: RFChannel = 'this'):
-        """Clears the scroll queue.
-        
+        """Remove scrolls from the scroll queue starting at a given position.
+
         Args:
-            start_pos: Index from the first scroll in the queue to cut off.
-            channel: Target channel.
+            start_pos: Zero-based queue index from which to remove all following scrolls.
+            channel: Ravenfall channel whose scroll queue to trim.
         """
         len_before = channel.get_scroll_queue_length()
         await channel.remove_scrolls_from_queue(start_pos)

@@ -43,7 +43,7 @@ class MusicCog(Cog):
     @command(name="nowplaying", aliases=["np", "song"])
     @cooldown(1, 5, BucketType.CHANNEL)
     async def now_playing(self, ctx: CommandEvent):
-        """Shows the song that is playing, with its artist, album and position."""
+        """Show the currently playing song, artist, album, and position."""
         try:
             np = await get_now_playing()
         except ConfigError:

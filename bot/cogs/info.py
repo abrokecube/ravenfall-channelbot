@@ -51,9 +51,26 @@ class InfoCog(Cog):
 
     Commands include character lookup, uptime, system diagnostics and metrics.
     """
+
+    help_doc = """
+    Overview:
+      Read-only queries for towns, active events, player stats, and bot/game
+      health.
+
+    Town & Event Info:
+      - !towns lists all active towns; !event shows the current event;
+        !eventcount shows monthly dungeon/raid completions (UTC); !streamquests
+        lists today's stream quest options and active quest; !mult shows the
+        global EXP multiplier.
+
+    Player Lookups:
+      - !character inspects a player's levels and training; !exprate reports
+        EXP/hour; !highest_ finds top player(s) in a skill; !playerlist lists
+        players in a town with optional glob filtering, sorting, and grouping.
+    """
     @command(name="towns")
     async def towns(self, ctx: CommandEvent):
-        """Lists my towns."""
+        """Show active Ravenfall towns and their current boosts."""
         out_str = []
         for idx, channel in enumerate(self.global_context.ravenfall_manager.channels):
             village: Village = await channel.get_query('select * from village')
@@ -75,10 +92,10 @@ class InfoCog(Cog):
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
     @cooldown(1, 10, [BucketType.CHANNEL])
     async def streamquests(self, ctx: CommandEvent, *, channel: RFChannel = 'this'):
-        """Lists today's stream quests to choose from, and the one running.
+        """Show today's available stream quests and the active quest.
 
         Args:
-            channel: Target channel.
+            channel: Ravenfall channel to check.
         """
         quests = await channel.read_stream_quests()
         if quests is None:
@@ -89,10 +106,10 @@ class InfoCog(Cog):
     @command(name="event")
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
     async def event(self, ctx: CommandEvent, channel: RFChannel = 'this'):
-        """Show the current town event.
+        """Show the current town event for a channel.
 
         Args:
-            channel: Target channel.
+            channel: Ravenfall channel to check.
         """
         await ctx.message.reply(channel.event_text)
 
@@ -101,11 +118,13 @@ class InfoCog(Cog):
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
     @cooldown(1, 10, [BucketType.CHANNEL])
     async def eventcount(self, ctx: CommandEvent, *, channel: RFChannel = 'this', all_: bool = False):
-        """Show how many dungeons and raids a town finished this month (UTC).
+        """Show dungeons and raids finished this month (UTC).
+
+        Queries Prometheus metrics since the start of the current UTC month.
 
         Args:
-            channel: Target channel.
-            all_: Show counts for all channels.
+            channel: Ravenfall channel to check.
+            all_: Show counts across all managed channels.
         """
         now = datetime.now(timezone.utc)
         month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
@@ -147,10 +166,10 @@ class InfoCog(Cog):
     @command(name="uptime")
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
     async def uptime(self, ctx: CommandEvent, *, channel: RFChannel = 'this'):
-        """Reports Ravenfall's uptime.
+        """Show how long the Ravenfall session has been running.
 
         Args:
-            channel: Target channel.
+            channel: Ravenfall channel to check.
         """
         session: GameSession = await channel.get_query('select * from session')
         if not isinstance(session, dict):
@@ -160,7 +179,7 @@ class InfoCog(Cog):
     
     @command(name="system")
     async def system(self, ctx: CommandEvent):
-        """Return system diagnostics (CPU, RAM, battery, uptime)."""
+        """Show host system diagnostics (CPU, RAM, battery, and uptime)."""
         cpu_usage = await asyncio.to_thread(psutil.cpu_percent, 1)
         cpu_freq = psutil.cpu_freq().current
         ram = psutil.virtual_memory()
@@ -182,15 +201,18 @@ class InfoCog(Cog):
             f"Uptime: {seconds_to_dhms(uptime)}"
         ))
 
-    @command(name="rfram", help="Ravenfall RAM usage")
+    @command(name="rfram")
     @parameter("all_", display_name="all", aliases=["a"])
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
     async def rfram(self, ctx: CommandEvent, *, channel: RFChannel = 'this', all_: bool = False):
-        """Show Ravenfall RAM usage for a channel or all channels.
+        """Show Ravenfall RAM usage and recent memory trend.
+
+        Displays a 10-minute memory graph and 3-minute change rate for one
+        channel, or a summary across all channels when --all is set.
 
         Args:
-            channel: Target channel.
-            all_: Show usage for all channels.
+            channel: Ravenfall channel to check.
+            all_: Show a summary for all channels instead of one graph.
         """
         processes: Dict[str, List[float]] = {}
         working_set = await get_prometheus_instant("windows_process_working_set_private_bytes{process='Ravenfall'}")
@@ -247,11 +269,11 @@ class InfoCog(Cog):
     )
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
     async def exprate(self, ctx: CommandEvent, target_user: TwitchUsername = None, *, channel: RFChannel = 'this'):
-        """Show a user's experience earn rate (exp/hour).
+        """Show a player's experience gain rate and 10-minute graph.
 
         Args:
-            target_user: Twitch username to query (defaults to command author).
-            channel: Target channel.
+            target_user: Twitch username to check (defaults to the caller).
+            channel: Ravenfall channel to check.
         """
         if not target_user:
             target_user = ctx.message.author_login        
@@ -274,11 +296,14 @@ class InfoCog(Cog):
     )
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
     async def character(self, ctx: CommandEvent, target_user: TwitchUsername = None, *, channel: RFChannel = 'this'):
-        """Show a player's character information and training status.
+        """Show a player's character status, training stats, and EXP rate.
+
+        When invoked as 'show' with a username, also asks RavenBot to move
+        the in-game camera to that player (moderators only).
 
         Args:
-            target_user: Twitch username to query (defaults to command author).
-            channel: Target channel.
+            target_user: Twitch username to check (defaults to the caller).
+            channel: Ravenfall channel to check.
         """
         if not target_user:
             target_user = ctx.message.author_login        
@@ -406,10 +431,10 @@ class InfoCog(Cog):
     )
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
     async def mult(self, ctx: CommandEvent, *, channel: RFChannel = 'this'):
-        """Show the current global experience multiplier for a channel.
+        """Show the current global EXP multiplier and remaining time.
 
         Args:
-            channel: Target channel.
+            channel: Ravenfall channel to check.
         """
         multiplier = await channel.get_query("select * from multiplier")
         mult = int(multiplier['multiplier'])
@@ -430,15 +455,18 @@ class InfoCog(Cog):
     @command(aliases=['h', 'top_', 't'])
     @parameter("skill", converter=RFSkill)
     @parameter("name_glob", aliases=['g', 'f', 'filter', 'glob'],  converter=Glob)
-    @parameter("invert_glob", aliases=['invert_filter', 'if', 'ig'], help="Invert the name filter")
-    @parameter("enchanted", aliases=["e"], help="Display enchanted stats")
+    @parameter("invert_glob", aliases=['invert_filter', 'if', 'ig'])
+    @parameter("enchanted", aliases=["e"])
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
     async def highest_(self, ctx: CommandEvent, skill: str, *, name_glob: re.Pattern = '*', invert_glob: bool = False, enchanted: bool = False, channel: RFChannel = 'this'):
-        """Show the top player(s) for a given skill.
+        """Show the highest-level player(s) for a skill.
 
         Args:
-            skill: Skill name to query.
-            channel: Target channel.
+            skill: Skill name to rank players by.
+            name_glob: Wildcard pattern to filter player names.
+            invert_glob: Exclude players matching the name filter instead.
+            enchanted: Rank by enchanted level (maxlevel) instead of base level.
+            channel: Ravenfall channel to check.
         """
         skill = skill.lower()
         players: List[Player] = await channel.get_query("select * from players")
@@ -490,15 +518,17 @@ class InfoCog(Cog):
     @parameter("group_by", aliases=['g'], converter=Choice(['training', 'island', 'none']))
     @parameter("channel", aliases=["c"], converter=RFChannelConverter)
     @parameter("name_glob", aliases=['filter', 'f', "glob"],  converter=Glob)
-    @parameter("invert_glob", aliases=['invert_filter', 'if', 'ig'], help="Invert the name filter")
+    @parameter("invert_glob", aliases=['invert_filter', 'if', 'ig'])
     @cooldown(1, 10, BucketType.CHANNEL)
     async def player_list(self, ctx: CommandEvent, *, sort_by: str = "name", group_by: str = "none", name_glob: re.Pattern = "*", invert_glob: bool = False, channel: RFChannel = 'this'):
-        """List players in the channel with optional sorting and grouping.
+        """Upload a table of players in a channel with stats and EXP graphs.
 
         Args:
-            sort_by: Field to sort by.
-            group_by: Optional grouping field.
-            channel: Target channel.
+            sort_by: Field to sort players by.
+            group_by: Field to group players by.
+            name_glob: Wildcard pattern to filter player names.
+            invert_glob: Exclude players matching the name filter instead.
+            channel: Ravenfall channel to check.
         """
         tasks = [
             channel.get_query("select * from players"),

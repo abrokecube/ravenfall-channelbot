@@ -874,6 +874,36 @@ class ExchangeRun:
 class ExchangeCog(Cog):
     """Trade ingredients for crafted items from stock and back."""
 
+    help_doc = """
+    Overview:
+      Trade crafting ingredients for a crafted item from town stock
+      (!exchange craft <item> [count]), or trade a crafted item back for its
+      ingredients (!exchange uncraft <item> [count]). Nothing is actually
+      crafted in-game — the bot only trades from existing, sendable stock.
+
+    Before Starting:
+      - Check an item's recipe, current stock on both sides, and fee with
+        !exchange <item>.
+      - Soulbound items and recipes containing soulbound ingredients cannot be
+        exchanged.
+      - Fee: 10 item credits per exchange command. Checked up front and
+        deducted only once your side has been delivered or saved.
+
+    How a Session Works:
+      1. The bot checks your inventory and tells you which stock account(s) to
+         !gift your items to in-game.
+      2. You have a 2-minute active gift window (30 minutes max overall). The
+         2-minute timer only ticks while you and a stock account are in town
+         and no dungeon is preparing — leaving town pauses instead of canceling.
+      3. Once all items arrive, the bot gifts your side from stock.
+
+    Canceling & Pending Deliveries:
+      - !exchange cancel stops an active exchange before delivery begins and
+        returns anything you already gifted.
+      - If you leave town before delivery completes, owed items are saved and
+        delivered automatically when you return. Check them with !exchange pending.
+    """
+
     def __init__(self, event_manager):
         super().__init__(event_manager)
         self.active: Dict[str, ExchangeRun] = {}
@@ -1212,12 +1242,15 @@ class ExchangeCog(Cog):
     @parameter("count", converter=RangeInt(1, None))
     @checks(TwitchOnly)
     async def exchange_craft(self, ctx: CommandEvent, item: Item, count: int = 1, *, channel: RFChannel = 'this'):
-        """Gift the ingredients for an item and get the crafted item from stock.
+        """Trade crafting ingredients for a crafted item from stock.
+
+        Starts a timed exchange session (10 item credit fee) where you gift the
+        required ingredients to a stock account to receive the crafted item.
 
         Args:
-            item: The crafted item you want.
-            count: How many.
-            channel: Target channel.
+            item: Crafted item you want to receive.
+            count: Number of crafted items to exchange for.
+            channel: Ravenfall channel to perform the exchange in.
         """
         await self._begin(ctx, item, count, channel, "craft")
 
@@ -1227,19 +1260,25 @@ class ExchangeCog(Cog):
     @parameter("count", converter=RangeInt(1, None))
     @checks(TwitchOnly)
     async def exchange_uncraft(self, ctx: CommandEvent, item: Item, count: int = 1, *, channel: RFChannel = 'this'):
-        """Gift a crafted item and get its ingredients from stock.
+        """Trade a crafted item for its crafting ingredients from stock.
+
+        Starts a timed exchange session (10 item credit fee) where you gift the
+        crafted item to a stock account to receive its ingredients.
 
         Args:
-            item: The crafted item you are giving.
-            count: How many.
-            channel: Target channel.
+            item: Crafted item you are giving.
+            count: Number of crafted items to uncraft.
+            channel: Ravenfall channel to perform the exchange in.
         """
         await self._begin(ctx, item, count, channel, "uncraft")
 
     @command(name="exchange cancel", aliases=["ex cancel", "trade cancel", "excancel", "exchangecancel"])
     @checks(TwitchOnly)
     async def exchange_cancel(self, ctx: CommandEvent):
-        """Stop your exchange and get back what you've gifted so far."""
+        """Cancel your active exchange and return any gifted items.
+
+        Cannot be used once the bot has already started sending your output items.
+        """
         run = self.active.get(str(ctx.message.author_id))
         if run is None:
             await ctx.message.reply("You don't have an exchange in progress.")
@@ -1253,10 +1292,12 @@ class ExchangeCog(Cog):
     @command(name="exchange pending", aliases=["exchange refunds", "exchange owed", "ex pending", "ex refunds", "ex owed"])
     @checks(TwitchOnly)
     async def exchange_pending(self, ctx: CommandEvent, user: TwitchUsername = None):
-        """List items your exchanges still owe you.
+        """List items owed to you from incomplete or interrupted exchanges.
+
+        Pending items are automatically gifted once you are back in the game.
 
         Args:
-            user: (Admins) another user.
+            user: Twitch username to inspect (administrators only).
         """
         login = ctx.message.author_login.lower()
         if user is not None and user.lower() != login:
@@ -1282,10 +1323,10 @@ class ExchangeCog(Cog):
     @command(name="exchange log", aliases=["ex log"])
     @checks(MinPermissionLevel(UserRole.ADMINISTRATOR))
     async def exchange_log(self, ctx: CommandEvent, session_id: str):
-        """Upload everything logged for an exchange.
+        """Upload the full log for an exchange session.
 
         Args:
-            session_id: The exchange ID, e.g. EX-7F3A9C.
+            session_id: Exchange session ID (for example, EX-7F3A9C).
         """
         session_id = session_id.upper()
         if not session_id.startswith("EX-"):
@@ -1301,10 +1342,10 @@ class ExchangeCog(Cog):
     @command(name="exchange log user", aliases=["ex log user"])
     @checks(MinPermissionLevel(UserRole.ADMINISTRATOR))
     async def exchange_log_user(self, ctx: CommandEvent, user: TwitchUsername):
-        """Upload the logs of a user's exchanges from the last 2 months.
+        """Upload a user's exchange logs from the last 60 days.
 
         Args:
-            user: Twitch username.
+            user: Twitch username whose exchange logs to upload.
         """
         await flush_exchange_logs()
         since = datetime.now() - LOG_LOOKBACK
@@ -1363,11 +1404,11 @@ class ExchangeCog(Cog):
     @parameter("item", regex=ITEM_REGEX, converter=RFItemConverter)
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
     async def exchange_info(self, ctx: CommandEvent, item: Item, *, channel: RFChannel = 'this'):
-        """Show what an item exchanges for and what's in stock.
+        """Check an item's exchange recipe, stock levels, and fee.
 
         Args:
-            item: A crafted item.
-            channel: Target channel.
+            item: Crafted item to inspect.
+            channel: Ravenfall channel to check stock in.
         """
         problem = exchange_problem(item)
         if problem:
