@@ -69,6 +69,7 @@ Added in this order in `main.py`:
 | `RedeemCog` | `bot/cogs/redeem.py` | `createreward` |
 | `RedeemRFCog` | `bot/cogs/redeem_rf.py` | Redeems, credits, stock, scroll queue |
 | `ExchangeCog` | `bot/cogs/exchange.py` | `exchange` (craft, uncraft, cancel, pending, log) |
+| `ControlCog` | `bot/cogs/control.py` | `control` (chatter control of owner characters) and admin kill switch |
 | `GameCog` | `bot/cogs/game.py` | Restarts, `rfupdate`, `rfshutdown`, `rfstart`, scroll admin, backups |
 | `InfoCog` | `bot/cogs/info.py` | Towns, events, uptime, system info, character stats |
 | `BotStuffCog` | `bot/cogs/bot.py` | `reload_strings`, `pausemon`, `resumemon`, watchdog process control |
@@ -173,9 +174,45 @@ The parsing follows the RavenBot source (each handler cites its
 `!control`-era notes: `!exp` deliberately maps to `use_exp_scroll`, not the
 live `exp_multiplier` registration (RavenBot registers `!exp` twice and the
 multiplier one wins; the policy wants the scroll one). `!inspect <target>`
-needs the *sender* swapped to the target, which a `GameCommand` cannot carry,
-so only bare `!inspect` translates. Commands that only produce a RavenBot chat
-reply (`!help`, `!pubsub`) and the debug-only `!drop`/`!add` are refused.
+carries the target in `GameCommand.sender_name`, so the cog builds the sender
+for that player (with `safe=True`) instead of the controlled character. Commands
+that only produce a RavenBot chat reply (`!help`, `!pubsub`) and the debug-only
+`!drop`/`!add` are refused.
+
+### The `!control` cog
+
+`bot/cogs/control.py` (`ControlCog`), logging to `control_logs` in
+`database/models.py` (helpers in `database/utils.py`).
+
+- **Usage**: `!control <character> !<game command ...>` (takes `-c`/`--channel`,
+  defaulting to the current room).
+- **Kill switch (defaults to OFF)**: on startup `!control` is disabled globally
+  and in every town, so deploying does nothing until an admin turns it on.
+  Admins (`UserRole.ADMINISTRATOR`) use `!control enable` / `!control disable`
+  (aliases `on`/`off`/`kill`, with `-c` for a specific town or `--all`/`--global`
+  and `all`/`global` subcommands for every town) and `!control status`. Turning
+  it off globally clears any per-town enables; disabling one town overrides a
+  global enable.
+- **Target validation**: `<character>` must be one of the streamer's characters
+  (from multichat's `get_char_info()` plus `OWNER_TWITCH_USERNAME`) AND present
+  in the town (`channel.get_players()`). Both lookups fail closed if unavailable.
+  `TranslateContext` is built from those sets plus a safe `SenderData` map for
+  `find_user` (`!duel`).
+- **Sending and replies**: builds the wire payload with `RavenBotMessageBuilder`
+  and `get_sender_str(channel, target, safe=True)` (swapping `target` to
+  `GameCommand.sender_name` for `!inspect <player>`), then calls
+  `send_ravenfall(..., forward=True)` so RavenBot posts the game's reply without
+  a duplicate bot confirmation. Visual-only commands that emit no reply
+  (`observe`, `set_player_scale`) use a short timeout and treat a timeout as
+  completed. Refusals reply directly with the `CommandRefused` reason.
+- **Limits**: per-user cooldown configured by `CONTROL_COOLDOWN_RATE` (default
+  `1`) and `CONTROL_COOLDOWN_SECONDS` (default `10.0`), plus a per-character
+  `asyncio.Lock` so one character runs one controlled command at a time.
+  `gift_item` and `send_item` also take `gift_lock(channel)` so they serialize
+  with the credit system's stock gifts.
+- **Audit log**: every allowed and refused invocation writes a `ControlLog` row
+  with timestamp, town, Twitch user, character, raw text, and either the sent
+  identifier/JSON content/sender or the refusal reason.
 
 ## Item exchange
 
