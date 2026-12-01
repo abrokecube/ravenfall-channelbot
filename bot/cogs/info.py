@@ -53,20 +53,10 @@ class InfoCog(Cog):
     """
 
     help_doc = """
-    Overview:
-      Read-only queries for towns, active events, player stats, and bot/game
-      health.
+    Read-only queries for towns, active events, player stats, and bot/game health.
 
-    Town & Event Info:
-      - !towns lists all active towns; !event shows the current event;
-        !eventcount shows monthly dungeon/raid completions (UTC); !streamquests
-        lists today's stream quest options and active quest; !mult shows the
-        global EXP multiplier.
-
-    Player Lookups:
-      - !character inspects a player's levels and training; !exprate reports
-        EXP/hour; !highest_ finds top player(s) in a skill; !playerlist lists
-        players in a town with optional glob filtering, sorting, and grouping.
+    - **Town & event info:** `!towns` lists all active towns, `!event` shows the current event, `!eventcount` shows monthly dungeon/raid completions (UTC), `!streamquests` lists today's stream quest options and active quest, and `!mult` shows the global EXP multiplier.
+    - **Player lookups:** `!character` inspects a player's levels and training, `!exprate` reports EXP/hour, `!highest_` finds top player(s) in a skill, and `!playerlist` lists players in a town with optional glob filtering, sorting, and grouping.
     """
     @command(name="towns")
     async def towns(self, ctx: CommandEvent):

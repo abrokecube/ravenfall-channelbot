@@ -15,6 +15,7 @@ from bot.commands.enums import BucketType, UserRole
 from bot.commands.event_manager import EventManager
 from bot.commands.events import CommandEvent, MessageEvent
 from bot.commands.global_context import GlobalContext
+from utils.utils import upload_to_borkedbin
 
 
 class SamplePublicCog(Cog):
@@ -96,27 +97,29 @@ class HelpCogTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_help_uploads_paste_with_list_then_details_by_category(self) -> None:
         ctx, reply = make_command_event(roles={UserRole.USER})
-        uploaded: list[str] = []
+        uploaded: list[tuple[str, dict]] = []
 
-        async def fake_upload(text: str) -> str:
-            uploaded.append(text)
-            return "https://pastes.dev/abc123"
+        async def fake_upload(text: str, **kwargs) -> str:
+            uploaded.append((text, kwargs))
+            return "https://borkedbin.example/abc123"
 
         with mock.patch("bot.cogs.help.upload_to_bin", side_effect=fake_upload):
             await self.help_cog.help(ctx)
 
         reply.assert_awaited_once()
         reply_text = reply.await_args.args[0]
-        self.assertIn("https://pastes.dev/abc123", reply_text)
+        self.assertIn("https://borkedbin.example/abc123", reply_text)
         self.assertEqual(len(uploaded), 1)
 
-        paste = uploaded[0]
+        paste, upload_kwargs = uploaded[0]
+        self.assertEqual(upload_kwargs, {"markdown": True, "title": "Bot Commands"})
+
         # Top command list appears before the separator and detailed sections
-        list_idx = paste.index("SamplePublic:\n  alpha")
-        sep_idx = paste.index("-" * 60)
-        detail_idx = paste.index("=== SamplePublic ===")
+        list_idx = paste.index("- **SamplePublic:** `alpha`")
+        sep_idx = paste.index("\n---\n")
+        detail_idx = paste.index("## SamplePublic")
         doc_idx = paste.index("Sample feature documentation for public commands.")
-        cmd_idx = paste.index("!alpha <target: Text> (--verbose: Boolean)")
+        cmd_idx = paste.index("### `!alpha <target: Text> (--verbose: Boolean)`")
         self.assertLess(list_idx, sep_idx)
         self.assertLess(sep_idx, detail_idx)
         self.assertLess(detail_idx, doc_idx)
@@ -125,8 +128,8 @@ class HelpCogTests(unittest.IsolatedAsyncioTestCase):
         # Detailed entry includes usage, descriptions, aliases, cooldown, and args
         self.assertIn("Run the alpha action.", paste)
         self.assertIn("Extra detail about alpha.", paste)
-        self.assertIn("Aliases: a", paste)
-        self.assertIn("Cooldown: 30s (user)", paste)
+        self.assertIn("- **Aliases:** `a`", paste)
+        self.assertIn("- **Cooldown:** 30s (user)", paste)
         self.assertIn("Target name to act on.", paste)
         self.assertIn("Show extra output.", paste)
 
@@ -136,21 +139,22 @@ class HelpCogTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_help_all_includes_restricted_but_not_hidden(self) -> None:
         ctx, reply = make_command_event(roles={UserRole.USER})
-        uploaded: list[str] = []
+        uploaded: list[tuple[str, dict]] = []
 
-        async def fake_upload(text: str) -> str:
-            uploaded.append(text)
-            return "https://pastes.dev/all123"
+        async def fake_upload(text: str, **kwargs) -> str:
+            uploaded.append((text, kwargs))
+            return "https://borkedbin.example/all123"
 
         with mock.patch("bot.cogs.help.upload_to_bin", side_effect=fake_upload):
             await self.help_cog.help(ctx, all_=True)
 
         reply.assert_awaited_once()
-        paste = uploaded[0]
-        self.assertIn("SampleAdmin:\n  nuke", paste)
-        self.assertIn("=== SampleAdmin ===", paste)
-        self.assertIn("Limited to: Administrator", paste)
-        self.assertIn("aliases: y", paste)
+        paste, upload_kwargs = uploaded[0]
+        self.assertEqual(upload_kwargs, {"markdown": True, "title": "Bot Commands (All)"})
+        self.assertIn("- **SampleAdmin:** `nuke`", paste)
+        self.assertIn("## SampleAdmin", paste)
+        self.assertIn("- **Limited to:** Administrator", paste)
+        self.assertIn("aliases: `y`", paste)
         self.assertNotIn("secret", paste)
 
     async def test_help_specific_command_and_arg_reply_directly(self) -> None:
@@ -186,6 +190,33 @@ class HelpCogTests(unittest.IsolatedAsyncioTestCase):
 
         reply.assert_awaited_once()
         self.assertIn("Couldn't upload the command list", reply.await_args.args[0])
+
+
+class BorkedBinUploadTests(unittest.IsolatedAsyncioTestCase):
+    async def test_upload_to_borkedbin_markdown_uses_markdown_endpoint_and_title(self) -> None:
+        response = mock.AsyncMock()
+        response.status = 200
+        response.json.return_value = {"id": "abc", "url": "https://bin.example/abc"}
+
+        session = mock.AsyncMock()
+        session.post.return_value = response
+        session_cm = mock.AsyncMock()
+        session_cm.__aenter__.return_value = session
+        session_cm.__aexit__.return_value = False
+
+        settings = mock.Mock(borkedbin_host="https://bin.example", borkedbin_api_key="secret-key")
+        with (
+            mock.patch("utils.utils.get_settings", return_value=settings),
+            mock.patch("utils.utils.aiohttp.ClientSession", return_value=session_cm),
+        ):
+            url = await upload_to_borkedbin("# Hello", markdown=True, title="Bot Commands")
+
+        self.assertEqual(url, "https://bin.example/abc")
+        session.post.assert_awaited_once_with(
+            "https://bin.example/api/add/markdown",
+            headers={"X-Api-Key": "secret-key"},
+            json={"content": "# Hello", "title": "Bot Commands"},
+        )
 
 
 if __name__ == "__main__":

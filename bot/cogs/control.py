@@ -120,41 +120,29 @@ class ControlCog(Cog):
     """Cog for `!control <character> !<game command ...>` and its admin kill switch."""
 
     help_doc = """
-    Overview:
-      Run allowlisted Ravenfall game commands on the streamer's own characters
-      in a town: !control <character> !<game command ...> (add -c <town> to
-      target another town).
+    Run allowlisted Ravenfall game commands on the streamer's own characters in a town: `!control <character> !<game command ...>` (add `-c <town>` to target another town).
 
-    Finding Characters:
-      - Use !control list (alias !controllable) to see which streamer
-        characters are currently in the town and available (shown with their
-        #1-#3 character slot).
+    **Finding Characters**
 
-    Allowed vs. Restricted Commands:
-      - Allowed: movement & training (!train, !sail, !travel, !ferry, !onsen,
-        !teleport), gathering & crafting (!craft, !brew, !cook, !gather, !mine,
-        !farm, !chop, !fish), gear & looks (!equip, !unequip, !outfit, !toggle,
-        !diaper, !pet, !title, !loadout, !big, !small, !show), items (!use,
-        !enchant, !disenchant, !count, !value, !req, !usage, !examine, and
-        !gift/!send to other streamer characters only), events & tavern games
-        (!dungeon, !raid, !arena, !hero, !ravebridge, !tower, !boat, !duel,
-        !quest, !exp, !tictactoe, !race, !dig, !banana, !regatta), plus !claim,
-        !redeem, !shop, and !weather.
-      - Blocked: streamer/mod-only, destructive, and economy-risk commands
-        (!marketplace, !sell, !buy, !vendor, !clan, !join, !leave, !auto,
-        !village, !kick, !appearance, !raidwar, !pirates, etc.). All controlled
-        commands run without streamer/mod game permissions.
+    - Use `!control list` (alias `!controllable`) to see which streamer characters are currently in the town and available (shown with their `#1`–`#3` character slot).
 
-    Limits & Moderation:
-      - Each character runs one controlled command at a time; item transfers
-        serialize with the credit system's stock gifts.
-      - Admins can enable/disable !control per town or globally (!control status),
-        block specific characters, or ban users. All attempts are logged.
+    **Allowed vs. Restricted Commands**
 
-    Examples:
-      !control list
-      !control stock0 !train fishing 90
-      !control stock0 !craft rune sword 5
+    - **Allowed:** movement & training (`!train`, `!sail`, `!travel`, `!ferry`, `!onsen`, `!teleport`), gathering & crafting (`!craft`, `!brew`, `!cook`, `!gather`, `!mine`, `!farm`, `!chop`, `!fish`), gear & looks (`!equip`, `!unequip`, `!outfit`, `!toggle`, `!diaper`, `!pet`, `!title`, `!loadout`, `!big`, `!small`, `!show`), items (`!use`, `!enchant`, `!disenchant`, `!count`, `!value`, `!req`, `!usage`, `!examine`, and `!gift`/`!send` to other streamer characters only), events & tavern games (`!dungeon`, `!raid`, `!arena`, `!hero`, `!ravebridge`, `!tower`, `!boat`, `!duel`, `!quest`, `!exp`, `!tictactoe`, `!race`, `!dig`, `!banana`, `!regatta`), plus `!claim`, `!redeem`, `!shop`, and `!weather`.
+    - **Blocked:** streamer/mod-only, destructive, and economy-risk commands (`!marketplace`, `!sell`, `!buy`, `!vendor`, `!clan`, `!join`, `!leave`, `!auto`, `!village`, `!kick`, `!appearance`, `!raidwar`, `!pirates`, etc.). All controlled commands run without streamer/mod game permissions.
+
+    **Limits & Moderation**
+
+    - Each character runs one controlled command at a time; item transfers serialize with the credit system's stock gifts.
+    - Admins can enable/disable `!control` per town or globally (`!control status`), block specific characters, or ban users. All attempts are logged.
+
+    **Examples**
+
+    ```text
+    !control list
+    !control stock0 !train fishing 90
+    !control stock0 !craft rune sword 5
+    ```
     """
 
     def __init__(self, event_manager):

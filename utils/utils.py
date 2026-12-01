@@ -334,12 +334,27 @@ def is_twitch_username(text: str):
     return bool(tw_username_re.match(text))
 
 
-async def upload_to_bin(text: str):
+async def upload_to_bin(
+    text: str,
+    *,
+    markdown: bool = False,
+    title: str | None = None,
+) -> str | None:
+    """Upload text or markdown to the configured pastebin provider.
+
+    Args:
+        text: Content to upload.
+        markdown: When True and using borkedbin, upload as rendered Markdown.
+        title: Optional paste title (supported by borkedbin).
+
+    Returns:
+        The URL of the uploaded paste, or None if the upload failed.
+    """
     provider = get_settings().pastebin_provider
     if provider == "pastes":
         return await upload_to_pastes(text)
     elif provider == "borkedbin":
-        return await upload_to_borkedbin(text)
+        return await upload_to_borkedbin(text, markdown=markdown, title=title)
     else:
         raise ValueError(f"Invalid pastebin provider: {provider}")
 
@@ -356,15 +371,34 @@ async def upload_to_pastes(text: str):
             return f"https://pastes.dev/{(await r.json())['key']}"
         else:
             return None
-        
-async def upload_to_borkedbin(text: str):
+
+async def upload_to_borkedbin(
+    text: str,
+    *,
+    markdown: bool = False,
+    title: str | None = None,
+) -> str | None:
+    """Upload text or markdown to BorkedBin.
+
+    Args:
+        text: Content to upload.
+        markdown: When True, post to `/api/add/markdown` instead of `/api/add/text`.
+        title: Optional paste title (truncated to 80 characters).
+
+    Returns:
+        The URL of the created paste, or None on non-200 response.
+    """
+    endpoint = "markdown" if markdown else "text"
+    payload: dict[str, str] = {"content": text}
+    if title:
+        payload["title"] = title[:80]
     async with aiohttp.ClientSession() as s:
         r = await s.post(
-            f"{get_settings().borkedbin_host}/api/add/text",
+            f"{get_settings().borkedbin_host}/api/add/{endpoint}",
             headers={
                 "X-Api-Key": get_settings().borkedbin_api_key
             },
-            json={"content": text}
+            json=payload
         )
         if r.status == 200:
             return (await r.json())['url']

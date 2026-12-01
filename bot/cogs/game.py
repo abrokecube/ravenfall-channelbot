@@ -57,25 +57,11 @@ class GameCog(Cog):
     """
 
     help_doc = """
-    Overview:
-      Scroll usage, stream camera focus, town boosts, and town lifecycle
-      controls (restarts, shutdowns, and updates).
+    Scroll usage, stream camera focus, town boosts, and town lifecycle controls (restarts, shutdowns, and updates).
 
-    Viewer Commands:
-      - Scrolls: use the streamer's Dungeon (!ds), Raid (!rs), EXP multiplier
-        (!exps), or Ferry (!fs) scrolls, or check stock with !channelscrolls.
-      - Town & camera: !showuser <player> focuses the stream camera on a
-        player; !updateboost refreshes the town boost; !rfrestartstatus shows
-        any scheduled restart countdown.
-
-    Moderator / Admin Controls:
-      - Schedule, postpone, or cancel restarts (!rfrestart, !rfrestartpostpone,
-        !rfrestartcancel), toggle auto-restarts/quests/Ravebridge, shut down or
-        start towns (!rfshutdown, !rfstart, !rfstopall, !rfstartall), and run
-        Ravenfall/RavenBot updates (!rfupdate).
-
-    Note:
-      Commands in this category also accept a "?" prefix in chat (e.g. ?ds, ?rs).
+    - **Viewer commands:** Use the streamer's Dungeon (`!ds`), Raid (`!rs`), EXP multiplier (`!exps`), or Ferry (`!fs`) scrolls, check stock with `!channelscrolls`, focus the camera with `!showuser <player>`, refresh the town boost with `!updateboost`, or check scheduled restarts with `!rfrestartstatus`.
+    - **Mod / Admin controls:** Schedule, postpone, or cancel restarts (`!rfrestart`, `!rfrestartpostpone`, `!rfrestartcancel`), toggle auto-restarts/quests/Ravebridge, shut down or start towns (`!rfshutdown`, `!rfstart`, `!rfstopall`, `!rfstartall`), and run Ravenfall/RavenBot updates (`!rfupdate`).
+    - Commands in this category also accept a `?` prefix in chat (e.g. `?ds`, `?rs`).
     """
     def __init__(self, event_manager, rf_webops_url="http://pc2-mobile:7102"):
         super().__init__(event_manager)

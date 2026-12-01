@@ -875,33 +875,24 @@ class ExchangeCog(Cog):
     """Trade ingredients for crafted items from stock and back."""
 
     help_doc = """
-    Overview:
-      Trade crafting ingredients for a crafted item from town stock
-      (!exchange craft <item> [count]), or trade a crafted item back for its
-      ingredients (!exchange uncraft <item> [count]). Nothing is actually
-      crafted in-game — the bot only trades from existing, sendable stock.
+    Trade crafting ingredients for a crafted item from town stock (`!exchange craft <item> [count]`), or trade a crafted item back for its ingredients (`!exchange uncraft <item> [count]`). Nothing is actually crafted in-game — the bot only trades from existing, sendable stock.
 
-    Before Starting:
-      - Check an item's recipe, current stock on both sides, and fee with
-        !exchange <item>.
-      - Soulbound items and recipes containing soulbound ingredients cannot be
-        exchanged.
-      - Fee: 10 item credits per exchange command. Checked up front and
-        deducted only once your side has been delivered or saved.
+    **Before Starting**
 
-    How a Session Works:
-      1. The bot checks your inventory and tells you which stock account(s) to
-         !gift your items to in-game.
-      2. You have a 2-minute active gift window (30 minutes max overall). The
-         2-minute timer only ticks while you and a stock account are in town
-         and no dungeon is preparing — leaving town pauses instead of canceling.
-      3. Once all items arrive, the bot gifts your side from stock.
+    - Check an item's recipe, current stock on both sides, and fee with `!exchange <item>`.
+    - Soulbound items and recipes containing soulbound ingredients cannot be exchanged.
+    - **Fee:** 10 item credits per exchange command. Checked up front and deducted only once your side has been delivered or saved.
 
-    Canceling & Pending Deliveries:
-      - !exchange cancel stops an active exchange before delivery begins and
-        returns anything you already gifted.
-      - If you leave town before delivery completes, owed items are saved and
-        delivered automatically when you return. Check them with !exchange pending.
+    **How a Session Works**
+
+    1. The bot checks your inventory and tells you which stock account(s) to `!gift` your items to in-game.
+    2. You have a **2-minute active gift window** (**30 minutes** max overall). The 2-minute timer only ticks while you and a stock account are in town and no dungeon is preparing — leaving town pauses instead of canceling.
+    3. Once all items arrive, the bot gifts your side from stock.
+
+    **Canceling & Pending Deliveries**
+
+    - `!exchange cancel` stops an active exchange before delivery begins and returns anything you already gifted.
+    - If you leave town before delivery completes, owed items are saved and delivered automatically when you return. Check them with `!exchange pending`.
     """
 
     def __init__(self, event_manager):

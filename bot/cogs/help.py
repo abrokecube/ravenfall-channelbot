@@ -46,7 +46,7 @@ def _category_display_name(cog_name: str | None) -> str:
 
 
 def _format_parameter_line(param: Parameter) -> str:
-    """Format a single parameter line for the help paste."""
+    """Format a single parameter bullet item in Markdown for the help paste."""
     display = param.get_parameter_display()
     help_text = param.help
     if not help_text:
@@ -59,71 +59,80 @@ def _format_parameter_line(param: Parameter) -> str:
 
     extras: list[str] = []
     if param.default != inspect.Parameter.empty and param.default is not False and param.default is not None:
-        extras.append(f"default: {param.default}")
+        extras.append(f"default: `{param.default}`")
     if param.aliases:
-        extras.append(f"aliases: {', '.join(sorted(param.aliases))}")
+        aliases_md = ", ".join(f"`{alias}`" for alias in sorted(param.aliases))
+        extras.append(f"aliases: {aliases_md}")
 
-    suffix = f" ({'; '.join(extras)})" if extras else ""
+    suffix = f" *({'; '.join(extras)})*" if extras else ""
     if help_text:
-        return f"    {display} - {help_text}{suffix}"
-    return f"    {display}{suffix}"
+        return f"- `{display}` — {help_text}{suffix}"
+    return f"- `{display}`{suffix}"
 
 
 def _format_command_block(prefix: str, cmd: CommandListener) -> str:
-    """Format a single command's full help entry for the help paste."""
-    lines: list[str] = [cmd.get_usage_text(prefix)]
+    """Format a single command's full help entry in Markdown for the help paste."""
+    blocks: list[str] = [f"### `{cmd.get_usage_text(prefix)}`"]
 
     short_desc = (cmd.short_help or "").strip()
     long_desc = (cmd.help or "").strip()
     if short_desc:
-        lines.append(f"  {short_desc}")
+        blocks.append(short_desc)
     if long_desc and long_desc != short_desc:
-        for desc_line in long_desc.splitlines():
-            stripped = desc_line.strip()
-            if stripped:
-                lines.append(f"  {stripped}")
+        # Join wrapped docstring lines into a clean Markdown paragraph
+        paragraph = " ".join(line.strip() for line in long_desc.splitlines() if line.strip())
+        if paragraph:
+            blocks.append(paragraph)
 
+    meta_lines: list[str] = []
     if cmd.aliases:
-        lines.append(f"  Aliases: {', '.join(sorted(cmd.aliases))}")
+        aliases_md = ", ".join(f"`{alias}`" for alias in sorted(cmd.aliases))
+        meta_lines.append(f"- **Aliases:** {aliases_md}")
 
     if cmd.checks:
         restr_to = [
             check.title or check.short_help or check.help or check.__class__.__name__
             for check in cmd.checks
         ]
-        lines.append(f"  Limited to: {', '.join(restr_to).capitalize()}")
+        meta_lines.append(f"- **Limited to:** {', '.join(restr_to).capitalize()}")
 
     if cmd.cooldown:
         cd_buckets = ", ".join(b.name.lower() for b in cmd.cooldown.bucket)
         if cmd.cooldown.rate == 1:
-            lines.append(f"  Cooldown: {cmd.cooldown.per}s ({cd_buckets})")
+            meta_lines.append(f"- **Cooldown:** {cmd.cooldown.per}s ({cd_buckets})")
         else:
-            lines.append(f"  Cooldown: {cmd.cooldown.rate}x/{cmd.cooldown.per}s ({cd_buckets})")
+            meta_lines.append(f"- **Cooldown:** {cmd.cooldown.rate}x/{cmd.cooldown.per}s ({cd_buckets})")
+
+    if meta_lines:
+        blocks.append("\n".join(meta_lines))
 
     visible_params = [p for p in cmd.parameters if not p.hidden]
     if visible_params:
-        lines.append("  Args:")
-        for param in visible_params:
-            lines.append(_format_parameter_line(param))
+        param_lines = [_format_parameter_line(param) for param in visible_params]
+        blocks.append("**Args:**\n\n" + "\n".join(param_lines))
 
-    return "\n".join(lines)
+    return "\n\n".join(blocks)
 
 
 class HelpCog(Cog):
     """Provides the !help command and formats command documentation."""
 
     help_doc = """
-    How to read command syntax:
-      <arg>         Required positional argument.
-      (arg)         Optional positional argument.
-      (--flag)      Optional named flag (short aliases use a single dash, e.g. -c).
-      arg: Type     Expected input type (e.g. Text, Number, Item, RFChannel).
+    **How to read command syntax:**
 
-    Tips:
-      - Run !help <command> in chat for a quick one-line summary.
-      - Run !help <command> <arg> for details on a specific argument.
-      - Run !help -a (or !help --all) to include commands restricted to mods/admins.
-      - Most town-scoped commands accept -c / --channel and default to the current channel.
+    | Syntax | Meaning |
+    | --- | --- |
+    | `<arg>` | Required positional argument |
+    | `(arg)` | Optional positional argument |
+    | `(--flag)` | Optional named flag (short aliases use a single dash, e.g. `-c`) |
+    | `arg: Type` | Expected input type (e.g. `Text`, `Number`, `Item`, `RFChannel`) |
+
+    **Tips:**
+
+    - Run `!help <command>` in chat for a quick one-line summary.
+    - Run `!help <command> <arg>` for details on a specific argument.
+    - Run `!help -a` (or `!help --all`) to include commands restricted to mods/admins.
+    - Most town-scoped commands accept `-c` / `--channel` and default to the current channel.
     """
 
     async def _get_visible_commands_by_category(
@@ -208,7 +217,7 @@ class HelpCog(Cog):
         ctx: CommandEvent | None = None,
         show_more: bool = False,
     ) -> str | None:
-        """Build the full multi-line help document for paste upload.
+        """Build the full Markdown help document for paste upload.
 
         The document starts with a categorized command list, followed by
         feature documentation (where provided by a cog) and detailed help
@@ -219,43 +228,37 @@ class HelpCog(Cog):
             show_more: When True, include commands hidden by permission checks.
 
         Returns:
-            Formatted plain-text help document, or None if no commands are visible.
+            Formatted Markdown help document, or None if no commands are visible.
         """
         categories = await self._get_visible_commands_by_category(ctx, show_more=show_more)
         if not categories:
             return None
 
         prefix = ctx.prefix if ctx else "!"
-        lines: list[str] = [
-            "Commands",
-            "========",
-            f"Use {prefix}help <command> [arg] in chat for details on a specific command.",
-            "",
+        sections: list[str] = [
+            "# Commands",
+            f"Use `{prefix}help <command> [arg]` in chat for details on a specific command.",
         ]
 
         # Top section: categorized command list
+        list_lines: list[str] = []
         for category_name, _, cmds in categories:
-            lines.append(f"{category_name}:")
-            lines.append(f"  {', '.join(c.name for c in cmds)}")
-            lines.append("")
-
-        lines.append("-" * 60)
-        lines.append("")
+            cmd_list = ", ".join(f"`{c.name}`" for c in cmds)
+            list_lines.append(f"- **{category_name}:** {cmd_list}")
+        sections.append("\n".join(list_lines))
+        sections.append("---")
 
         # Bottom section: feature docs + detailed help for every command, split by category
         for category_name, cog, cmds in categories:
-            lines.append(f"=== {category_name} ===")
-            lines.append("")
+            sections.append(f"## {category_name}")
             if cog and cog.help_doc:
                 cleaned_doc = inspect.cleandoc(cog.help_doc)
                 if cleaned_doc:
-                    lines.append(cleaned_doc)
-                    lines.append("")
+                    sections.append(cleaned_doc)
             for cmd in cmds:
-                lines.append(_format_command_block(prefix, cmd))
-                lines.append("")
+                sections.append(_format_command_block(prefix, cmd))
 
-        return "\n".join(lines).rstrip() + "\n"
+        return "\n\n".join(sections).rstrip() + "\n"
 
     def build_command_info_single_line(
         self,
@@ -322,8 +325,9 @@ class HelpCog(Cog):
             await ctx.message.reply("No commands available.")
             return
 
+        paste_title = "Bot Commands (All)" if all_ else "Bot Commands"
         try:
-            paste_url = await upload_to_bin(paste_text)
+            paste_url = await upload_to_bin(paste_text, markdown=True, title=paste_title)
         except Exception:
             LOGGER.exception("Failed to upload !help paste")
             paste_url = None

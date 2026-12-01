@@ -108,33 +108,23 @@ class RedeemRFCog(Cog):
     """
 
     help_doc = """
-    Item Credits:
-      - Earn credits passively by idling in a town's Twitch chat, or through
-        Channel Point redeems ("Get N item credits" and "lurking").
-      - Check your balance with !credits balance, look up an item's price with
-        !credits value <item>, and buy items from town stock with
-        !credits buy <item> [count].
-      - Credits are only deducted after the in-game gift succeeds. If a bulk
-        order can only be partially delivered, you are charged only for the
-        items actually sent. Soulbound and 0-credit items cannot be redeemed.
+    **Item Credits**
 
-    Stock:
-      - !stock <item>, !stock coins, and !stock all inspect combined sendable
-        inventory across the town's stock characters.
+    - Earn credits passively by idling in a town's Twitch chat, or through Channel Point redeems (*Get N item credits* and *lurking*).
+    - Check your balance with `!credits balance`, look up an item's price with `!credits value <item>`, and buy items from town stock with `!credits buy <item> [count]`.
+    - Credits are only deducted after the in-game gift succeeds. If a bulk order can only be partially delivered, you are charged only for the items actually sent. Soulbound and 0-credit items cannot be redeemed.
 
-    Scroll Queue:
-      - Queue dungeon or raid scrolls with !queuescroll <dungeon|raid> [count]
-        (alias !qs) or via Channel Point redeems.
-      - Cost: 80 item credits per queued scroll. The first scroll queued when
-        the queue is empty and no event is running is free.
-      - Limits: up to 20 scrolls in the queue at once, capped by the town's
-        available scroll stock.
-      - Execution: scrolls fire automatically one by one when no event,
-        restart, or shutdown is active. If stock runs out before a scroll
-        fires, it is automatically refunded.
-      - Refunds: !qs refund removes and refunds all credit-paid scrolls you
-        have waiting in the queue (not the scroll currently firing, free
-        scrolls, or Channel Point redeems).
+    **Stock**
+
+    - `!stock <item>`, `!stock coins`, and `!stock all` inspect combined sendable inventory across the town's stock characters.
+
+    **Scroll Queue**
+
+    - Queue dungeon or raid scrolls with `!queuescroll <dungeon|raid> [count]` (alias `!qs`) or via Channel Point redeems.
+    - **Cost:** 80 item credits per queued scroll. The first scroll queued when the queue is empty and no event is running is free.
+    - **Limits:** Up to 20 scrolls in the queue at once, capped by the town's available scroll stock.
+    - **Execution:** Scrolls fire automatically one by one when no event, restart, or shutdown is active. If stock runs out before a scroll fires, it is automatically refunded.
+    - **Refunds:** `!qs refund` removes and refunds all credit-paid scrolls you have waiting in the queue (not the scroll currently firing, free scrolls, or Channel Point redeems).
     """
     def __init__(self, event_manager):
         super().__init__(event_manager)
