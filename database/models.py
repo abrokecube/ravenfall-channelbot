@@ -194,6 +194,25 @@ class PendingExchangeDelivery(Base):
     created_at = Column(DateTime, nullable=False)
 
 
+class ControlLog(Base):
+    """One !control invocation, whether sent to the game or refused."""
+    __tablename__ = 'control_logs'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    timestamp = Column(DateTime, nullable=False, index=True)
+    channel_id = Column(String, nullable=False, index=True)
+    channel_name = Column(String, nullable=False)
+    user_id = Column(String, nullable=False, index=True)
+    user_login = Column(String, nullable=False)
+    character = Column(String, nullable=False)
+    raw_text = Column(String, nullable=False)
+    allowed = Column(Boolean, nullable=False)
+    identifier = Column(String, nullable=True)
+    content = Column(String, nullable=True)
+    sender_name = Column(String, nullable=True)
+    refusal_reason = Column(String, nullable=True)
+
+
 async def create_all_tables():
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)

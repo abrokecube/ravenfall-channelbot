@@ -68,6 +68,9 @@ class Settings:
     max_ravenfall_mib: int = 5120
     item_values_path: str = "data/item_values.json"
 
+    control_cooldown_rate: int = 1
+    control_cooldown_seconds: float = 10.0
+
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> Settings:
         env = os.environ if env is None else env
@@ -109,6 +112,8 @@ class Settings:
             max_ravenfall_total_mib=int(env.get("MAX_RAVENFALL_TOTAL_MIB", defaults.max_ravenfall_total_mib)),
             max_ravenfall_mib=int(env.get("MAX_RAVENFALL_MIB", defaults.max_ravenfall_mib)),
             item_values_path=env.get("ITEM_VALUES_PATH", defaults.item_values_path),
+            control_cooldown_rate=int(env.get("CONTROL_COOLDOWN_RATE", defaults.control_cooldown_rate)),
+            control_cooldown_seconds=float(env.get("CONTROL_COOLDOWN_SECONDS", defaults.control_cooldown_seconds)),
         )
 
     @property

@@ -1,7 +1,10 @@
+import json
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession
-from database.models import User, Channel, Character, SenderData, TwitchAuth, UserCredits, UserCreditTransaction
-from typing import Union, Optional, Tuple
-from sqlalchemy import select, update
+from database.models import (
+    User, Channel, Character, SenderData, TwitchAuth, UserCredits, UserCreditTransaction, ControlLog,
+)
+from typing import Any, Iterable, Union, Optional, Tuple
+from sqlalchemy import func, select, update
 from datetime import datetime
 
 
@@ -115,6 +118,32 @@ async def get_sender_data(
     sender_data = result.scalar_one_or_none()
     return sender_data
 
+def _format_sender_data_row(sender_data: SenderData, *, safe: bool = False) -> dict[str, Any]:
+    data = {
+        "Id": sender_data.user_id,
+        "CharacterId": sender_data.character_id,
+        "Username": sender_data.username,
+        "DisplayName": sender_data.display_name,
+        "Color": sender_data.color,
+        "Platform": sender_data.platform,
+        "PlatformId": sender_data.platform_id,
+        "IsBroadcaster": sender_data.is_broadcaster,
+        "IsModerator": sender_data.is_moderator,
+        "IsSubscriber": sender_data.is_subscriber,
+        "IsVip": sender_data.is_vip,
+        "IsGameAdministrator": sender_data.is_game_administrator,
+        "IsGameModerator": sender_data.is_game_moderator,
+        "SubTier": sender_data.sub_tier,
+        "Identifier": sender_data.identifier,
+    }
+    if safe:
+        data["IsBroadcaster"] = False
+        data["IsModerator"] = False
+        data["IsGameAdministrator"] = False
+        data["IsGameModerator"] = False
+    return data
+
+
 async def get_formatted_sender_data(
     session: AsyncSession,
     channel_id: Union[int, str],
@@ -122,23 +151,7 @@ async def get_formatted_sender_data(
 ):
     sender_data = await get_sender_data(session, channel_id, user_name)
     if sender_data is not None:
-        return {
-            "Id": sender_data.user_id,
-            "CharacterId": sender_data.character_id,
-            "Username": sender_data.username,
-            "DisplayName": sender_data.display_name,
-            "Color": sender_data.color,
-            "Platform": sender_data.platform,
-            "PlatformId": sender_data.platform_id,
-            "IsBroadcaster": sender_data.is_broadcaster,
-            "IsModerator": sender_data.is_moderator,
-            "IsSubscriber": sender_data.is_subscriber,
-            "IsVip": sender_data.is_vip,
-            "IsGameAdministrator": sender_data.is_game_administrator,
-            "IsGameModerator": sender_data.is_game_moderator,
-            "SubTier": sender_data.sub_tier,
-            "Identifier": sender_data.identifier
-        }
+        return _format_sender_data_row(sender_data)
     else:
         return {
             "Id": "00000000-0000-0000-0000-000000000000",
@@ -157,6 +170,34 @@ async def get_formatted_sender_data(
             "SubTier": 0,
             "Identifier": "1"
         }
+
+
+async def get_channel_sender_map(
+    session: AsyncSession,
+    channel_id: Union[int, str],
+    usernames: Optional[Iterable[str]] = None,
+    *,
+    safe: bool = True,
+) -> dict[str, dict[str, Any]]:
+    """Return lowercase username/display_name -> formatted Sender dict for `channel_id`."""
+    stmt = select(SenderData).where(SenderData.channel_platform_id == str(channel_id))
+    if usernames is not None:
+        wanted = {name.lower() for name in usernames if name}
+        if not wanted:
+            return {}
+        stmt = stmt.where(
+            func.lower(SenderData.username).in_(wanted)
+            | func.lower(SenderData.display_name).in_(wanted)
+        )
+    result = await session.execute(stmt)
+    mapping: dict[str, dict[str, Any]] = {}
+    for row in result.scalars():
+        formatted = _format_sender_data_row(row, safe=safe)
+        if row.username:
+            mapping[row.username.lower()] = formatted
+        if row.display_name:
+            mapping.setdefault(row.display_name.lower(), formatted)
+    return mapping
 
 async def record_character_and_user(
     session: AsyncSession,
@@ -323,3 +364,61 @@ async def get_scroll_queue(session: AsyncSession, channel_id: Union[int, str]) -
 async def update_scroll_queue(session: AsyncSession, channel_id: Union[int, str], queue: list[int]):
     channel = await get_channel(session, id=channel_id)
     channel.scroll_queue = queue
+
+
+async def record_control_log(
+    session: AsyncSession,
+    *,
+    channel_id: Union[int, str],
+    channel_name: str,
+    user_id: Union[int, str],
+    user_login: str,
+    character: str,
+    raw_text: str,
+    allowed: bool,
+    identifier: Optional[str] = None,
+    content: Any = None,
+    sender_name: Optional[str] = None,
+    refusal_reason: Optional[str] = None,
+    timestamp: Optional[datetime] = None,
+) -> ControlLog:
+    """Persist one !control attempt (allowed or refused) to control_logs."""
+    content_json = json.dumps(content) if identifier is not None else None
+    entry = ControlLog(
+        timestamp=timestamp or datetime.now(),
+        channel_id=str(channel_id),
+        channel_name=channel_name,
+        user_id=str(user_id),
+        user_login=user_login,
+        character=character,
+        raw_text=raw_text,
+        allowed=allowed,
+        identifier=identifier,
+        content=content_json,
+        sender_name=sender_name,
+        refusal_reason=refusal_reason,
+    )
+    session.add(entry)
+    await session.flush()
+    return entry
+
+
+async def get_recent_control_logs(
+    session: AsyncSession,
+    *,
+    channel_id: Optional[Union[int, str]] = None,
+    user_login: Optional[str] = None,
+    character: Optional[str] = None,
+    limit: int = 50,
+) -> list[ControlLog]:
+    """Return recent !control log rows, newest first."""
+    stmt = select(ControlLog)
+    if channel_id is not None:
+        stmt = stmt.where(ControlLog.channel_id == str(channel_id))
+    if user_login is not None:
+        stmt = stmt.where(func.lower(ControlLog.user_login) == user_login.lower())
+    if character is not None:
+        stmt = stmt.where(func.lower(ControlLog.character) == character.lower())
+    stmt = stmt.order_by(ControlLog.id.desc()).limit(limit)
+    result = await session.execute(stmt)
+    return list(result.scalars())
