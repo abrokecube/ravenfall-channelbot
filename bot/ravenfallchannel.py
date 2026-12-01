@@ -509,6 +509,8 @@ class RFChannel:
                 else:
                     await self.send_chat_message(f"{', '.join(loots)}", reply_id=message['CorrelationId'])
                 return {'block': True}
+            elif key == "item_use" and len(message_args) >= 2 and isinstance(message_args[1], str):
+                message_args[1] = await self._shorten_item_uses(message_args[0], message_args[1])
             elif key in QUEST_EXP_KEYS and self._translation_uses(key, EXP_PERCENT_ARG):
                 reward = find_reward_exp(message_args)
                 if reward is not None:
@@ -529,6 +531,23 @@ class RFChannel:
             message['Args'] = []
         return message
     
+    async def _shorten_item_uses(self, item_name, uses: str, shown: int = 5) -> str:
+        """Cut the `!uses` recipe list to a few names and a paste link to the rest."""
+        recipes = [x.strip() for x in uses.split(", ") if x.strip()]
+        if len(recipes) <= shown:
+            return uses
+        paste_out = [f"{item_name} is used for ({len(recipes)} recipes):", ""]
+        paste_out.extend(recipes)
+        try:
+            paste_url = await utils.upload_to_bin('\n'.join(paste_out))
+        except Exception:
+            logger.exception("Couldn't upload the item uses list")
+            paste_url = None
+        more = len(recipes) - shown
+        if paste_url:
+            return f"{', '.join(recipes[:shown])} and {more} more ✦ {paste_url}"
+        return f"{', '.join(recipes[:shown])} and {more} more"
+
     def _translation_uses(self, key: str, arg: str) -> bool:
         """Whether any translation for this key mentions the argument, so it's worth working out."""
         translation = self.rfloc.translated_strings.get(key)
