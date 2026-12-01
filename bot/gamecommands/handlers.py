@@ -818,8 +818,21 @@ def _quest(name: str, words: list[str], ctx: TranslateContext) -> GameCommand:
     # QuestCommandProcessor.cs -> QuestAsync(player, cmd.Arguments ?? "").
     # The game's QuestChat parses the subcommands itself (accept, deliver,
     # chains, begin, answer, abandon, title, achievements, list, village, give,
-    # vote, stream, and ravebridge/hero/rb routed on); a deliberate
-    # pass-through, limited to plain words.
+    # vote, stream); a deliberate pass-through, limited to plain words.
+    # QuestChat.HandleAsync (Ravenfall-Legacy QuestCommand.cs) also routes a
+    # first word of ravebridge/rb, hero, title(s) and achievement(s)/ach to
+    # those commands, so those go through the same rules as !ravebridge,
+    # !hero, !title and !achievements instead of around them.
+    if words:
+        first, rest = words[0].lower(), words[1:]
+        if first in ("ravebridge", "rb"):
+            return _ravebridge(first, rest, ctx)
+        if first == "hero":
+            return _hero(first, rest, ctx)
+        if first in ("title", "titles"):
+            return _title(first, rest, ctx)
+        if first in ("achievements", "achievement", "ach"):
+            return _achievements(first, rest, ctx)
     return GameCommand("quest_command", check_query(words) if words else "")
 
 
@@ -854,8 +867,11 @@ def _tower(name: str, words: list[str], ctx: TranslateContext) -> GameCommand:
     # TowerCommand parses everything itself (leave, boss, climb, part, floor,
     # town, rest, talk, map, info, records, "1-3"...). Policy: everything
     # except closing the tower, moving the whole group and "auto".
-    if words and words[0].lower() in TOWER_DENIED_FIRST_WORDS:
-        raise CommandRefused(f"!tower {words[0].lower()} is not allowed")
+    # TowerCommand.cs drops a leading "vote " before reading the action
+    # ("!tower vote climb" is "!tower climb"), so check the word after it too.
+    action_words = words[1:] if words and words[0].lower() == "vote" else words
+    if action_words and action_words[0].lower() in TOWER_DENIED_FIRST_WORDS:
+        raise CommandRefused(f"!tower {action_words[0].lower()} is not allowed")
     return GameCommand("tower_command", check_query(words) if words else "")
 
 

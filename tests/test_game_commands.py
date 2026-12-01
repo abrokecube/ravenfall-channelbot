@@ -571,6 +571,31 @@ class ExactFirstWordTests(TranslationTestCase):
             with self.subTest(text):
                 self.refused(text)
 
+    # The game routes these on to other commands (QuestChat.HandleAsync, TowerCommand.cs),
+    # so they must not get around those commands' denied forms.
+    ROUTED_BYPASSES = [
+        "!quest ravebridge start",
+        "!quest rb stop",
+        "!quest RB start",
+        "!quest hero start",
+        "!quest hero end",
+        "!quest title 2",
+        "!quest titles off",
+        "!tower vote all",
+        "!tower vote auto",
+        "!tower vote close",
+    ]
+
+    def test_routed_forms_follow_the_target_commands_rules(self):
+        for text in self.ROUTED_BYPASSES:
+            with self.subTest(text):
+                self.refused(text)
+        self.allowed("!quest ravebridge end", "quest_command", "ravebridge end")
+        self.allowed("!quest hero heal", "quest_command", "hero heal")
+        self.allowed("!quest title", "quest_command", "title")
+        self.allowed("!quest ach", "quest_command", "achievements")
+        self.allowed("!tower vote climb", "tower_command", "vote climb")
+
     def test_known_first_words_still_work(self):
         self.allowed("!dungeon skill healing", "dungeon_skill", "healing")
         self.allowed("!onsen leave", "onsen_leave", {})
