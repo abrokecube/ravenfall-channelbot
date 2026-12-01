@@ -316,6 +316,16 @@ class AllowedCommandsTests(TranslationTestCase):
         ("!boat sails clan", "boat_command", "sails clan"),
         # -- gear and looks ----------------------------------------------------------
         ("!equip all", "equip", "all"),
+        ("!unequip all", "unequip", "all"),
+        ("!unequip ALL", "unequip", "all"),
+        ("!unequip rune sword", "unequip", "rune sword"),
+        ("!toggle helmet", "toggle_helmet", {}),
+        ("!toggle helm", "toggle_helmet", {}),
+        ("!toggle Cape", "toggle_cape", {}),
+        ("!toggle cloak", "toggle_cape", {}),
+        ("!toggle pet", "toggle_pet", {}),
+        ("!diaper", "toggle_diaper_mode", {}),
+        ("!diaper on", "toggle_diaper_mode", {}),
         ("!equip Tank", "equip", "tank"),
         ("!equip RUNE sword", "equip", "rune sword"),
         ("!outfit", "outfit_command", ""),
@@ -491,10 +501,10 @@ class DeniedCommandsTests(TranslationTestCase):
         "!explimit", "!explimit 50", "!noitemreq",
         "!upload", "!upload log", "!help", "!pubsub", "!channelpointrewards",
         "!drop", "!drop random", "!add", "!add bob",
-        # undecided, denied for now
-        "!unequip", "!unequip all",
-        "!toggle", "!toggle helmet", "!toggle cape", "!toggle pet",
-        "!diaper", "!appearance", "!appearance tall",
+        "!appearance", "!appearance tall", "!appearance 1,2,3",
+        # forms of allowed commands that the game would only answer with usage
+        "!unequip", "!unequip xyzzy", "!toggle", "!toggle hat", "!toggle helmet cape",
+        "!toggle helmetx", "!toggle mypet",
         # mixed commands: the denied forms
         "!small zerratar",
         "!big zerratar", "!big bob",
@@ -893,7 +903,7 @@ class RegistryTests(unittest.TestCase):
 
     def test_undecided_entries_are_grouped_for_flipping(self):
         undecided = {alias for alias, spec in REGISTRY.items() if spec.state == UNDECIDED}
-        self.assertEqual(undecided, {"unequip", "toggle", "diaper", "appearance"})
+        self.assertEqual(undecided, set())
 
 
 class InspectShowSmallTests(TranslationTestCase):

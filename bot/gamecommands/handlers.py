@@ -768,6 +768,39 @@ def _redeem(name: str, words: list[str], ctx: TranslateContext) -> GameCommand:
     return GameCommand("redeem_tokens", check_query(words))
 
 
+def _unequip(name: str, words: list[str], ctx: TranslateContext) -> GameCommand:
+    # UnequipCommandProcessor.cs -> UnequipAsync(player, args.ToLower()); the
+    # game's UnequipItem takes "all" or an equipped item.
+    if not words:
+        raise CommandRefused("Use !unequip <item> or !unequip all")
+    if len(words) == 1 and words[0].lower() == "all":
+        return GameCommand("unequip", "all")
+    return GameCommand("unequip", resolve_item(words).name.lower())
+
+
+# !toggle's words and the identifier each sends (ToggleCommandProcessor.cs).
+# RavenBot matches them anywhere in the arguments; here only one exact word counts.
+TOGGLE_WORDS = {
+    "helm": "toggle_helmet",
+    "helmet": "toggle_helmet",
+    "cape": "toggle_cape",
+    "cloak": "toggle_cape",
+    "pet": "toggle_pet",
+}
+
+
+def _toggle(name: str, words: list[str], ctx: TranslateContext) -> GameCommand:
+    if len(words) != 1 or words[0].lower() not in TOGGLE_WORDS:
+        raise CommandRefused("Use !toggle helmet, !toggle cape or !toggle pet")
+    return GameCommand(TOGGLE_WORDS[words[0].lower()], {})
+
+
+def _diaper(name: str, words: list[str], ctx: TranslateContext) -> GameCommand:
+    # DiaperModeProcessor.cs ignores arguments; the game takes off all armour,
+    # and toggling again equips the best items.
+    return GameCommand("toggle_diaper_mode", {})
+
+
 # ---------------------------------------------------------------------------
 # Movement
 # ---------------------------------------------------------------------------

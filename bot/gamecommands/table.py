@@ -45,13 +45,12 @@ SPECS: list[CommandSpec] = [
     CommandSpec(("help",), DENIED, None, note="chat reply only, nothing reaches the game"),
     CommandSpec(("pubsub", "channelpointrewards"), DENIED, None, note="chat reply only"),
 
-    # -- undecided, denied for now ----------------------------------------------
-    CommandSpec(("unequip",), UNDECIDED, "unequip"),
-    CommandSpec(("toggle",), UNDECIDED, "toggle_helmet", note="helmet/cape/pet visibility"),
-    CommandSpec(("diaper",), UNDECIDED, "toggle_diaper_mode"),
-    CommandSpec(("appearance",), UNDECIDED, "change_appearance"),
+    CommandSpec(("appearance",), DENIED, "change_appearance", note="overwrites the character's look permanently"),
 
     # -- gear and looks ---------------------------------------------------------
+    CommandSpec(("unequip",), ALLOWED, "unequip", handler=h._unequip, note="an item or all; !equip undoes it"),
+    CommandSpec(("toggle",), ALLOWED, "toggle_helmet", handler=h._toggle, note="helmet/cape/pet visibility, one exact word"),
+    CommandSpec(("diaper",), ALLOWED, "toggle_diaper_mode", handler=h._diaper, note="armour off; again re-equips the best items"),
     CommandSpec(("equip",), ALLOWED, "equip", handler=h._equip, note="an item, all, or a role"),
     CommandSpec(("outfit", "outfits"), ALLOWED, "outfit_command", handler=h._outfit, note="all forms: bare, save, pin, auto, a skill"),
     CommandSpec(("pet",), ALLOWED, "get_pet", handler=h._pet, note="bare shows the cosmetic pet, an argument sets it; battle pets are !pets"),
