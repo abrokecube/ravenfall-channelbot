@@ -17,10 +17,11 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.pool import StaticPool
 
-from bot import exchange_log
+from bot import exchange_log, gameio
 from bot.cogs import exchange, redeem_rf
-from bot.cogs.redeem_rf import (
-    OutOfItemsError, PartialSendError, RavenfallResponse, RecipientNotFoundError, UnconfirmedSendError,
+from bot.gameio import (
+    GameTimeoutError, OutOfItemsError, PartialSendError, RavenfallResponse,
+    RecipientNotFoundError, UnconfirmedSendError,
 )
 from bot.models import RFChannelSubEvent
 from database.models import (
@@ -673,7 +674,7 @@ class SendItemsVerificationTests(unittest.IsolatedAsyncioTestCase):
             return value
 
         async def no_reply(channel, message, timeout=15, forward=True):
-            raise redeem_rf.TimeoutError("Timed out waiting for response")
+            raise GameTimeoutError("Timed out waiting for response")
 
         async def never(*args, **kwargs):
             await asyncio.Event().wait()
@@ -725,7 +726,7 @@ class SendItemsVerificationTests(unittest.IsolatedAsyncioTestCase):
     async def count_reply(self, response_id, args):
         town = SimpleNamespace(channel_id="v", channel_name="v")
         reply = RavenfallResponse(response={"Args": args}, response_id=response_id, formatted_response="")
-        sender = {"Id": redeem_rf.NO_SENDER_ID, "PlatformId": "1"}
+        sender = {"Id": gameio.NO_SENDER_ID, "PlatformId": "1"}
         with (
             mock.patch.object(redeem_rf, "get_sender_str", mock.AsyncMock(return_value=sender)),
             mock.patch.object(redeem_rf, "send_ravenfall", mock.AsyncMock(return_value=reply)),
@@ -746,7 +747,7 @@ class SendItemsVerificationTests(unittest.IsolatedAsyncioTestCase):
         # RavenBot leaves Id empty for nearly every user; the game finds them by PlatformId
         town = SimpleNamespace(channel_id="v", channel_name="v")
         reply = RavenfallResponse(response={"Args": [3, ITEM.name]}, response_id="item_count", formatted_response="")
-        sender = {"Id": redeem_rf.NO_SENDER_ID, "PlatformId": "1300710657"}
+        sender = {"Id": gameio.NO_SENDER_ID, "PlatformId": "1300710657"}
         with (
             mock.patch.object(redeem_rf, "get_sender_str", mock.AsyncMock(return_value=sender)),
             mock.patch.object(redeem_rf, "send_ravenfall", mock.AsyncMock(return_value=reply)),
@@ -755,7 +756,7 @@ class SendItemsVerificationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_count_query_needs_sender_data(self):
         town = SimpleNamespace(channel_id="v", channel_name="v")
-        sender = {"Id": redeem_rf.NO_SENDER_ID, "PlatformId": None}
+        sender = {"Id": gameio.NO_SENDER_ID, "PlatformId": None}
         with mock.patch.object(redeem_rf, "get_sender_str", mock.AsyncMock(return_value=sender)):
             with self.assertRaises(RecipientNotFoundError):
                 await redeem_rf.query_player_item_count(town, "viewer", ITEM)

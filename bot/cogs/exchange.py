@@ -30,6 +30,11 @@ from bot.exchange_log import (
     SessionLogAdapter, exchange_logger, flush_exchange_logs, install_db_log_handler,
     new_session_id, purge_old_exchanges,
 )
+from bot.gameio import (
+    CouldNotSendItemsError, CouldNotSendMessageError, GameTimeoutError, ItemNotFoundError,
+    OutOfItemsError, PartialSendError, RecipientNotFoundError, UnconfirmedSendError,
+    wait_while_dungeon_prepares,
+)
 from bot.models import RFChannelSubEvent
 from bot.multichat_command import get_char_items
 from bot.ravenfallloc import pl
@@ -46,11 +51,7 @@ from ..commands.decorators import checks, command, parameter
 from ..commands.enums import UserRole
 from ..commands.events import CommandEvent
 from . import redeem_rf
-from .redeem_rf import (
-    CouldNotSendItemsError, CouldNotSendMessageError, ItemNotFoundError, OutOfItemsError,
-    PartialSendError, RecipientNotFoundError, UnconfirmedSendError, query_player_item_count,
-    wait_while_dungeon_prepares,
-)
+from .redeem_rf import query_player_item_count
 
 FEE = 10
 GIFT_WINDOW = 120.0  # seconds of unpaused time to send the gifts
@@ -392,7 +393,7 @@ class ExchangeRun:
                 self.channel,
                 on_wait=lambda: self.say("The game is preparing a dungeon. Your exchange will start once it's ready."),
             )
-        except redeem_rf.TimeoutError:
+        except GameTimeoutError:
             await self._reject(
                 "The game is still preparing a dungeon. Please try again later.", "dungeon preparation took too long"
             )
@@ -680,7 +681,7 @@ class ExchangeRun:
                     f"❌ Could not confirm {e.unconfirmed:,}× {it.name} sent to @{self.user_login}. "
                     f"{owner_ping()} (Exchange {self.id})"
                 )
-        except (CouldNotSendMessageError, CouldNotSendItemsError, redeem_rf.TimeoutError, ItemNotFoundError) as e:
+        except (CouldNotSendMessageError, CouldNotSendItemsError, GameTimeoutError, ItemNotFoundError) as e:
             result.delivered = e.items_sent
             result.failed = n - e.items_sent
             self.log.warning(f"Could not gift {it.name}: {e!r}")
@@ -1068,7 +1069,7 @@ class ExchangeCog(Cog):
             sent = getattr(e, "items_sent", 0)
             if sent:
                 await self._update_row(row, count=n - sent)
-            log.warning(f"Pending row {row.id}: {e!r}", exc_info=not isinstance(e, (CouldNotSendMessageError, CouldNotSendItemsError, redeem_rf.TimeoutError)))
+            log.warning(f"Pending row {row.id}: {e!r}", exc_info=not isinstance(e, (CouldNotSendMessageError, CouldNotSendItemsError, GameTimeoutError)))
             await self._ping_once(channel, row, f"❌ Could not deliver {row.count:,}× {item.name} to @{login}.")
             return got + sent, False
 

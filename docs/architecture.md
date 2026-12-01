@@ -143,7 +143,7 @@ aren't resent.
 | --- | --- |
 | Chat message, read by RavenBot | `RFChannel.send_chat_message`, which also starts the watchdog |
 | `?` commands through multichat | `RFChannel.multichat`, which falls back to chat, or `send_multichat_command` |
-| Middleman, to the game | `send_to_server`, `send_to_server_and_wait_response`, and `send_ravenfall` in `bot/cogs/redeem_rf.py` |
+| Middleman, to the game | `send_to_server`, `send_to_server_and_wait_response`, and `send_ravenfall` in `bot/gameio.py` |
 | Middleman, to RavenBot | `send_to_client`, `RFChannel.send_message_as_ravenbot` |
 | Game HTTP query API | `RFChannel.get_query` through `QueryClient` (`bot/clients/query.py`), for `GET {rf_query_url}/select * from session` and similar. Returns `None` on every failure. `RFChannel.get_player` looks up one player. Tables include `session`, `village`, `multiplier`, `dungeon`, `raid`, `players` |
 

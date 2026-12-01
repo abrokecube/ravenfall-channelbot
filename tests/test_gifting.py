@@ -5,12 +5,14 @@ commands until then.
 """
 
 import asyncio
+from contextlib import asynccontextmanager
 import unittest
 from types import SimpleNamespace
 from unittest import mock
 
+from bot import gameio
 from bot.cogs import redeem_rf
-from bot.cogs.redeem_rf import RavenfallResponse
+from bot.gameio import GameTimeoutError, RavenfallResponse
 from bot.models import RFChannelSubEvent
 
 
@@ -34,7 +36,7 @@ def finish_preparing_after(town, sleeps: int):
 class WaitWhileDungeonPreparesTests(unittest.IsolatedAsyncioTestCase):
     async def test_returns_straight_away_without_a_dungeon_being_prepared(self):
         on_wait = mock.AsyncMock()
-        waited = await redeem_rf.wait_while_dungeon_prepares(make_town(), on_wait)
+        waited = await gameio.wait_while_dungeon_prepares(make_town(), on_wait)
         self.assertFalse(waited)
         on_wait.assert_not_awaited()
 
@@ -42,21 +44,65 @@ class WaitWhileDungeonPreparesTests(unittest.IsolatedAsyncioTestCase):
         town = make_town(RFChannelSubEvent.DUNGEON_PREPARE)
         on_wait = mock.AsyncMock()
         with mock.patch("asyncio.sleep", finish_preparing_after(town, 3)):
-            waited = await redeem_rf.wait_while_dungeon_prepares(town, on_wait)
+            waited = await gameio.wait_while_dungeon_prepares(town, on_wait)
         self.assertTrue(waited)
         on_wait.assert_awaited_once()
         self.assertEqual(town.sub_event, RFChannelSubEvent.DUNGEON_READY)
 
     async def test_gives_up_after_the_maximum_wait(self):
         town = make_town(RFChannelSubEvent.DUNGEON_PREPARE)
-        with self.assertRaises(redeem_rf.TimeoutError):
-            await redeem_rf.wait_while_dungeon_prepares(town, max_wait=0)
+        with self.assertRaises(GameTimeoutError):
+            await gameio.wait_while_dungeon_prepares(town, max_wait=0)
 
     async def test_a_failing_notice_does_not_stop_the_gift(self):
         town = make_town(RFChannelSubEvent.DUNGEON_PREPARE)
         on_wait = mock.AsyncMock(side_effect=RuntimeError("chat is down"))
         with mock.patch("asyncio.sleep", finish_preparing_after(town, 1)):
-            self.assertTrue(await redeem_rf.wait_while_dungeon_prepares(town, on_wait))
+            self.assertTrue(await gameio.wait_while_dungeon_prepares(town, on_wait))
+
+
+class GetSenderStrTests(unittest.IsolatedAsyncioTestCase):
+    async def test_safe_strips_elevated_roles_without_changing_default(self):
+        raw_sender = {
+            "Id": "user-id",
+            "Username": "owner",
+            "PlatformId": "42",
+            "IsBroadcaster": True,
+            "IsModerator": True,
+            "IsSubscriber": True,
+            "IsVip": True,
+            "IsGameAdministrator": True,
+            "IsGameModerator": True,
+            "SubTier": 3,
+        }
+
+        @asynccontextmanager
+        async def fake_session():
+            yield object()
+
+        with (
+            mock.patch.object(gameio, "get_async_session", fake_session),
+            mock.patch.object(gameio, "get_formatted_sender_data", mock.AsyncMock(return_value=raw_sender)),
+        ):
+            default_sender = await gameio.get_sender_str(make_town(), "owner")
+            safe_sender = await gameio.get_sender_str(make_town(), "owner", safe=True)
+
+        self.assertTrue(default_sender["IsBroadcaster"])
+        self.assertTrue(default_sender["IsModerator"])
+        self.assertTrue(default_sender["IsGameAdministrator"])
+        self.assertTrue(default_sender["IsGameModerator"])
+
+        self.assertFalse(safe_sender["IsBroadcaster"])
+        self.assertFalse(safe_sender["IsModerator"])
+        self.assertFalse(safe_sender["IsGameAdministrator"])
+        self.assertFalse(safe_sender["IsGameModerator"])
+        self.assertTrue(safe_sender["IsSubscriber"])
+        self.assertTrue(safe_sender["IsVip"])
+        self.assertEqual(safe_sender["Username"], "owner")
+        self.assertEqual(safe_sender["PlatformId"], "42")
+        self.assertEqual(safe_sender["SubTier"], 3)
+        # Original dict is not mutated
+        self.assertTrue(raw_sender["IsBroadcaster"])
 
 
 class SendItemsDuringDungeonPreparationTests(unittest.IsolatedAsyncioTestCase):

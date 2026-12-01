@@ -32,6 +32,7 @@ Use `-s tests` without `-t .`: `tests` is not a package. In a worktree with no
 | `bot/config.py` | `get_settings()` for environment variables, `ChannelConfig` and `load_channels()` for `channels.json` |
 | `bot/clients/` | The shared HTTP session (`session.py`) and the game query client (`query.py`) |
 | `bot/middleman.py`, `bot/multichat_command.py` | HTTP clients for the middleman and ravenfall-multichat, on the shared session |
+| `bot/gameio.py` | Game I/O helpers (`send_ravenfall`, `wait_for_message`, `get_sender_str`, `wait_while_dungeon_prepares`), `RavenfallResponse`, and item-send exceptions (`GameTimeoutError`, etc.) |
 | `bot/ravenfallloc.py`, `data/definitions.yaml` | Game string identification and translation |
 | `bot/questexp.py` | The `expPercent` translation argument: a quest reward's exp as a share of the player's level |
 | `bot/streamquests.py` | Reads stream quest offers and picks the one a town is most likely to finish |

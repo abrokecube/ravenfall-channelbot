@@ -23,16 +23,28 @@ from ..commands.exceptions import CommandError
 # from utils.commands_rf import RFChannelConverter, TwitchUsername, RFItemConverter
 
 from ..ravenfallmanager import RFChannelManager
-from ..middleman import send_to_server_and_wait_response, send_to_client, send_to_server
 from ..ravenfallloc import pl
 from ..exceptions import OutOfStockError
 from ..models import ScrollType, RFChannelEvent, RFChannelSubEvent
 from bot.config import get_settings
+from bot.gameio import (
+    CouldNotSendItemsError,
+    CouldNotSendMessageError,
+    GameTimeoutError,
+    ItemNotFoundError,
+    OutOfItemsError,
+    PartialSendError,
+    RecipientNotFoundError,
+    UnconfirmedSendError,
+    get_sender_str,
+    send_ravenfall,
+    wait_for_message,
+    wait_while_dungeon_prepares,
+)
 from bot.multichat_command import get_char_coins, get_char_items, track_item_use, track_coin_use
 from bot.message_templates import RavenBotTemplates
 from database.session import get_async_session
-from database.utils import get_formatted_sender_data, add_credits, get_user_credits, get_channel
-from dataclasses import dataclass
+from database.utils import add_credits, get_user_credits, get_channel
 from bot.messageprocessor import RavenfallMessage
 import logging
 import json
@@ -43,7 +55,6 @@ from ravenpy.ravenpy import Item
 import os
 import asyncio
 import random
-import json
 from twitchAPI.helper import first
 from utils.utils import upload_to_bin
 from bot.ravenfallrestarttask import RestartReason
@@ -61,62 +72,12 @@ RAID_SCROLL_SIZE = 3
 DUNGEON_SCROLL_SIZE = 5
 MAX_QUEUE_SIZE = 20
 NON_MOD_MAX_BATCH_SCROLLS = 99
-# How long a gift waits for the game to finish preparing a dungeon
-DUNGEON_PREP_MAX_WAIT = 300
 
 # Held from checking a balance until it is deducted, so that a user can't spend it twice
 credit_locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
 
 assert DUNGEON_SCROLL_SIZE <= NON_MOD_MAX_BATCH_SCROLLS, "Non-mods won't be able to queue dungeon scrolls!"
 assert RAID_SCROLL_SIZE <= NON_MOD_MAX_BATCH_SCROLLS, "Non-mods won't be able to queue raid scrolls!"
-
-@dataclass
-class RavenfallResponse:
-    response: RavenfallMessage
-    response_id: str
-    formatted_response: str
-
-class BaseItemSendException(Exception):
-    def __init__(self, message: str, items_sent: int = 0):
-        super().__init__(message)
-        self.message = message
-        self.items_sent = items_sent
-
-class CouldNotSendMessageError(BaseItemSendException):
-    pass
-
-class CouldNotSendItemsError(BaseItemSendException):
-    pass
-
-class TimeoutError(BaseItemSendException):
-    pass
-
-class OutOfItemsError(BaseItemSendException):
-    pass
-
-class PartialSendError(BaseItemSendException):
-    pass
-
-class ItemNotFoundError(BaseItemSendException):
-    pass
-
-class RecipientNotFoundError(BaseItemSendException):
-    pass
-
-class UnconfirmedSendError(BaseItemSendException):
-    """A gift got no reply and checking the recipient's inventory could not settle whether it arrived.
-
-    `items_sent` is what was confirmed before it. `unconfirmed` items may or may not
-    have arrived, so they must be neither resent nor refunded automatically.
-    `recipient_absent` means the recipient left, so their count can be checked when
-    they return, against `baseline`.
-    """
-    def __init__(self, message: str, items_sent: int = 0, unconfirmed: int = 0,
-                 baseline: int | None = None, recipient_absent: bool = False):
-        super().__init__(message, items_sent)
-        self.unconfirmed = unconfirmed
-        self.baseline = baseline
-        self.recipient_absent = recipient_absent
 
 # Seconds between the checks of a recipient's inventory after a gift got no reply
 VERIFY_RETRY_DELAY = 3
@@ -144,99 +105,6 @@ def fill_whitespace(text: str, pattern: str = ". "):
         return " " + repeated + " "
 
     return re.sub(r' +', repl, text)
-async def get_sender_str(channel: RFChannel, sender_username: str):
-    """Return formatted sender data for `sender_username` in `channel`."""
-    async with get_async_session() as session:
-        sender = await get_formatted_sender_data(session, channel.channel_id, sender_username)
-    return sender
-
-async def send_ravenfall(channel: RFChannel, message: str, timeout: int = 15, forward: bool = True):
-    """Send a command to Ravenfall and return a parsed RavenfallResponse.
-
-    With `forward` the game's reply is passed on to RavenBot, which posts it in
-    chat. Turn it off for checks the user doesn't need to see.
-
-    Raises:
-        CouldNotSendMessageError: If communication failed.
-        TimeoutError: If no response was received within `timeout` seconds.
-    """
-    response = await send_to_server_and_wait_response(channel.middleman_connection_id, message, timeout=timeout)
-    if not response.get("success", False):
-        logger.error(f"Could not talk to Ravenfall: {response}")
-        raise CouldNotSendMessageError("Could not talk to Ravenfall")
-    if response["timeout"]:
-        raise TimeoutError("Timed out waiting for response")
-    response_dict = response["responses"][0]
-
-    match = channel.rfloc.identify_string(response_dict['Format'])
-    formatted_response = channel.rfloc.translate_string(response_dict['Format'], response_dict['Args'], match).strip()
-    edited_response = response_dict.copy()
-    edited_response["CorrelationId"] = None
-    edited_response["Format"] = formatted_response
-    edited_response["Args"] = []
-    if forward:
-        await send_to_client(channel.middleman_connection_id, json.dumps(edited_response))
-
-    response_id = None
-    if match is not None:
-        response_id = match.key
-    return RavenfallResponse(
-        response = response_dict,
-        response_id = response_id,
-        formatted_response = formatted_response
-    )
-
-async def wait_for_message(channel: RFChannel, check, timeout: int = 15):
-    """Wait for a Ravenfall message matching `check` and return a RavenfallResponse.
-
-    Raises:
-        TimeoutError: If waiting times out.
-    """
-    response = await channel.ravenfall_waiter.wait_for_message(check, timeout=timeout)
-    if response is None:
-        raise TimeoutError("Timed out waiting for response")
-    response_dict = response
-    match = channel.rfloc.identify_string(response_dict['Format'])
-    formatted_response = channel.rfloc.translate_string(response_dict['Format'], response_dict['Args'], match).strip()
-    edited_response = response_dict.copy()
-    edited_response["CorrelationId"] = None
-    edited_response["Format"] = formatted_response
-    edited_response["Args"] = []
-
-    response_id = None
-    if match is not None:
-        response_id = match.key
-    return RavenfallResponse(
-        response = response_dict,
-        response_id = response_id,
-        formatted_response = formatted_response
-    )
-
-async def wait_while_dungeon_prepares(channel: RFChannel, on_wait=None, max_wait: float = DUNGEON_PREP_MAX_WAIT) -> bool:
-    """Wait until the game has finished preparing a dungeon.
-
-    The game doesn't answer commands while it prepares one, so a gift sent then
-    times out. `on_wait` is awaited once if there is anything to wait for.
-    Returns whether it waited.
-
-    Raises:
-        TimeoutError: If the dungeon is still being prepared after `max_wait` seconds.
-    """
-    if channel.sub_event != RFChannelSubEvent.DUNGEON_PREPARE:
-        return False
-    logger.info(f"Waiting for {channel.channel_name} to finish preparing a dungeon before gifting")
-    if on_wait is not None:
-        try:
-            await on_wait()
-        except Exception:
-            logger.warning("Could not say that the gift is waiting for the dungeon", exc_info=True)
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + max_wait
-    while channel.sub_event == RFChannelSubEvent.DUNGEON_PREPARE:
-        if loop.time() >= deadline:
-            raise TimeoutError("The game is still preparing a dungeon")
-        await asyncio.sleep(1)
-    return True
 
 async def get_coins_count(channel: RFChannel):
     """Return total coins available across characters in `channel`."""
@@ -290,7 +158,6 @@ async def get_all_item_count(channel: RFChannel) -> Dict[str, int]:
                 total_items[item.name] = user_item["amount"]
     return total_items
 
-NO_SENDER_ID = "00000000-0000-0000-0000-000000000000"
 ITEM_NOT_OWNED_IDS = ("item_not_owned", "set_pet_not_owned")
 ITEM_NOT_IN_INVENTORY_IDS = ("item_not_found", "item_not_found_suggest")
 
@@ -316,7 +183,7 @@ async def query_player_item_count(channel: RFChannel, user_name: str, item: Item
             timeout=timeout,
             forward=False,
         )
-    except (TimeoutError, CouldNotSendMessageError) as e:
+    except (GameTimeoutError, CouldNotSendMessageError) as e:
         log.info(f"!count {item.name} as {user_name}: no answer ({e})")
         return None
     args = response.response.get("Args") or []
@@ -596,7 +463,7 @@ async def send_items(target_user_name: str, channel: RFChannel, item_name: str, 
             )
             try:
                 if not done:
-                    raise TimeoutError("Timed out waiting for response")
+                    raise GameTimeoutError("Timed out waiting for response")
                 response = done.pop().result()
             except Exception as e:
                 log.info(f"Failed to send {item.name} to {target_user_name} from {user_item['user_name']}: {e!r}", exc_info=True)
@@ -795,7 +662,7 @@ class RedeemRFCog(Cog):
             await asyncio.sleep(0.5)
             await ctx.send(f"❌ Error: You are not in the game. You have been refunded.")
             return
-        except (CouldNotSendMessageError, CouldNotSendItemsError, TimeoutError) as e:
+        except (CouldNotSendMessageError, CouldNotSendItemsError, GameTimeoutError) as e:
             await ctx.cancel()
             logger.error(f"Error in coin redeem: {e}")
             await ctx.send(f"❌ Error: {e}. Please try again. You have been refunded.")
@@ -977,7 +844,7 @@ class RedeemRFCog(Cog):
             await asyncio.sleep(0.5)
             await ctx.message.send(f"❌ Error: You are not in the game. Your credits were not deducted.")
             return
-        except (CouldNotSendMessageError, CouldNotSendItemsError, TimeoutError, ItemNotFoundError) as e:
+        except (CouldNotSendMessageError, CouldNotSendItemsError, GameTimeoutError, ItemNotFoundError) as e:
             logger.error(f"Error in command: {e}")
             await ctx.message.send(f"❌ Error: {e}. Your credits were not deducted.")
             return
@@ -1170,7 +1037,7 @@ class RedeemRFCog(Cog):
             await asyncio.sleep(0.5)
             await ctx.message.send(f"❌ Error: You are not in the game. Your credits were not deducted.")
             return
-        except (CouldNotSendMessageError, CouldNotSendItemsError, TimeoutError, ItemNotFoundError, PartialSendError) as e:
+        except (CouldNotSendMessageError, CouldNotSendItemsError, GameTimeoutError, ItemNotFoundError, PartialSendError) as e:
             logger.error(f"Error in command: {e}")
             await ctx.message.send(f"❌ Error: {e}")
             return
