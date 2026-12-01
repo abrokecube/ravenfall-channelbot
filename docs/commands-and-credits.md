@@ -203,7 +203,8 @@ that only produce a RavenBot chat reply (`!help`, `!pubsub`) and the debug-only
   receive gifts from the others.
 - **Listing**: anyone can use `!control list` (aliases `!control who`,
   `!controllable`, `-c` for another town). It lists the streamer's characters in
-  the town that aren't blocked. Over 5 names it shows the first 5 and a paste
+  the town that aren't blocked, each with its character number (`abrokecube #1`,
+  1 to 3, from multichat's `index` for that town). Over 5 names it shows the first 5 and a paste
   link to the full list, like `!uses` and `!loot`; if the upload fails it says
   how many more there are.
 - **User bans**: admins use `!control ban <user>`, `!control unban <user>` and

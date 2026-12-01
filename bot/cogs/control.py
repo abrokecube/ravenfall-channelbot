@@ -74,12 +74,11 @@ ELEVATED_SENDER_FLAGS = (
 )
 
 
-async def get_owner_characters() -> set[str] | None:
-    """Return lowercase logins of the streamer's own characters, or None on failure.
+async def get_owner_char_entries() -> list[dict] | None:
+    """The streamer's characters from multichat's `get_char_info()`, or None on failure.
 
-    Uses multichat's `get_char_info()` (the same character registry used by
-    `restockscrolls` and `countloyaltypoints`) plus `OWNER_TWITCH_USERNAME` from
-    settings. Fails closed (returns None) if multichat does not return HTTP 200.
+    Each entry has `user_name`, `index` (the character number, 1-based) and the
+    `channel_id` of the town it's in. Only well-formed entries are kept.
     """
     try:
         resp = await get_char_info()
@@ -89,14 +88,28 @@ async def get_owner_characters() -> set[str] | None:
     if not isinstance(resp, dict) or resp.get("status") != 200 or not isinstance(resp.get("data"), list):
         logger.warning(f"Multichat get_char_info returned unexpected response: {resp!r}")
         return None
-
-    owners = {
-        entry["user_name"].strip().lower()
-        for entry in resp["data"]
+    return [
+        entry for entry in resp["data"]
         if isinstance(entry, dict)
         and isinstance(entry.get("user_name"), str)
         and entry["user_name"].strip()
-    }
+    ]
+
+
+async def get_owner_characters(entries: list[dict] | None = None) -> set[str] | None:
+    """Return lowercase logins of the streamer's own characters, or None on failure.
+
+    Uses multichat's `get_char_info()` (the same character registry used by
+    `restockscrolls` and `countloyaltypoints`) plus `OWNER_TWITCH_USERNAME` from
+    settings. Fails closed (returns None) if multichat does not return HTTP 200.
+    Pass `entries` from `get_owner_char_entries()` to avoid fetching them again.
+    """
+    if entries is None:
+        entries = await get_owner_char_entries()
+    if entries is None:
+        return None
+
+    owners = {entry["user_name"].strip().lower() for entry in entries}
     owner_login = (get_settings().owner_twitch_username or "").strip().lower()
     if owner_login:
         owners.add(owner_login)
@@ -356,7 +369,8 @@ class ControlCog(Cog):
             channel: Target channel.
         """
         await self._ensure_switches_loaded()
-        owner_characters = await get_owner_characters()
+        entries = await get_owner_char_entries()
+        owner_characters = await get_owner_characters(entries) if entries is not None else None
         try:
             players = await channel.get_players()
         except Exception:
@@ -371,7 +385,17 @@ class ControlCog(Cog):
             for p in players
             if isinstance(p, dict) and isinstance(p.get("name"), str) and p["name"].strip()
         }
-        names = sorted((owner_characters & in_town) - self._blocked)
+        # The character number of each account's character in this town.
+        numbers = {
+            entry["user_name"].strip().lower(): entry["index"]
+            for entry in entries
+            if str(entry.get("channel_id")) == str(channel.channel_id)
+            and isinstance(entry.get("index"), int)
+        }
+        names = [
+            f"{name} #{numbers[name]}" if name in numbers else name
+            for name in sorted((owner_characters & in_town) - self._blocked)
+        ]
         off = "" if self.is_enabled(channel.channel_id) else " (!control is off here)"
         if not names:
             await ctx.message.reply(f"No characters can be controlled in {channel.channel_name}.{off}")
