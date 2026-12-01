@@ -1,0 +1,483 @@
+"""!control cog: lets chatters run allowlisted Ravenfall commands on the streamer's characters.
+
+Translates chat text through `bot/gamecommands/` and sends the game message directly
+through the middleman (`bot/gameio.py:send_ravenfall`) with a safe sender
+(`get_sender_str(..., safe=True)`). Never posts chat through multichat.
+
+Defaults to OFF globally and per town on startup until an administrator enables it.
+"""
+
+import asyncio
+from contextlib import AsyncExitStack
+import logging
+import math
+
+from bot.commands.checks import MinPermissionLevel
+from bot.commands.cog import Cog
+from bot.commands.converters import RFChannelConverter
+from bot.commands.cooldown import Cooldown
+from bot.commands.decorators import checks, command, parameter
+from bot.commands.enums import BucketType, UserRole
+from bot.commands.events import CommandEvent
+from bot.config import get_settings
+from bot.gamecommands import CommandRefused, TranslateContext, translate
+from bot.gamecommands.parsers import player_name
+from bot.gameio import (
+    CouldNotSendMessageError,
+    GameTimeoutError,
+    get_sender_str,
+    send_ravenfall,
+)
+from bot.gifting import gift_lock
+from bot.message_builders import RavenBotMessageBuilder
+from bot.multichat_command import get_char_info
+from bot.ravenfallchannel import RFChannel
+from database.session import get_async_session
+from database.utils import get_channel_sender_map, record_control_log
+
+logger = logging.getLogger(__name__)
+
+# Identifiers that move items or coins and must serialize with the credit system's gifts.
+GIFT_IDENTIFIERS = frozenset(("gift_item", "send_item"))
+
+# Visual-only handlers (ObservePlayer.cs, PlayerScale.cs) do not send a reply on success.
+SILENT_IDENTIFIERS = frozenset(("observe", "set_player_scale"))
+DEFAULT_COMMAND_TIMEOUT = 15
+SILENT_COMMAND_TIMEOUT = 2
+
+ELEVATED_SENDER_FLAGS = (
+    "IsBroadcaster",
+    "IsModerator",
+    "IsGameAdministrator",
+    "IsGameModerator",
+)
+
+
+async def get_owner_characters() -> set[str] | None:
+    """Return lowercase logins of the streamer's own characters, or None on failure.
+
+    Uses multichat's `get_char_info()` (the same character registry used by
+    `restockscrolls` and `countloyaltypoints`) plus `OWNER_TWITCH_USERNAME` from
+    settings. Fails closed (returns None) if multichat does not return HTTP 200.
+    """
+    try:
+        resp = await get_char_info()
+    except Exception:
+        logger.warning("Failed to fetch owner characters from multichat", exc_info=True)
+        return None
+    if not isinstance(resp, dict) or resp.get("status") != 200 or not isinstance(resp.get("data"), list):
+        logger.warning(f"Multichat get_char_info returned unexpected response: {resp!r}")
+        return None
+
+    owners = {
+        entry["user_name"].strip().lower()
+        for entry in resp["data"]
+        if isinstance(entry, dict)
+        and isinstance(entry.get("user_name"), str)
+        and entry["user_name"].strip()
+    }
+    owner_login = (get_settings().owner_twitch_username or "").strip().lower()
+    if owner_login:
+        owners.add(owner_login)
+    return owners
+
+
+class ControlCog(Cog):
+    """Cog for `!control <character> !<game command ...>` and its admin kill switch."""
+
+    def __init__(
+        self,
+        event_manager,
+        *,
+        cooldown_rate: int | None = None,
+        cooldown_seconds: float | None = None,
+    ):
+        super().__init__(event_manager)
+        self._cooldown_rate = cooldown_rate
+        self._cooldown_seconds = cooldown_seconds
+        self._user_cooldown: Cooldown | None = None
+        self._character_locks: dict[str, asyncio.Lock] = {}
+        # Kill switch: defaults to OFF everywhere on startup.
+        self._global_enabled: bool = False
+        self._town_enabled: dict[str, bool] = {}
+
+    def _get_user_cooldown(self) -> Cooldown:
+        if self._user_cooldown is None:
+            settings = get_settings()
+            rate = settings.control_cooldown_rate if self._cooldown_rate is None else self._cooldown_rate
+            seconds = settings.control_cooldown_seconds if self._cooldown_seconds is None else self._cooldown_seconds
+            self._user_cooldown = Cooldown(rate, seconds, BucketType.USER)
+        return self._user_cooldown
+
+    def _character_lock(self, character: str) -> asyncio.Lock:
+        key = character.lower()
+        lock = self._character_locks.get(key)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._character_locks[key] = lock
+        return lock
+
+    def is_enabled(self, channel_id: str | int) -> bool:
+        """Whether `!control` is currently enabled in `channel_id`."""
+        cid = str(channel_id)
+        if cid in self._town_enabled:
+            return self._town_enabled[cid]
+        return self._global_enabled
+
+    def set_global_enabled(self, enabled: bool) -> None:
+        """Turn `!control` on or off globally, clearing per-town overrides."""
+        self._global_enabled = enabled
+        self._town_enabled.clear()
+
+    def set_town_enabled(self, channel_id: str | int, enabled: bool) -> None:
+        """Turn `!control` on or off for one town."""
+        self._town_enabled[str(channel_id)] = enabled
+
+    def _cooldown_message(self, retry_after: float) -> str:
+        wait = max(1, math.ceil(retry_after))
+        return f"Please wait {wait}s before using !control again."
+
+    async def _log_attempt(
+        self,
+        *,
+        channel: RFChannel,
+        ctx: CommandEvent,
+        character: str,
+        raw_text: str,
+        allowed: bool,
+        identifier: str | None = None,
+        content=None,
+        sender_name: str | None = None,
+        refusal_reason: str | None = None,
+    ) -> None:
+        try:
+            async with get_async_session() as session:
+                await record_control_log(
+                    session,
+                    channel_id=channel.channel_id,
+                    channel_name=channel.channel_name,
+                    user_id=ctx.message.author_id,
+                    user_login=ctx.message.author_login,
+                    character=character,
+                    raw_text=raw_text,
+                    allowed=allowed,
+                    identifier=identifier,
+                    content=content,
+                    sender_name=sender_name,
+                    refusal_reason=refusal_reason,
+                )
+        except Exception:
+            logger.error("Failed to record !control log entry", exc_info=True)
+
+    async def _refuse(
+        self,
+        ctx: CommandEvent,
+        channel: RFChannel,
+        character: str,
+        raw_text: str,
+        reason: str,
+    ) -> None:
+        await self._log_attempt(
+            channel=channel,
+            ctx=ctx,
+            character=character,
+            raw_text=raw_text,
+            allowed=False,
+            refusal_reason=reason,
+        )
+        await ctx.message.reply(reason)
+
+    async def _apply_switch(
+        self,
+        ctx: CommandEvent,
+        *,
+        channel: RFChannel | None,
+        all_: bool,
+        enabled: bool,
+    ) -> None:
+        state_word = "enabled" if enabled else "disabled"
+        if all_ or channel is None:
+            self.set_global_enabled(enabled)
+            logger.info(f"!control {state_word} globally by {ctx.message.author_login}")
+            await ctx.message.reply(f"!control is now {state_word} globally.")
+            return
+        self.set_town_enabled(channel.channel_id, enabled)
+        logger.info(f"!control {state_word} for {channel.channel_name} by {ctx.message.author_login}")
+        await ctx.message.reply(f"!control is now {state_word} for {channel.channel_name}.")
+
+    @command(
+        name="control enable",
+        aliases=["control on", "controlenable"],
+    )
+    @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
+    @parameter("all_", display_name="all", aliases=["a", "global", "g"])
+    @checks(MinPermissionLevel(UserRole.ADMINISTRATOR))
+    async def control_enable(
+        self,
+        ctx: CommandEvent,
+        *,
+        channel: RFChannel = "this",
+        all_: bool = False,
+    ):
+        """Enables !control for this town or globally (--all).
+
+        Args:
+            channel: Target channel.
+            all_: Enable for every town.
+        """
+        await self._apply_switch(ctx, channel=channel, all_=all_, enabled=True)
+
+    @command(
+        name="control enable all",
+        aliases=["control on all", "control enable global", "control on global"],
+    )
+    @checks(MinPermissionLevel(UserRole.ADMINISTRATOR))
+    async def control_enable_all(self, ctx: CommandEvent):
+        """Enables !control globally across all towns."""
+        await self._apply_switch(ctx, channel=None, all_=True, enabled=True)
+
+    @command(
+        name="control disable",
+        aliases=["control off", "controldisable", "control kill"],
+    )
+    @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
+    @parameter("all_", display_name="all", aliases=["a", "global", "g"])
+    @checks(MinPermissionLevel(UserRole.ADMINISTRATOR))
+    async def control_disable(
+        self,
+        ctx: CommandEvent,
+        *,
+        channel: RFChannel = "this",
+        all_: bool = False,
+    ):
+        """Disables !control for this town or globally (--all).
+
+        Args:
+            channel: Target channel.
+            all_: Disable for every town.
+        """
+        await self._apply_switch(ctx, channel=channel, all_=all_, enabled=False)
+
+    @command(
+        name="control disable all",
+        aliases=[
+            "control off all",
+            "control disable global",
+            "control off global",
+            "control kill all",
+        ],
+    )
+    @checks(MinPermissionLevel(UserRole.ADMINISTRATOR))
+    async def control_disable_all(self, ctx: CommandEvent):
+        """Disables !control globally across all towns."""
+        await self._apply_switch(ctx, channel=None, all_=True, enabled=False)
+
+    @command(
+        name="control status",
+        aliases=["controlstatus"],
+    )
+    @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
+    @checks(MinPermissionLevel(UserRole.ADMINISTRATOR))
+    async def control_status(self, ctx: CommandEvent, *, channel: RFChannel = "this"):
+        """Reports whether !control is enabled in this town and globally.
+
+        Args:
+            channel: Target channel.
+        """
+        town_state = "enabled" if self.is_enabled(channel.channel_id) else "disabled"
+        global_state = "enabled" if self._global_enabled else "disabled"
+        await ctx.message.reply(
+            f"!control is {town_state} for {channel.channel_name} (global: {global_state})."
+        )
+
+    @command(name="control")
+    @parameter("game_command", greedy=True)
+    @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
+    async def control(
+        self,
+        ctx: CommandEvent,
+        character: str,
+        game_command: str,
+        *,
+        channel: RFChannel = "this",
+    ):
+        """Runs an allowlisted Ravenfall command on one of the streamer's characters.
+
+        Args:
+            character: The streamer's character in this town.
+            game_command: The Ravenfall command to run, e.g. !train fishing 90.
+            channel: Target channel.
+        """
+        raw_text = ctx.message.text or game_command
+        raw_char = character.lstrip("@").lower()
+
+        if not self.is_enabled(channel.channel_id):
+            await self._refuse(ctx, channel, raw_char, raw_text, "!control is currently disabled.")
+            return
+
+        cd = self._get_user_cooldown()
+        retry_after = cd.get_retry_after(ctx)
+        if retry_after > 0:
+            await self._refuse(ctx, channel, raw_char, raw_text, self._cooldown_message(retry_after))
+            return
+
+        try:
+            char_name = player_name(character)
+        except CommandRefused as e:
+            await self._refuse(ctx, channel, raw_char, raw_text, str(e))
+            return
+        char_lower = char_name.lower()
+
+        owner_characters = await get_owner_characters()
+        if owner_characters is None:
+            await self._refuse(
+                ctx,
+                channel,
+                char_lower,
+                raw_text,
+                "Could not verify the streamer's characters right now.",
+            )
+            return
+
+        if char_lower not in owner_characters:
+            await self._refuse(
+                ctx,
+                channel,
+                char_lower,
+                raw_text,
+                f"{char_name} is not one of the streamer's characters.",
+            )
+            return
+
+        try:
+            players = await channel.get_players()
+        except Exception:
+            logger.warning(f"Failed to query players for {channel.channel_name}", exc_info=True)
+            players = None
+
+        if players is None:
+            await self._refuse(
+                ctx,
+                channel,
+                char_lower,
+                raw_text,
+                "Could not check who is in this town right now.",
+            )
+            return
+
+        players_in_town = {
+            p["name"].strip().lower()
+            for p in players
+            if isinstance(p, dict) and isinstance(p.get("name"), str) and p["name"].strip()
+        }
+        if char_lower not in players_in_town:
+            await self._refuse(
+                ctx,
+                channel,
+                char_lower,
+                raw_text,
+                f"{char_name} is not in {channel.channel_name}.",
+            )
+            return
+
+        try:
+            async with get_async_session() as session:
+                sender_map = await get_channel_sender_map(
+                    session,
+                    channel.channel_id,
+                    players_in_town,
+                    safe=True,
+                )
+        except Exception:
+            logger.warning("Failed to load channel sender map for !control", exc_info=True)
+            sender_map = {}
+
+        translate_ctx = TranslateContext(
+            owner_characters=owner_characters,
+            players_in_town=players_in_town,
+            find_user=lambda name: sender_map.get(name.lower()),
+        )
+
+        try:
+            game_cmd = translate(game_command, translate_ctx)
+        except CommandRefused as e:
+            await self._refuse(ctx, channel, char_lower, raw_text, str(e))
+            return
+        except Exception:
+            logger.error(f"Unexpected error translating !control command {game_command!r}", exc_info=True)
+            await self._refuse(ctx, channel, char_lower, raw_text, "Could not process that command.")
+            return
+
+        retry_after = cd.get_retry_after(ctx)
+        if retry_after > 0:
+            await self._refuse(ctx, channel, char_lower, raw_text, self._cooldown_message(retry_after))
+            return
+        cd.update_rate_limit(ctx)
+
+        sender_target = (game_cmd.sender_name or char_lower).lower()
+
+        async with AsyncExitStack() as stack:
+            await stack.enter_async_context(self._character_lock(char_lower))
+            if game_cmd.identifier in GIFT_IDENTIFIERS:
+                await stack.enter_async_context(gift_lock(channel))
+
+            sender = await get_sender_str(channel, sender_target, safe=True)
+            if any(sender.get(flag) for flag in ELEVATED_SENDER_FLAGS):
+                logger.error(f"Refusing to send !control message with elevated sender flags: {sender!r}")
+                await self._refuse(ctx, channel, char_lower, raw_text, "Could not build a safe sender.")
+                return
+
+            payload = RavenBotMessageBuilder(
+                sender=sender,
+                identifier=game_cmd.identifier,
+                content=game_cmd.content,
+            ).build()
+
+            timeout = (
+                SILENT_COMMAND_TIMEOUT
+                if game_cmd.identifier in SILENT_IDENTIFIERS
+                else DEFAULT_COMMAND_TIMEOUT
+            )
+            try:
+                await send_ravenfall(channel, payload, timeout=timeout, forward=True)
+            except GameTimeoutError as e:
+                if game_cmd.identifier not in SILENT_IDENTIFIERS:
+                    await self._log_attempt(
+                        channel=channel,
+                        ctx=ctx,
+                        character=char_lower,
+                        raw_text=raw_text,
+                        allowed=False,
+                        identifier=game_cmd.identifier,
+                        content=game_cmd.content,
+                        sender_name=sender_target,
+                        refusal_reason=str(e),
+                    )
+                    await ctx.message.reply("Ravenfall did not respond in time.")
+                    return
+            except CouldNotSendMessageError as e:
+                await self._log_attempt(
+                    channel=channel,
+                    ctx=ctx,
+                    character=char_lower,
+                    raw_text=raw_text,
+                    allowed=False,
+                    identifier=game_cmd.identifier,
+                    content=game_cmd.content,
+                    sender_name=sender_target,
+                    refusal_reason=str(e),
+                )
+                await ctx.message.reply("Could not reach Ravenfall right now.")
+                return
+
+        await self._log_attempt(
+            channel=channel,
+            ctx=ctx,
+            character=char_lower,
+            raw_text=raw_text,
+            allowed=True,
+            identifier=game_cmd.identifier,
+            content=game_cmd.content,
+            sender_name=sender_target,
+            refusal_reason=None,
+        )
