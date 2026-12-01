@@ -233,6 +233,20 @@ class ControlBlockedCharacter(Base):
     added_at = Column(DateTime, nullable=True)
 
 
+class ControlBannedUser(Base):
+    """A Twitch user banned from !control.
+
+    Matched by user id when it was found at ban time, so a rename doesn't get
+    around it, and by login otherwise.
+    """
+    __tablename__ = 'control_banned_users'
+
+    login = Column(String, primary_key=True)  # lowercase login at ban time
+    user_id = Column(String, nullable=True, index=True)
+    added_by = Column(String, nullable=True)
+    added_at = Column(DateTime, nullable=True)
+
+
 async def create_all_tables():
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)

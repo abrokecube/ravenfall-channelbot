@@ -201,6 +201,11 @@ that only produce a RavenBot chat reply (`!help`, `!pubsub`) and the debug-only
   `control_blocked_characters` and loaded with the switches, so `!control` stays
   off until both load. A blocked character can't be controlled but can still
   receive gifts from the others.
+- **User bans**: admins use `!control ban <user>`, `!control unban <user>` and
+  `!control banned`. Bans are saved in `control_banned_users` with the Twitch
+  user id looked up at ban time, so a renamed account stays banned; if Twitch
+  can't find the user, the ban matches the login only. A banned user's attempts
+  are refused and logged, before any lookups.
 - **Target validation**: `<character>` must be one of the streamer's characters
   (from multichat's `get_char_info()` plus `OWNER_TWITCH_USERNAME`) AND present
   in the town (`channel.get_players()`). Both lookups fail closed if unavailable.

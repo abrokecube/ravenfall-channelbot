@@ -373,6 +373,77 @@ class BlacklistTests(ControlTestBase):
         self.assertFalse(self.cog.is_blocked("stock1"))
 
 
+class UserBanTests(ControlTestBase):
+    ADMIN = {UserRole.ADMINISTRATOR}
+
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        await self.cog.set_town_enabled(self.town1.channel_id, True)
+        # Twitch login lookups: troll -> id 777.
+        users = {"troll": SimpleNamespace(id="777")}
+
+        async def get_users(logins):
+            for login in logins:
+                if login in users:
+                    yield users[login]
+
+        self.manager.chat = SimpleNamespace(twitch=SimpleNamespace(get_users=get_users))
+
+    async def test_banned_user_is_refused_and_logged(self):
+        replies = await self.dispatch("!control ban @Troll", user="admin", roles=self.ADMIN)
+        self.assertEqual(replies, ["troll can no longer use !control."])
+
+        replies = await self.dispatch("!control stock1 !train fishing", user="troll", user_id="777")
+        self.assertEqual(replies, ["You can't use !control."])
+        self.send_mock.assert_not_awaited()
+        self.char_info_mock.assert_not_awaited()
+        logs = await self.control_logs()
+        self.assertEqual(logs[-1].user_login, "troll")
+        self.assertFalse(logs[-1].allowed)
+
+        # Others can still use it.
+        replies = await self.dispatch("!control stock1 !train fishing", user="friend")
+        self.assertEqual(replies, [])
+        self.assertEqual(len(self.sent_calls), 1)
+
+    async def test_a_renamed_user_is_still_banned_by_id(self):
+        await self.dispatch("!control ban troll", user="admin", roles=self.ADMIN)
+        replies = await self.dispatch("!control stock1 !train fishing", user="newname", user_id="777")
+        self.assertEqual(replies, ["You can't use !control."])
+
+    async def test_a_user_twitch_cannot_find_is_banned_by_login(self):
+        replies = await self.dispatch("!control ban ghost", user="admin", roles=self.ADMIN)
+        self.assertEqual(replies, ["ghost can no longer use !control."])
+        replies = await self.dispatch("!control stock1 !train fishing", user="ghost")
+        self.assertEqual(replies, ["You can't use !control."])
+
+    async def test_unban_list_and_restart(self):
+        await self.dispatch("!control ban troll", user="admin", roles=self.ADMIN)
+        await self.dispatch("!control ban ghost", user="admin", roles=self.ADMIN)
+        replies = await self.dispatch("!control banned", user="admin", roles=self.ADMIN)
+        self.assertEqual(replies, ["Banned from !control: ghost, troll"])
+
+        restarted = ControlCog(self.event_manager)
+        await restarted._ensure_switches_loaded()
+        self.assertTrue(restarted.is_banned("someone", "777"))
+        self.assertTrue(restarted.is_banned("ghost", None))
+
+        replies = await self.dispatch("!control unban troll", user="admin", roles=self.ADMIN)
+        self.assertEqual(replies, ["troll can use !control again."])
+        replies = await self.dispatch("!control unban troll", user="admin", roles=self.ADMIN)
+        self.assertEqual(replies, ["troll was not banned from !control."])
+        self.assertFalse(self.cog.is_banned("troll", "777"))
+
+    async def test_only_admins_can_ban(self):
+        for role in (UserRole.USER, UserRole.MODERATOR):
+            await self.dispatch("!control ban troll", user=f"u_{role.value}", roles={role})
+        self.assertFalse(self.cog.is_banned("troll", "777"))
+
+    async def test_bad_username_is_refused(self):
+        replies = await self.dispatch("!control ban not-a-name!", user="admin", roles=self.ADMIN)
+        self.assertEqual(replies, ["'not-a-name!' is not a Twitch username."])
+
+
 class TargetValidationAndTranslationTests(ControlTestBase):
     async def asyncSetUp(self):
         await super().asyncSetUp()

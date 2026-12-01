@@ -2,7 +2,7 @@ import json
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession
 from database.models import (
     User, Channel, Character, SenderData, TwitchAuth, UserCredits, UserCreditTransaction, ControlLog,
-    ControlSwitch, ControlBlockedCharacter,
+    ControlSwitch, ControlBlockedCharacter, ControlBannedUser,
 )
 from typing import Any, Iterable, Union, Optional, Tuple
 from sqlalchemy import delete, func, select, update
@@ -463,5 +463,31 @@ async def unblock_control_character(session: AsyncSession, name: str) -> bool:
     result = await session.execute(
         delete(ControlBlockedCharacter).where(ControlBlockedCharacter.name == name.lower())
     )
+    await session.flush()
+    return result.rowcount > 0
+
+
+async def load_control_banned_users(session: AsyncSession) -> dict[str, Optional[str]]:
+    """Every user banned from !control, as {lowercase login: user id or None}."""
+    rows = (await session.execute(select(ControlBannedUser))).scalars()
+    return {row.login: row.user_id for row in rows}
+
+
+async def ban_control_user(
+    session: AsyncSession, login: str, user_id: Optional[str], added_by: Optional[str] = None
+) -> None:
+    """Ban a Twitch user from !control."""
+    await session.merge(ControlBannedUser(
+        login=login.lower(),
+        user_id=str(user_id) if user_id is not None else None,
+        added_by=added_by,
+        added_at=datetime.now(),
+    ))
+    await session.flush()
+
+
+async def unban_control_user(session: AsyncSession, login: str) -> bool:
+    """Lift a !control ban. False if the user wasn't banned."""
+    result = await session.execute(delete(ControlBannedUser).where(ControlBannedUser.login == login.lower()))
     await session.flush()
     return result.rowcount > 0
