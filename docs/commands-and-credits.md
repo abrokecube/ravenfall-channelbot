@@ -201,6 +201,11 @@ that only produce a RavenBot chat reply (`!help`, `!pubsub`) and the debug-only
   `control_blocked_characters` and loaded with the switches, so `!control` stays
   off until both load. A blocked character can't be controlled but can still
   receive gifts from the others.
+- **Listing**: anyone can use `!control list` (aliases `!control who`,
+  `!controllable`, `-c` for another town). It lists the streamer's characters in
+  the town that aren't blocked. Over 5 names it shows the first 5 and a paste
+  link to the full list, like `!uses` and `!loot`; if the upload fails it says
+  how many more there are.
 - **User bans**: admins use `!control ban <user>`, `!control unban <user>` and
   `!control banned`. Bans are saved in `control_banned_users` with the Twitch
   user id looked up at ban time, so a renamed account stays banned; if Twitch

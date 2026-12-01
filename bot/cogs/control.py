@@ -9,6 +9,7 @@ The on/off switch is saved in the database; with nothing saved it is off everywh
 
 import asyncio
 from contextlib import AsyncExitStack
+from datetime import datetime, timezone
 import logging
 import re
 
@@ -34,6 +35,7 @@ from bot.message_builders import RavenBotMessageBuilder
 from bot.multichat_command import get_char_info
 from bot.ravenfallchannel import RFChannel
 from database.session import get_async_session
+from utils.utils import upload_to_bin
 from database.utils import (
     CONTROL_SWITCH_GLOBAL,
     ban_control_user,
@@ -58,6 +60,9 @@ GIFT_IDENTIFIERS = frozenset(("gift_item", "send_item"))
 SILENT_IDENTIFIERS = frozenset(("observe", "set_player_scale"))
 DEFAULT_COMMAND_TIMEOUT = 15
 SILENT_COMMAND_TIMEOUT = 2
+
+# How many names `!control list` shows in chat before the paste link.
+LIST_SHOWN = 5
 
 TWITCH_LOGIN_RE = re.compile(r"^[a-z0-9_]{1,25}$")
 
@@ -341,6 +346,56 @@ class ControlCog(Cog):
         await ctx.message.reply(
             f"!control is {town_state} for {channel.channel_name} (global: {global_state})."
         )
+
+    @command(name="control list", aliases=["control who", "controllable"])
+    @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
+    async def control_list(self, ctx: CommandEvent, *, channel: RFChannel = "this"):
+        """Lists the characters !control can drive in this town.
+
+        Args:
+            channel: Target channel.
+        """
+        await self._ensure_switches_loaded()
+        owner_characters = await get_owner_characters()
+        try:
+            players = await channel.get_players()
+        except Exception:
+            logger.warning(f"Failed to query players for {channel.channel_name}", exc_info=True)
+            players = None
+        if owner_characters is None or players is None:
+            await ctx.message.reply("Could not check the streamer's characters right now.")
+            return
+
+        in_town = {
+            p["name"].strip().lower()
+            for p in players
+            if isinstance(p, dict) and isinstance(p.get("name"), str) and p["name"].strip()
+        }
+        names = sorted((owner_characters & in_town) - self._blocked)
+        off = "" if self.is_enabled(channel.channel_id) else " (!control is off here)"
+        if not names:
+            await ctx.message.reply(f"No characters can be controlled in {channel.channel_name}.{off}")
+            return
+        await ctx.message.reply(await self._shorten_names(channel, names) + off)
+
+    async def _shorten_names(self, channel: RFChannel, names: list[str]) -> str:
+        """A few names and a paste link to the rest, like !uses and !loot."""
+        count = f"{len(names)} controllable"
+        if len(names) <= LIST_SHOWN:
+            return f"{count}: {', '.join(names)}"
+        paste = [
+            f"Characters !control can drive in {channel.channel_name} "
+            f"({len(names)}, {datetime.now(timezone.utc).strftime('%d %B %Y %H:%M:%S UTC')}):",
+            "",
+            *names,
+        ]
+        try:
+            paste_url = await upload_to_bin("\n".join(paste))
+        except Exception:
+            logger.exception("Couldn't upload the !control character list")
+            paste_url = None
+        shown = f"{count}: {', '.join(names[:LIST_SHOWN])} and {len(names) - LIST_SHOWN} more"
+        return f"{shown} ✦ {paste_url}" if paste_url else shown
 
     @command(name="control ban")
     @checks(MinPermissionLevel(UserRole.ADMINISTRATOR))

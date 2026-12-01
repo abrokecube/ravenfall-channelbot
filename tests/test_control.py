@@ -371,6 +371,65 @@ class BlacklistTests(ControlTestBase):
         self.assertFalse(self.cog.is_blocked("stock1"))
 
 
+class ListTests(ControlTestBase):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        await self.cog.set_town_enabled(self.town1.channel_id, True)
+        self.upload = mock.AsyncMock(return_value="https://pastes.dev/abc")
+        patcher = mock.patch.object(control, "upload_to_bin", self.upload)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def add_characters(self, count):
+        extra = [f"alt{i:02d}" for i in range(count)]
+        self.char_info_mock.return_value["data"].extend({"user_name": n} for n in extra)
+        self.town1.players.extend(extra)
+
+    async def test_a_short_list_is_said_in_chat(self):
+        replies = await self.dispatch("!control list")
+        self.assertEqual(replies, ["3 controllable: ownerchar, stock1, stock2"])
+        self.upload.assert_not_awaited()
+
+    async def test_blocked_and_absent_characters_are_left_out(self):
+        await self.dispatch("!control block stock2", user="admin", roles={UserRole.ADMINISTRATOR})
+        # awaystock is the streamer's but not in town1.
+        replies = await self.dispatch("!control list")
+        self.assertEqual(replies, ["2 controllable: ownerchar, stock1"])
+
+    async def test_a_long_list_gets_a_paste_link(self):
+        self.add_characters(10)
+        replies = await self.dispatch("!control list")
+        self.assertEqual(replies, [
+            "13 controllable: alt00, alt01, alt02, alt03, alt04 and 8 more ✦ https://pastes.dev/abc"
+        ])
+        pasted = self.upload.await_args.args[0].splitlines()
+        self.assertIn("in town1 (13,", pasted[0])
+        self.assertEqual(pasted[2:], sorted(["ownerchar", "stock1", "stock2"] + [f"alt{i:02d}" for i in range(10)]))
+
+    async def test_a_failed_upload_still_answers(self):
+        self.add_characters(10)
+        self.upload.side_effect = RuntimeError("paste site down")
+        replies = await self.dispatch("!control list")
+        self.assertEqual(replies, ["13 controllable: alt00, alt01, alt02, alt03, alt04 and 8 more"])
+
+    async def test_says_when_control_is_off(self):
+        self.town2.players = ["awaystock", "bob"]
+        replies = await self.dispatch("!control list", town=self.town2)
+        self.assertEqual(replies, ["1 controllable: awaystock (!control is off here)"])
+        replies = await self.dispatch("!controllable -c=town2")
+        self.assertEqual(replies, ["1 controllable: awaystock (!control is off here)"])
+
+    async def test_says_when_no_one_can_be_controlled(self):
+        self.town1.players = ["bob", "stranger"]
+        replies = await self.dispatch("!control list")
+        self.assertEqual(replies, ["No characters can be controlled in town1."])
+
+    async def test_fails_closed_when_lookups_fail(self):
+        self.town1.query_error = True
+        replies = await self.dispatch("!control list")
+        self.assertEqual(replies, ["Could not check the streamer's characters right now."])
+
+
 class UserBanTests(ControlTestBase):
     ADMIN = {UserRole.ADMINISTRATOR}
 
