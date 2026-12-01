@@ -598,7 +598,7 @@ class RedeemRFCog(Cog):
         except RecipientNotFoundError as e:
             logger.error(f"Error in command: {e}")
             await asyncio.sleep(0.5)
-            await ctx.message.send(f"❌ Error: You are not in the game. Your credits were not deducted.")
+            await ctx.message.send(f"❌ Error: {recipient_name} is not in the game.")
             return
         except (CouldNotSendMessageError, CouldNotSendItemsError, GameTimeoutError, ItemNotFoundError, PartialSendError) as e:
             logger.error(f"Error in command: {e}")

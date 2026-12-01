@@ -228,6 +228,7 @@ async def send_coins(target_user_name: str, channel: RFChannel, amount: int, on_
             coins_remaining = amount
         else:
             coins_remaining = total_coins
+        to_send_total = coins_remaining
         one_coin_successful = False
         for user in char_coins["data"]:
             if coins_remaining <= 0:
@@ -265,7 +266,7 @@ async def send_coins(target_user_name: str, channel: RFChannel, amount: int, on_
                     )
                 )
             except Exception as e:
-                logger.error(f"Failed to send coins to {target_user_name} from {user['user_name']}: {send_exception}", exc_info=True)
+                logger.error(f"Failed to send coins to {target_user_name} from {user['user_name']}: {e!r}", exc_info=True)
                 response = None
                 send_exception = e
 
@@ -278,9 +279,11 @@ async def send_coins(target_user_name: str, channel: RFChannel, amount: int, on_
             if response.response_id not in ("gift_coins", "gift_coins_one"):
                 logger.info(f"Failed to send coins to {target_user_name} from {user['user_name']}: {response.response_id}")
                 if response.response_id in ("gift_player_not_found", "send_player_not_found", "gift_fail_target_missing"):
-                    raise RecipientNotFoundError("Recipient is not in the game")
+                    raise RecipientNotFoundError("Recipient is not in the game", to_send_total - coins_remaining)
                 if not one_coin_successful:
                     raise CouldNotSendItemsError("Failed to send coins")
+                # Nothing was sent from this character: try the next one
+                continue
             if response.response_id == "gift_coins_one":
                 coins_to_send = 1
             else:
@@ -294,7 +297,7 @@ async def send_coins(target_user_name: str, channel: RFChannel, amount: int, on_
             one_coin_successful = True
 
         if amount != -1 and coins_remaining > 0:
-            raise PartialSendError(f"Ran out of coins ({coins_remaining} remaining)", total_coins - coins_remaining)
+            raise PartialSendError(f"Ran out of coins ({coins_remaining} remaining)", amount - coins_remaining)
 
 
 async def gift_once(

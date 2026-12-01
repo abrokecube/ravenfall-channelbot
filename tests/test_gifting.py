@@ -141,6 +141,62 @@ class SendItemsDuringDungeonPreparationTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(RFChannelSubEvent.DUNGEON_PREPARE, sent_during)
 
 
+class SendCoinsTests(unittest.IsolatedAsyncioTestCase):
+    """send_coins gathers coins from several stock characters, one gift each."""
+
+    async def send(self, replies, amount, coins=(10, 10, 10)):
+        """Run send_coins with stock characters holding `coins`; `replies` are the gift replies in order."""
+        town = make_town()
+        char_coins = {"data": [{"user_name": f"stock{i}", "coins": c} for i, c in enumerate(coins)]}
+        replies = list(replies)
+        gifts_from = []
+
+        async def send_ravenfall(channel, message, timeout=15, forward=True):
+            if message == "warmup":
+                return RavenfallResponse(response={}, response_id=None, formatted_response="")
+            gifts_from.append(message)
+            response_id, args = replies.pop(0)
+            return RavenfallResponse(response={"Args": args}, response_id=response_id, formatted_response="")
+
+        def gift_item(sender, recipient_user_name, item_name, item_count):
+            return sender
+
+        with (
+            mock.patch.object(gifting.random, "shuffle", lambda _list: None),
+            mock.patch.object(gifting, "get_char_coins", mock.AsyncMock(return_value=char_coins)),
+            mock.patch.object(gifting, "get_sender_str", mock.AsyncMock(side_effect=lambda _ch, name: name)),
+            mock.patch.object(gifting, "track_coin_use", mock.AsyncMock()),
+            mock.patch.object(gifting, "send_ravenfall", send_ravenfall),
+            mock.patch.object(gifting.RavenBotTemplates, "query_resources", return_value="warmup"),
+            mock.patch.object(gifting.RavenBotTemplates, "gift_item", side_effect=gift_item),
+        ):
+            await gifting.send_coins("viewer", town, amount)
+        return gifts_from
+
+    async def test_a_failed_gift_after_a_success_moves_on_to_the_next_character(self):
+        gifts_from = await self.send(
+            [("gift_coins", ["viewer", 10]), ("something_else", []), ("gift_coins", ["viewer", 5])],
+            amount=15,
+        )
+        self.assertEqual(gifts_from, ["stock0", "stock1", "stock2"])
+
+    async def test_running_out_reports_what_was_sent(self):
+        with self.assertRaises(gifting.PartialSendError) as caught:
+            await self.send(
+                [("gift_coins", ["viewer", 10]), ("gift_coins", ["viewer", 4]), ("something_else", [])],
+                amount=25,
+            )
+        self.assertEqual(caught.exception.items_sent, 14)
+
+    async def test_recipient_leaving_reports_what_was_sent(self):
+        with self.assertRaises(gifting.RecipientNotFoundError) as caught:
+            await self.send(
+                [("gift_coins", ["viewer", 10]), ("gift_player_not_found", [])],
+                amount=20,
+            )
+        self.assertEqual(caught.exception.items_sent, 10)
+
+
 class GiftLockTests(unittest.TestCase):
     def test_same_lock_per_town_and_distinct_across_towns(self):
         town_a = SimpleNamespace(channel_id="lock-test-a")
