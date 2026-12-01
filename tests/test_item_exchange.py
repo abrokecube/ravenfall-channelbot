@@ -17,8 +17,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.pool import StaticPool
 
-from bot import exchange_log, gameio
-from bot.cogs import exchange, redeem_rf
+from bot import exchange_log, gameio, gifting
+from bot.cogs import exchange
 from bot.gameio import (
     GameTimeoutError, OutOfItemsError, PartialSendError, RavenfallResponse,
     RecipientNotFoundError, UnconfirmedSendError,
@@ -160,7 +160,7 @@ class SessionTestCase(DatabaseTestCase):
             mock.patch.object(exchange, "query_player_item_count", count),
             mock.patch.object(exchange, "get_sendable_stock", stock),
             mock.patch.object(exchange, "get_stock_account_names", accounts),
-            mock.patch.object(redeem_rf, "send_items", self.send_items),
+            mock.patch.object(gifting, "send_items", self.send_items),
         ]
         for p in self.session_patches:
             p.start()
@@ -680,18 +680,18 @@ class SendItemsVerificationTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.Event().wait()
 
         with (
-            mock.patch.object(redeem_rf.ravenpy, "search_item", return_value=[(ITEM, 100)]),
-            mock.patch.object(redeem_rf, "get_char_items", mock.AsyncMock(return_value=char_items)),
-            mock.patch.object(redeem_rf, "get_sender_str", mock.AsyncMock(return_value={})),
-            mock.patch.object(redeem_rf, "track_item_use", mock.AsyncMock()),
-            mock.patch.object(redeem_rf, "send_ravenfall", no_reply),
-            mock.patch.object(redeem_rf, "wait_for_message", never),
-            mock.patch.object(redeem_rf, "query_player_item_count", count),
-            mock.patch.object(redeem_rf, "VERIFY_RETRY_DELAY", 0),
-            mock.patch.object(redeem_rf.RavenBotTemplates, "gift_item", return_value="gift"),
-            mock.patch.object(redeem_rf.RavenBotTemplates, "query_item_count", return_value="count"),
+            mock.patch.object(gifting.ravenpy, "search_item", return_value=[(ITEM, 100)]),
+            mock.patch.object(gifting, "get_char_items", mock.AsyncMock(return_value=char_items)),
+            mock.patch.object(gifting, "get_sender_str", mock.AsyncMock(return_value={})),
+            mock.patch.object(gifting, "track_item_use", mock.AsyncMock()),
+            mock.patch.object(gifting, "send_ravenfall", no_reply),
+            mock.patch.object(gifting, "wait_for_message", never),
+            mock.patch.object(gifting, "query_player_item_count", count),
+            mock.patch.object(gifting, "VERIFY_RETRY_DELAY", 0),
+            mock.patch.object(gifting.RavenBotTemplates, "gift_item", return_value="gift"),
+            mock.patch.object(gifting.RavenBotTemplates, "query_item_count", return_value="count"),
         ):
-            await redeem_rf.send_items("viewer", town, ITEM.name, 2, verify_recipient=True)
+            await gifting.send_items("viewer", town, ITEM.name, 2, verify_recipient=True)
 
     async def test_gift_that_arrived_is_counted(self):
         await self.send([5, 7])
@@ -717,10 +717,10 @@ class SendItemsVerificationTests(unittest.IsolatedAsyncioTestCase):
         send = mock.AsyncMock(return_value=reply)
         sender = {"Id": "abc", "PlatformId": "123"}
         with (
-            mock.patch.object(redeem_rf, "get_sender_str", mock.AsyncMock(return_value=sender)),
-            mock.patch.object(redeem_rf, "send_ravenfall", send),
+            mock.patch.object(gifting, "get_sender_str", mock.AsyncMock(return_value=sender)),
+            mock.patch.object(gifting, "send_ravenfall", send),
         ):
-            self.assertEqual(await redeem_rf.query_player_item_count(town, "viewer", ITEM), 4)
+            self.assertEqual(await gifting.query_player_item_count(town, "viewer", ITEM), 4)
         self.assertFalse(send.await_args.kwargs["forward"])
 
     async def count_reply(self, response_id, args):
@@ -728,10 +728,10 @@ class SendItemsVerificationTests(unittest.IsolatedAsyncioTestCase):
         reply = RavenfallResponse(response={"Args": args}, response_id=response_id, formatted_response="")
         sender = {"Id": gameio.NO_SENDER_ID, "PlatformId": "1"}
         with (
-            mock.patch.object(redeem_rf, "get_sender_str", mock.AsyncMock(return_value=sender)),
-            mock.patch.object(redeem_rf, "send_ravenfall", mock.AsyncMock(return_value=reply)),
+            mock.patch.object(gifting, "get_sender_str", mock.AsyncMock(return_value=sender)),
+            mock.patch.object(gifting, "send_ravenfall", mock.AsyncMock(return_value=reply)),
         ):
-            return await redeem_rf.query_player_item_count(town, "viewer", ITEM)
+            return await gifting.query_player_item_count(town, "viewer", ITEM)
 
     async def test_item_missing_from_inventory_counts_as_zero(self):
         # What the game sends when the player has none: it searches their inventory and suggests
@@ -749,17 +749,17 @@ class SendItemsVerificationTests(unittest.IsolatedAsyncioTestCase):
         reply = RavenfallResponse(response={"Args": [3, ITEM.name]}, response_id="item_count", formatted_response="")
         sender = {"Id": gameio.NO_SENDER_ID, "PlatformId": "1300710657"}
         with (
-            mock.patch.object(redeem_rf, "get_sender_str", mock.AsyncMock(return_value=sender)),
-            mock.patch.object(redeem_rf, "send_ravenfall", mock.AsyncMock(return_value=reply)),
+            mock.patch.object(gifting, "get_sender_str", mock.AsyncMock(return_value=sender)),
+            mock.patch.object(gifting, "send_ravenfall", mock.AsyncMock(return_value=reply)),
         ):
-            self.assertEqual(await redeem_rf.query_player_item_count(town, "viewer", ITEM), 3)
+            self.assertEqual(await gifting.query_player_item_count(town, "viewer", ITEM), 3)
 
     async def test_count_query_needs_sender_data(self):
         town = SimpleNamespace(channel_id="v", channel_name="v")
         sender = {"Id": gameio.NO_SENDER_ID, "PlatformId": None}
-        with mock.patch.object(redeem_rf, "get_sender_str", mock.AsyncMock(return_value=sender)):
+        with mock.patch.object(gifting, "get_sender_str", mock.AsyncMock(return_value=sender)):
             with self.assertRaises(RecipientNotFoundError):
-                await redeem_rf.query_player_item_count(town, "viewer", ITEM)
+                await gifting.query_player_item_count(town, "viewer", ITEM)
 
 
 class CommandRegistrationTests(unittest.TestCase):

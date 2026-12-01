@@ -95,15 +95,17 @@ The code is in `bot/cogs/redeem_rf.py`, with storage in `database/models.py`
 - **Prices**: `ITEM_VALUES_PATH`, by default `data/item_values.json`. A price of 0
   means not redeemable, and soulbound items are refused. `scripts/baseitemvalues.py`
   and `scripts/itemcreditprice.py` generate the price data.
-- **Sending stock**: `send_items` and `send_coins` gather stock across the town's
-  characters through `get_char_items` and `get_char_coins`, send
-  `RavenBotTemplates.gift_item` through `send_ravenfall`, and report it with
-  `track_item_use` and `track_coin_use`. `channel_item_gift_locks` serialises this
-  per town. With `verify_recipient=True`, `send_items` counts the recipient's items
+- **Sending stock**: `bot/gifting.py` (`send_items`, `gift_once`, `send_coins`)
+  gathers stock across the town's characters through `get_char_items` and
+  `get_char_coins`, sends `RavenBotTemplates.gift_item` through `send_ravenfall`
+  (`bot/gameio.py`), and reports it with `track_item_use` and `track_coin_use`.
+  `gift_lock` (`channel_item_gift_locks`) serialises this per town. With
+  `verify_recipient=True`, `gift_once` counts the recipient's items
   (`query_player_item_count`, a `!count` sent as them with `forward=False` so it stays
   out of chat) before each gift, and settles a gift that got no reply by counting
   again instead of treating it as failed. When that can't be settled it raises
-  `UnconfirmedSendError`, and nothing should be resent or refunded for it.
+  `UnconfirmedSendError` (`bot/gameio.py`), and nothing should be resent or refunded
+  for it.
 
 Keep the deduct-after-success order for anything else that spends credits.
 

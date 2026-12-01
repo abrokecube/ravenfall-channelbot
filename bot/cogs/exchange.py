@@ -24,6 +24,7 @@ from sqlalchemy import select
 from ravenpy import ravenpy
 from ravenpy.ravenpy import Item
 
+from bot import gifting
 from bot.config import get_settings
 from bot.ravenfallchannel import RFChannel
 from bot.exchange_log import (
@@ -35,6 +36,7 @@ from bot.gameio import (
     OutOfItemsError, PartialSendError, RecipientNotFoundError, UnconfirmedSendError,
     wait_while_dungeon_prepares,
 )
+from bot.gifting import query_player_item_count
 from bot.models import RFChannelSubEvent
 from bot.multichat_command import get_char_items
 from bot.ravenfallloc import pl
@@ -50,8 +52,6 @@ from ..commands.converters import RangeInt, RFChannelConverter, RFItemConverter,
 from ..commands.decorators import checks, command, parameter
 from ..commands.enums import UserRole
 from ..commands.events import CommandEvent
-from . import redeem_rf
-from .redeem_rf import query_player_item_count
 
 FEE = 10
 GIFT_WINDOW = 120.0  # seconds of unpaused time to send the gifts
@@ -645,7 +645,7 @@ class ExchangeRun:
             return result
         self.log.info(f"Gifting {n}x {it.name} ({kind})")
         try:
-            await redeem_rf.send_items(
+            await gifting.send_items(
                 self.user_login, self.channel, it.name, n,
                 on_busy=lambda: self.say("The game is preparing a dungeon. Your items will be sent once it's ready."),
                 verify_recipient=True, log=self.log,
@@ -1036,7 +1036,7 @@ class ExchangeCog(Cog):
         log.info(f"Pending row {row.id}: gifting {row.count}x {item.name} ({row.kind})")
         n = row.count
         try:
-            await redeem_rf.send_items(login, channel, item.name, n, verify_recipient=True, log=log)
+            await gifting.send_items(login, channel, item.name, n, verify_recipient=True, log=log)
             await self._update_row(row, count=0)
             return got + n, False
         except PartialSendError as e:

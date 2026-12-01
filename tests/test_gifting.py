@@ -10,8 +10,7 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from bot import gameio
-from bot.cogs import redeem_rf
+from bot import gameio, gifting
 from bot.gameio import GameTimeoutError, RavenfallResponse
 from bot.models import RFChannelSubEvent
 
@@ -125,21 +124,37 @@ class SendItemsDuringDungeonPreparationTests(unittest.IsolatedAsyncioTestCase):
 
         on_busy = mock.AsyncMock()
         with (
-            mock.patch.object(redeem_rf.ravenpy, "search_item", return_value=[(item, 100)]),
-            mock.patch.object(redeem_rf, "get_char_items", mock.AsyncMock(return_value=char_items)),
-            mock.patch.object(redeem_rf, "get_sender_str", mock.AsyncMock(return_value="sender")),
-            mock.patch.object(redeem_rf, "track_item_use", mock.AsyncMock()),
-            mock.patch.object(redeem_rf, "send_ravenfall", send_ravenfall),
-            mock.patch.object(redeem_rf, "wait_for_message", never_matches),
-            mock.patch.object(redeem_rf.RavenBotTemplates, "gift_item", return_value="gift"),
-            mock.patch.object(redeem_rf.RavenBotTemplates, "query_item_count", return_value="count"),
+            mock.patch.object(gifting.ravenpy, "search_item", return_value=[(item, 100)]),
+            mock.patch.object(gifting, "get_char_items", mock.AsyncMock(return_value=char_items)),
+            mock.patch.object(gifting, "get_sender_str", mock.AsyncMock(return_value="sender")),
+            mock.patch.object(gifting, "track_item_use", mock.AsyncMock()),
+            mock.patch.object(gifting, "send_ravenfall", send_ravenfall),
+            mock.patch.object(gifting, "wait_for_message", never_matches),
+            mock.patch.object(gifting.RavenBotTemplates, "gift_item", return_value="gift"),
+            mock.patch.object(gifting.RavenBotTemplates, "query_item_count", return_value="count"),
             mock.patch("asyncio.sleep", finish_preparing_after(town, 2)),
         ):
-            await redeem_rf.send_items("viewer", town, "rune sword", 2, on_busy=on_busy)
+            await gifting.send_items("viewer", town, "rune sword", 2, on_busy=on_busy)
 
         on_busy.assert_awaited_once()
         self.assertTrue(sent_during)
         self.assertNotIn(RFChannelSubEvent.DUNGEON_PREPARE, sent_during)
+
+
+class GiftLockTests(unittest.TestCase):
+    def test_same_lock_per_town_and_distinct_across_towns(self):
+        town_a = SimpleNamespace(channel_id="lock-test-a")
+        town_b = SimpleNamespace(channel_id="lock-test-b")
+        try:
+            lock_a1 = gifting.gift_lock(town_a)
+            lock_a2 = gifting.gift_lock(town_a)
+            lock_b = gifting.gift_lock(town_b)
+            self.assertIs(lock_a1, lock_a2)
+            self.assertIsNot(lock_a1, lock_b)
+            self.assertIsInstance(lock_a1, asyncio.Lock)
+        finally:
+            gifting.channel_item_gift_locks.pop("lock-test-a", None)
+            gifting.channel_item_gift_locks.pop("lock-test-b", None)
 
 
 if __name__ == "__main__":
