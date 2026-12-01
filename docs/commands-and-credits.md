@@ -109,6 +109,74 @@ The code is in `bot/cogs/redeem_rf.py`, with storage in `database/models.py`
 
 Keep the deduct-after-success order for anything else that spends credits.
 
+## The `!control` translation layer
+
+`bot/gamecommands/` is the pure translation behind a planned
+`!control <character> !command args` feature: a chatter makes one of the
+streamer's own Ravenfall characters run a game command. The bot builds the
+game message itself and sends it through the middleman as RavenBot would,
+instead of posting chat as that account. Nothing here sends anything:
+`translate(text, ctx)` returns a `GameCommand(identifier, content)` - the
+identifier and JSON content of the message, matching what the game's handler
+for that identifier deserializes - or raises `CommandRefused` with a short
+message for the chatter. The cog that calls it builds the sender with
+`get_sender_str(safe=True)` (all permission flags false, so the game's own
+streamer-only checks still refuse) and does the sending.
+
+```python
+from bot.gamecommands import CommandRefused, TranslateContext, translate
+
+ctx = TranslateContext(owner_characters={"owner", "stock0"}, players_in_town={...})
+try:
+    command = translate("!train fishing 90", ctx)
+    # GameCommand(identifier="task", content={"Task": "Fishing", "Arguments": ["fishing", "90"]})
+except CommandRefused as e:
+    ...  # reply with str(e)
+```
+
+### The allowlist
+
+Every command RavenBot registers (`DefaultTextCommandHandler.cs`) has one
+entry in `bot/gamecommands/table.py` with an explicit state:
+
+- `ALLOWED` - translated (its handler may still refuse bad arguments).
+- `DENIED` - the streamer's decision; refused as "not allowed".
+- `UNDECIDED` - denied for now, grouped so the streamer can allow it later.
+
+**To flip a command, change its `state` in `table.py` - that one line.**
+Commands whose forms differ (!dungeon, !raid, !arena, !hero, !ravebridge,
+!tower, !boat, !shop, !title, !loadout, !big/!small, !show, !weather) carry a
+`forms` mapping of "form -> state" instead; those dicts live at the top of
+`bot/gamecommands/handlers.py` and each form flips on its own line, so
+allowing `!tower all` (say) never touches anything else. `""` is the bare
+command, a word is the exact first word after it, and `<arg>`/`<target>` is
+"with any arguments". Tests pin every state (`tests/test_game_commands.py`,
+including the undecided set), so a flip shows up there first.
+
+### Validation on top of RavenBot
+
+The parsing follows the RavenBot source (each handler cites its
+`*Processor.cs`), with deliberate strictness the bot itself does not have:
+
+- Subcommands match the **exact first word**. RavenBot substring-matches some
+  (`!dungeon xyz stop` stops the dungeon); here it is refused.
+- Item names resolve through `ravenpy.search_item` (score >= 85, as in
+  `bot/gifting.py`) and the game receives the canonical `item.name`.
+- Player names must match `^[A-Za-z0-9_]{1,25}$` (a leading `@` is dropped).
+  `!gift`/`!send` recipients must be in `TranslateContext.owner_characters`.
+- Counts are positive ints with caps (levels <= 999, scrolls <= 100, craft
+  amounts <= 100k, gifts <= 100k items / 1B coins); `!exp` uses exp scrolls.
+- Pass-through commands the game parses itself (!quest, !tower, !boat, the
+  gems and pets commands...) only accept plain short words, so no extra
+  words can be smuggled into the game's own parsers.
+
+`!control`-era notes: `!exp` deliberately maps to `use_exp_scroll`, not the
+live `exp_multiplier` registration (RavenBot registers `!exp` twice and the
+multiplier one wins; the policy wants the scroll one). `!inspect <target>`
+needs the *sender* swapped to the target, which a `GameCommand` cannot carry,
+so only bare `!inspect` translates. Commands that only produce a RavenBot chat
+reply (`!help`, `!pubsub`) and the debug-only `!drop`/`!add` are refused.
+
 ## Item exchange
 
 `bot/cogs/exchange.py`, logging in `bot/exchange_log.py`.

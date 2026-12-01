@@ -33,6 +33,7 @@ Use `-s tests` without `-t .`: `tests` is not a package. In a worktree with no
 | `bot/clients/` | The shared HTTP session (`session.py`) and the game query client (`query.py`) |
 | `bot/middleman.py`, `bot/multichat_command.py` | HTTP clients for the middleman and ravenfall-multichat, on the shared session |
 | `bot/gameio.py` | Game I/O helpers (`send_ravenfall`, `wait_for_message`, `get_sender_str`, `wait_while_dungeon_prepares`), `RavenfallResponse`, and item-send exceptions (`GameTimeoutError`, etc.) |
+| `bot/gamecommands/` | The `!control` translation layer: `translate()` turns chat text into the game message RavenBot would send, behind the allowlist in `table.py` (per-form states in `handlers.py`) |
 | `bot/gifting.py` | Stock queries, inventory checks (`query_player_item_count`, `verify_gift`), per-town gift locks (`gift_lock`), and gifting helpers (`gift_once`, `send_items`, `send_coins`) |
 | `bot/ravenfallloc.py`, `data/definitions.yaml` | Game string identification and translation |
 | `bot/questexp.py` | The `expPercent` translation argument: a quest reward's exp as a share of the player's level |
@@ -44,7 +45,7 @@ Use `-s tests` without `-t .`: `tests` is not a package. In a worktree with no
 | `database/` | Tables in `models.py`, helpers in `utils.py`, session in `session.py` |
 | `ravenpy/` | RavenNest API client, shared with `ravenhelper-bot` |
 | `utils/` | Sandboxie process control (`runshell.py`), routines, alert monitors, helpers |
-| `tests/` | `test_channel_bugfixes.py`, `test_clients.py`, `test_command_framework.py`, `test_config.py`, `test_gifting.py`, `test_item_exchange.py`, `test_item_uses.py`, `test_middleman_api.py`, `test_query_players.py`, `test_quest_exp.py`, `test_ravenfall_updater.py`, `test_ravenfall_shutdown.py`, `test_ravenfall_loc.py`, `test_ravenbot_fallback.py`, `test_single_instance.py`, `test_stream_quests.py`. Helpers: `fastclock.py` (sped-up time for tests that run real restarts and updates), `shared_loc.py` (one loaded `definitions.yaml`) |
+| `tests/` | `test_channel_bugfixes.py`, `test_clients.py`, `test_command_framework.py`, `test_config.py`, `test_game_commands.py`, `test_gifting.py`, `test_item_exchange.py`, `test_item_uses.py`, `test_middleman_api.py`, `test_query_players.py`, `test_quest_exp.py`, `test_ravenfall_updater.py`, `test_ravenfall_shutdown.py`, `test_ravenfall_loc.py`, `test_ravenbot_fallback.py`, `test_single_instance.py`, `test_stream_quests.py`. Helpers: `fastclock.py` (sped-up time for tests that run real restarts and updates), `shared_loc.py` (one loaded `definitions.yaml`) |
 | `scripts/` | One-off scripts, run from the repo root with `python -m scripts.<name>` (e.g. `python -m scripts.itemcreditprice`) |
 
 Sibling repos in the parent folder: `ravenfall-middleman` (Go), `ravenfall-multichat`,
