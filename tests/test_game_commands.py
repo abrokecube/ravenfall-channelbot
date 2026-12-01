@@ -309,6 +309,30 @@ class AllowedCommandsTests(TranslationTestCase):
         ("!boat accept", "boat_command", "accept"),
         ("!boat decline", "boat_command", "decline"),
         ("!boat leave", "boat_command", "leave"),
+        ("!boat build fishing boat", "boat_command", "build fishing boat"),
+        ("!boat buy galleon", "boat_command", "buy galleon"),
+        ("!boat looks", "boat_command", "looks"),
+        ("!boat hull 3", "boat_command", "hull 3"),
+        ("!boat sails clan", "boat_command", "sails clan"),
+        # -- gear and looks ----------------------------------------------------------
+        ("!equip all", "equip", "all"),
+        ("!equip Tank", "equip", "tank"),
+        ("!equip RUNE sword", "equip", "rune sword"),
+        ("!outfit", "outfit_command", ""),
+        ("!outfit save", "outfit_command", "save"),
+        ("!outfit auto off", "outfit_command", "auto off"),
+        ("!outfits mining", "outfit_command", "mining"),
+        ("!pet", "get_pet", None),
+        ("!pet Blue Orb", "set_pet", "blue orb"),
+        ("!claim 2", "redeem_tokens", "2"),
+        ("!redeem 2 5", "redeem_tokens", "2 5"),
+        ("!title 2", "quest_command", "title 2"),
+        ("!title off", "quest_command", "title off"),
+        ("!titles 1", "quest_command", "title 1"),
+        ("!loadout 1 cleave", "skills_command", "loadout 1 cleave"),
+        ("!loadout clear 3", "skills_command", "loadout clear 3"),
+        ("!ravebridge stop", "quest_command", "ravebridge stop"),
+        ("!quest rb stop", "quest_command", "ravebridge stop"),
         # -- skill trees, gems, pets --------------------------------------------------
         ("!tree", "skills_command", ""),
         ("!tree Might", "skills_command", "Might"),
@@ -468,16 +492,14 @@ class DeniedCommandsTests(TranslationTestCase):
         "!upload", "!upload log", "!help", "!pubsub", "!channelpointrewards",
         "!drop", "!drop random", "!add", "!add bob",
         # undecided, denied for now
-        "!equip", "!equip all", "!equip rune sword", "!unequip", "!unequip all",
+        "!unequip", "!unequip all",
         "!toggle", "!toggle helmet", "!toggle cape", "!toggle pet",
         "!diaper", "!appearance", "!appearance tall",
-        "!outfit", "!outfit save", "!outfit mining", "!outfit auto off", "!outfits",
-        "!pet", "!pet blue orb",
-        "!claim", "!claim 2", "!redeem", "!redeem 2 5",
         # mixed commands: the denied forms
-        "!small", "!small zerratar",
+        "!small zerratar",
         "!big zerratar", "!big bob",
-        "!show", "!show bob", "!show home",
+        "!show bob", "!show home",
+        "!inspect bob alice",
         "!arena start", "!arena begin", "!arena end", "!arena cancel",
         "!arena kick bob", "!arena add bob", "!arena startx",
         "!dungeon start", "!dungeon force", "!dungeon stop", "!dungeon stopnow",
@@ -487,18 +509,13 @@ class DeniedCommandsTests(TranslationTestCase):
         "!raid auto", "!raid auto 5",
         "!raid zerratar", "!raid xyzzy",
         "!weather storm", "!weather clear", "!weather rain",
-        "!title 2", "!title off", "!titles 1",
-        "!loadout 1 cleave", "!loadout clear 3",
         "!hero start", "!hero end", "!hero stop",
-        "!ravebridge start", "!ravebridge open", "!ravebridge stop",
+        "!ravebridge start", "!ravebridge open",
         "!tower close", "!tower all", "!tower all part 3", "!tower everyone", "!tower group",
         "!tower auto", "!tower auto on", "!tower quit", "!tower end", "!tower stop",
         "!shop remove 3", "!shop price 3 2500", "!shop report",
-        "!boat build fishing boat", "!boat build sloop", "!boat buy galleon",
-        "!boat look", "!boat looks", "!boat hull 3", "!boat front 1", "!boat middle 2",
-        "!boat back 3", "!boat figurehead 2", "!boat ram 1", "!boat sails clan",
-        "!boat sail 3", "!boat flag none", "!boat wood 1", "!boat planks 2",
         # forms that would only draw an error or usage reply, or send nothing at all
+        "!equip", "!equip xyzzy", "!claim", "!redeem",
         "!enchant", "!use", "!disenchant", "!value", "!req", "!count", "!items",
         "!usage", "!teleport", "!travel", "!duel", "!gift owner", "!send owner",
         "!craft 4", "!brew 5",
@@ -575,12 +592,9 @@ class ExactFirstWordTests(TranslationTestCase):
     # so they must not get around those commands' denied forms.
     ROUTED_BYPASSES = [
         "!quest ravebridge start",
-        "!quest rb stop",
         "!quest RB start",
         "!quest hero start",
         "!quest hero end",
-        "!quest title 2",
-        "!quest titles off",
         "!tower vote all",
         "!tower vote auto",
         "!tower vote close",
@@ -879,10 +893,20 @@ class RegistryTests(unittest.TestCase):
 
     def test_undecided_entries_are_grouped_for_flipping(self):
         undecided = {alias for alias, spec in REGISTRY.items() if spec.state == UNDECIDED}
-        self.assertEqual(undecided, {
-            "equip", "unequip", "toggle", "diaper", "appearance",
-            "outfit", "outfits", "pet", "claim", "redeem", "show", "small",
-        })
+        self.assertEqual(undecided, {"unequip", "toggle", "diaper", "appearance"})
+
+
+class InspectShowSmallTests(TranslationTestCase):
+    """!inspect sends a named target as that player; bare !show and !small are allowed."""
+
+    def test_inspect_target_is_sent_as_that_player(self):
+        command = self.command("!inspect Bob")
+        self.assertEqual((command.identifier, command.content, command.sender_name), ("inspect", {}, "Bob"))
+        self.assertIsNone(self.command("!inspect").sender_name)
+
+    def test_bare_show_and_small_are_allowed(self):
+        self.assertEqual(self.command("!show").identifier, "observe")
+        self.assertEqual(self.command("!small").identifier, "set_player_scale")
 
 
 if __name__ == "__main__":

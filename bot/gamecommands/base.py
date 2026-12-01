@@ -58,6 +58,11 @@ class GameCommand:
 
     identifier: str
     content: Any
+    # Send the message as this player instead of the controlled character.
+    # RavenBot does this for !inspect <player>, whose target goes in the
+    # message's Sender (InspectCommandProcessor.cs). The caller builds that
+    # sender, with get_sender_str(..., safe=True) like any other.
+    sender_name: str | None = None
 
 
 @dataclass

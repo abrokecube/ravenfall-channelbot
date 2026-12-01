@@ -122,7 +122,7 @@ RAVEBRIDGE_FORMS = {
     "end": ALLOWED,             # the game still asks for streamer/mod flags
     "start": DENIED,             # streamer/mod only
     "open": DENIED,
-    "stop": DENIED,              # only stops helping the hero, but denied for now
+    "stop": ALLOWED,             # only stops helping the hero (QuestChat.Ravebridge)
 }
 
 TOWER_DENIED_FIRST_WORDS = frozenset((
@@ -139,21 +139,21 @@ BOAT_FORMS = {
     "decline": ALLOWED,
     "leave": ALLOWED,
     "list": ALLOWED,            # what each boat needs
-    "build": UNDECIDED,         # has the shipwright build one
-    "buy": UNDECIDED,
-    "look": DENIED,             # boat looks; harmless but not in the policy
-    "looks": DENIED,
-    "hull": DENIED,             # the look-setting slots (BoatLook.Slots)
-    "front": DENIED,
-    "middle": DENIED,
-    "back": DENIED,
-    "figurehead": DENIED,
-    "ram": DENIED,
-    "sails": DENIED,
-    "sail": DENIED,
-    "flag": DENIED,
-    "wood": DENIED,
-    "planks": DENIED,
+    "build": ALLOWED,           # has the shipwright build one
+    "buy": ALLOWED,
+    "look": ALLOWED,            # boat looks
+    "looks": ALLOWED,
+    "hull": ALLOWED,            # the look-setting slots (BoatLook.Slots)
+    "front": ALLOWED,
+    "middle": ALLOWED,
+    "back": ALLOWED,
+    "figurehead": ALLOWED,
+    "ram": ALLOWED,
+    "sails": ALLOWED,
+    "sail": ALLOWED,
+    "flag": ALLOWED,
+    "wood": ALLOWED,
+    "planks": ALLOWED,
 }
 
 SHOP_FORMS = {
@@ -164,11 +164,13 @@ SHOP_FORMS = {
     "report": DENIED,
 }
 
-TITLE_FORMS = {"": ALLOWED, "<arg>": UNDECIDED}
-LOADOUT_FORMS = {"": ALLOWED, "<args>": UNDECIDED}
+TITLE_FORMS = {"": ALLOWED, "<arg>": ALLOWED}
+LOADOUT_FORMS = {"": ALLOWED, "<args>": ALLOWED}
 BIG_FORMS = {"": ALLOWED, "<target>": DENIED}
-SMALL_FORMS = {"": UNDECIDED, "<target>": DENIED}
-SHOW_FORMS = {"": UNDECIDED, "<target>": DENIED}
+SMALL_FORMS = {"": ALLOWED, "<target>": DENIED}
+# A target points the stream's camera at someone or somewhere else: RavenBot
+# only lets moderators do it (VIPs for an island), so it stays denied.
+SHOW_FORMS = {"": ALLOWED, "<target>": DENIED}
 WEATHER_FORMS = {"": ALLOWED, "<arg>": DENIED}
 
 # Combat skills a dungeon/raid style can be set to: the game's SkillUtilities
@@ -224,6 +226,9 @@ _BOTTLE_OR_MAP_QUERIES = frozenset((
 # Words allowed in "!use exp scroll ..." (the game's UseItem.cs redirects any
 # exp+scroll query to UseExpMultiplierScroll and pulls the number out itself).
 _EXP_SCROLL_WORDS = frozenset(("exp", "scroll", "scrolls", "max", "all"))
+
+# !equip's non-item arguments (EquipCommandProcessor.cs help text).
+EQUIP_KEYWORDS = frozenset(("all", "tank", "melee", "ranger", "mage", "healer"))
 
 
 def _refuse_form(name: str, form: str, forms: dict[str, str]) -> None:
@@ -299,12 +304,13 @@ def _scrolls(name: str, words: list[str], ctx: TranslateContext) -> GameCommand:
 
 
 def _inspect(name: str, words: list[str], ctx: TranslateContext) -> GameCommand:
-    # InspectCommandProcessor.cs sends the *target* as the message sender, which
-    # a GameCommand (identifier + content) cannot express; only the bare form,
-    # which inspects the sender, can be translated.
-    if words:
-        raise CommandRefused("Inspecting another character is not supported here")
-    return GameCommand("inspect", {})
+    # InspectCommandProcessor.cs -> InspectPlayerAsync(player): with a name, the
+    # *target* is the message's sender (sender_name) and the content is Empty.
+    if not words:
+        return GameCommand("inspect", {})
+    if len(words) > 1:
+        raise CommandRefused(f"!{name} takes one player name")
+    return GameCommand("inspect", {}, sender_name=player_name(words[0]))
 
 
 def _online(name: str, words: list[str], ctx: TranslateContext) -> GameCommand:
@@ -727,6 +733,41 @@ def _show(name: str, words: list[str], ctx: TranslateContext) -> GameCommand:
     return GameCommand("observe", {})
 
 
+def _equip(name: str, words: list[str], ctx: TranslateContext) -> GameCommand:
+    # EquipCommandProcessor.cs -> EquipAsync(player, args.ToLower()); the game's
+    # EquipItem takes an item, "all" or a role (tank, melee, ranger, mage, healer).
+    if not words:
+        raise CommandRefused("Use !equip <item>, !equip all or a role")
+    first = words[0].lower()
+    if len(words) == 1 and first in EQUIP_KEYWORDS:
+        return GameCommand("equip", first)
+    item = resolve_item(words)
+    return GameCommand("equip", item.name.lower())
+
+
+def _outfit(name: str, words: list[str], ctx: TranslateContext) -> GameCommand:
+    # OutfitCommandProcessor.cs -> OutfitAsync(player, args.Trim()); the game's
+    # OutfitCommand parses save/pin/unpin/auto/upgrade/a skill itself.
+    return GameCommand("outfit_command", check_query(words) if words else "")
+
+
+def _pet(name: str, words: list[str], ctx: TranslateContext) -> GameCommand:
+    # PetCommandProcessor.cs: bare -> GetPetAsync (RavenBot sends Empty, but the
+    # game's GetPet is a ChatBotCommandHandler<string>, so null here), otherwise
+    # SetPetAsync(player, args.ToLower()).
+    if not words:
+        return GameCommand("get_pet", None)
+    return GameCommand("set_pet", check_query(words).lower())
+
+
+def _redeem(name: str, words: list[str], ctx: TranslateContext) -> GameCommand:
+    # StreamerTokenReedeemProcessor.cs -> RedeemStreamerTokenAsync(player, args):
+    # "<item> [amount]", seasonal tokens or tavern-shelf coins.
+    if not words:
+        raise CommandRefused(f"!{name} needs an item")
+    return GameCommand("redeem_tokens", check_query(words))
+
+
 # ---------------------------------------------------------------------------
 # Movement
 # ---------------------------------------------------------------------------
@@ -840,7 +881,7 @@ def _title(name: str, words: list[str], ctx: TranslateContext) -> GameCommand:
     # TitleCommandProcessor.cs -> QuestAsync with "title " + arguments; bare
     # lists the earned titles, a number or off wears one.
     _refuse_form(name, "" if not words else "<arg>", TITLE_FORMS)
-    return GameCommand("quest_command", "title")
+    return GameCommand("quest_command", f"title {check_query(words)}" if words else "title")
 
 
 def _achievements(name: str, words: list[str], ctx: TranslateContext) -> GameCommand:
@@ -927,7 +968,7 @@ def _loadout(name: str, words: list[str], ctx: TranslateContext) -> GameCommand:
     # SkillTreeCommandProcessor.cs (Loadout) prepends "loadout"; bare shows
     # the loadout, arguments fill or clear a slot.
     _refuse_form(name, "" if not words else "<args>", LOADOUT_FORMS)
-    return GameCommand("skills_command", "loadout")
+    return GameCommand("skills_command", f"loadout {check_query(words)}" if words else "loadout")
 
 
 def _respec(name: str, words: list[str], ctx: TranslateContext) -> GameCommand:

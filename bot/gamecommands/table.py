@@ -46,29 +46,31 @@ SPECS: list[CommandSpec] = [
     CommandSpec(("pubsub", "channelpointrewards"), DENIED, None, note="chat reply only"),
 
     # -- undecided, denied for now ----------------------------------------------
-    CommandSpec(("equip",), UNDECIDED, "equip"),
     CommandSpec(("unequip",), UNDECIDED, "unequip"),
     CommandSpec(("toggle",), UNDECIDED, "toggle_helmet", note="helmet/cape/pet visibility"),
     CommandSpec(("diaper",), UNDECIDED, "toggle_diaper_mode"),
     CommandSpec(("appearance",), UNDECIDED, "change_appearance"),
-    CommandSpec(("outfit", "outfits"), UNDECIDED, "outfit_command", note="bare shows the outfit; save/pin/auto/skill change it"),
-    CommandSpec(("pet",), UNDECIDED, "get_pet", note="bare shows the cosmetic pet, an argument sets it; battle pets are !pets"),
-    CommandSpec(("claim", "redeem"), UNDECIDED, "redeem_tokens", note="spends seasonal tokens and tavern-shelf coins"),
-    CommandSpec(("show",), UNDECIDED, "observe", forms=h.SHOW_FORMS, handler=h._show, note="bare points the camera at the character but is undecided; a target needs a sender swap and is denied"),
+
+    # -- gear and looks ---------------------------------------------------------
+    CommandSpec(("equip",), ALLOWED, "equip", handler=h._equip, note="an item, all, or a role"),
+    CommandSpec(("outfit", "outfits"), ALLOWED, "outfit_command", handler=h._outfit, note="all forms: bare, save, pin, auto, a skill"),
+    CommandSpec(("pet",), ALLOWED, "get_pet", handler=h._pet, note="bare shows the cosmetic pet, an argument sets it; battle pets are !pets"),
+    CommandSpec(("claim", "redeem"), ALLOWED, "redeem_tokens", handler=h._redeem, note="spends seasonal tokens and tavern-shelf coins"),
 
     # -- mixed: some forms allowed, some denied ---------------------------------
-    CommandSpec(("small",), UNDECIDED, "set_player_scale", forms=h.SMALL_FORMS, handler=h._small, note="bare is harmless fun but undecided; a target shrinks another player"),
+    CommandSpec(("show",), ALLOWED, "observe", forms=h.SHOW_FORMS, handler=h._show, note="bare points the camera at the character; a target is moderator-only and denied"),
+    CommandSpec(("small",), ALLOWED, "set_player_scale", forms=h.SMALL_FORMS, handler=h._small, note="bare shrinks the character; a target shrinks another player"),
     CommandSpec(("big",), ALLOWED, "set_player_scale", forms=h.BIG_FORMS, handler=h._big, note="bare grows the character; a target is streamer/mod only"),
     CommandSpec(("arena",), ALLOWED, "arena_join", forms=h.ARENA_FORMS, handler=h._arena, note="join/leave allowed; start/end/cancel/kick/add are the streamer's"),
     CommandSpec(("dungeon",), ALLOWED, "dungeon_join", forms=h.DUNGEON_FORMS, handler=h._dungeon, note="bare joins once; skill get/set/clear allowed; the rest is streamer control"),
     CommandSpec(("raid",), ALLOWED, "raid_join", forms=h.RAID_FORMS, handler=h._raid, note="bare joins once; skill get/set/clear allowed; streamer raids denied"),
     CommandSpec(("weather",), ALLOWED, "set_weather", forms=h.WEATHER_FORMS, handler=h._weather, note="bare tells the weather; changing it is streamer-only"),
-    CommandSpec(("title", "titles"), ALLOWED, "quest_command", forms=h.TITLE_FORMS, handler=h._title, note="bare lists the titles; wearing one is undecided"),
-    CommandSpec(("loadout",), ALLOWED, "skills_command", forms=h.LOADOUT_FORMS, handler=h._loadout, note="bare shows the loadout; filling a slot is undecided"),
+    CommandSpec(("title", "titles"), ALLOWED, "quest_command", forms=h.TITLE_FORMS, handler=h._title, note="bare lists the titles; a number or off wears one"),
+    CommandSpec(("loadout",), ALLOWED, "skills_command", forms=h.LOADOUT_FORMS, handler=h._loadout, note="bare shows the loadout; arguments fill or clear a slot"),
     CommandSpec(("hero",), ALLOWED, "quest_command", forms=h.HERO_FORMS, handler=h._hero, note="join/heal/taunt/cheer/revive/boon votes/elite allowed; start/end are the streamer's"),
-    CommandSpec(("ravebridge", "rb"), ALLOWED, "quest_command", forms=h.RAVEBRIDGE_FORMS, handler=h._ravebridge, note="join/leave/follow/heal/revive/status/end allowed; start/stop denied"),
+    CommandSpec(("ravebridge", "rb"), ALLOWED, "quest_command", forms=h.RAVEBRIDGE_FORMS, handler=h._ravebridge, note="join/leave/follow/stop/heal/revive/status/end allowed; start denied"),
     CommandSpec(("shop", "shelves"), ALLOWED, "shop_command", forms=h.SHOP_FORMS, handler=h._shop, note="bare and list show the shelves; remove/price/report are the streamer's"),
-    CommandSpec(("boat",), ALLOWED, "boat_command", forms=h.BOAT_FORMS, handler=h._boat, note="guest forms, list and bare allowed; build undecided; looks denied"),
+    CommandSpec(("boat",), ALLOWED, "boat_command", forms=h.BOAT_FORMS, handler=h._boat, note="all forms: build, looks, guest forms, list, bare"),
     CommandSpec(("tower",), ALLOWED, "tower_command", handler=h._tower, note="everything except close/all/auto; a deliberate pass-through the game parses itself"),
 
     # -- !exp: both RavenBot registrations send different identifiers; the live
@@ -140,7 +142,7 @@ SPECS: list[CommandSpec] = [
     CommandSpec(("where", "island"), ALLOWED, "island_info", handler=h._island_info),
     CommandSpec(("training",), ALLOWED, "train_info", handler=h._training_info),
     CommandSpec(("loot",), ALLOWED, "get_loot", handler=h._loot),
-    CommandSpec(("inspect",), ALLOWED, "inspect", handler=h._inspect, note="another character as the target needs the message sender swapped, which a GameCommand cannot carry"),
+    CommandSpec(("inspect",), ALLOWED, "inspect", handler=h._inspect, note="a player name is sent as that player (GameCommand.sender_name), like RavenBot"),
     CommandSpec(("scrolls",), ALLOWED, "scrolls_count", handler=h._scrolls),
     CommandSpec(("status", "effects"), ALLOWED, "get_status_effects", handler=h._status),
     CommandSpec(("online",), ALLOWED, "player_count", handler=h._online),
