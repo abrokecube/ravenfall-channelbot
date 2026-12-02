@@ -101,6 +101,20 @@ def _parse_usage(raw: dict[str, Any] | None) -> Usage:
     )
 
 
+def split_model_spec(model: str) -> tuple[str, str | None]:
+    """Split an optional `<model>#<reasoning_effort>` specifier.
+
+    Args:
+        model: Model id, optionally suffixed with `#<effort>` (e.g. `deepseek-v4-pro#high`).
+
+    Returns:
+        A tuple of `(model_name, reasoning_effort)` where `reasoning_effort` is None if omitted.
+    """
+    name, sep, effort = model.partition("#")
+    effort = effort.strip() if sep else ""
+    return name.strip(), (effort or None)
+
+
 def _looks_like_quota(status: int, body: str) -> bool:
     if status == 429:
         return True
@@ -179,7 +193,10 @@ class OpenCodeGoClient:
         wait = self.breaker.retry_after()
         if wait > 0:
             raise AiUnavailableError(f"AI help is cooling down for {int(wait)}s")
-        payload: dict[str, Any] = {"model": model, "messages": messages}
+        model_name, reasoning_effort = split_model_spec(model)
+        payload: dict[str, Any] = {"model": model_name, "messages": messages}
+        if reasoning_effort is not None:
+            payload["reasoning_effort"] = reasoning_effort
         if tools:
             payload["tools"] = [tool.schema() for tool in tools]
             payload["tool_choice"] = "auto"

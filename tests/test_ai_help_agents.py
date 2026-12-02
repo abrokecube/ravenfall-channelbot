@@ -187,6 +187,18 @@ class ClientHttpTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.content, "ok")
         self.assertEqual(len(self.requests), 2)
 
+    async def test_model_hash_suffix_sets_reasoning_effort(self):
+        self.responses = [
+            (200, {"choices": [{"message": {"content": "hi"}}]}),
+            (200, {"choices": [{"message": {"content": "hi"}}]}),
+        ]
+        __ = await self.client.complete(model="deepseek-v4-pro#high", messages=[])
+        __ = await self.client.complete(model="plain-model", messages=[])
+        self.assertEqual(self.requests[0]["json"]["model"], "deepseek-v4-pro")
+        self.assertEqual(self.requests[0]["json"]["reasoning_effort"], "high")
+        self.assertEqual(self.requests[1]["json"]["model"], "plain-model")
+        self.assertNotIn("reasoning_effort", self.requests[1]["json"])
+
 
 # Agent loop limits
 
