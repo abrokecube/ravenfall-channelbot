@@ -63,7 +63,7 @@ class AiHelpCog(Cog):
 
     - **Knowledge base & live data:** Answers draw from a maintained Markdown knowledge base as well as live town and character data — active boosts, events, stream quests, player stats, character profiles, and item info/prices.
     - **Automatic deep code lookups & audits:** If a game or bot mechanic isn't in the knowledge base yet (or the note is flagged outdated after a patch), the bot searches the game, RavenNest, and RavenBot source code in the background, saves a new note, and pings you in chat when it's ready. If the bot said something wrong, ask it to audit its knowledge (or use `!aiaudit`) to verify and fix the note against the source code.
-    - **Trusted stream memories:** Moderators and trusted regulars (`!aitrust`) can tell the bot to remember, update, or forget stream/community context outside the game code (always-on rules/persona, recall-on-demand quirks/lore, or temporary notices that auto-delete when they expire). All viewers benefit from recalled memories; inspect or remove them with `!aimemories` and `!aiforget`.
+    - **Trusted stream memories:** Moderators and trusted regulars (`!aitrust`) can tell the bot to remember, update, or forget channel-specific or global (shared across every channel) stream/community context outside the game code (always-on rules/persona, recall-on-demand quirks/lore, or temporary notices that auto-delete when they expire). All viewers benefit from recalled memories; inspect or remove them with `!aimemories` (`!aimemories global` / `!aimemories channel`) and `!aiforget`.
     - **Long answers:** When an answer is too long for chat (such as a list or table), the bot uploads it to a paste and replies with the link.
 
     **Limits & Moderation**
@@ -523,19 +523,38 @@ class AiHelpCog(Cog):
         await ctx.message.reply(f"Trusted users ({len(names)}): {shown}…" + (f" ✦ {url}" if url else ""))
 
     @command(name="aimemories", aliases=["aimemory"])
-    async def aimemories(self, ctx: CommandEvent):
-        """List active always-on and recallable memories for this channel (trusted users only)."""
+    async def aimemories(self, ctx: CommandEvent, scope: Optional[str] = None):
+        """List active always-on and recallable memories (trusted users only).
+
+        Args:
+            scope: Optional filter: `global` (shared across all channels), `channel` (this channel only), or omit for both.
+        """
         await self._ensure_loaded()
         msg = ctx.message
         if not self.is_trusted(msg.author_login, msg.author_id, msg.author_roles):
             await msg.reply("Only trusted stream members can inspect memories.")
             return
-        entries = await self.service.memory.list_for_channel(str(msg.room_id))
+        scope_norm = (scope or "").strip().lower()
+        if scope_norm in ("", "all"):
+            entries = await self.service.memory.list_for_channel(str(msg.room_id))
+            title_scope = msg.room_name
+            empty_msg = "No active memories for this channel (including global)."
+        elif scope_norm in ("global", "g"):
+            entries = await self.service.memory.list_global()
+            title_scope = "global"
+            empty_msg = "No active global memories."
+        elif scope_norm in ("channel", "c", "local"):
+            entries = await self.service.memory.list_for_channel(str(msg.room_id), include_global=False)
+            title_scope = f"{msg.room_name} (channel only)"
+            empty_msg = "No active channel-specific memories for this channel."
+        else:
+            await msg.reply("Unknown scope. Use !aimemories, !aimemories global, or !aimemories channel.")
+            return
         if not entries:
-            await msg.reply("No active memories for this channel.")
+            await msg.reply(empty_msg)
             return
         summary_items = []
-        detail_lines = [f"# AI Help Memories for {msg.room_name}", ""]
+        detail_lines = [f"# AI Help Memories for {title_scope}", ""]
         for label, kind in (("Always-on", "always"), ("Recall", "recall")):
             group = [e for e in entries if e.kind == kind]
             if not group:
@@ -558,7 +577,7 @@ class AiHelpCog(Cog):
             await msg.reply(f"Memories ({len(entries)}): {inline}")
             return
         try:
-            url = await upload_to_bin("\n".join(detail_lines), markdown=True, title=f"Memories: {msg.room_name}")
+            url = await upload_to_bin("\n".join(detail_lines), markdown=True, title=f"Memories: {title_scope}")
         except Exception:
             logger.exception("Couldn't upload AI help memories")
             url = None
@@ -567,7 +586,7 @@ class AiHelpCog(Cog):
 
     @command(name="aiforget")
     async def aiforget(self, ctx: CommandEvent, memory_id: int):
-        """Delete a stream memory by its numeric ID (trusted users only).
+        """Delete a channel or global stream memory by its numeric ID (trusted users only).
 
         Args:
             memory_id: Numeric memory ID shown in !aimemories.
@@ -577,8 +596,7 @@ class AiHelpCog(Cog):
         if not self.is_trusted(msg.author_login, msg.author_id, msg.author_roles):
             await msg.reply("Only trusted stream members can delete memories.")
             return
-        is_mod = _highest_role(msg.author_roles).level() >= UserRole.MODERATOR.level()
-        allowed = {str(msg.room_id)} | ({GLOBAL_SCOPE} if is_mod else set())
+        allowed = {str(msg.room_id), GLOBAL_SCOPE}
         try:
             deleted = await self.service.memory.delete(memory_id, allowed_scopes=allowed)
         except MemoryError as exc:

@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import AsyncGenerator
+from unittest import mock
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
@@ -23,8 +24,17 @@ from bot.ai_help.memory import (
 from bot.ai_help.orchestrator import Orchestrator
 from bot.ai_help.researcher import CodeResearcher, ResearchJob, ResearchQueue
 from bot.ai_help.sandbox import SourceSandbox
+from bot.ai_help.service import AiHelpService
 from bot.ai_help.transcript import Transcript
 from bot.ai_help.types import AskContext, Requester, ResearchTicket
+from bot.cogs import ai_help as ai_help_cog
+from bot.cogs.ai_help import AiHelpCog
+from bot.commands.dispatchers import CommandDispatcher
+from bot.commands.enums import EventSource, UserRole
+from bot.commands.event_manager import EventManager
+from bot.commands.events import TwitchMessageEvent
+from bot.commands.global_context import GlobalContext
+from bot.config import Settings
 from database.models import Base
 from tests.ai_help_fakes import ScriptedClient, calls, make_repo, text
 
@@ -169,6 +179,33 @@ class TestMemoryStore(_MemoryDBMixin, unittest.IsolatedAsyncioTestCase):
                 scope="chan1", kind="always", topic="Overflow", content="Too many", actor="mod1",
             )
 
+    async def test_list_global_and_channel_only_and_independent_caps(self) -> None:
+        ch_mem = await self.store.save(
+            scope="chan1", kind="recall", topic="Local rule", content="Only in chan1.", actor="trusted1",
+        )
+        glob_mem = await self.store.save(
+            scope=GLOBAL_SCOPE, kind="always", topic="Bot name", content="Always sign off warmly.", actor="trusted1",
+        )
+
+        global_only = await self.store.list_global()
+        self.assertEqual([e.id for e in global_only], [glob_mem.id])
+
+        chan_only = await self.store.list_for_channel("chan1", include_global=False)
+        self.assertEqual([e.id for e in chan_only], [ch_mem.id])
+
+        chan2_all = await self.store.list_for_channel("chan2")
+        self.assertEqual([e.id for e in chan2_all], [glob_mem.id])
+
+        # Global cap is independent of channel caps
+        for i in range(MAX_ALWAYS_PER_SCOPE):
+            __ = await self.store.save(
+                scope="chan1", kind="always", topic=f"Ch rule {i}", content=f"Content {i}", actor="trusted1",
+            )
+        glob2 = await self.store.save(
+            scope=GLOBAL_SCOPE, kind="always", topic="Global rule 2", content="Applies everywhere.", actor="trusted1",
+        )
+        self.assertEqual(glob2.scope, GLOBAL_SCOPE)
+
 
 class TestOrchestratorMemoryAndAudit(_MemoryDBMixin, unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
@@ -190,13 +227,21 @@ class TestOrchestratorMemoryAndAudit(_MemoryDBMixin, unittest.IsolatedAsyncioTes
         self.tmp.cleanup()
         await self._teardown_db()
 
-    def _ctx(self, *, is_trusted: bool = False, role: str = "user", username: str = "viewer") -> AskContext:
+    def _ctx(
+        self,
+        *,
+        is_trusted: bool = False,
+        role: str = "user",
+        username: str = "viewer",
+        channel_name: str = "abrokecube",
+        channel_id: str = "chan1",
+    ) -> AskContext:
         return AskContext(
             caller_username=username,
             caller_user_id="100",
             caller_role=role,
-            channel_name="abrokecube",
-            channel_id="chan1",
+            channel_name=channel_name,
+            channel_id=channel_id,
             is_managed_town=True,
             is_trusted=is_trusted,
         )
@@ -278,6 +323,90 @@ class TestOrchestratorMemoryAndAudit(_MemoryDBMixin, unittest.IsolatedAsyncioTes
         entries = await self.store.list_for_channel("chan1")
         self.assertEqual(entries[0].updated_by, "mod_b")
         self.assertIn("finished early", entries[0].content)
+
+    async def test_trusted_non_mod_manages_global_memory_across_channels(self) -> None:
+        # Trusted non-mod saves a global memory in chan1
+        save_client = ScriptedClient([
+            calls(("memory_save", {
+                "topic": "Community Discord",
+                "content": "The main Ravenfall Discord is discord.gg/ravenfall.",
+                "kind": "always",
+                "scope": "global",
+            })),
+            text("Saved that globally for all channels."),
+        ])
+        orch = Orchestrator(save_client, "small", self.kb, memory=self.store)
+        tr = Transcript(None, "ask")
+        res = await orch.ask(
+            self._ctx(is_trusted=True, role="user", username="regular_a", channel_name="town_a", channel_id="chan1"),
+            "remember globally that the main Discord is discord.gg/ravenfall",
+            tr,
+            now=self.now.timestamp(),
+        )
+        self.assertIn("globally", res.reply)
+        self.assertTrue(all(e.get("error") is None for e in tr.events if e["kind"] == "tool_call"))
+
+        global_entries = await self.store.list_global()
+        self.assertEqual(len(global_entries), 1)
+        glob_id = global_entries[0].id
+
+        # Untrusted viewer in chan2 sees the global memory in the prompt and cannot write
+        read_client = ScriptedClient([text("You can join at discord.gg/ravenfall!")])
+        orch2 = Orchestrator(read_client, "small", self.kb, memory=self.store)
+        __ = await orch2.ask(
+            self._ctx(is_trusted=False, role="user", username="viewer_b", channel_name="town_b", channel_id="chan2"),
+            "what's the discord?",
+            Transcript(None, "ask"),
+            now=self.now.timestamp(),
+        )
+        sys_prompt = read_client.requests[0]["messages"][0]["content"]
+        self.assertIn("Community Discord (global): The main Ravenfall Discord is discord.gg/ravenfall.", sys_prompt)
+        self.assertNotIn("memory_save", read_client.requests[0]["tools"])
+
+        # Trusted non-mod in chan2 updates and then deletes the global memory
+        edit_client = ScriptedClient([
+            calls(("memory_update", {
+                "id": glob_id,
+                "content": "The Ravenfall Discord is discord.gg/rf-updated.",
+                "scope": "global",
+            })),
+            text("Updated the global Discord memory."),
+        ])
+        orch3 = Orchestrator(edit_client, "small", self.kb, memory=self.store)
+        tr_edit = Transcript(None, "ask")
+        __ = await orch3.ask(
+            self._ctx(is_trusted=True, role="user", username="regular_b", channel_name="town_b", channel_id="chan2"),
+            "update the global discord link",
+            tr_edit,
+            now=self.now.timestamp(),
+        )
+        self.assertTrue(all(e.get("error") is None for e in tr_edit.events if e["kind"] == "tool_call"))
+        updated = (await self.store.list_global())[0]
+        self.assertEqual(updated.updated_by, "regular_b")
+        self.assertIn("rf-updated", updated.content)
+
+        # Promote a channel memory to global, then delete both
+        local = await self.store.save(
+            scope="chan2", kind="recall", topic="Promo", content="Channel note", actor="regular_b",
+        )
+        promote_delete_client = ScriptedClient([
+            calls(
+                ("memory_update", {"id": local.id, "scope": "global"}),
+                ("memory_delete", {"id": glob_id}),
+            ),
+            text("Promoted the note to global and deleted the old one."),
+        ])
+        orch4 = Orchestrator(promote_delete_client, "small", self.kb, memory=self.store)
+        tr_pd = Transcript(None, "ask")
+        __ = await orch4.ask(
+            self._ctx(is_trusted=True, role="user", username="regular_b", channel_name="town_b", channel_id="chan2"),
+            "make the promo note global and delete the old discord memory",
+            tr_pd,
+            now=self.now.timestamp(),
+        )
+        self.assertTrue(all(e.get("error") is None for e in tr_pd.events if e["kind"] == "tool_call"))
+        remaining_global = await self.store.list_global()
+        self.assertEqual([e.id for e in remaining_global], [local.id])
 
     async def test_orchestrator_requests_knowledge_audit(self) -> None:
         recorded: list[tuple[str, str, str | None]] = []
@@ -364,6 +493,20 @@ class TestResearcherAuditMode(_MemoryDBMixin, unittest.IsolatedAsyncioTestCase):
         sys_prompt = client.requests[0]["messages"][0]["content"]
         self.assertIn("Talk like a pirate.", sys_prompt)
 
+    async def test_researcher_receives_global_always_memory_in_any_channel(self) -> None:
+        __ = await self.store.save(
+            scope=GLOBAL_SCOPE, kind="always", topic="Global tone", content="Keep replies extra cheerful.", actor="trusted1",
+        )
+        client = ScriptedClient([
+            calls(("kb_read", {"path": "game/dungeons.md"}), ("src_read", {"repo": "ravenfall_legacy", "path": "DungeonManager.cs"})),
+            text("Auto-join is still 5000 coins!"),
+            text("no changes needed"),
+        ])
+        researcher = CodeResearcher(client, "big", self.kb, self.sandbox, memory=self.store)
+        __ = await researcher.run(self._job())
+        sys_prompt = client.requests[0]["messages"][0]["content"]
+        self.assertIn("Keep replies extra cheerful.", sys_prompt)
+
     async def test_audit_fixes_inaccurate_note(self) -> None:
         __ = await self.kb.write_note(
             "game/dungeons.md",
@@ -416,6 +559,110 @@ class TestResearcherAuditMode(_MemoryDBMixin, unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(r3.status, "already_in_progress")
         self.assertEqual(r3.job_id, r2.job_id)
+
+
+class TestAiHelpCogGlobalMemories(_MemoryDBMixin, unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        await self._setup_db()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.patch = mock.patch.object(ai_help_cog, "get_async_session", self.store._session_factory)
+        __ = self.patch.start()
+
+        settings = Settings(
+            ai_help_enabled=True,
+            opencode_go_api_key="test-key",
+            ai_help_orchestrator_model="small",
+            ai_help_kb_dir=str(Path(self.tmp.name) / "kb"),
+            ai_help_wiki_enabled=False,
+        )
+        self.gctx = GlobalContext()
+        self.service = AiHelpService(settings, self.gctx, client=ScriptedClient([]), memory=self.store)
+        self.event_manager = EventManager(self.gctx)
+        self.event_manager.add_dispatcher(CommandDispatcher())
+        await self.event_manager.add_cog(AiHelpCog, service=self.service)
+        self.cog: AiHelpCog = self.event_manager.cogs["AiHelpCog"]
+        self.cog._lookup_twitch_id = mock.AsyncMock(return_value=None)
+
+    async def asyncTearDown(self) -> None:
+        await self.cog.stop()
+        self.patch.stop()
+        self.tmp.cleanup()
+        await self._teardown_db()
+
+    async def _dispatch(
+        self,
+        text_: str,
+        *,
+        user: str = "regular_a",
+        user_id: str = "200",
+        roles: set[UserRole] | None = None,
+        room_name: str = "town_a",
+        room_id: str = "chan1",
+    ) -> list[str]:
+        twitch_chat = mock.AsyncMock()
+        event = TwitchMessageEvent(
+            platform=EventSource.Twitch,
+            data=mock.Mock(),
+            text=text_,
+            id="msg-1",
+            author_login=user,
+            author_name=user,
+            author_id=user_id,
+            author_roles=roles if roles is not None else {UserRole.USER},
+            room_name=room_name,
+            room_id=room_id,
+            bot_user_login="bot",
+            bot_user_name="bot",
+            bot_user_id="bot-id",
+            bot_twitch=mock.Mock(),
+            channel_twitch=None,
+            twitch_chat=twitch_chat,
+        )
+        await self.event_manager.process_event(event)
+        return [c.args[1] for c in twitch_chat.send_message.call_args_list]
+
+    async def test_aimemories_scope_filters_and_trusted_aiforget_global(self) -> None:
+        # Trust a regular (non-mod) user
+        __ = await self._dispatch("!aitrust regular_a", user="mod1", user_id="1", roles={UserRole.MODERATOR})
+
+        ch1 = await self.store.save(
+            scope="chan1", kind="recall", topic="Local tip", content="Chan1 only.", actor="regular_a",
+        )
+        glob = await self.store.save(
+            scope=GLOBAL_SCOPE, kind="always", topic="Global notice", content="Applies everywhere.", actor="regular_a",
+        )
+
+        # Untrusted viewer is rejected
+        denied = await self._dispatch("!aimemories global", user="viewer", user_id="999", roles={UserRole.USER})
+        self.assertIn("Only trusted", denied[0])
+
+        # Default !aimemories includes both channel + global
+        both = await self._dispatch("!aimemories", user="regular_a", user_id="200", roles={UserRole.USER})
+        self.assertIn(f"#{ch1.id}", both[0])
+        self.assertIn(f"#{glob.id}", both[0])
+        self.assertIn("(global)", both[0])
+
+        # !aimemories global lists only global
+        glob_only = await self._dispatch("!aimemories global", user="regular_a", user_id="200", roles={UserRole.USER})
+        self.assertIn(f"#{glob.id}", glob_only[0])
+        self.assertNotIn(f"#{ch1.id}", glob_only[0])
+
+        # !aimemories channel lists only channel
+        chan_only = await self._dispatch("!aimemories channel", user="regular_a", user_id="200", roles={UserRole.USER})
+        self.assertIn(f"#{ch1.id}", chan_only[0])
+        self.assertNotIn(f"#{glob.id}", chan_only[0])
+
+        # Invalid scope gives usage hint
+        bad = await self._dispatch("!aimemories nope", user="regular_a", user_id="200", roles={UserRole.USER})
+        self.assertIn("Unknown scope", bad[0])
+
+        # Trusted non-mod can forget a global memory from another channel
+        forgot = await self._dispatch(
+            f"!aiforget {glob.id}", user="regular_a", user_id="200", roles={UserRole.USER},
+            room_name="town_b", room_id="chan2",
+        )
+        self.assertIn(f"Forgot memory #{glob.id}", forgot[0])
+        self.assertEqual(await self.store.list_global(), [])
 
 
 if __name__ == "__main__":

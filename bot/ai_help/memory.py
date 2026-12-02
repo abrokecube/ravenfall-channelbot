@@ -51,7 +51,6 @@ MAX_RECALL_PER_SCOPE = 100
 MAX_TOPIC_CHARS = 80
 MAX_CONTENT_CHARS = 400
 MAX_EXPIRY_MINUTES = 365 * 24 * 60
-MOD_ROLES = frozenset(("moderator", "admin", "bot_admin"))
 
 SessionFactory = Callable[[], AbstractAsyncContextManager[AsyncSession]]
 
@@ -287,13 +286,47 @@ class MemoryStore:
         async with self._session_factory() as session:
             return await prune_expired_ai_help_memories(session, now_naive)
 
-    async def list_for_channel(self, channel_id: str, *, kind: str | None = None) -> list[MemoryEntry]:
-        """Prune expired rows and return active memories for ``channel_id`` + global."""
+    async def list_for_channel(
+        self,
+        channel_id: str,
+        *,
+        kind: str | None = None,
+        include_global: bool = True,
+    ) -> list[MemoryEntry]:
+        """Prune expired rows and return active memories for ``channel_id``.
+
+        Args:
+            channel_id: Target Twitch channel ID.
+            kind: Optional filter (``"always"`` or ``"recall"``).
+            include_global: Whether to include global memories alongside channel memories.
+
+        Returns:
+            Active ``MemoryEntry`` items ordered by kind then id.
+        """
         now_naive = _to_naive_utc(self._now())
-        scopes = self._scopes_for(channel_id)
+        if include_global:
+            scopes = self._scopes_for(channel_id)
+        else:
+            ch = str(channel_id or "").strip()
+            scopes = [ch] if ch and ch != GLOBAL_SCOPE else []
         async with self._session_factory() as session:
             __ = await prune_expired_ai_help_memories(session, now_naive)
             rows = await list_ai_help_memories(session, scopes, now_naive, kind=kind)
+            return [MemoryEntry.from_row(r) for r in rows]
+
+    async def list_global(self, *, kind: str | None = None) -> list[MemoryEntry]:
+        """Prune expired rows and return active global memories only.
+
+        Args:
+            kind: Optional filter (``"always"`` or ``"recall"``).
+
+        Returns:
+            Active global ``MemoryEntry`` items ordered by kind then id.
+        """
+        now_naive = _to_naive_utc(self._now())
+        async with self._session_factory() as session:
+            __ = await prune_expired_ai_help_memories(session, now_naive)
+            rows = await list_ai_help_memories(session, [GLOBAL_SCOPE], now_naive, kind=kind)
             return [MemoryEntry.from_row(r) for r in rows]
 
     async def list_always_for_channel(self, channel_id: str) -> list[MemoryEntry]:
@@ -503,14 +536,11 @@ def make_memory_write_tools(
     transcript: Any | None = None,
 ) -> list[Tool]:
     """Build memory write tools, intended ONLY when ``ctx.is_trusted`` is True."""
-    can_global = ctx.caller_role in MOD_ROLES
-    allowed_scopes = {ctx.channel_id} | ({GLOBAL_SCOPE} if can_global else set())
+    allowed_scopes = {ctx.channel_id, GLOBAL_SCOPE}
 
     def _resolve_scope(scope: str | None) -> str:
         val = (scope or "channel").strip().lower()
         if val == "global":
-            if not can_global:
-                raise MemoryError("Only moderators or admins can manage global memories")
             return GLOBAL_SCOPE
         if val in ("channel", ""):
             return ctx.channel_id
@@ -588,6 +618,8 @@ def make_memory_write_tools(
             "Save a new stream/community memory (never for game-code KB facts). "
             "Use kind='always' for standing instructions/persona/tone/active announcements, "
             "or kind='recall' for topic-specific facts/bugs/lore. "
+            "Use scope='channel' (default) for this channel only, or scope='global' for memories "
+            "shared across every channel. "
             "Set expires_at (ISO-8601 UTC) or expires_in_minutes for temporary info.",
             {
                 "type": "object",
@@ -605,7 +637,8 @@ def make_memory_write_tools(
         ),
         Tool(
             "memory_update",
-            "Overwrite or update an existing stream memory by #id (any trusted member may update). "
+            "Overwrite or update an existing stream memory by #id (any trusted member may update "
+            "channel or global memories, or move one between scope='channel' and scope='global'). "
             "Set clear_expiry=true to remove an expiration time.",
             {
                 "type": "object",
@@ -625,7 +658,7 @@ def make_memory_write_tools(
         ),
         Tool(
             "memory_delete",
-            "Delete a stream memory by its numeric #id.",
+            "Delete a channel or global stream memory by its numeric #id.",
             {
                 "type": "object",
                 "properties": {"id": {"type": "integer"}},
