@@ -1066,6 +1066,254 @@ class DataAgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any(e["kind"] == "delegate" for e in transcript.events))
         self.assertTrue(any(e.get("agent") == "data" for e in transcript.events if e["kind"] == "tool_call"))
 
+    async def test_lookup_item_rich_fields_and_list_items(self):
+        agent = self.agent()
+        # Real ravenpy item with effects, crafting fail_item, success rates, and sell_price
+        pies = await agent.lookup_item("Apple Pie")
+        self.assertTrue(pies)
+        pie = pies[0]
+        self.assertEqual(pie["name"], "Apple Pie")
+        self.assertIn("sell_price", pie)
+        self.assertTrue(pie["effects"])
+        self.assertEqual(pie["effects"][0]["effect"], "Heal")
+        self.assertEqual(pie["craft"]["fail_item"], "Burned Apple Pie")
+        self.assertFalse(pie["craft"]["is_fixed_success_rate"])
+
+        # Real ravenpy item with seasonal raid drop
+        tokens = await agent.lookup_item("Christmas Token")
+        self.assertEqual(tokens[0]["raid_drop"]["months"], ["December"])
+
+        # Real ravenpy item with drop cooldown and gear_stats / enchantments / material
+        ores = await agent.lookup_item("Abraxas Ore")
+        self.assertGreater(ores[0]["drop"]["cooldown_s"], 0)
+        swords = await agent.lookup_item("Abraxas 2H Sword")
+        self.assertEqual(swords[0]["material"], "Abraxas")
+        self.assertGreater(swords[0]["enchantments"], 0)
+        self.assertTrue(swords[0]["gear_stats"])
+
+        # list_items by drop_skill (sorted by drop_level, matching !ores)
+        mining = await agent.list_items(drop_skill="Mining")
+        self.assertGreater(mining["total"], 5)
+        levels = [i["drop_level"] for i in mining["items"]]
+        self.assertEqual(levels, sorted(levels))
+        self.assertEqual(mining["items"][0]["drop_skill"], "Mining")
+
+        # list_items by uses_ingredient and raid_drops_only
+        leather_uses = await agent.list_items(uses_ingredient="Leather", limit=10)
+        self.assertGreater(leather_uses["total"], 10)
+        self.assertEqual(len(leather_uses["items"]), 10)
+        raids = await agent.list_items(raid_drops_only=True, limit=10)
+        self.assertGreater(raids["total"], 0)
+        self.assertIn("raid_drop", raids["items"][0])
+
+    async def test_rich_character_profile_user_characters_and_item_check(self):
+        import math
+        from datetime import UTC, datetime, timedelta
+        import ravenpy
+
+        now = datetime.now(UTC)
+        gem = ravenpy.get_item("Amethyst")
+        gem_id = gem.id if gem is not None else "gem-1"
+        gem_name = gem.name if gem is not None else "gem-1"
+
+        def make_stat(skill: ravenpy.Skills, level: int, exp: int, total: int, ench: int = 0):
+            return SimpleNamespace(
+                skill=skill, level=level, level_exp=exp, total_exp_for_level=total, enchant_levels=ench,
+            )
+
+        def make_rich_char(idx: int, char_name: str, cid: str, coins: int = 10000):
+            wood = make_stat(ravenpy.Skills.Woodcutting, 120, 500, 1000, ench=6)
+            atk = make_stat(ravenpy.Skills.Attack, 90, 200, 800)
+            defs = make_stat(ravenpy.Skills.Defense, 85, 100, 800)
+            str_ = make_stat(ravenpy.Skills.Strength, 80, 100, 800)
+            stats = [wood, atk, defs, str_]
+            skill_map = {s.skill: s for s in stats}
+            weapon_item = SimpleNamespace(
+                id="id-sword", name="Rune Sword", type=ravenpy.ItemTypes.OneHandedSword,
+                material=ravenpy.ItemMaterials.Rune, sell_price=1500,
+            )
+            shield_item = SimpleNamespace(
+                id="id-shield", name="Rune Shield", type=ravenpy.ItemTypes.Shield,
+                material=ravenpy.ItemMaterials.Rune, sell_price=1200,
+            )
+            logs_item = SimpleNamespace(id="id-logs", name="Bristle Logs", sell_price=10)
+            ore_item = SimpleNamespace(id="id-ore", name="Rune Ore", sell_price=50)
+            eq_weapon = SimpleNamespace(
+                item=weapon_item, amount=1, equipped=True, soulbound=False, active=True,
+                enchantments=[SimpleNamespace(stat=ravenpy.Enchantments.Strength, percentage=0.05)],
+                sockets=[gem_id],
+            )
+            eq_shield = SimpleNamespace(
+                item=shield_item, amount=1, equipped=True, soulbound=True, active=False,
+                enchantments=[], sockets=[],
+            )
+            equipment = SimpleNamespace(weapon=eq_weapon, shield=eq_shield)
+            inv_logs = SimpleNamespace(item=logs_item, amount=100 * idx, equipped=False, soulbound=False, enchantments=[], sockets=[])
+            inv_ore = SimpleNamespace(item=ore_item, amount=20 if idx == 1 else 0, equipped=False, soulbound=False, enchantments=[], sockets=[])
+            clan = SimpleNamespace(
+                name="Ravens", owner_id=cid if idx == 1 else "other", level=15, experience=50000,
+                skills=[SimpleNamespace(skill=ravenpy.ClanSkill.Enchanting, level=8, max_level=10, experience=1200)],
+            )
+            clan_role = SimpleNamespace(role=ravenpy.ClanRole.Officer, joined=now - timedelta(days=30))
+            return SimpleNamespace(
+                id=cid, twitch_id="1001", user_name="alice", name=char_name, identifier=char_name,
+                character_index=idx, combat_level=85, coins=coins, hp=400, patreon_tier=2,
+                stats=stats, get_skill=lambda s: skill_map[s],
+                clan=clan, clan_role=clan_role,
+                training=ravenpy.Skills.Woodcutting, training_skills=[ravenpy.Skills.Woodcutting],
+                training_stats=[wood], target_item=inv_logs,
+                exp_per_hour=3600, estimated_level_time=now + timedelta(seconds=500),
+                island=ravenpy.Islands.Away, destination=ravenpy.Islands.Unknown,
+                rested_time=timedelta(minutes=60),
+                in_raid=False, in_dungeon=False, in_arena=False, in_onsen=False,
+                has_joined_dungeon=False, is_captain=False, waiting_for_ferry=False,
+                auto_join_dungeon_count=math.inf, auto_join_raid_count=5,
+                is_auto_resting=True, auto_rest_start=15, auto_rest_target=120,
+                dungeon_combat_style=ravenpy.Skills.Attack, raid_combat_style=ravenpy.Skills.Magic,
+                skill_build="BERSERKER:10",
+                status_effects=[SimpleNamespace(
+                    effect=ravenpy.Effects.ExperienceGain, amount=0.25, time_left=300.0,
+                    duration=600.0, expires=now + timedelta(seconds=300),
+                )],
+                _equipment=[eq_weapon, eq_shield], equipment=equipment,
+                items=[inv_logs] + ([inv_ore] if idx == 1 else []),
+            )
+
+        char1 = make_rich_char(1, "Main", "uuid-1")
+        char2 = make_rich_char(2, "Alt", "uuid-2")
+        self.rf.get_character_from_id = mock.AsyncMock(return_value=char1)
+        self.rf.get_character = mock.AsyncMock(side_effect=lambda tid, idx: {1: char1, 2: char2}.get(idx))
+
+        agent = self.agent()
+        # Detailed single profile
+        prof = await agent.get_character_profile("alice", _caller_username="alice", _caller_user_id="1001")
+        self.assertEqual(prof["character_name"], "Main")
+        self.assertEqual(prof["inspect_url"], "https://www.ravenfall.stream/inspect/uuid-1")
+        self.assertEqual(prof["total_level"], 375)
+        self.assertEqual(prof["skill_details"]["Woodcutting"]["enchant_levels"], 6)
+        self.assertEqual(prof["skill_details"]["Woodcutting"]["progress_pct"], 50.0)
+        self.assertEqual(prof["target_item"], {"name": "Bristle Logs", "amount": 100})
+        self.assertNotIn("recommended_island", prof)
+        self.assertNotIn("likely_offline", prof)
+        self.assertEqual(prof["auto"]["dungeon"], "infinite")
+        self.assertEqual(prof["auto"]["raid"], 5)
+        self.assertEqual(prof["auto"]["return_to_onsen_in_minutes"], 45.0)
+        self.assertEqual(prof["status_effects"][0]["effect"], "ExperienceGain")
+        self.assertEqual(prof["status_effects"][0]["percent"], 25.0)
+        self.assertEqual(prof["clan_details"]["role"], "Owner")
+        self.assertEqual(prof["clan_details"]["skills"]["Enchanting"]["level"], 8)
+        self.assertEqual(prof["equipped_details"][0]["slot"], "weapon")
+        self.assertEqual(prof["equipped_details"][0]["enchantments"], ["Strength +5%"])
+        self.assertEqual(prof["equipped_details"][0]["sockets"], [gem_name])
+        self.assertEqual(prof["inventory_vendor_worth"], 100 * 10 + 20 * 50)
+        self.assertEqual(prof["net_worth"], 10000 + 2000)
+
+        # All characters via get_user_characters (resolves caller_user_id directly)
+        all_chars = await agent.get_user_characters("alice", _caller_username="alice", _caller_user_id="1001")
+        self.assertEqual(all_chars["character_count"], 2)
+        self.assertEqual(all_chars["total_inventory_vendor_worth"], 2000 + 200 * 10)
+        self.assertEqual(all_chars["total_net_worth"], 10000 + 4000)
+        self.assertEqual([c["character_name"] for c in all_chars["characters"]], ["Main", "Alt"])
+        self.assertEqual(all_chars["characters"][1]["clan_details"]["role"], "Officer")
+
+        # check_character_items across all characters
+        checked = await agent.check_character_items(
+            "alice", "Bristle Logs, Rune Sword", _caller_username="alice", _caller_user_id="1001",
+        )
+        by_name = {item["item"]: item for item in checked["items"]}
+        self.assertEqual(by_name["Bristle Logs"]["grand_total"], 300)
+        self.assertEqual(by_name["Rune Sword"]["grand_total"], 2)
+        self.assertTrue(by_name["Rune Sword"]["by_character"][0]["stacks"][0]["equipped"])
+
+        # Twitch API fallback when user is not in local DB or managed towns
+        async def fake_get_users(*, logins):
+            if logins == ["stranger"]:
+                yield SimpleNamespace(id="9999")
+
+        self.gctx.bot_twitch = SimpleNamespace(get_users=fake_get_users)
+        stranger_chars = await agent.get_user_characters("stranger")
+        self.assertIsNotNone(stranger_chars)
+        self.rf.get_character.assert_any_await("9999", 1)
+
+    async def test_lookup_marketplace_and_global_multiplier(self):
+        from datetime import UTC, datetime, timedelta
+        import ravenpy
+
+        now = datetime.now(UTC)
+        sword = ravenpy.get_item("Rune Sword")
+        logs = ravenpy.get_item("Bristle Logs")
+        gem = ravenpy.get_item("Amethyst")
+        assert sword is not None and logs is not None
+
+        listings = (
+            SimpleNamespace(
+                item=sword, amount=2, price_per_item=5000,
+                created=now - timedelta(minutes=10), expires=now + timedelta(days=2),
+                seller_char_id="seller-1",
+                enchantments=[SimpleNamespace(stat=ravenpy.Enchantments.Attack, percentage=0.04)],
+                sockets=[gem.id] if gem else [],
+            ),
+            SimpleNamespace(
+                item=sword, amount=1, price_per_item=4000,
+                created=now - timedelta(hours=2), expires=now + timedelta(days=1),
+                seller_char_id="seller-2",
+                enchantments=[], sockets=[],
+            ),
+            SimpleNamespace(
+                item=logs, amount=500, price_per_item=15,
+                created=now - timedelta(minutes=2), expires=now + timedelta(days=3),
+                seller_char_id="seller-1",
+                enchantments=[], sockets=[],
+            ),
+        )
+        self.rf.get_marketplace = mock.AsyncMock(return_value=listings)
+        self.rf.get_character_from_id = mock.AsyncMock(
+            side_effect=lambda cid: SimpleNamespace(user_name=f"user_{cid}", name="Main", character_index=1)
+        )
+        self.rf.get_global_mult = mock.AsyncMock(
+            return_value=SimpleNamespace(
+                multiplier=3.0, event_name="Weekend Boost",
+                start_time=now - timedelta(hours=1), end_time=now + timedelta(hours=2),
+            )
+        )
+
+        agent = self.agent()
+        # Item-filtered marketplace search with sellers
+        res = await agent.lookup_marketplace("Rune Sword", include_sellers=True)
+        self.assertEqual(res["total_listings"], 2)
+        self.assertEqual(res["total_amount"], 3)
+        self.assertEqual(res["min_price"], 4000)
+        self.assertEqual(res["max_price"], 5000)
+        self.assertEqual(res["listings"][0]["price_per_item"], 4000)
+        self.assertEqual(res["listings"][0]["seller"]["username"], "user_seller-2")
+        self.assertEqual(res["listings"][1]["enchantments"], ["Attack +4%"])
+        if gem:
+            self.assertEqual(res["listings"][1]["sockets"], [gem.name])
+
+        # Global newest browse (should hit cache, so get_marketplace still called once)
+        newest = await agent.lookup_marketplace(sort="newest", limit=2)
+        self.assertEqual(newest["total_listings"], 3)
+        self.assertEqual(newest["listings"][0]["item"], "Bristle Logs")
+        self.assertEqual(self.rf.get_marketplace.await_count, 1)
+
+        # Global multiplier (active and expired)
+        mult = await agent.get_global_multiplier()
+        self.assertTrue(mult["active"])
+        self.assertEqual(mult["multiplier"], 3.0)
+        self.assertEqual(mult["event_name"], "Weekend Boost")
+        self.assertGreater(mult["time_left_s"], 0)
+
+        self.rf.get_global_mult = mock.AsyncMock(
+            return_value=SimpleNamespace(
+                multiplier=3.0, event_name="Old Event",
+                start_time=now - timedelta(hours=5), end_time=now - timedelta(hours=1),
+            )
+        )
+        expired = await agent.get_global_multiplier()
+        self.assertFalse(expired["active"])
+        self.assertEqual(expired["multiplier"], 1.0)
+        self.assertIsNone(expired["event_name"])
+
 
 # Service and cog
 
