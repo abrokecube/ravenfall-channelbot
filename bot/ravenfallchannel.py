@@ -1813,7 +1813,10 @@ class RFChannel:
             logger.warning(f"{self.channel_name}: could not get players, skipping fetch_auto_raids")
             return
         char_id_to_player = {char['id']: char for char in chars}
-        
+
+        # Ask the game with no database session open. A session that has
+        # written holds SQLite's write lock until it commits, and one round
+        # trip per auto raider can take longer than other writers wait.
         async with get_async_session() as session:
             result = await session.execute(
                 select(AutoRaidStatus)
@@ -1822,33 +1825,38 @@ class RFChannel:
                     AutoRaidStatus.auto_raid_count != 2147483647
                 )
             )
-            auto_raids = result.scalars().all()
-            
-            for auto_raid in auto_raids:
+            senders = []
+            for auto_raid in result.scalars().all():
                 char_data = char_id_to_player.get(auto_raid.char_id)
                 if not char_data:
                     continue
-                    
                 sender = await self.build_sender_from_character_id(
                     char_id=auto_raid.char_id,
                     session=session,
                     default_username=char_data['name']
                 )
-                
-                if not sender:
+                if sender:
+                    senders.append(sender)
+
+        updates = []
+        for sender in senders:
+            msg = RavenBotTemplates.auto_raid_status(sender)
+            response = await send_to_server_and_wait_response(self.middleman_connection_id, msg)
+            if response['success'] and response['responses']:
+                match = self.rfloc.identify_string(response['responses'][0]['Format'])
+                if match is None:
+                    logger.warning(
+                        f"{self.channel_name}: unrecognized auto raid status response: "
+                        f"{response['responses'][0]['Format']!r}"
+                    )
                     continue
-                    
-                msg = RavenBotTemplates.auto_raid_status(sender)
-                response = await send_to_server_and_wait_response(self.middleman_connection_id, msg)
-                if response['success'] and response['responses']:
-                    match = self.rfloc.identify_string(response['responses'][0]['Format'])
-                    if match is None:
-                        logger.warning(
-                            f"{self.channel_name}: unrecognized auto raid status response: "
-                            f"{response['responses'][0]['Format']!r}"
-                        )
-                        continue
-                    await self.process_auto_raid(session, response['responses'][0], match.key)
+                updates.append((response['responses'][0], match.key))
+
+        if not updates:
+            return
+        async with get_async_session() as session:
+            for message, key in updates:
+                await self.process_auto_raid(session, message, key)
     
     async def restore_auto_raids(self):
         if not self.manager.middleman_connected:
@@ -1866,24 +1874,21 @@ class RFChannel:
                 select(AutoRaidStatus)
                 .where(AutoRaidStatus.char_id.in_(char_id_to_player.keys()))
             )
-            auto_raids = result.scalars().all()
-            
-            for auto_raid in auto_raids:
+            msgs = []
+            for auto_raid in result.scalars().all():
                 char_data = char_id_to_player.get(auto_raid.char_id)
                 if not char_data:
                     continue
-                    
                 sender = await self.build_sender_from_character_id(
                     char_id=auto_raid.char_id,
                     session=session,
                     default_username=char_data['name']
                 )
-                
-                if not sender:
-                    continue
-                    
-                msg = RavenBotTemplates.auto_join_raid(sender, auto_raid.auto_raid_count)
-                await send_to_server_and_wait_response(self.middleman_connection_id, msg)
+                if sender:
+                    msgs.append(RavenBotTemplates.auto_join_raid(sender, auto_raid.auto_raid_count))
+
+        for msg in msgs:
+            await send_to_server_and_wait_response(self.middleman_connection_id, msg)
     
     async def restore_auto_raid(self, session: AsyncSession, char_id: str, username: str):
         if not self.manager.middleman_connected:
