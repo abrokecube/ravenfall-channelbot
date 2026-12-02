@@ -24,6 +24,7 @@ from sqlalchemy.pool import StaticPool
 
 from bot.ai_help import data_agent as data_agent_module
 from bot.ai_help.client import (
+    AiClientError,
     AiUnavailableError,
     OpenCodeGoClient,
     QuotaExceededError,
@@ -145,12 +146,25 @@ class SanitizeTests(unittest.TestCase):
 class ClientHttpTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.requests: list[dict] = []
-        self.responses: list[tuple[int, dict | str]] = []
+        self.responses: list[tuple[int, dict | str] | tuple[int, dict | str, dict[str, str]]] = []
+        self.sleeps: list[float] = []
 
         async def handler(request: web.Request):
             self.requests.append({"headers": dict(request.headers), "json": await request.json()})
-            status, body = self.responses.pop(0)
-            return web.Response(status=status, text=body if isinstance(body, str) else json.dumps(body))
+            entry = self.responses.pop(0)
+            if len(entry) == 3:
+                status, body, hdrs = entry
+            else:
+                status, body = entry
+                hdrs = {}
+            return web.Response(
+                status=status,
+                text=body if isinstance(body, str) else json.dumps(body),
+                headers=hdrs,
+            )
+
+        async def fake_sleep(seconds: float) -> None:
+            self.sleeps.append(seconds)
 
         app = web.Application()
         app.router.add_post("/v1/chat/completions", handler)
@@ -159,7 +173,11 @@ class ClientHttpTests(unittest.IsolatedAsyncioTestCase):
         site = web.TCPSite(self.runner, "127.0.0.1", 0)
         await site.start()
         port = site._server.sockets[0].getsockname()[1]
-        self.client = OpenCodeGoClient("key123", f"http://127.0.0.1:{port}/v1/", "test-agent/1", retry_backoff=0)
+        self.port = port
+        self.fake_sleep = fake_sleep
+        self.client = OpenCodeGoClient(
+            "key123", f"http://127.0.0.1:{port}/v1/", "test-agent/1", sleep=fake_sleep,
+        )
 
     async def asyncTearDown(self):
         await close_session()
@@ -196,19 +214,90 @@ class ClientHttpTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(transcript.usage.cached_tokens, 40)
 
     async def test_quota_error_opens_the_circuit_breaker(self):
-        self.responses = [(429, "rate limited")]
+        self.responses = [(429, {"error": {"type": "provider.limit", "message": "Weekly usage limit reached"}})]
         with self.assertRaises(QuotaExceededError):
             await self.client.complete(model="m", messages=[])
         self.assertGreater(self.client.breaker.retry_after(), 200)
         with self.assertRaises(AiUnavailableError):
             await self.client.complete(model="m", messages=[])
-        self.assertEqual(len(self.requests), 1, "no request while the breaker is open")
+        self.assertEqual(len(self.requests), 1, "no retry and no request while the breaker is open")
+        self.assertEqual(self.sleeps, [])
 
-    async def test_server_errors_are_retried(self):
+    async def test_rate_limit_retries_and_succeeds(self):
+        rate_err = {"error": {"type": "rate_limit_error", "message": "Rate limit exceeded. Please try again later."}}
+        self.responses = [
+            (429, rate_err),
+            (429, rate_err),
+            (200, {"choices": [{"message": {"content": "recovered"}}]}),
+        ]
+        transcript = Transcript(None, "research")
+        answer = await run_agent_loop(
+            self.client, model="m", messages=[{"role": "user", "content": "hi"}],
+            tools=[], max_steps=1, transcript=transcript, agent="researcher",
+        )
+        self.assertEqual(answer, "recovered")
+        self.assertEqual(len(self.requests), 3)
+        self.assertEqual(self.sleeps, [5.0, 10.0])
+        self.assertEqual(self.client.breaker.retry_after(), 0.0, "successful retry must not open breaker")
+        retry_events = [e for e in transcript.events if e["kind"] == "retry"]
+        self.assertEqual(len(retry_events), 2)
+        self.assertEqual(retry_events[0]["attempt"], 1)
+        self.assertEqual(retry_events[0]["max_attempts"], 5)
+
+    async def test_rate_limit_fails_after_five_bad_requests(self):
+        rate_err = {"error": {"type": "rate_limit_error", "message": "Rate limit exceeded. Please try again later."}}
+        self.responses = [(429, rate_err)] * 6
+        with self.assertRaises(QuotaExceededError):
+            await self.client.complete(model="m", messages=[])
+        self.assertEqual(len(self.requests), 5, "should fail after 5 unsuccessful requests")
+        self.assertEqual(self.sleeps, [5.0, 10.0, 20.0, 40.0])
+        self.assertGreater(self.client.breaker.retry_after(), 200)
+
+    async def test_retry_after_header_and_long_wait_refusal(self):
+        self.responses = [
+            (429, {"error": {"type": "rate_limit_error", "message": "Slow down"}}, {"Retry-After": "12"}),
+            (429, {"error": {"type": "rate_limit_error", "message": "Slow down", "retryAfterMs": 7500}}),
+            (200, {"choices": [{"message": {"content": "ok"}}]}),
+        ]
+        res = await self.client.complete(model="m", messages=[])
+        self.assertEqual(res.content, "ok")
+        self.assertEqual(self.sleeps, [12.0, 7.5])
+
+        self.sleeps.clear()
+        self.responses = [(429, "slow down", {"Retry-After": "3600"})]
+        with self.assertRaises(QuotaExceededError):
+            await self.client.complete(model="m", messages=[])
+        self.assertEqual(self.sleeps, [], "long Retry-After (>120s) should fail immediately")
+        self.assertGreater(self.client.breaker.retry_after(), 3500)
+
+    async def test_server_errors_are_retried_up_to_five_attempts(self):
         self.responses = [(502, "bad gateway"), (200, {"choices": [{"message": {"content": "ok"}}]})]
         result = await self.client.complete(model="m", messages=[])
         self.assertEqual(result.content, "ok")
         self.assertEqual(len(self.requests), 2)
+        self.assertEqual(self.sleeps, [2.0])
+
+        self.requests.clear()
+        self.sleeps.clear()
+        self.responses = [(503, "unavailable")] * 6
+        with self.assertRaises(AiClientError):
+            await self.client.complete(model="m", messages=[])
+        self.assertEqual(len(self.requests), 5)
+        self.assertEqual(self.sleeps, [2.0, 4.0, 8.0, 16.0])
+
+    async def test_non_retryable_4xx_fails_immediately(self):
+        self.responses = [(404, {"error": {"message": "model not found"}})]
+        with self.assertRaises(AiClientError):
+            await self.client.complete(model="m", messages=[])
+        self.assertEqual(len(self.requests), 1)
+        self.assertEqual(self.sleeps, [])
+
+    async def test_max_retries_zero_rate_limit_does_not_trip_breaker(self):
+        self.responses = [(429, {"error": {"type": "rate_limit_error", "message": "Rate limit exceeded"}})]
+        with self.assertRaises(QuotaExceededError):
+            await self.client.complete(model="m", messages=[], max_retries=0)
+        self.assertEqual(len(self.requests), 1)
+        self.assertEqual(self.client.breaker.retry_after(), 0.0)
 
     async def test_model_hash_suffix_sets_reasoning_effort(self):
         self.responses = [

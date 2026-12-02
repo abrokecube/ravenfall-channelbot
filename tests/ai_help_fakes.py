@@ -58,6 +58,7 @@ class ScriptedClient:
         session_id=None,
         request_timeout=None,
         max_retries=None,
+        on_retry=None,
     ):
         self.requests.append({
             "model": model,

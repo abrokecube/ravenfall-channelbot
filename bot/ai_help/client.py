@@ -3,8 +3,11 @@
 Requests go through `get_session()`, which keeps one aiohttp session per event loop:
 commands run on twitchAPI's loops, the researcher and sync worker on the main one.
 
-Quota errors (HTTP 429, or 402/403 mentioning quota) open a process-wide circuit
-breaker for five minutes, so a spent allowance isn't hammered from every town.
+Short-term rate limits (HTTP 429 without a long-term quota message), overloads,
+5xx responses, timeouts, and connection errors are retried with exponential backoff
+up to 5 total attempts before failing. Long-term quota errors (HTTP 429 mentioning
+quota/usage/weekly limits or asking to wait >120s, 402/403 mentioning quota, or
+exhausted 429 retries) open a process-wide circuit breaker for five minutes.
 """
 
 from __future__ import annotations
@@ -12,8 +15,10 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import random
 import threading
 import time
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
 import aiohttp
@@ -25,6 +30,19 @@ from bot.clients.session import get_session
 logger = logging.getLogger(__name__)
 
 QUOTA_BACKOFF_SECONDS = 300
+LONG_WAIT_SECONDS = 120.0
+DEFAULT_MAX_ATTEMPTS = 5
+RATE_LIMIT_BACKOFF: tuple[float, ...] = (5.0, 10.0, 20.0, 40.0, 60.0)
+LIMIT_TYPES = frozenset({"provider.free-limit", "provider.limit"})
+RATE_LIMIT_TYPES = frozenset({
+    "http.429",
+    "rate_limit",
+    "rate_limit_error",
+    "rate_limit_exceeded",
+    "overloaded",
+    "overloaded_error",
+})
+REFUSED_STATUS = frozenset({401, 403, 404, 410})
 MAX_TOOL_RESULT_CHARS = 12_000
 SESSION_HEADER = "x-opencode-session"
 FINAL_TURN_PROMPT = (
@@ -120,11 +138,83 @@ def split_model_spec(model: str) -> tuple[str, str | None]:
     return name.strip(), (effort or None)
 
 
-def _looks_like_quota(status: int, body: str) -> bool:
-    if status == 429:
+def _parse_error_payload(body: str) -> tuple[dict[str, Any] | None, str, str]:
+    """Extract the structured error object, message, and type from an error response body.
+
+    Args:
+        body: Raw HTTP response text.
+
+    Returns:
+        A tuple of `(error_dict_or_none, message, error_type)`.
+    """
+    try:
+        data = json.loads(body) if body.strip() else {}
+    except ValueError:
+        data = {}
+    err_obj = data.get("error") if isinstance(data, dict) else None
+    if isinstance(err_obj, dict):
+        msg = str(err_obj.get("message") or err_obj or body.strip())
+        etype = str(err_obj.get("type") or "")
+        return err_obj, msg, etype
+    return None, str(err_obj or body.strip()), ""
+
+
+def _parse_retry_after(headers: Mapping[str, str], error_obj: dict[str, Any] | None = None) -> float:
+    """Parse a retry delay in seconds from response headers or error JSON.
+
+    Args:
+        headers: HTTP response headers (case-insensitive mapping).
+        error_obj: Parsed `error` object from the JSON body, if any.
+
+    Returns:
+        Seconds to wait before retrying, or `0.0` if none was provided.
+    """
+    if isinstance(error_obj, dict) and error_obj.get("retryAfterMs"):
+        try:
+            return max(0.0, float(error_obj["retryAfterMs"]) / 1000.0)
+        except (TypeError, ValueError):
+            pass
+    raw = headers.get("retry-after") or headers.get("x-ratelimit-reset-after") or ""
+    if raw:
+        try:
+            return max(0.0, float(raw))
+        except ValueError:
+            pass
+    return 0.0
+
+
+def _looks_like_quota_limit(text: str) -> bool:
+    """Check whether an error message describes a long-term quota or usage limit."""
+    low = text.lower()
+    return any(phrase in low for phrase in ("weekly limit", "usage limit", "hit your limit", "quota", "allowance"))
+
+
+def _is_hard_quota_error(status: int, body: str, error_type: str, message: str, retry_after: float) -> bool:
+    """Return True when the provider refused for a long-term quota/allowance limit."""
+    if error_type in LIMIT_TYPES:
         return True
-    lowered = body.lower()
-    return status in (402, 403) and any(word in lowered for word in ("quota", "limit", "allowance", "usage"))
+    if status == 429:
+        return (
+            _looks_like_quota_limit(message)
+            or _looks_like_quota_limit(body)
+            or retry_after > LONG_WAIT_SECONDS
+        )
+    if status in (402, 403):
+        lowered = body.lower()
+        return any(word in lowered for word in ("quota", "limit", "allowance", "usage"))
+    return False
+
+
+def _is_rate_limited(status: int, error_type: str, message: str, retry_after: float) -> bool:
+    """Return True when the error is a short-term rate limit or overload."""
+    low = message.lower()
+    return (
+        status in (429, 529)
+        or error_type in RATE_LIMIT_TYPES
+        or (0.0 < retry_after <= LONG_WAIT_SECONDS)
+        or "rate limit" in low
+        or "overloaded" in low
+    )
 
 
 class OpenCodeGoClient:
@@ -136,8 +226,10 @@ class OpenCodeGoClient:
         user_agent: The User-Agent sent with every request.
         breaker: The shared quota circuit breaker.
         request_timeout: Seconds one HTTP request may take before it's retried.
-        max_retries: Retries after a timeout, connection error or 5xx.
-        retry_backoff: Seconds before the first retry; doubles after each.
+        max_retries: Retries after a retryable failure (default 4 -> 5 total attempts).
+        retry_backoff: Base seconds before the first retry for non-rate-limit errors; doubles after each.
+        rate_limit_backoff: Backoff schedule in seconds for short-term rate limits/overloads.
+        sleep: Async sleep callable, replaceable in tests.
     """
 
     def __init__(
@@ -148,8 +240,10 @@ class OpenCodeGoClient:
         *,
         breaker: CircuitBreaker | None = None,
         request_timeout: float = 120,
-        max_retries: int = 2,
+        max_retries: int = DEFAULT_MAX_ATTEMPTS - 1,
         retry_backoff: float = 2.0,
+        rate_limit_backoff: tuple[float, ...] | None = None,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
     ):
         self.api_key = api_key
         self.base_url = base_url.rstrip("/")
@@ -158,6 +252,12 @@ class OpenCodeGoClient:
         self.request_timeout = request_timeout
         self.max_retries = max_retries
         self.retry_backoff = retry_backoff
+        self._sleep = sleep
+        self.rate_limit_backoff = (
+            rate_limit_backoff
+            if rate_limit_backoff is not None
+            else (() if retry_backoff <= 0 and sleep is asyncio.sleep else RATE_LIMIT_BACKOFF)
+        )
 
     def _headers(self, session_id: str | None) -> dict[str, str]:
         headers = {
@@ -169,6 +269,30 @@ class OpenCodeGoClient:
             headers[SESSION_HEADER] = session_id
         return headers
 
+    def _retry_wait(self, attempt: int, *, rate_limited: bool, retry_after: float = 0.0) -> float:
+        """Compute the delay in seconds before the next retry attempt.
+
+        Args:
+            attempt: Zero-based index of the failed attempt.
+            rate_limited: Whether the failure was a short-term rate limit or overload.
+            retry_after: Provider-supplied delay in seconds, if any.
+
+        Returns:
+            Seconds to wait before retrying.
+        """
+        if retry_after > 0:
+            wait = min(LONG_WAIT_SECONDS, retry_after)
+        elif rate_limited:
+            wait = (
+                self.rate_limit_backoff[min(attempt, len(self.rate_limit_backoff) - 1)]
+                if self.rate_limit_backoff else 0.0
+            )
+        else:
+            wait = min(self.retry_backoff * (2 ** attempt), 30.0) if self.retry_backoff > 0 else 0.0
+        if wait > 0 and self._sleep is asyncio.sleep:
+            wait = min(LONG_WAIT_SECONDS, wait + random.uniform(0.0, min(3.0, wait * 0.25)))
+        return wait
+
     async def complete(
         self,
         *,
@@ -179,8 +303,9 @@ class OpenCodeGoClient:
         session_id: str | None = None,
         request_timeout: float | None = None,
         max_retries: int | None = None,
+        on_retry: Callable[[int, int, float, str], None] | None = None,
     ) -> Completion:
-        """Runs one chat completion.
+        """Runs one chat completion with automatic retries on transient and rate-limit errors.
 
         Args:
             model: The model id.
@@ -190,18 +315,16 @@ class OpenCodeGoClient:
             session_id: A stable id per session, for routing and prompt caching.
             request_timeout: Overrides the per-request timeout.
             max_retries: Overrides the per-request retry count.
+            on_retry: Optional callback `(attempt, max_attempts, wait_s, reason)` invoked before sleeping.
 
         Returns:
             The completion.
 
         Raises:
             AiUnavailableError: The circuit breaker is open.
-            QuotaExceededError: The provider refused for quota.
+            QuotaExceededError: The provider refused for quota or exhausted rate-limit retries.
             AiClientError: Anything else went wrong after the retries.
         """
-        wait = self.breaker.retry_after()
-        if wait > 0:
-            raise AiUnavailableError(f"AI help is cooling down for {int(wait)}s")
         model_name, reasoning_effort = split_model_spec(model)
         payload: dict[str, Any] = {"model": model_name, "messages": messages}
         if reasoning_effort is not None:
@@ -211,10 +334,12 @@ class OpenCodeGoClient:
             payload["tool_choice"] = tool_choice or "auto"
         timeout = aiohttp.ClientTimeout(total=request_timeout or self.request_timeout)
         retries = self.max_retries if max_retries is None else max_retries
+        max_attempts = retries + 1
         last_error: Exception | None = None
-        for attempt in range(retries + 1):
-            if attempt:
-                await asyncio.sleep(min(self.retry_backoff * 2 ** (attempt - 1), 8))
+        for attempt in range(max_attempts):
+            wait = self.breaker.retry_after()
+            if wait > 0:
+                raise AiUnavailableError(f"AI help is cooling down for {int(wait)}s")
             try:
                 request = get_session().post(
                     f"{self.base_url}/chat/completions",
@@ -225,25 +350,74 @@ class OpenCodeGoClient:
                 async with request as response:
                     body = await response.text()
                     status = response.status
+                    headers = response.headers
             except (asyncio.TimeoutError, aiohttp.ClientError) as e:
                 last_error = e
-                logger.warning("OpenCode Go request failed (attempt %d): %r", attempt + 1, e)
-                continue
-            if _looks_like_quota(status, body):
-                self.breaker.trip()
-                raise QuotaExceededError(f"HTTP {status}: {body[:200]}")
-            if status >= 500:
-                last_error = AiClientError(f"HTTP {status}: {body[:200]}")
-                logger.warning("OpenCode Go returned %d (attempt %d)", status, attempt + 1)
-                continue
+                if attempt < retries:
+                    delay = self._retry_wait(attempt, rate_limited=False)
+                    logger.warning(
+                        "OpenCode Go request failed (attempt %d/%d): %r; retrying in %.1fs",
+                        attempt + 1, max_attempts, e, delay,
+                    )
+                    if on_retry is not None:
+                        on_retry(attempt + 1, max_attempts, delay, repr(e))
+                    if delay > 0:
+                        await self._sleep(delay)
+                    continue
+                raise AiClientError(f"OpenCode Go request failed: {e!r}") from e
+
             if status >= 400:
+                err_obj, msg, etype = _parse_error_payload(body)
+                retry_after = _parse_retry_after(headers, err_obj)
+                if _is_hard_quota_error(status, body, etype, msg, retry_after):
+                    self.breaker.trip(max(QUOTA_BACKOFF_SECONDS, retry_after))
+                    raise QuotaExceededError(f"HTTP {status}: {body[:200]}")
+                if status in REFUSED_STATUS or "deprecated" in etype.lower():
+                    raise AiClientError(f"HTTP {status}: {body[:300]}")
+                rate_limited = _is_rate_limited(status, etype, msg, retry_after)
+                if rate_limited or status >= 500 or status == 408:
+                    last_error = (
+                        QuotaExceededError(f"HTTP {status}: {body[:200]}")
+                        if status == 429 else AiClientError(f"HTTP {status}: {body[:200]}")
+                    )
+                    if attempt < retries:
+                        delay = self._retry_wait(attempt, rate_limited=rate_limited, retry_after=retry_after)
+                        logger.warning(
+                            "OpenCode Go returned %d (attempt %d/%d%s); retrying in %.1fs",
+                            status, attempt + 1, max_attempts, f", {etype}" if etype else "", delay,
+                        )
+                        if on_retry is not None:
+                            reason = f"HTTP {status}: {etype or msg[:120]}"
+                            on_retry(attempt + 1, max_attempts, delay, reason)
+                        if delay > 0:
+                            await self._sleep(delay)
+                        continue
+                    if status == 429:
+                        if retries > 0:
+                            self.breaker.trip()
+                        raise QuotaExceededError(f"HTTP {status}: {body[:200]}")
+                    raise AiClientError(f"HTTP {status}: {body[:200]}")
                 raise AiClientError(f"HTTP {status}: {body[:300]}")
+
             try:
                 data = json.loads(body)
                 choice = data["choices"][0]
                 message = choice["message"]
             except (json.JSONDecodeError, KeyError, IndexError, TypeError) as e:
+                last_error = AiClientError(f"Unexpected response: {body[:300]}")
+                if attempt < retries:
+                    delay = self._retry_wait(attempt, rate_limited=False)
+                    logger.warning(
+                        "OpenCode Go returned unexpected response (attempt %d/%d); retrying in %.1fs",
+                        attempt + 1, max_attempts, delay,
+                    )
+                    if on_retry is not None:
+                        on_retry(attempt + 1, max_attempts, delay, f"unexpected response: {type(e).__name__}")
+                    if delay > 0:
+                        await self._sleep(delay)
+                    continue
                 raise AiClientError(f"Unexpected response: {body[:300]}") from e
+
             content = message.get("content") or ""
             if isinstance(content, list):
                 content = "".join(part.get("text", "") for part in content if isinstance(part, dict))
@@ -330,8 +504,25 @@ async def run_agent_loop(
         The model's final text.
     """
     tool_map = {tool.name: tool for tool in tools}
+    on_retry = (
+        (lambda attempt, max_attempts, wait_s, reason: transcript.event(
+            "retry",
+            agent=agent,
+            attempt=attempt,
+            max_attempts=max_attempts,
+            wait_s=round(wait_s, 2),
+            reason=reason,
+        ))
+        if transcript is not None else None
+    )
     for _step in range(max_steps):
-        completion = await client.complete(model=model, messages=messages, tools=tools, session_id=session_id)
+        completion = await client.complete(
+            model=model,
+            messages=messages,
+            tools=tools,
+            session_id=session_id,
+            on_retry=on_retry,
+        )
         if transcript is not None:
             transcript.add_usage(completion.usage)
         messages.append(completion.message)
@@ -345,7 +536,13 @@ async def run_agent_loop(
     if transcript is not None:
         transcript.event("max_steps", agent=agent, max_steps=max_steps)
     messages.append({"role": "user", "content": FINAL_TURN_PROMPT})
-    completion = await client.complete(model=model, messages=messages, tools=None, session_id=session_id)
+    completion = await client.complete(
+        model=model,
+        messages=messages,
+        tools=None,
+        session_id=session_id,
+        on_retry=on_retry,
+    )
     if transcript is not None:
         transcript.add_usage(completion.usage)
     messages.append(completion.message)
@@ -390,8 +587,25 @@ async def summarize_overflow_paste(
     if transcript is not None:
         transcript.side_effect("paste", title=title[:100], url=url, auto_overflow=True, agent=agent)
     messages.append({"role": "user", "content": OVERFLOW_PASTE_PROMPT.format(url=url)})
+    on_retry = (
+        (lambda attempt, max_attempts, wait_s, reason: transcript.event(
+            "retry",
+            agent=agent,
+            attempt=attempt,
+            max_attempts=max_attempts,
+            wait_s=round(wait_s, 2),
+            reason=reason,
+        ))
+        if transcript is not None else None
+    )
     try:
-        completion = await client.complete(model=model, messages=messages, tools=None, session_id=session_id)
+        completion = await client.complete(
+            model=model,
+            messages=messages,
+            tools=None,
+            session_id=session_id,
+            on_retry=on_retry,
+        )
         if transcript is not None:
             transcript.add_usage(completion.usage)
         messages.append(completion.message)
