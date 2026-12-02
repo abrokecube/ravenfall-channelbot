@@ -726,11 +726,14 @@ class GameCog(Cog):
             "Dungeon Scroll": "channel",
             "Exp Multiplier Scroll": "total",
             "Ferry Scroll": "channel",
+            # v0.9.8; a multichat build without it returns no key
+            "Tower Boss Scroll": "channel",
         }
         scroll_list = []
         for name, scope in scroll_names.items():
-            count = scrolls["data"][scope][name]
-            scroll_list.append(f"{pl(count, name)}")
+            count = scrolls["data"][scope].get(name, 0)
+            if count or name != "Tower Boss Scroll":
+                scroll_list.append(f"{pl(count, name)}")
         await ctx.message.reply(f"Available channel scrolls: {', '.join(scroll_list)}")
         
     @on_message(lambda e: re.match(r"^\?(rs|ds|exps|fs)", e.text, re.IGNORECASE))

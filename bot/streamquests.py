@@ -63,10 +63,17 @@ _OFFER_TEXTS: tuple[tuple[re.Pattern[str], str, Optional[str]], ...] = (
     (re.compile(rf"^Gather {_NUMBER} times$"), GATHER, "gathering"),
     (re.compile(rf"^Defeat {_NUMBER} enemies$"), KILL, None),
     (re.compile(rf"^Gain {_NUMBER} levels$"), LEVELS, None),
+    # v0.9.8 renamed raids to breaks and dungeons to gates in the quest text
+    # (Localization UI_QUEST_RAID/UI_QUEST_DUNGEON); the old words can still
+    # come from a town that has not taken the update yet.
     (re.compile(rf"^Win {_NUMBER} raids$"), RAID, None),
     (re.compile(r"^Win a raid$"), RAID, None),
+    (re.compile(rf"^Win {_NUMBER} breaks$"), RAID, None),
+    (re.compile(r"^Win a break$"), RAID, None),
     (re.compile(rf"^Clear {_NUMBER} dungeons$"), DUNGEON, None),
     (re.compile(r"^Clear a dungeon$"), DUNGEON, None),
+    (re.compile(rf"^Clear {_NUMBER} gates$"), DUNGEON, None),
+    (re.compile(r"^Clear a gate$"), DUNGEON, None),
     (re.compile(rf"^Craft, cook or brew {_NUMBER} items$"), MAKE, None),
     (re.compile(rf"^Hold {_NUMBER} waves on Ravebridge in hero mode$"), HERO_WAVE, None),
 )

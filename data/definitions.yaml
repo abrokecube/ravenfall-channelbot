@@ -31,7 +31,13 @@ dungeon_start_fail_2: "Dungeon could not be started. Try again later"
 dungeon_scrolls_missing: "You do not have any Dungeon Scrolls! Redeem them under streamer loyalty on the website."
 dungeon_scroll_used_joined: "You have used a Dungeon Scroll and joined the dungeon. Good luck!"
 dungeon_scroll_used: "You have used a Dungeon Scroll."
-dungeon_spawned: '{{dungeonName:.*}} is available. Type !dungeon to join.'
+# v0.9.8: a gate opening replaces the classic dungeon announcement, so both
+# forms are dungeon_spawned (the gate's rank, floor, goal and guardian arrive
+# as arguments).
+dungeon_spawned:
+  - '{{dungeonName:.*}} is available. Type !dungeon to join.'
+  - "{gate} has opened (floor {floor}): {goal}. Its guardian is {boss}, level {level}. Type !dungeon to join."
+  - "{gate} has opened (floor {floor}): {goal}. Its guardian is {boss}, level {level}. Type '!dungeon code' to join. Find the code on the stream."
 dungeon_auto_joined: '{playerNames} have automatically joined the dungeon!'
 dungeon_countdown_minutes_seconds: '{minutes}m{seconds}s until dungeon starts.'
 dungeon_countdown_seconds: '{seconds}s until dungeon starts.'
@@ -65,6 +71,48 @@ raid_scroll_used: "You have used a Raid Scroll."
 raid_start_failed: "Raid could not be started. Scroll will be refunded."
 raid_scrolls_missing: "You do not have any Raid Scrolls! Redeem them under streamer loyalty on the website."
 raid_force_stopped: "Raid has been forcibly stopped."
+
+# v0.9.8 gates (dungeons as rifts from tower floors): announce and info
+# messages. The gate announce itself lives under dungeon_spawned above.
+gate_red: "It is a red gate: nobody leaves until {boss} falls. Knocked out players get back up inside."
+gate_wave: "Wave {wave} of {waves}!"
+gate_guardian: "{boss} (level {level}) steps out to guard the gate. Bring it down!"
+gate_red_time: "The red gate closed with {boss} still standing. Its treasure stays inside."
+gate_race_won: "Raced through in {time}! The race's extra treasure is yours."
+gate_race_lost: "The race clock ran out. {boss} still waits, but the race's extra treasure is gone."
+gate_vault_done: "Every chest in the vault is open! {boss} comes out to guard what is left."
+gate_escort_start: "{name}, a villager from {town}, is lost in the gate. Bring them out alive!"
+gate_escort_down: "{name} fell! The gate goes on, but the rescue is lost."
+gate_escort_saved: "{name} made it out alive and gives the group something extra for the rescue!"
+gate_sigils: "The gate brought back {count} {sigils} for the climb ({have}/{need})."
+
+# v0.9.8 breaks (raids out of unattended gates). The break announce itself
+# lives under raid_start above.
+break_grows: "{boss} grows stronger (stage {stage}). The village's bonus stays lost while it stands!"
+break_spreads: "The break spreads! {boss}'s horde breaks out on {island} too."
+break_gone: "{boss} went back through its gate, and its horde with it."
+
+# v0.9.8 tower boss rematches and the Tower Boss Scroll
+tower_boss_again: "{boss} falls again on floor {floor}, part {part}, in {time} with {players} player(s)! Each got {coins} coins, and the chest held {items} item(s). It is back in {wait}."
+tower_boss_not_back: "{boss} was beaten and is back in {wait}. A Tower Boss Scroll calls every beaten boss back now: !tower scroll."
+tower_scroll_read: "{player} reads a Tower Boss Scroll: every tower boss the stream has beaten is back ({count} called back)! Go to a boss's part (!tower 1-10) and !tower boss to fight it."
+tower_scroll_none: "You have no Tower Boss Scroll. They are found after tower boss fights, and in tower, raid and dungeon chests."
+tower_scroll_back: "Every tower boss your stream has beaten is back already: go to its part and !tower boss to fight it. Your scroll is kept."
+tower_scroll_not_beaten: "The stream has not beaten a tower boss yet, so there is nothing to call back. Your scroll is kept."
+
+# v0.9.8 quest chains that can be lost or held until tomorrow
+quest_chain_lost: "{line} {chain} is over for today. You can begin it again tomorrow."
+quest_chain_notyet: "{chain}: not yet. After how it ended you will have to wait until tomorrow to begin it again."
+
+# v0.9.8 dual wielding (!equip offhand)
+equipped_offhand: "You now hold {itemName} in your off-hand."
+offhand_needs_twin_blades: "Dual wielding needs Twin Blades, a node of the Precision tree: !learn twin blades."
+offhand_one_handed: "Only a one-handed sword or axe can be held in the off-hand, and {itemName} is not one."
+offhand_two_handed: "{itemName} takes both hands. Equip a one-handed weapon first."
+offhand_failed: "{itemName} could not go into your off-hand."
+
+# v0.9.8 !auto limit for patrons whose every auto join is free
+autojoin_limit_status_allfree: "Every raid and dungeon you auto join is free as a patron. Paid today: {paidToday} coins, daily limit {limit}. Last 7 days: {paidWeek} coins."
 
 server_error: "Server was not able to give back a valid response. Uh oh.. BUG!"
 
@@ -189,7 +237,13 @@ redeem_token_fail_with_error: "Unable to redeem {itemName}. {{error}}"
 redeem_token_fail: "Unable to redeem {itemName} right now."
 
 raid_start_code: "A level {raidLevel} raid boss has appeared! Help fight him by typing '!raid code', find the code on stream."
-raid_start: "A level {raidLevel} raid boss has appeared! Help fight him by typing !raid"
+# v0.9.8: a break out of a gate replaces the classic raid announcement, so
+# all forms are raid_start.
+raid_start:
+  - "A level {raidLevel} raid boss has appeared! Help fight him by typing !raid"
+  - "{name} (level {level}) has broken out on {island}! Its horde goes for anyone there. Type !raid to fight it."
+  - "{name} (level {level}) has broken out on {island}! Its horde goes for anyone there. Type '!raid code' to fight it. Find the code on the stream."
+  - "Nobody went into {gate}. It breaks!"
 raid_start_error: "Raid cannot be started right now."
 raid_fail_wrong_code: "You have used incorrect command for joining the raid. Use !raid [word seen on stream] to join."
 duel_req: "A duel request received from {opponent}, reply with !duel accept or !duel decline"

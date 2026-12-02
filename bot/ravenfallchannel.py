@@ -782,17 +782,30 @@ class RFChannel:
             dungeon_name = "DUNGEON"
             if dungeon.get("name", None):
                 dungeon_name = f"DUNGEON: {dungeon['name']}"
-                
+            # v0.9.8 gates: `name` (DungeonManager.PlaceName) is the gate's
+            # title, "A C-rank gate to the Crypt" (UI_GATE_TITLE). A gate has
+            # no classic boss, so the boss columns read 0 the whole run.
+            is_gate = "-rank gate" in (dungeon.get("name") or "").lower()
+
             if not dungeon['started']:
-                self.max_dungeon_hp = dungeon["boss"]["health"]
-                time_starting = format_seconds(dungeon['secondsuntilstart'])
-                if dungeon['boss']['health'] > 0:
-                    event_text = (
-                        f"{dungeon_name} starting in {time_starting} – "
-                        f"Boss HP: {dungeon['boss']['health']:,} – "
-                        f"Enemies: {dungeon['enemies']:,} – "
-                        f"Players: {dungeon['players']:,}"
-                    )
+                boss_health = dungeon['boss']['health']
+                if boss_health > 0 or is_gate:
+                    if boss_health > 0:
+                        self.max_dungeon_hp = boss_health
+                    time_starting = format_seconds(dungeon['secondsuntilstart'])
+                    if boss_health > 0:
+                        event_text = (
+                            f"{dungeon_name} starting in {time_starting} – "
+                            f"Boss HP: {boss_health:,} – "
+                            f"Enemies: {dungeon['enemies']:,} – "
+                            f"Players: {dungeon['players']:,}"
+                        )
+                    else:
+                        event_text = (
+                            f"{dungeon_name} starting in {time_starting} – "
+                            f"Enemies: {dungeon['enemies']:,} – "
+                            f"Players: {dungeon['players']:,}"
+                        )
                     event = RFChannelEvent.DUNGEON
                     sub_event = RFChannelSubEvent.DUNGEON_READY
                 else:
@@ -803,31 +816,52 @@ class RFChannel:
                     event = RFChannelEvent.DUNGEON
                     sub_event = RFChannelSubEvent.DUNGEON_PREPARE
             else:
-                if dungeon['enemiesalive'] > 0 or self.max_dungeon_hp < dungeon['boss']['health']:
-                    self.max_dungeon_hp = dungeon["boss"]["health"]
+                boss_health = dungeon['boss']['health']
+                if boss_health > 0 and (dungeon['enemiesalive'] > 0 or self.max_dungeon_hp < boss_health):
+                    self.max_dungeon_hp = boss_health
                 boss_max_hp = max(1, self.max_dungeon_hp)
-                event_text = (
-                    f"{dungeon_name} – "
-                    f"Boss HP: {dungeon['boss']['health']:,}/{boss_max_hp:,} "
-                    f"({dungeon['boss']['health']/boss_max_hp:.1%}) – "
-                    f"Enemies: {dungeon['enemiesalive']:,}/{dungeon['enemies']:,} – "
-                    f"Players: {dungeon['playersalive']:,}/{dungeon['players']:,} – "
-                    f"Elapsed time: {format_seconds(dungeon['elapsed'])} – "
-                    f"Time limit: {format_seconds(MAX_DUNGEON_LENGTH)}"
-                )
+                if is_gate:
+                    # A gate's guardian is not in the boss columns.
+                    event_text = (
+                        f"{dungeon_name} – "
+                        f"Enemies: {dungeon['enemiesalive']:,}/{dungeon['enemies']:,} – "
+                        f"Players: {dungeon['playersalive']:,}/{dungeon['players']:,} – "
+                        f"Elapsed time: {format_seconds(dungeon['elapsed'])} – "
+                        f"Time limit: {format_seconds(MAX_DUNGEON_LENGTH)}"
+                    )
+                else:
+                    event_text = (
+                        f"{dungeon_name} – "
+                        f"Boss HP: {boss_health:,}/{boss_max_hp:,} "
+                        f"({boss_health/boss_max_hp:.1%}) – "
+                        f"Enemies: {dungeon['enemiesalive']:,}/{dungeon['enemies']:,} – "
+                        f"Players: {dungeon['playersalive']:,}/{dungeon['players']:,} – "
+                        f"Elapsed time: {format_seconds(dungeon['elapsed'])} – "
+                        f"Time limit: {format_seconds(MAX_DUNGEON_LENGTH)}"
+                    )
                 event = RFChannelEvent.DUNGEON
                 if dungeon['enemiesalive'] > 0:
                     sub_event = RFChannelSubEvent.DUNGEON_STARTED
                 else:
                     sub_event = RFChannelSubEvent.DUNGEON_BOSS
-        elif raid and raid['started'] and raid['boss']['maxhealth'] > 0:
-            event_text = (
-                "RAID – "
-                f"Boss HP: {raid['boss']['health']:,}/{raid['boss']['maxhealth']:,} "
-                f"({raid['boss']['health']/raid['boss']['maxhealth']:.1%}) – "
-                f"Players: {raid['players']:,} – "
-                f"Time left: {format_seconds(raid['timeleft'])}"
-            )
+        elif raid and raid['started']:
+            # v0.9.8 breaks: a break's guardian is not in the boss columns,
+            # which read 0 while it stands, so started alone says a raid is on.
+            boss = raid['boss']
+            if boss['maxhealth'] > 0:
+                event_text = (
+                    "RAID – "
+                    f"Boss HP: {boss['health']:,}/{boss['maxhealth']:,} "
+                    f"({boss['health']/boss['maxhealth']:.1%}) – "
+                    f"Players: {raid['players']:,} – "
+                    f"Time left: {format_seconds(raid['timeleft'])}"
+                )
+            else:
+                event_text = (
+                    "RAID – "
+                    f"Players: {raid['players']:,} – "
+                    f"Time left: {format_seconds(raid['timeleft'])}"
+                )
             event = RFChannelEvent.RAID
             sub_event = RFChannelSubEvent.RAID
         self.event_text = event_text
@@ -875,10 +909,17 @@ class RFChannel:
         if self.event_notifications:
             if old_sub_event != RFChannelSubEvent.RAID and sub_event == RFChannelSubEvent.RAID:
                 await asyncio.sleep(2)
-                msg = (
-                    f"RAID – "
-                    f"Boss HP: {self.raid['boss']['health']:,} "
-                )
+                if self.raid['boss']['health'] > 0:
+                    msg = (
+                        f"RAID – "
+                        f"Boss HP: {self.raid['boss']['health']:,} "
+                    )
+                else:
+                    # A v0.9.8 break: its guardian is not in the boss columns.
+                    msg = (
+                        f"RAID – a break is loose, "
+                        f"{utils.pl2(self.raid['players'], 'player has', 'players have')} joined"
+                    )
                 await self.send_chat_message(msg)
             elif old_sub_event != RFChannelSubEvent.DUNGEON_STARTED and sub_event == RFChannelSubEvent.DUNGEON_STARTED:
                 await asyncio.sleep(2)
@@ -908,10 +949,19 @@ class RFChannel:
                 if players > 0:
                     await self.send_chat_message(f"{utils.pl2(players, 'player has', 'players have')} joined the raid.")
             else:
-                if players == 0:
-                    await self.send_chat_message(f"A level {self.raid['boss']['combatlevel']} raid is available!")
+                if self.raid['boss']['combatlevel'] > 0:
+                    if players == 0:
+                        await self.send_chat_message(f"A level {self.raid['boss']['combatlevel']} raid is available!")
+                    else:
+                        await self.send_chat_message(f"A level {self.raid['boss']['combatlevel']} raid is available! {utils.pl2(players, 'player has', 'players have')} joined.")
                 else:
-                    await self.send_chat_message(f"A level {self.raid['boss']['combatlevel']} raid is available! {utils.pl2(players, 'player has', 'players have')} joined.")
+                    # A v0.9.8 break: the guardian's level is not in the boss
+                    # columns, and the game's own break announce is blocked
+                    # like the classic one, so the bot says it instead.
+                    if players == 0:
+                        await self.send_chat_message("A break has started! Type !raid to fight it.")
+                    else:
+                        await self.send_chat_message(f"A break has started! Type !raid to fight it. {utils.pl2(players, 'player has', 'players have')} joined.")
 
     async def game_event_wake_ravenbot(self, sub_event: RFChannelSubEvent):
         if self.manager.middleman_power_saving and self.manager.middleman_connected:

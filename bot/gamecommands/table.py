@@ -51,7 +51,7 @@ SPECS: list[CommandSpec] = [
     CommandSpec(("unequip",), ALLOWED, "unequip", handler=h._unequip, note="an item or all; !equip undoes it"),
     CommandSpec(("toggle",), ALLOWED, "toggle_helmet", handler=h._toggle, note="helmet/cape/pet visibility, one exact word"),
     CommandSpec(("diaper",), ALLOWED, "toggle_diaper_mode", handler=h._diaper, note="armour off; again re-equips the best items"),
-    CommandSpec(("equip",), ALLOWED, "equip", handler=h._equip, note="an item, all, or a role"),
+    CommandSpec(("equip",), ALLOWED, "equip", handler=h._equip, note="an item, all, a role, or offhand <one-handed sword or axe> (v0.9.8)"),
     CommandSpec(("outfit", "outfits"), ALLOWED, "outfit_command", handler=h._outfit, note="all forms: bare, save, pin, auto, a skill"),
     CommandSpec(("pet",), ALLOWED, "get_pet", handler=h._pet, note="bare shows the cosmetic pet, an argument sets it; battle pets are !pets"),
     CommandSpec(("claim", "redeem"), ALLOWED, "redeem_tokens", handler=h._redeem, note="spends seasonal tokens and tavern-shelf coins"),

@@ -8691,11 +8691,11 @@
         "level": 854
       }
     ],
-    "level": 950,
+    "level": 666,
     "equip_requirements": [
       {
         "skill": 11,
-        "level": 950
+        "level": 666
       }
     ],
     "type": 5,
@@ -8703,9 +8703,9 @@
     "material": 0,
     "sell_price": 1,
     "buy_price": 0,
-    "enchantments": 19,
+    "enchantments": 13,
     "soulbound": true,
-    "modified": "2026-11-29T15:34:26.21",
+    "modified": "2026-12-02T16:04:57.91",
     "gear_stats": "MAGIC_POWER:854;MAGIC_ACCURACY:854;LIFE_STEAL:3%",
     "craft_skill": null,
     "craft_level": 0,
@@ -8799,6 +8799,43 @@
     "raid_drop_month_length": 0,
     "raid_min_drop": 0.05,
     "raid_max_drop": 0.05,
+    "raid_drop_tier": 0,
+    "drop_slayer_requirement": 0
+  },
+  {
+    "id": "8e8bbc7c-1f08-4e6d-8e35-124d439a798b",
+    "name": "Beckoning Cat",
+    "description": "A little cat with one paw raised, from Mochi's grandmother's shop. This one is porcelain. Almost certainly.",
+    "stats": [],
+    "level": 1,
+    "equip_requirements": [],
+    "type": 0,
+    "category": 12,
+    "material": 0,
+    "sell_price": 1,
+    "buy_price": 0,
+    "enchantments": 0,
+    "soulbound": false,
+    "modified": null,
+    "gear_stats": "",
+    "craft_skill": null,
+    "craft_level": 0,
+    "min_success_rate": 0,
+    "max_success_rate": 0,
+    "preperation_time": 0,
+    "is_fixed_success_rate": true,
+    "craft_fail_item": null,
+    "craft_ingredients": [],
+    "drop_skill": null,
+    "drop_level": 0,
+    "drop_chance": 0,
+    "drop_cooldown": 0,
+    "used_in": [],
+    "effects": [],
+    "raid_drop_month_start": 0,
+    "raid_drop_month_length": 0,
+    "raid_min_drop": 0,
+    "raid_max_drop": 0,
     "raid_drop_tier": 0,
     "drop_slayer_requirement": 0
   },
@@ -11160,17 +11197,99 @@
     "drop_slayer_requirement": 0
   },
   {
+    "id": "0dd991c3-af62-4bbf-96c7-1fc66cb9484e",
+    "name": "Borins Only Ring",
+    "description": "The one ring Forgemaster Borin ever finished, after sixty years at it in a volcano. He would like it known that it does nothing sinister.",
+    "stats": [
+      {
+        "stat": 0,
+        "level": 68
+      },
+      {
+        "stat": 1,
+        "level": 68
+      },
+      {
+        "stat": 2,
+        "level": 68
+      },
+      {
+        "stat": 3,
+        "level": 68
+      },
+      {
+        "stat": 4,
+        "level": 68
+      },
+      {
+        "stat": 5,
+        "level": 68
+      },
+      {
+        "stat": 6,
+        "level": 42
+      }
+    ],
+    "level": 1,
+    "equip_requirements": [],
+    "type": 16,
+    "category": 2,
+    "material": 0,
+    "sell_price": 49000,
+    "buy_price": 0,
+    "enchantments": 1,
+    "soulbound": false,
+    "modified": "2026-12-02T16:04:57.03",
+    "gear_stats": "MELEE_POWER:68;MELEE_ACCURACY:68;RANGED_POWER:68;RANGED_ACCURACY:68;MAGIC_POWER:68;MAGIC_ACCURACY:68;ARMOR:42;ICE_DAMAGE:3%;FIRE_RESISTANCE:8%;MELEE_POWER_BONUS:4%;RANGED_POWER_BONUS:4%;MAGIC_POWER_BONUS:4%",
+    "craft_skill": null,
+    "craft_level": 0,
+    "min_success_rate": 0,
+    "max_success_rate": 0,
+    "preperation_time": 0,
+    "is_fixed_success_rate": true,
+    "craft_fail_item": null,
+    "craft_ingredients": [],
+    "drop_skill": null,
+    "drop_level": 0,
+    "drop_chance": 0,
+    "drop_cooldown": 0,
+    "used_in": [],
+    "effects": [],
+    "raid_drop_month_start": 0,
+    "raid_drop_month_length": 0,
+    "raid_min_drop": 0,
+    "raid_max_drop": 0,
+    "raid_drop_tier": 0,
+    "drop_slayer_requirement": 0
+  },
+  {
     "id": "4964e458-2d51-47b4-bac0-f4c51dd96d18",
     "name": "Bottled Lightning",
     "description": "A little storm in a glass jar on a chain, sealed by Tinker Volt. Do not shake it.",
     "stats": [
       {
+        "stat": 0,
+        "level": 44
+      },
+      {
+        "stat": 1,
+        "level": 44
+      },
+      {
         "stat": 2,
-        "level": 26
+        "level": 44
       },
       {
         "stat": 3,
-        "level": 26
+        "level": 44
+      },
+      {
+        "stat": 4,
+        "level": 44
+      },
+      {
+        "stat": 5,
+        "level": 44
       },
       {
         "stat": 6,
@@ -11186,8 +11305,8 @@
     "buy_price": 0,
     "enchantments": 1,
     "soulbound": false,
-    "modified": "2026-11-29T15:34:25.037",
-    "gear_stats": "MAGIC_POWER:26;MAGIC_ACCURACY:26;ARMOR:30;LIGHTNING_RESISTANCE:12%",
+    "modified": "2026-12-02T16:04:57.03",
+    "gear_stats": "MELEE_POWER:44;MELEE_ACCURACY:44;RANGED_POWER:44;RANGED_ACCURACY:44;MAGIC_POWER:44;MAGIC_ACCURACY:44;ARMOR:30;LIGHTNING_RESISTANCE:12%",
     "craft_skill": null,
     "craft_level": 0,
     "min_success_rate": 0,
@@ -11215,12 +11334,28 @@
     "description": "Dried herbs, a snail shell and a lot of string. Bramble swears it keeps the poison off.",
     "stats": [
       {
+        "stat": 0,
+        "level": 20
+      },
+      {
+        "stat": 1,
+        "level": 20
+      },
+      {
         "stat": 2,
-        "level": 10
+        "level": 20
       },
       {
         "stat": 3,
-        "level": 10
+        "level": 20
+      },
+      {
+        "stat": 4,
+        "level": 20
+      },
+      {
+        "stat": 5,
+        "level": 20
       },
       {
         "stat": 6,
@@ -11236,8 +11371,8 @@
     "buy_price": 0,
     "enchantments": 1,
     "soulbound": false,
-    "modified": "2026-11-29T15:34:25.037",
-    "gear_stats": "MAGIC_POWER:10;MAGIC_ACCURACY:10;ARMOR:14",
+    "modified": "2026-12-02T16:04:57.03",
+    "gear_stats": "MELEE_POWER:20;MELEE_ACCURACY:20;RANGED_POWER:20;RANGED_ACCURACY:20;MAGIC_POWER:20;MAGIC_ACCURACY:20;ARMOR:14",
     "craft_skill": null,
     "craft_level": 0,
     "min_success_rate": 0,
@@ -14519,12 +14654,12 @@
     "name": "Cabbage",
     "description": "A green leafy vegetable, layer upon layer of leaves. Nibbles the bunny would like a word.",
     "stats": [],
-    "level": 1,
+    "level": 15,
     "equip_requirements": [],
     "type": 25,
     "category": 7,
     "material": 0,
-    "sell_price": 1,
+    "sell_price": 15,
     "buy_price": 0,
     "enchantments": 0,
     "soulbound": false,
@@ -14538,10 +14673,10 @@
     "is_fixed_success_rate": true,
     "craft_fail_item": null,
     "craft_ingredients": [],
-    "drop_skill": null,
-    "drop_level": 0,
-    "drop_chance": 0,
-    "drop_cooldown": 0,
+    "drop_skill": "Farming",
+    "drop_level": 15,
+    "drop_chance": 0.15,
+    "drop_cooldown": 30,
     "used_in": [],
     "effects": [],
     "raid_drop_month_start": 0,
@@ -18118,6 +18253,138 @@
         "amount": 1
       }
     ],
+    "drop_skill": null,
+    "drop_level": 0,
+    "drop_chance": 0,
+    "drop_cooldown": 0,
+    "used_in": [],
+    "effects": [],
+    "raid_drop_month_start": 0,
+    "raid_drop_month_length": 0,
+    "raid_min_drop": 0,
+    "raid_max_drop": 0,
+    "raid_drop_tier": 0,
+    "drop_slayer_requirement": 0
+  },
+  {
+    "id": "c3254e1d-5156-4fd3-be41-c590bb7ae43b",
+    "name": "Dagnys Regulator",
+    "description": "A little brass governor on a chain from Dagny Cogsworth's bench. It spins faster the hotter it gets, and keeps exactly one thing from overheating: you.",
+    "stats": [
+      {
+        "stat": 0,
+        "level": 68
+      },
+      {
+        "stat": 1,
+        "level": 68
+      },
+      {
+        "stat": 2,
+        "level": 68
+      },
+      {
+        "stat": 3,
+        "level": 68
+      },
+      {
+        "stat": 4,
+        "level": 68
+      },
+      {
+        "stat": 5,
+        "level": 68
+      },
+      {
+        "stat": 6,
+        "level": 46
+      }
+    ],
+    "level": 1,
+    "equip_requirements": [],
+    "type": 17,
+    "category": 3,
+    "material": 0,
+    "sell_price": 49000,
+    "buy_price": 0,
+    "enchantments": 1,
+    "soulbound": false,
+    "modified": "2026-12-02T16:04:57.03",
+    "gear_stats": "MELEE_POWER:68;MELEE_ACCURACY:68;RANGED_POWER:68;RANGED_ACCURACY:68;MAGIC_POWER:68;MAGIC_ACCURACY:68;ARMOR:46;FIRE_RESISTANCE:12%;MELEE_POWER_BONUS:4%;RANGED_POWER_BONUS:4%;MAGIC_POWER_BONUS:4%",
+    "craft_skill": null,
+    "craft_level": 0,
+    "min_success_rate": 0,
+    "max_success_rate": 0,
+    "preperation_time": 0,
+    "is_fixed_success_rate": true,
+    "craft_fail_item": null,
+    "craft_ingredients": [],
+    "drop_skill": null,
+    "drop_level": 0,
+    "drop_chance": 0,
+    "drop_cooldown": 0,
+    "used_in": [],
+    "effects": [],
+    "raid_drop_month_start": 0,
+    "raid_drop_month_length": 0,
+    "raid_min_drop": 0,
+    "raid_max_drop": 0,
+    "raid_drop_tier": 0,
+    "drop_slayer_requirement": 0
+  },
+  {
+    "id": "26353ddc-787b-4604-a67e-7a9c1db8d8a7",
+    "name": "Daigos Thumb Ring",
+    "description": "The archer's ring Gatekeeper Daigo wore for forty years at a gate nobody ever attacked. It is worn smooth by waiting.",
+    "stats": [
+      {
+        "stat": 0,
+        "level": 80
+      },
+      {
+        "stat": 1,
+        "level": 80
+      },
+      {
+        "stat": 2,
+        "level": 80
+      },
+      {
+        "stat": 3,
+        "level": 80
+      },
+      {
+        "stat": 4,
+        "level": 80
+      },
+      {
+        "stat": 5,
+        "level": 80
+      },
+      {
+        "stat": 6,
+        "level": 50
+      }
+    ],
+    "level": 1,
+    "equip_requirements": [],
+    "type": 16,
+    "category": 2,
+    "material": 0,
+    "sell_price": 58000,
+    "buy_price": 0,
+    "enchantments": 1,
+    "soulbound": false,
+    "modified": "2026-12-02T16:04:57.03",
+    "gear_stats": "MELEE_POWER:80;MELEE_ACCURACY:80;RANGED_POWER:80;RANGED_ACCURACY:80;MAGIC_POWER:80;MAGIC_ACCURACY:80;ARMOR:50;FIRE_DAMAGE:3%;POISON_RESISTANCE:8%;MELEE_POWER_BONUS:5%;RANGED_POWER_BONUS:5%;MAGIC_POWER_BONUS:5%",
+    "craft_skill": null,
+    "craft_level": 0,
+    "min_success_rate": 0,
+    "max_success_rate": 0,
+    "preperation_time": 0,
+    "is_fixed_success_rate": true,
+    "craft_fail_item": null,
+    "craft_ingredients": [],
     "drop_skill": null,
     "drop_level": 0,
     "drop_chance": 0,
@@ -34721,19 +34988,27 @@
     "stats": [
       {
         "stat": 0,
-        "level": 22
+        "level": 32
       },
       {
         "stat": 1,
-        "level": 22
+        "level": 32
+      },
+      {
+        "stat": 2,
+        "level": 32
+      },
+      {
+        "stat": 3,
+        "level": 32
       },
       {
         "stat": 4,
-        "level": 10
+        "level": 32
       },
       {
         "stat": 5,
-        "level": 10
+        "level": 32
       },
       {
         "stat": 6,
@@ -34749,8 +35024,8 @@
     "buy_price": 0,
     "enchantments": 1,
     "soulbound": false,
-    "modified": "2026-11-29T15:34:25.037",
-    "gear_stats": "MELEE_POWER:22;MELEE_ACCURACY:22;RANGED_POWER:10;RANGED_ACCURACY:10;ARMOR:18;FIRE_DAMAGE:3%;ICE_RESISTANCE:8%",
+    "modified": "2026-12-02T16:04:57.03",
+    "gear_stats": "MELEE_POWER:32;MELEE_ACCURACY:32;RANGED_POWER:32;RANGED_ACCURACY:32;MAGIC_POWER:32;MAGIC_ACCURACY:32;ARMOR:18;FIRE_DAMAGE:3%;ICE_RESISTANCE:8%",
     "craft_skill": null,
     "craft_level": 0,
     "min_success_rate": 0,
@@ -39137,11 +39412,11 @@
         "level": 854
       }
     ],
-    "level": 950,
+    "level": 666,
     "equip_requirements": [
       {
         "skill": 12,
-        "level": 950
+        "level": 666
       }
     ],
     "type": 6,
@@ -39149,9 +39424,9 @@
     "material": 0,
     "sell_price": 1,
     "buy_price": 0,
-    "enchantments": 19,
+    "enchantments": 13,
     "soulbound": true,
-    "modified": "2026-11-29T15:34:26.21",
+    "modified": "2026-12-02T16:04:57.91",
     "gear_stats": "RANGED_POWER:854;RANGED_ACCURACY:854;CRIT_CHANCE:5%",
     "craft_skill": null,
     "craft_level": 0,
@@ -39217,12 +39492,28 @@
     "description": "An icicle from Old Tove's beard on a string. It keeps the cold out. Do not lick it.",
     "stats": [
       {
+        "stat": 0,
+        "level": 32
+      },
+      {
+        "stat": 1,
+        "level": 32
+      },
+      {
         "stat": 2,
-        "level": 18
+        "level": 32
       },
       {
         "stat": 3,
-        "level": 18
+        "level": 32
+      },
+      {
+        "stat": 4,
+        "level": 32
+      },
+      {
+        "stat": 5,
+        "level": 32
       },
       {
         "stat": 6,
@@ -39238,8 +39529,8 @@
     "buy_price": 0,
     "enchantments": 1,
     "soulbound": false,
-    "modified": "2026-11-29T15:34:25.037",
-    "gear_stats": "MAGIC_POWER:18;MAGIC_ACCURACY:18;ARMOR:22;ICE_RESISTANCE:12%",
+    "modified": "2026-12-02T16:04:57.03",
+    "gear_stats": "MELEE_POWER:32;MELEE_ACCURACY:32;RANGED_POWER:32;RANGED_ACCURACY:32;MAGIC_POWER:32;MAGIC_ACCURACY:32;ARMOR:22;ICE_RESISTANCE:12%",
     "craft_skill": null,
     "craft_level": 0,
     "min_success_rate": 0,
@@ -40209,6 +40500,57 @@
       "fc61bf6c-7b5e-40b4-a06a-693ef9504bc9",
       "4bc57b1d-4595-48b0-a0c3-3b483ccb02ee"
     ],
+    "effects": [],
+    "raid_drop_month_start": 0,
+    "raid_drop_month_length": 0,
+    "raid_min_drop": 0,
+    "raid_max_drop": 0,
+    "raid_drop_tier": 0,
+    "drop_slayer_requirement": 0
+  },
+  {
+    "id": "ba63707f-0cc3-e537-b3cf-5d20122210f3",
+    "name": "Golden Axe",
+    "description": "Fabled. The axe a spirit of the pond offers to those who lost their own. It was never yours, which is why you have it. Its bond is with the Silver Axe.",
+    "stats": [
+      {
+        "stat": 0,
+        "level": 148
+      },
+      {
+        "stat": 1,
+        "level": 176
+      }
+    ],
+    "level": 300,
+    "equip_requirements": [
+      {
+        "skill": 0,
+        "level": 300
+      }
+    ],
+    "type": 4,
+    "category": 0,
+    "material": 0,
+    "sell_price": 35000,
+    "buy_price": 0,
+    "enchantments": 6,
+    "soulbound": true,
+    "modified": "2026-12-02T17:03:53.9327161Z",
+    "gear_stats": "MELEE_POWER:176;MELEE_ACCURACY:148;CRIT_DAMAGE:10%",
+    "craft_skill": null,
+    "craft_level": 0,
+    "min_success_rate": 0,
+    "max_success_rate": 0,
+    "preperation_time": 0,
+    "is_fixed_success_rate": true,
+    "craft_fail_item": null,
+    "craft_ingredients": [],
+    "drop_skill": null,
+    "drop_level": 0,
+    "drop_chance": 0,
+    "drop_cooldown": 0,
+    "used_in": [],
     "effects": [],
     "raid_drop_month_start": 0,
     "raid_drop_month_length": 0,
@@ -42428,11 +42770,11 @@
         "level": 638
       }
     ],
-    "level": 950,
+    "level": 666,
     "equip_requirements": [
       {
         "skill": 0,
-        "level": 950
+        "level": 666
       }
     ],
     "type": 4,
@@ -42440,9 +42782,9 @@
     "material": 0,
     "sell_price": 1,
     "buy_price": 0,
-    "enchantments": 19,
+    "enchantments": 13,
     "soulbound": true,
-    "modified": "2026-11-29T15:34:26.21",
+    "modified": "2026-12-02T16:04:57.91",
     "gear_stats": "MELEE_POWER:638;MELEE_ACCURACY:564;FIRE_DAMAGE:15%",
     "craft_skill": null,
     "craft_level": 0,
@@ -47033,7 +47375,7 @@
     "buy_price": 0,
     "enchantments": 0,
     "soulbound": true,
-    "modified": "2026-11-29T17:23:55.2226859Z",
+    "modified": "2026-12-02T17:03:54.0397187Z",
     "gear_stats": "",
     "craft_skill": null,
     "craft_level": 0,
@@ -47070,7 +47412,7 @@
     "buy_price": 0,
     "enchantments": 0,
     "soulbound": true,
-    "modified": "2026-11-29T17:23:55.2224201Z",
+    "modified": "2026-12-02T17:03:54.0394326Z",
     "gear_stats": "",
     "craft_skill": null,
     "craft_level": 0,
@@ -47107,7 +47449,7 @@
     "buy_price": 0,
     "enchantments": 0,
     "soulbound": true,
-    "modified": "2026-11-29T17:23:55.2218646Z",
+    "modified": "2026-12-02T17:03:54.0388481Z",
     "gear_stats": "",
     "craft_skill": null,
     "craft_level": 0,
@@ -47144,7 +47486,7 @@
     "buy_price": 0,
     "enchantments": 0,
     "soulbound": true,
-    "modified": "2026-11-29T17:23:55.2221314Z",
+    "modified": "2026-12-02T17:03:54.0391255Z",
     "gear_stats": "",
     "craft_skill": null,
     "craft_level": 0,
@@ -50142,6 +50484,43 @@
     "drop_slayer_requirement": 0
   },
   {
+    "id": "ad74040d-16b4-4c31-9a29-d05985ee8ccf",
+    "name": "Lucky Whisker",
+    "description": "One of Mittens' whiskers, shed at some point in the last two hundred years. Little Dot says it is lucky. Mittens says nothing.",
+    "stats": [],
+    "level": 1,
+    "equip_requirements": [],
+    "type": 0,
+    "category": 12,
+    "material": 0,
+    "sell_price": 1,
+    "buy_price": 0,
+    "enchantments": 0,
+    "soulbound": false,
+    "modified": null,
+    "gear_stats": "",
+    "craft_skill": null,
+    "craft_level": 0,
+    "min_success_rate": 0,
+    "max_success_rate": 0,
+    "preperation_time": 0,
+    "is_fixed_success_rate": true,
+    "craft_fail_item": null,
+    "craft_ingredients": [],
+    "drop_skill": null,
+    "drop_level": 0,
+    "drop_chance": 0,
+    "drop_cooldown": 0,
+    "used_in": [],
+    "effects": [],
+    "raid_drop_month_start": 0,
+    "raid_drop_month_length": 0,
+    "raid_min_drop": 0,
+    "raid_max_drop": 0,
+    "raid_drop_tier": 0,
+    "drop_slayer_requirement": 0
+  },
+  {
     "id": "7fecc4b0-b3e7-4539-a829-a1faa62bfc39",
     "name": "Mackerel",
     "description": "Oily, smoky and very good for you.",
@@ -51204,7 +51583,7 @@
     "buy_price": 0,
     "enchantments": 0,
     "soulbound": true,
-    "modified": "2026-11-29T17:23:55.2225532Z",
+    "modified": "2026-12-02T17:03:54.0395739Z",
     "gear_stats": "",
     "craft_skill": null,
     "craft_level": 0,
@@ -51241,7 +51620,7 @@
     "buy_price": 0,
     "enchantments": 0,
     "soulbound": true,
-    "modified": "2026-11-29T17:23:55.2223056Z",
+    "modified": "2026-12-02T17:03:54.0393102Z",
     "gear_stats": "",
     "craft_skill": null,
     "craft_level": 0,
@@ -51278,7 +51657,7 @@
     "buy_price": 0,
     "enchantments": 0,
     "soulbound": true,
-    "modified": "2026-11-29T17:23:55.2218067Z",
+    "modified": "2026-12-02T17:03:54.0387843Z",
     "gear_stats": "",
     "craft_skill": null,
     "craft_level": 0,
@@ -51315,7 +51694,7 @@
     "buy_price": 0,
     "enchantments": 0,
     "soulbound": true,
-    "modified": "2026-11-29T17:23:55.2219703Z",
+    "modified": "2026-12-02T17:03:54.0389614Z",
     "gear_stats": "",
     "craft_skill": null,
     "craft_level": 0,
@@ -53130,6 +53509,72 @@
     "soulbound": false,
     "modified": null,
     "gear_stats": "",
+    "craft_skill": null,
+    "craft_level": 0,
+    "min_success_rate": 0,
+    "max_success_rate": 0,
+    "preperation_time": 0,
+    "is_fixed_success_rate": true,
+    "craft_fail_item": null,
+    "craft_ingredients": [],
+    "drop_skill": null,
+    "drop_level": 0,
+    "drop_chance": 0,
+    "drop_cooldown": 0,
+    "used_in": [],
+    "effects": [],
+    "raid_drop_month_start": 0,
+    "raid_drop_month_length": 0,
+    "raid_min_drop": 0,
+    "raid_max_drop": 0,
+    "raid_drop_tier": 0,
+    "drop_slayer_requirement": 0
+  },
+  {
+    "id": "9b13ffe9-5751-4f89-84a8-a9f239e24e44",
+    "name": "Morrows Signet",
+    "description": "The signet of the mayor of Lingerwick, cold as a cellar. It has sealed a decree a week for two hundred years, most of them about noise.",
+    "stats": [
+      {
+        "stat": 0,
+        "level": 56
+      },
+      {
+        "stat": 1,
+        "level": 56
+      },
+      {
+        "stat": 2,
+        "level": 56
+      },
+      {
+        "stat": 3,
+        "level": 56
+      },
+      {
+        "stat": 4,
+        "level": 56
+      },
+      {
+        "stat": 5,
+        "level": 56
+      },
+      {
+        "stat": 6,
+        "level": 34
+      }
+    ],
+    "level": 1,
+    "equip_requirements": [],
+    "type": 16,
+    "category": 2,
+    "material": 0,
+    "sell_price": 40000,
+    "buy_price": 0,
+    "enchantments": 1,
+    "soulbound": false,
+    "modified": "2026-12-02T16:04:57.03",
+    "gear_stats": "MELEE_POWER:56;MELEE_ACCURACY:56;RANGED_POWER:56;RANGED_ACCURACY:56;MAGIC_POWER:56;MAGIC_ACCURACY:56;ARMOR:34;ICE_DAMAGE:3%;FIRE_RESISTANCE:8%;MELEE_POWER_BONUS:3%;RANGED_POWER_BONUS:3%;MAGIC_POWER_BONUS:3%",
     "craft_skill": null,
     "craft_level": 0,
     "min_success_rate": 0,
@@ -56089,6 +56534,72 @@
     "drop_slayer_requirement": 0
   },
   {
+    "id": "1e6006d0-db4b-4eca-8054-236629689b07",
+    "name": "Oolongs Jade Charm",
+    "description": "A tea leaf carved in jade on a silk cord, from Tea Master Oolong. Wear it and nothing can upset you. Rabbits excepted.",
+    "stats": [
+      {
+        "stat": 0,
+        "level": 80
+      },
+      {
+        "stat": 1,
+        "level": 80
+      },
+      {
+        "stat": 2,
+        "level": 80
+      },
+      {
+        "stat": 3,
+        "level": 80
+      },
+      {
+        "stat": 4,
+        "level": 80
+      },
+      {
+        "stat": 5,
+        "level": 80
+      },
+      {
+        "stat": 6,
+        "level": 54
+      }
+    ],
+    "level": 1,
+    "equip_requirements": [],
+    "type": 17,
+    "category": 3,
+    "material": 0,
+    "sell_price": 58000,
+    "buy_price": 0,
+    "enchantments": 1,
+    "soulbound": false,
+    "modified": "2026-12-02T16:04:57.03",
+    "gear_stats": "MELEE_POWER:80;MELEE_ACCURACY:80;RANGED_POWER:80;RANGED_ACCURACY:80;MAGIC_POWER:80;MAGIC_ACCURACY:80;ARMOR:54;POISON_RESISTANCE:12%;MELEE_POWER_BONUS:5%;RANGED_POWER_BONUS:5%;MAGIC_POWER_BONUS:5%",
+    "craft_skill": null,
+    "craft_level": 0,
+    "min_success_rate": 0,
+    "max_success_rate": 0,
+    "preperation_time": 0,
+    "is_fixed_success_rate": true,
+    "craft_fail_item": null,
+    "craft_ingredients": [],
+    "drop_skill": null,
+    "drop_level": 0,
+    "drop_chance": 0,
+    "drop_cooldown": 0,
+    "used_in": [],
+    "effects": [],
+    "raid_drop_month_start": 0,
+    "raid_drop_month_length": 0,
+    "raid_min_drop": 0,
+    "raid_max_drop": 0,
+    "raid_drop_tier": 0,
+    "drop_slayer_requirement": 0
+  },
+  {
     "id": "48aad164-7f91-4af6-9aad-82233b4c953f",
     "name": "Orange Cat",
     "description": null,
@@ -57051,6 +57562,43 @@
         "amount": 15
       }
     ],
+    "drop_skill": null,
+    "drop_level": 0,
+    "drop_chance": 0,
+    "drop_cooldown": 0,
+    "used_in": [],
+    "effects": [],
+    "raid_drop_month_start": 0,
+    "raid_drop_month_length": 0,
+    "raid_min_drop": 0,
+    "raid_max_drop": 0,
+    "raid_drop_tier": 0,
+    "drop_slayer_requirement": 0
+  },
+  {
+    "id": "191579b0-306b-4a20-b7d1-189549ce6849",
+    "name": "Pebbles Pebble",
+    "description": "Pebble the pet rock's own pet pebble, a gift from Nugget. It is very well behaved. Do not lose it. It will not come when called.",
+    "stats": [],
+    "level": 1,
+    "equip_requirements": [],
+    "type": 0,
+    "category": 12,
+    "material": 0,
+    "sell_price": 1,
+    "buy_price": 0,
+    "enchantments": 0,
+    "soulbound": false,
+    "modified": null,
+    "gear_stats": "",
+    "craft_skill": null,
+    "craft_level": 0,
+    "min_success_rate": 0,
+    "max_success_rate": 0,
+    "preperation_time": 0,
+    "is_fixed_success_rate": true,
+    "craft_fail_item": null,
+    "craft_ingredients": [],
     "drop_skill": null,
     "drop_level": 0,
     "drop_chance": 0,
@@ -69808,6 +70356,57 @@
     "drop_slayer_requirement": 0
   },
   {
+    "id": "d452c86b-a49e-4b3f-aa0c-4f27ec19a889",
+    "name": "Silver Axe",
+    "description": "Fabled. The second axe the spirit of the pond held up. You said it was not yours either. Its bond is with the Golden Axe.",
+    "stats": [
+      {
+        "stat": 0,
+        "level": 172
+      },
+      {
+        "stat": 1,
+        "level": 156
+      }
+    ],
+    "level": 300,
+    "equip_requirements": [
+      {
+        "skill": 0,
+        "level": 300
+      }
+    ],
+    "type": 4,
+    "category": 0,
+    "material": 0,
+    "sell_price": 36000,
+    "buy_price": 0,
+    "enchantments": 6,
+    "soulbound": true,
+    "modified": "2026-12-02T17:03:53.9329121Z",
+    "gear_stats": "MELEE_POWER:156;MELEE_ACCURACY:172;CRIT_CHANCE:3%",
+    "craft_skill": null,
+    "craft_level": 0,
+    "min_success_rate": 0,
+    "max_success_rate": 0,
+    "preperation_time": 0,
+    "is_fixed_success_rate": true,
+    "craft_fail_item": null,
+    "craft_ingredients": [],
+    "drop_skill": null,
+    "drop_level": 0,
+    "drop_chance": 0,
+    "drop_cooldown": 0,
+    "used_in": [],
+    "effects": [],
+    "raid_drop_month_start": 0,
+    "raid_drop_month_length": 0,
+    "raid_min_drop": 0,
+    "raid_max_drop": 0,
+    "raid_drop_tier": 0,
+    "drop_slayer_requirement": 0
+  },
+  {
     "id": "25c54cc8-ac29-4c90-95d6-4b540fe1cbcd",
     "name": "Silver Bar",
     "description": "A gleaming bar of refined silver, its lustrous shine catching the eye of any who behold it. Valued for its conductivity and malleability in various crafts.",
@@ -70090,7 +70689,7 @@
     "buy_price": 0,
     "enchantments": 0,
     "soulbound": true,
-    "modified": "2026-11-29T17:23:55.2224823Z",
+    "modified": "2026-12-02T17:03:54.0395028Z",
     "gear_stats": "",
     "craft_skill": null,
     "craft_level": 0,
@@ -70127,7 +70726,7 @@
     "buy_price": 0,
     "enchantments": 0,
     "soulbound": true,
-    "modified": "2026-11-29T17:23:55.2221661Z",
+    "modified": "2026-12-02T17:03:54.0391638Z",
     "gear_stats": "",
     "craft_skill": null,
     "craft_level": 0,
@@ -70164,7 +70763,7 @@
     "buy_price": 0,
     "enchantments": 0,
     "soulbound": true,
-    "modified": "2026-11-29T17:23:55.2215377Z",
+    "modified": "2026-12-02T17:03:54.038615Z",
     "gear_stats": "",
     "craft_skill": null,
     "craft_level": 0,
@@ -70201,7 +70800,7 @@
     "buy_price": 0,
     "enchantments": 0,
     "soulbound": true,
-    "modified": "2026-11-29T17:23:55.2219147Z",
+    "modified": "2026-12-02T17:03:54.0389096Z",
     "gear_stats": "",
     "craft_skill": null,
     "craft_level": 0,
@@ -70648,11 +71247,11 @@
         "level": 918
       }
     ],
-    "level": 950,
+    "level": 666,
     "equip_requirements": [
       {
         "skill": 0,
-        "level": 950
+        "level": 666
       }
     ],
     "type": 1,
@@ -70660,9 +71259,9 @@
     "material": 0,
     "sell_price": 1,
     "buy_price": 0,
-    "enchantments": 19,
+    "enchantments": 13,
     "soulbound": true,
-    "modified": "2026-11-29T15:34:26.21",
+    "modified": "2026-12-02T16:04:57.91",
     "gear_stats": "MELEE_POWER:918;MELEE_ACCURACY:854;LIFE_STEAL:3%",
     "craft_skill": null,
     "craft_level": 0,
@@ -70835,11 +71434,11 @@
         "level": 495
       }
     ],
-    "level": 950,
+    "level": 666,
     "equip_requirements": [
       {
         "skill": 1,
-        "level": 950
+        "level": 666
       }
     ],
     "type": 13,
@@ -70847,9 +71446,9 @@
     "material": 0,
     "sell_price": 1,
     "buy_price": 0,
-    "enchantments": 19,
+    "enchantments": 13,
     "soulbound": true,
-    "modified": "2026-11-29T15:34:26.21",
+    "modified": "2026-12-02T16:04:57.91",
     "gear_stats": "ARMOR:495;THORNS:8%",
     "craft_skill": null,
     "craft_level": 0,
@@ -74691,6 +75290,43 @@
     "drop_level": 40,
     "drop_chance": 0.2,
     "drop_cooldown": 120,
+    "used_in": [],
+    "effects": [],
+    "raid_drop_month_start": 0,
+    "raid_drop_month_length": 0,
+    "raid_min_drop": 0,
+    "raid_max_drop": 0,
+    "raid_drop_tier": 0,
+    "drop_slayer_requirement": 0
+  },
+  {
+    "id": "9b505d4e-c458-400e-bde9-be7dd2b20345",
+    "name": "Tower Boss Scroll",
+    "description": "Calls every tower boss your stream has beaten back at once, so they can be fought again without waiting. Read it with !tower scroll.",
+    "stats": [],
+    "level": 1,
+    "equip_requirements": [],
+    "type": 29,
+    "category": 9,
+    "material": 0,
+    "sell_price": 1,
+    "buy_price": 0,
+    "enchantments": 0,
+    "soulbound": false,
+    "modified": "2026-12-02T16:04:57.03",
+    "gear_stats": "",
+    "craft_skill": null,
+    "craft_level": 0,
+    "min_success_rate": 0,
+    "max_success_rate": 0,
+    "preperation_time": 0,
+    "is_fixed_success_rate": true,
+    "craft_fail_item": null,
+    "craft_ingredients": [],
+    "drop_skill": null,
+    "drop_level": 0,
+    "drop_chance": 0,
+    "drop_cooldown": 0,
     "used_in": [],
     "effects": [],
     "raid_drop_month_start": 0,
@@ -78560,19 +79196,27 @@
     "stats": [
       {
         "stat": 0,
-        "level": 12
+        "level": 20
       },
       {
         "stat": 1,
-        "level": 12
+        "level": 20
+      },
+      {
+        "stat": 2,
+        "level": 20
+      },
+      {
+        "stat": 3,
+        "level": 20
       },
       {
         "stat": 4,
-        "level": 6
+        "level": 20
       },
       {
         "stat": 5,
-        "level": 6
+        "level": 20
       },
       {
         "stat": 6,
@@ -78588,8 +79232,8 @@
     "buy_price": 0,
     "enchantments": 1,
     "soulbound": false,
-    "modified": "2026-11-29T15:34:25.037",
-    "gear_stats": "MELEE_POWER:12;MELEE_ACCURACY:12;RANGED_POWER:6;RANGED_ACCURACY:6;ARMOR:10",
+    "modified": "2026-12-02T16:04:57.03",
+    "gear_stats": "MELEE_POWER:20;MELEE_ACCURACY:20;RANGED_POWER:20;RANGED_ACCURACY:20;MAGIC_POWER:20;MAGIC_ACCURACY:20;ARMOR:10",
     "craft_skill": null,
     "craft_level": 0,
     "min_success_rate": 0,
@@ -79548,6 +80192,72 @@
     "drop_slayer_requirement": 0
   },
   {
+    "id": "d9fd3e7e-be61-422f-b9d4-02d7a0509b86",
+    "name": "Wicks Ghostlight",
+    "description": "A drop of ghostfire in a glass bead on a cord, lit by Wick the lamplighter. It never goes out and it never warms.",
+    "stats": [
+      {
+        "stat": 0,
+        "level": 56
+      },
+      {
+        "stat": 1,
+        "level": 56
+      },
+      {
+        "stat": 2,
+        "level": 56
+      },
+      {
+        "stat": 3,
+        "level": 56
+      },
+      {
+        "stat": 4,
+        "level": 56
+      },
+      {
+        "stat": 5,
+        "level": 56
+      },
+      {
+        "stat": 6,
+        "level": 38
+      }
+    ],
+    "level": 1,
+    "equip_requirements": [],
+    "type": 17,
+    "category": 3,
+    "material": 0,
+    "sell_price": 41000,
+    "buy_price": 0,
+    "enchantments": 1,
+    "soulbound": false,
+    "modified": "2026-12-02T16:04:57.03",
+    "gear_stats": "MELEE_POWER:56;MELEE_ACCURACY:56;RANGED_POWER:56;RANGED_ACCURACY:56;MAGIC_POWER:56;MAGIC_ACCURACY:56;ARMOR:38;FIRE_RESISTANCE:12%;MELEE_POWER_BONUS:3%;RANGED_POWER_BONUS:3%;MAGIC_POWER_BONUS:3%",
+    "craft_skill": null,
+    "craft_level": 0,
+    "min_success_rate": 0,
+    "max_success_rate": 0,
+    "preperation_time": 0,
+    "is_fixed_success_rate": true,
+    "craft_fail_item": null,
+    "craft_ingredients": [],
+    "drop_skill": null,
+    "drop_level": 0,
+    "drop_chance": 0,
+    "drop_cooldown": 0,
+    "used_in": [],
+    "effects": [],
+    "raid_drop_month_start": 0,
+    "raid_drop_month_length": 0,
+    "raid_min_drop": 0,
+    "raid_max_drop": 0,
+    "raid_drop_tier": 0,
+    "drop_slayer_requirement": 0
+  },
+  {
     "id": "264d0ee8-0572-f538-abdf-d7e1848e0a7a",
     "name": "Wildheart Feathered Hat",
     "description": "Furs and hides for those who fight beside a battle pet: less armor than plate, a stronger, sturdier pet that is up sooner, a better chance to tame, and more health and critical hits of your own with any weapon.",
@@ -79915,19 +80625,27 @@
     "stats": [
       {
         "stat": 0,
-        "level": 30
+        "level": 44
       },
       {
         "stat": 1,
-        "level": 30
+        "level": 44
+      },
+      {
+        "stat": 2,
+        "level": 44
+      },
+      {
+        "stat": 3,
+        "level": 44
       },
       {
         "stat": 4,
-        "level": 14
+        "level": 44
       },
       {
         "stat": 5,
-        "level": 14
+        "level": 44
       },
       {
         "stat": 6,
@@ -79943,8 +80661,8 @@
     "buy_price": 0,
     "enchantments": 1,
     "soulbound": false,
-    "modified": "2026-11-29T15:34:25.037",
-    "gear_stats": "MELEE_POWER:30;MELEE_ACCURACY:30;RANGED_POWER:14;RANGED_ACCURACY:14;ARMOR:26;POISON_DAMAGE:3%;LIGHTNING_RESISTANCE:8%",
+    "modified": "2026-12-02T16:04:57.03",
+    "gear_stats": "MELEE_POWER:44;MELEE_ACCURACY:44;RANGED_POWER:44;RANGED_ACCURACY:44;MAGIC_POWER:44;MAGIC_ACCURACY:44;ARMOR:26;POISON_DAMAGE:3%;LIGHTNING_RESISTANCE:8%",
     "craft_skill": null,
     "craft_level": 0,
     "min_success_rate": 0,

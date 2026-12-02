@@ -128,7 +128,9 @@ RAVEBRIDGE_FORMS = {
 TOWER_DENIED_FIRST_WORDS = frozenset((
     "close", "quit", "end", "stop",   # all close the tower (TowerCommand.cs)
     "all", "everyone", "group",       # moves the whole climbing group
-    "auto",                           # not a game form at all; denied anyway
+    "auto",                           # a game form since v0.9.8 (!auto tower,
+                                      # per character and free); stays denied
+                                      # with the rest of the auto joins
 ))
 
 BOAT_FORMS = {
@@ -229,6 +231,10 @@ _EXP_SCROLL_WORDS = frozenset(("exp", "scroll", "scrolls", "max", "all"))
 
 # !equip's non-item arguments (EquipCommandProcessor.cs help text).
 EQUIP_KEYWORDS = frozenset(("all", "tank", "melee", "ranger", "mage", "healer"))
+
+# v0.9.8 dual wield: the prefixes the game's EquipItem accepts before the
+# item name (EquipItem.cs).
+EQUIP_OFFHAND_PREFIXES = frozenset(("offhand", "off-hand", "oh"))
 
 
 def _refuse_form(name: str, form: str, forms: dict[str, str]) -> None:
@@ -461,6 +467,11 @@ def _use(name: str, words: list[str], ctx: TranslateContext) -> GameCommand:
             raise CommandRefused("Starting a raid is not allowed")
         if any(w.startswith("dungeon") for w in lowered):
             raise CommandRefused("Starting a dungeon is not allowed")
+        if any(w.startswith("tower") or w.startswith("boss") for w in lowered):
+            # v0.9.8: a Tower Boss Scroll. The game routes any scroll query with
+            # "tower" or "boss" in it to TowerCommand "scroll" (UseItem.cs),
+            # the same as !tower scroll, which is an allowed tower form.
+            return GameCommand("use_item", " ".join(words))
         if any(w.startswith("exp") for w in lowered):
             for w in lowered:
                 if w not in _EXP_SCROLL_WORDS and not (w.isdigit() and 1 <= int(w) <= MAX_SCROLL_COUNT):
@@ -735,12 +746,22 @@ def _show(name: str, words: list[str], ctx: TranslateContext) -> GameCommand:
 
 def _equip(name: str, words: list[str], ctx: TranslateContext) -> GameCommand:
     # EquipCommandProcessor.cs -> EquipAsync(player, args.ToLower()); the game's
-    # EquipItem takes an item, "all" or a role (tank, melee, ranger, mage, healer).
+    # EquipItem takes an item, "all", a role (tank, melee, ranger, mage, healer)
+    # or, since v0.9.8, an off-hand prefix (offhand/off-hand/off hand/oh) plus
+    # a one-handed sword or axe for the shield slot (Twin Blades required).
     if not words:
         raise CommandRefused("Use !equip <item>, !equip all or a role")
     first = words[0].lower()
     if len(words) == 1 and first in EQUIP_KEYWORDS:
         return GameCommand("equip", first)
+    offhand_words = words[1:] if first in EQUIP_OFFHAND_PREFIXES else (
+        words[2:] if len(words) > 1 and first == "off" and words[1].lower() == "hand" else None
+    )
+    if offhand_words is not None:
+        if not offhand_words:
+            raise CommandRefused("Use !equip offhand <one-handed sword or axe>")
+        item = resolve_item(offhand_words)
+        return GameCommand("equip", f"offhand {item.name.lower()}")
     item = resolve_item(words)
     return GameCommand("equip", item.name.lower())
 

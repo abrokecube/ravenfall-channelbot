@@ -735,6 +735,7 @@ class Items(StrEnum):
     TomeOfTeleportation = "1de3fa80-13ae-4922-99bd-669e9bc83938"
     TopHat = "41a8e82d-3de3-45d9-967b-bc93c447406d"
     Topaz = "b9357c70-9338-4c7a-a33c-e39fb30a6baf"
+    TowerBossScroll = "9b505d4e-c458-400e-bde9-be7dd2b20345"
     TrafficCone = "b8de84ce-1c1f-4509-a505-d3a893398138"
     Truffle = "ad93c5b0-5196-449c-b778-fcbc09480ded"
     Turd2HSword = "dc6728f8-dbcc-4a90-a539-29f90154e95e"
