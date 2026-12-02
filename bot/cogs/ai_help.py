@@ -327,7 +327,7 @@ class AiHelpCog(Cog):
     @command(name="aisync")
     @checks(MinPermissionLevel(UserRole.MODERATOR))
     async def aisync(self, ctx: CommandEvent, repo: Optional[str] = None):
-        """Force an immediate sync of the game source clones and flag outdated KB notes.
+        """Force an immediate sync of the game source clones and flag outdated knowledge base notes.
 
         Updates Ravenfall-Legacy to the latest release tag and fast-forwards
         RavenNest and RavenBot, then marks affected knowledge base notes stale.

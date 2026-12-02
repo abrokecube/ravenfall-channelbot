@@ -182,6 +182,42 @@ class KBStoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("error", out["../x.md"])
         self.assertNotIn("game/4.md", out)
 
+    async def test_append_feedback_writes_and_commits_outside_index(self):
+        from bot.ai_help.kb import FEEDBACK_NAME, KBError, make_feedback_tool
+        from bot.ai_help.client import ToolError
+
+        sha = await self.kb.append_feedback(
+            "orchestrator",
+            "missing_info",
+            "No stream/schedule.md note exists yet.",
+            channel="town1",
+            caller="alice",
+            session_id="s1",
+        )
+        self.assertIsNotNone(sha)
+        content = (self.kb.root / FEEDBACK_NAME).read_text(encoding="utf-8")
+        self.assertIn("[missing_info] (orchestrator)", content)
+        self.assertIn("channel=`town1`, caller=`alice`, session=`s1`", content)
+        self.assertIn("No stream/schedule.md note exists yet.", content)
+
+        # Excluded from INDEX.md, list_notes, search, and delete_note
+        self.assertNotIn(FEEDBACK_NAME, await self.kb.index_text())
+        self.assertEqual(await self.kb.list_notes(), [])
+        self.assertEqual(await self.kb.search("schedule"), [])
+        with self.assertRaises(KBError):
+            __ = await self.kb.delete_note(FEEDBACK_NAME, "nope")
+        with self.assertRaises(KBError):
+            __ = await self.kb.append_feedback("orchestrator", "invalid_cat", "hi")
+
+        # Tool enforces per-session cap
+        tool = make_feedback_tool(self.kb, agent="researcher", channel="town1", caller="bob", max_entries=2)
+        res1 = await tool.handler(category="bug", message="first")
+        res2 = await tool.handler(category="suggestion", message="second")
+        self.assertTrue(res1["recorded"])
+        self.assertTrue(res2["recorded"])
+        with self.assertRaises(ToolError):
+            __ = await tool.handler(category="bug", message="third")
+
 
 if __name__ == "__main__":
     unittest.main()

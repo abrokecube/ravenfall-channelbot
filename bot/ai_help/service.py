@@ -139,7 +139,7 @@ class AiHelpService:
 
         self.data_agent = (
             DataAgent(self.client, s.ai_help_data_model or s.ai_help_orchestrator_model, global_context,
-                      item_values_path=s.item_values_path)
+                      item_values_path=s.item_values_path, kb=self.kb)
             if self.client is not None else None
         )
         self.researcher: CodeResearcher | None = None
