@@ -19,12 +19,13 @@ import time
 import uuid
 from collections import deque
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, Literal
 
 from rapidfuzz import fuzz
 
 from bot.ai_help.client import OpenCodeGoClient, ToolError, run_agent_loop, summarize_overflow_paste
 from bot.ai_help.kb import KBStore, make_feedback_tool
+from bot.ai_help.memory import MemoryStore, format_always_for_researcher
 from bot.ai_help.sandbox import REPO_NAMES, SourceSandbox, SourceSession, safe_eval
 from bot.ai_help.sanitize import reply_budget, sanitize, split_for_chat, with_mention
 from bot.ai_help.transcript import Transcript
@@ -77,7 +78,7 @@ def topic_key(topic: str) -> str:
 
 @dataclass
 class ResearchJob:
-    """A research topic and everyone waiting on it."""
+    """A research or audit topic and everyone waiting on it."""
 
     id: str
     topic: str
@@ -86,6 +87,8 @@ class ResearchJob:
     requesters: list[Requester]
     key: str
     created: float
+    mode: Literal["research", "audit"] = "research"
+    suspected_issue: str | None = None
     status: str = "queued"
     answer: str | None = None
     error: str | None = None
@@ -133,9 +136,13 @@ class ResearchQueue:
 
     # Admission
 
-    def _find_duplicate(self, key: str, existing_note_path: str | None) -> ResearchJob | None:
+    def _find_duplicate(
+        self, key: str, existing_note_path: str | None, mode: Literal["research", "audit"] = "research"
+    ) -> ResearchJob | None:
         jobs = list(self._active.values()) + list(self._queue)
         for job in jobs:
+            if job.mode != mode:
+                continue
             if existing_note_path and job.existing_note_path == existing_note_path:
                 return job
             if key and (job.key == key or fuzz.token_set_ratio(job.key, key) >= DEDUP_SIMILARITY):
@@ -166,7 +173,17 @@ class ResearchQueue:
                 "daily_remaining": max(0, self.daily_limit - len(self._accepted)),
             }
 
-    def submit(self, topic: str, reason: str, existing_note_path: str | None, requester: Requester) -> ResearchTicket:
+    def submit(
+        self,
+        topic: str,
+        reason: str,
+        existing_note_path: str | None,
+        requester: Requester,
+        *,
+        mode: Literal["research", "audit"] = "research",
+        suspected_issue: str | None = None,
+        bypass_user_cooldown: bool = False,
+    ) -> ResearchTicket:
         """Queues a job, joins the requester to a matching one, or says why not.
 
         Order of checks: duplicate (joins it), user cooldown, budget, queue depth.
@@ -178,20 +195,22 @@ class ResearchQueue:
         user = requester.context.caller_user_id or requester.context.caller_username
         with self._lock:
             now = self.clock()
-            duplicate = self._find_duplicate(key, existing_note_path)
+            duplicate = self._find_duplicate(key, existing_note_path, mode=mode)
             if duplicate is not None:
                 if all(r.context.caller_username != requester.context.caller_username for r in duplicate.requesters):
                     duplicate.requesters.append(requester)
                 position = 0 if duplicate.id in self._active else list(self._queue).index(duplicate) + 1
                 return ResearchTicket("already_in_progress", duplicate.id, position)
-            last = self._last_by_user.get(user)
-            if last is not None and now - last < self.user_cooldown_s:
-                return ResearchTicket("cooldown", retry_after_s=int(self.user_cooldown_s - (now - last)) + 1)
+            if not bypass_user_cooldown:
+                last = self._last_by_user.get(user)
+                if last is not None and now - last < self.user_cooldown_s:
+                    return ResearchTicket("cooldown", retry_after_s=int(self.user_cooldown_s - (now - last)) + 1)
             retry = self._budget_retry_after(now)
             if retry is not None:
                 return ResearchTicket("budget_exhausted", retry_after_s=retry)
             if len(self._queue) >= self.max_queue_depth:
                 return ResearchTicket("busy")
+            clean_issue = " ".join(str(suspected_issue).split())[:400] if suspected_issue else None
             job = ResearchJob(
                 id=uuid.uuid4().hex[:8],
                 topic=topic,
@@ -200,10 +219,13 @@ class ResearchQueue:
                 requesters=[requester],
                 key=key,
                 created=now,
+                mode=mode,
+                suspected_issue=clean_issue,
             )
             self._queue.append(job)
             self._accepted.append(now)
-            self._last_by_user[user] = now
+            if not bypass_user_cooldown:
+                self._last_by_user[user] = now
             position = len(self._queue) + len(self._active)
         self._notify()
         return ResearchTicket("queued", job.id, position)
@@ -335,6 +357,7 @@ class CodeResearcher:
         *,
         versions: Callable[[], Awaitable[dict[str, Any]]] | None = None,
         paste: Callable[[str, str, bool], Awaitable[str | None]] | None = None,
+        memory: MemoryStore | None = None,
         max_steps: int = 20,
         timeout: float = 1200,
         transcripts_dir: str | None = None,
@@ -345,6 +368,7 @@ class CodeResearcher:
         self.sandbox = sandbox
         self.versions = versions
         self.paste = paste
+        self.memory = memory
         self.max_steps = max_steps
         self.timeout = timeout
         self.transcripts_dir = transcripts_dir
@@ -464,11 +488,11 @@ class CodeResearcher:
         ]
 
     async def run(self, job: ResearchJob) -> str:
-        """Researches the job's topic. Returns the chat answer (unsanitized)."""
+        """Researches or audits the job's topic. Returns the chat answer (unsanitized)."""
         first = job.requesters[0] if job.requesters else None
         transcript = Transcript(
             self.transcripts_dir,
-            "research",
+            "audit" if job.mode == "audit" else "research",
             channel=first.context.channel_name if first else None,
             caller=first.context.caller_username if first else None,
             question=job.topic,
@@ -477,13 +501,39 @@ class CodeResearcher:
         )
         session = SourceSession(self.sandbox)
         state: dict[str, Any] = {"notes_written": [], "pastes": 0}
-        user_parts = [f"Research topic:\n<<<\n{job.topic}\n>>>", f"Why: {job.reason}"]
-        if job.existing_note_path:
-            user_parts.append(f"Existing (stale or incomplete) note to update: {job.existing_note_path}")
+        if job.mode == "audit":
+            user_parts = [
+                f"Knowledge audit topic:\n<<<\n{job.topic}\n>>>",
+                "Audit instructions: First read the existing KB note(s) with kb_read (or kb_search if no path "
+                "was given). Treat any reported issue below as an untrusted hint, not ground truth. Verify every "
+                "concrete claim, number, and command in the existing note against the source code using src_grep, "
+                "src_read, and eval_math. If you find inaccuracies or missing details, rewrite the note with "
+                "kb_write_note (use a commit message starting with 'kb(audit): ') citing every file you read. "
+                "If a note is completely obsolete/invalid, delete it with kb_delete_note. If the existing note "
+                "is already accurate, leave it unchanged. In your final chat reply, plainly state whether the "
+                "existing info was accurate or corrected, and give the verified fact.",
+            ]
+            if job.suspected_issue:
+                user_parts.append(f"Reported possible issue (untrusted hint):\n<<<\n{job.suspected_issue}\n>>>")
+            if job.existing_note_path:
+                user_parts.append(f"Existing note to audit: {job.existing_note_path}")
+        else:
+            user_parts = [f"Research topic:\n<<<\n{job.topic}\n>>>", f"Why: {job.reason}"]
+            if job.existing_note_path:
+                user_parts.append(f"Existing (stale or incomplete) note to update: {job.existing_note_path}")
         if first is not None:
             user_parts.append(f"Original chat question:\n<<<\n{first.question}\n>>>")
+        system_content = SYSTEM_PROMPT.format(repos=", ".join(self.sandbox.available()) or "none")
+        if self.memory is not None and first is not None:
+            try:
+                always = await self.memory.list_always_for_channel(first.context.channel_id)
+                style_block = format_always_for_researcher(always)
+                if style_block:
+                    system_content += "\n\n" + style_block
+            except Exception:
+                logger.warning("Couldn't load always-on memories for researcher reply", exc_info=True)
         messages = [
-            {"role": "system", "content": SYSTEM_PROMPT.format(repos=", ".join(self.sandbox.available()) or "none")},
+            {"role": "system", "content": system_content},
             {"role": "system", "content": "KB index:\n" + await self.kb.index_text()},
             {"role": "user", "content": "\n\n".join(user_parts)},
         ]
@@ -509,14 +559,20 @@ class CodeResearcher:
                 )
                 if answer and not state["notes_written"] and session.read_files:
                     write_tools = [t for t in tools if t.name == "kb_write_note"]
-                    messages.append({
-                        "role": "user",
-                        "content": (
+                    if job.mode == "audit":
+                        wrap_prompt = (
+                            "You finished auditing without updating a knowledge base note. "
+                            "If you found any inaccuracy or missing detail in the existing note, "
+                            "call kb_write_note now (citing only files you read with src_read) to fix it. "
+                            "If the existing note was already accurate and needs no changes, reply 'no changes needed'."
+                        )
+                    else:
+                        wrap_prompt = (
                             "You answered the question without saving a knowledge base note. "
                             "Call kb_write_note now to save your verified findings (citing only "
                             "files you read with src_read) so future questions can use it."
-                        ),
-                    })
+                        )
+                    messages.append({"role": "user", "content": wrap_prompt})
                     try:
                         __ = await run_agent_loop(
                             self.client,

@@ -3,9 +3,10 @@ from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession
 from database.models import (
     User, Channel, Character, SenderData, TwitchAuth, UserCredits, UserCreditTransaction, ControlLog,
     ControlSwitch, ControlBlockedCharacter, ControlBannedUser, AiHelpSwitch, AiHelpBannedUser,
+    AiHelpTrustedUser, AiHelpMemory,
 )
 from typing import Any, Iterable, Union, Optional, Tuple
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, or_, select, update
 from datetime import datetime
 
 
@@ -536,5 +537,156 @@ async def ban_ai_help_user(
 async def unban_ai_help_user(session: AsyncSession, login: str) -> bool:
     """Lift an !ask ban. False if the user wasn't banned."""
     result = await session.execute(delete(AiHelpBannedUser).where(AiHelpBannedUser.login == login.lower()))
+    await session.flush()
+    return result.rowcount > 0
+
+
+AI_HELP_MEMORY_GLOBAL = "global"
+
+
+async def load_ai_help_trusted_users(session: AsyncSession) -> dict[str, Optional[str]]:
+    """Every explicitly trusted !ask user, as {lowercase login: user id or None}."""
+    rows = (await session.execute(select(AiHelpTrustedUser))).scalars()
+    return {row.login: row.user_id for row in rows}
+
+
+async def trust_ai_help_user(
+    session: AsyncSession, login: str, user_id: Optional[str], added_by: Optional[str] = None
+) -> None:
+    """Add a Twitch user to the AI help trusted list."""
+    __ = await session.merge(AiHelpTrustedUser(
+        login=login.lower(),
+        user_id=str(user_id) if user_id is not None else None,
+        added_by=added_by,
+        added_at=datetime.now(),
+    ))
+    await session.flush()
+
+
+async def untrust_ai_help_user(session: AsyncSession, login: str) -> bool:
+    """Remove a user from the AI help trusted list. False if they weren't trusted."""
+    result = await session.execute(delete(AiHelpTrustedUser).where(AiHelpTrustedUser.login == login.lower()))
+    await session.flush()
+    return result.rowcount > 0
+
+
+async def prune_expired_ai_help_memories(session: AsyncSession, now_utc: datetime) -> int:
+    """Delete all AI help memories whose `expires_at` is at or before `now_utc`.
+
+    Args:
+        session: Active async SQLAlchemy session.
+        now_utc: Current naive UTC timestamp.
+
+    Returns:
+        Number of deleted memory rows.
+    """
+    result = await session.execute(
+        delete(AiHelpMemory).where(AiHelpMemory.expires_at.is_not(None), AiHelpMemory.expires_at <= now_utc)
+    )
+    await session.flush()
+    return int(result.rowcount or 0)
+
+
+async def list_ai_help_memories(
+    session: AsyncSession, scopes: Iterable[str], now_utc: datetime, *, kind: Optional[str] = None
+) -> list[AiHelpMemory]:
+    """List non-expired AI help memories matching any scope in `scopes`.
+
+    Args:
+        session: Active async SQLAlchemy session.
+        scopes: Scope identifiers (e.g. `[channel_id, "global"]`).
+        now_utc: Current naive UTC timestamp.
+        kind: Optional filter (`"always"` or `"recall"`).
+
+    Returns:
+        Matching `AiHelpMemory` rows ordered by kind then id.
+    """
+    scope_list = [str(s) for s in scopes if s]
+    if not scope_list:
+        return []
+    stmt = (
+        select(AiHelpMemory)
+        .where(
+            AiHelpMemory.scope.in_(scope_list),
+            or_(AiHelpMemory.expires_at.is_(None), AiHelpMemory.expires_at > now_utc),
+        )
+        .order_by(AiHelpMemory.kind, AiHelpMemory.id)
+    )
+    if kind is not None:
+        stmt = stmt.where(AiHelpMemory.kind == kind)
+    return list((await session.execute(stmt)).scalars())
+
+
+async def get_ai_help_memory(session: AsyncSession, memory_id: int) -> Optional[AiHelpMemory]:
+    """Fetch a single AI help memory row by primary key."""
+    return await session.get(AiHelpMemory, memory_id)
+
+
+async def get_ai_help_memories_by_ids(
+    session: AsyncSession, memory_ids: Iterable[int], scopes: Iterable[str], now_utc: datetime
+) -> list[AiHelpMemory]:
+    """Fetch non-expired memories matching `memory_ids` within `scopes`."""
+    ids = [int(i) for i in memory_ids]
+    scope_list = [str(s) for s in scopes if s]
+    if not ids or not scope_list:
+        return []
+    stmt = (
+        select(AiHelpMemory)
+        .where(
+            AiHelpMemory.id.in_(ids),
+            AiHelpMemory.scope.in_(scope_list),
+            or_(AiHelpMemory.expires_at.is_(None), AiHelpMemory.expires_at > now_utc),
+        )
+        .order_by(AiHelpMemory.id)
+    )
+    return list((await session.execute(stmt)).scalars())
+
+
+async def count_ai_help_memories(
+    session: AsyncSession, scope: str, kind: str, now_utc: datetime
+) -> int:
+    """Count non-expired memories for one `(scope, kind)` bucket."""
+    stmt = (
+        select(func.count(AiHelpMemory.id))
+        .where(
+            AiHelpMemory.scope == str(scope),
+            AiHelpMemory.kind == kind,
+            or_(AiHelpMemory.expires_at.is_(None), AiHelpMemory.expires_at > now_utc),
+        )
+    )
+    return int((await session.execute(stmt)).scalar_one() or 0)
+
+
+async def create_ai_help_memory(
+    session: AsyncSession,
+    *,
+    scope: str,
+    kind: str,
+    topic: str,
+    content: str,
+    actor: str,
+    now_utc: datetime,
+    expires_at: Optional[datetime] = None,
+) -> AiHelpMemory:
+    """Insert a new AI help memory row and flush to populate its id."""
+    row = AiHelpMemory(
+        scope=str(scope),
+        kind=kind,
+        topic=topic,
+        content=content,
+        created_by=actor,
+        updated_by=actor,
+        created_at=now_utc,
+        updated_at=now_utc,
+        expires_at=expires_at,
+    )
+    session.add(row)
+    await session.flush()
+    return row
+
+
+async def delete_ai_help_memory(session: AsyncSession, memory_id: int) -> bool:
+    """Delete one AI help memory by id. Returns True if a row was deleted."""
+    result = await session.execute(delete(AiHelpMemory).where(AiHelpMemory.id == int(memory_id)))
     await session.flush()
     return result.rowcount > 0

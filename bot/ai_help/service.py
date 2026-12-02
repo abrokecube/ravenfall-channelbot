@@ -24,6 +24,7 @@ from bot.ai_help.data_agent import DataAgent
 from bot.ai_help.history import ChatHistory, should_record
 from bot.ai_help.invalidator import InvalidationResult, Invalidator
 from bot.ai_help.kb import KBStore
+from bot.ai_help.memory import MemoryStore
 from bot.ai_help.orchestrator import Orchestrator
 from bot.ai_help.researcher import CodeResearcher, ResearchQueue
 from bot.ai_help.sandbox import SourceSandbox
@@ -110,6 +111,7 @@ class AiHelpService:
         channelbot_root: str | Path | None = None,
         client: OpenCodeGoClient | None = None,
         syncer: SourceSyncer | None = None,
+        memory: MemoryStore | None = None,
     ):
         self.settings = settings
         self.global_context = global_context
@@ -145,6 +147,7 @@ class AiHelpService:
         self.user_limiter = SlidingWindowLimiter(s.ai_help_user_rate_limit, s.ai_help_user_rate_window_seconds)
         self.channel_limiter = SlidingWindowLimiter(s.ai_help_channel_rate_limit, s.ai_help_channel_rate_window_seconds)
         self.history = ChatHistory(s.ai_help_history_max_messages, s.ai_help_history_max_age_seconds)
+        self.memory = memory if memory is not None else MemoryStore()
 
         self.data_agent = (
             DataAgent(self.client, s.ai_help_data_model or s.ai_help_orchestrator_model, global_context,
@@ -156,7 +159,7 @@ class AiHelpService:
         if self.client is not None and self.kb is not None and s.ai_help_researcher_model:
             self.researcher = CodeResearcher(
                 self.client, s.ai_help_researcher_model, self.kb, self.sandbox,
-                versions=self.syncer.stamps, paste=self.paste,
+                versions=self.syncer.stamps, paste=self.paste, memory=self.memory,
                 max_steps=s.ai_help_researcher_max_steps, timeout=s.ai_help_researcher_timeout_seconds,
                 transcripts_dir=self.transcripts_dir,
             )
@@ -173,6 +176,8 @@ class AiHelpService:
                 self.client, s.ai_help_orchestrator_model, self.kb,
                 data_agent=self.data_agent,
                 research=self.submit_research if self.research_queue is not None else None,
+                audit=self.submit_audit if self.research_queue is not None else None,
+                memory=self.memory,
                 paste=self.paste,
             )
             if self.client is not None and self.kb is not None and s.ai_help_orchestrator_model else None
@@ -281,9 +286,13 @@ class AiHelpService:
             try:
                 if self.transcripts_dir and time.monotonic() - last_cleanup >= CLEANUP_INTERVAL_SECONDS:
                     last_cleanup = time.monotonic()
-                    _ = await asyncio.to_thread(
+                    __ = await asyncio.to_thread(
                         cleanup_transcripts, self.transcripts_dir, self.settings.ai_help_transcript_retention_days,
                     )
+                try:
+                    __ = await self.memory.prune_expired()
+                except Exception:
+                    logger.warning("Couldn't prune expired AI help memories", exc_info=True)
                 due = self.syncer.due()
                 if due:
                     _ = await self.sync_and_invalidate(due)
@@ -363,6 +372,31 @@ class AiHelpService:
             return ResearchTicket("disabled")
         requester = Requester(ctx, question, self._sender(ctx), parent_session_id)
         return self.research_queue.submit(topic, reason, existing_note_path, requester)
+
+    def submit_audit(
+        self,
+        topic: str,
+        suspected_issue: str,
+        existing_note_path: str | None,
+        ctx: AskContext,
+        question: str,
+        parent_session_id: str,
+        *,
+        bypass_user_cooldown: bool = False,
+    ) -> ResearchTicket:
+        """Queues a knowledge audit job against the source code. Safe from any loop."""
+        if self.research_queue is None:
+            return ResearchTicket("disabled")
+        requester = Requester(ctx, question, self._sender(ctx), parent_session_id)
+        return self.research_queue.submit(
+            topic,
+            "knowledge audit",
+            existing_note_path,
+            requester,
+            mode="audit",
+            suspected_issue=suspected_issue,
+            bypass_user_cooldown=bypass_user_cooldown,
+        )
 
     # Chat history
 

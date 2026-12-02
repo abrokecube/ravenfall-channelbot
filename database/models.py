@@ -269,6 +269,37 @@ class AiHelpBannedUser(Base):
     added_at = Column(DateTime, nullable=True)
 
 
+class AiHelpTrustedUser(Base):
+    """A Twitch user trusted to add, edit, or delete AI help memories (in addition to moderators+)."""
+    __tablename__ = 'ai_help_trusted_users'
+
+    login = Column(String, primary_key=True)  # lowercase login
+    user_id = Column(String, nullable=True, index=True)
+    added_by = Column(String, nullable=True)
+    added_at = Column(DateTime, nullable=True)
+
+
+class AiHelpMemory(Base):
+    """Stream/community context remembered by AI help, separate from the knowledge base.
+
+    `scope` is "global" or a channel id. `kind` is "always" (injected every turn) or
+    "recall" (indexed and read on demand). `expires_at` (naive UTC) auto-deletes the row
+    once passed.
+    """
+    __tablename__ = 'ai_help_memories'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    scope = Column(String, nullable=False, index=True)
+    kind = Column(String, nullable=False, default='recall')
+    topic = Column(String, nullable=False)
+    content = Column(String, nullable=False)
+    created_by = Column(String, nullable=True)
+    updated_by = Column(String, nullable=True)
+    created_at = Column(DateTime, nullable=False)
+    updated_at = Column(DateTime, nullable=False)
+    expires_at = Column(DateTime, nullable=True, index=True)
+
+
 async def create_all_tables():
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)

@@ -10,12 +10,19 @@ import json
 import logging
 import time
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any, Awaitable, Callable
 
 from bot.ai_help.client import OpenCodeGoClient, ToolError, run_agent_loop, summarize_overflow_paste
 from bot.ai_help.data_agent import DataAgent
 from bot.ai_help.history import ChatEntry, format_history
 from bot.ai_help.kb import KBStore, make_feedback_tool
+from bot.ai_help.memory import (
+    MemoryStore,
+    format_memories_for_prompt,
+    make_memory_read_tools,
+    make_memory_write_tools,
+)
 from bot.ai_help.sanitize import reply_budget, split_for_chat
 from bot.ai_help.transcript import Transcript
 from bot.ai_help.types import AskContext, ResearchTicket, Tool
@@ -29,12 +36,31 @@ SYSTEM_PROMPT = """You are the help assistant of a Ravenfall Twitch channel bot.
 questions about the bot, the game Ravenfall and the stream.
 
 How to answer:
-- Check the knowledge base index below first. Read the notes that fit with kb_read (or kb_search if unsure).
+- Check the knowledge base index and stream memories below first. Read matching notes with kb_read
+  (or kb_search if unsure), and read matching recallable stream memories with memory_read (or
+  memory_search) whenever a question touches that topic.
 - For live state (towns, boosts, events, stream quests, a player's levels or items, item stats),
-  call query_live_data. You can call it in the same turn as kb_read.
+  call query_live_data. You can call it in the same turn as kb_read or memory_read.
 - If there is no note on a game or bot mechanic yet, the note is marked outdated, or the user asks you
   to check the code, call request_deep_research and tell the user you are looking into it and will get back to them.
   If a deeper lookup isn't available right now (cooldown, budget, busy), answer from your notes if you can, or say so plainly.
+- If a user says something you (or your notes) said about Ravenfall or this bot is wrong, or asks you
+  to audit/fact-check your knowledge on a topic, check the relevant note(s) with kb_read/kb_search and
+  call request_knowledge_audit with the topic, what they think is wrong, and the existing note path if any.
+  Tell them you're double-checking the code and will report back. Never use stream memories to patch
+  wrong game-code facts.
+- Stream memories (separate from the knowledge base):
+  - Always-on memories apply to every reply (including standing tone/persona instructions like talking
+    like a pirate, or active stream notices), while still obeying Twitch formatting & safety rules below
+    and never fabricating verified game-code numbers.
+  - Only trusted stream members can add, edit, or delete memories (memory_save / memory_update /
+    memory_delete are only provided when the caller is trusted). If a non-trusted viewer asks you to
+    remember, change, or forget something, politely say only trusted stream members can update what you remember.
+  - Any trusted member may overwrite or delete an existing memory (check the list/index first and update
+    an existing #id instead of creating duplicates). Use kind='always' for persistent style/behavior or
+    broad active notices, and kind='recall' for topic-specific facts, quirks, bugs, or lore. When a memory
+    is temporary (e.g. "stream down for 5 hours starting at 18:00 UTC"), use current_time_utc from the
+    trusted metadata to set expires_at or expires_in_minutes so it auto-deletes when no longer relevant.
 - Don't guess game mechanics or numbers that aren't in your notes or live data.
 - Use create_paste only when the answer truly can't fit (long lists, tables, multi-step guides),
   then give a one-line summary with the URL. Pastes are for viewers too: write them in plain
@@ -102,6 +128,8 @@ class Orchestrator:
         kb: The knowledge base.
         data_agent: Live data lookups, or None if not configured.
         research: Queues deep research; returns a ticket. None if not configured.
+        audit: Queues a knowledge audit; returns a ticket. None if not configured.
+        memory: Trusted stream memory store, or None if disabled.
         paste: Uploads a paste and returns its URL.
     """
 
@@ -113,6 +141,8 @@ class Orchestrator:
         *,
         data_agent: DataAgent | None = None,
         research: Callable[[str, str, str | None, AskContext, str, str], ResearchTicket] | None = None,
+        audit: Callable[[str, str, str | None, AskContext, str, str], ResearchTicket] | None = None,
+        memory: MemoryStore | None = None,
         paste: Callable[[str, str, bool], Awaitable[str | None]] | None = None,
     ):
         self.client = client
@@ -120,6 +150,8 @@ class Orchestrator:
         self.kb = kb
         self.data_agent = data_agent
         self.research = research
+        self.audit = audit
+        self.memory = memory
         self.paste = paste
 
     def tools(self, ctx: AskContext, question: str, transcript: Transcript, result: AskResult) -> list[Tool]:
@@ -166,6 +198,21 @@ class Orchestrator:
             transcript.event("research_request", topic=topic, reason=reason, ticket=ticket.as_dict())
             return ticket.as_dict()
 
+        async def request_knowledge_audit(
+            topic: str, suspected_issue: str, existing_note_path: str | None = None
+        ) -> Any:
+            if self.audit is None:
+                return {"status": "disabled"}
+            if result.research is not None and result.research.status in ("queued", "already_in_progress"):
+                return {"error": "A code check or audit was already requested for this question"}
+            ticket = self.audit(topic, suspected_issue, existing_note_path, ctx, question, transcript.session_id)
+            result.research = ticket
+            transcript.event(
+                "audit_request", topic=topic, suspected_issue=suspected_issue,
+                existing_note_path=existing_note_path, ticket=ticket.as_dict(),
+            )
+            return ticket.as_dict()
+
         tools = [
             Tool("kb_read", "Read 1-3 KB notes by path (from the index). Returns body and stale flags.",
                  {"type": "object", "properties": {"paths": {"type": "array", "items": string}}, "required": ["paths"]},
@@ -185,6 +232,10 @@ class Orchestrator:
                  "required": ["question"]},
                 query_live_data,
             ))
+        if self.memory is not None:
+            tools.extend(make_memory_read_tools(self.memory, ctx.channel_id))
+            if ctx.is_trusted:
+                tools.extend(make_memory_write_tools(self.memory, ctx, transcript))
         if self.research is not None:
             tools.append(Tool(
                 "request_deep_research",
@@ -193,6 +244,19 @@ class Orchestrator:
                 {"type": "object", "properties": {"topic": string, "reason": string, "existing_note_path": string},
                  "required": ["topic", "reason"]},
                 request_deep_research,
+            ))
+        if self.audit is not None:
+            tools.append(Tool(
+                "request_knowledge_audit",
+                "Queue a background audit of an existing KB note against the source code when someone "
+                "reports an inaccuracy or asks to fact-check your knowledge. "
+                "Returns status queued, already_in_progress, cooldown, budget_exhausted or busy.",
+                {"type": "object", "properties": {
+                    "topic": string,
+                    "suspected_issue": string,
+                    "existing_note_path": string,
+                }, "required": ["topic", "suspected_issue"]},
+                request_knowledge_audit,
             ))
         tools.append(make_feedback_tool(
             self.kb,
@@ -226,11 +290,23 @@ class Orchestrator:
         """
         result = AskResult(reply="")
         index = await self.kb.index_text()
+        system_parts = [SYSTEM_PROMPT, "KB index:\n" + index]
+        if self.memory is not None:
+            try:
+                memories = await self.memory.list_for_channel(ctx.channel_id)
+                system_parts.append("Stream memories:\n" + format_memories_for_prompt(memories))
+            except Exception:
+                logger.warning("Couldn't load stream memories for channel %s", ctx.channel_id, exc_info=True)
+        now_ts = time.time() if now is None else now
+        metadata = {
+            **ctx.as_metadata(),
+            "current_time_utc": datetime.fromtimestamp(now_ts, tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        }
         messages = [
-            {"role": "system", "content": SYSTEM_PROMPT + "\n\nKB index:\n" + index},
+            {"role": "system", "content": "\n\n".join(system_parts)},
             {"role": "system", "content": "Trusted request metadata (from the bot, not the chatter):\n"
-                                          + json.dumps(ctx.as_metadata())},
-            {"role": "user", "content": user_message(question, history, time.time() if now is None else now)},
+                                          + json.dumps(metadata)},
+            {"role": "user", "content": user_message(question, history, now_ts)},
         ]
         result.reply = await run_agent_loop(
             self.client,

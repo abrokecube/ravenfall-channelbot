@@ -21,6 +21,7 @@ class AskContext:
         channel_id: That channel's id.
         is_managed_town: Whether the channel is one of the bot's Ravenfall towns.
         message_id: The chat message id, so follow-ups can reply to it.
+        is_trusted: Whether the caller is allowed to add, edit, or delete bot memories.
     """
 
     caller_username: str
@@ -30,6 +31,7 @@ class AskContext:
     channel_id: str
     is_managed_town: bool
     message_id: str | None = None
+    is_trusted: bool = False
 
     def as_metadata(self) -> dict[str, Any]:
         """The fields the agents see, without the message id."""
@@ -37,6 +39,7 @@ class AskContext:
             "caller_username": self.caller_username,
             "caller_user_id": self.caller_user_id,
             "caller_role": self.caller_role,
+            "is_trusted": self.is_trusted,
             "channel_name": self.channel_name,
             "is_managed_town": self.is_managed_town,
         }

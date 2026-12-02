@@ -968,9 +968,11 @@ class CogTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(replies[0].startswith(f"{INVISIBLE}!{INVISIBLE}"))
         self.assertNotIn("@someone", replies[0])
         meta = json.loads(self.client.requests[0]["messages"][1]["content"].split("\n", 1)[1])
-        self.assertEqual(meta, {
+        self.assertIn("current_time_utc", meta)
+        meta_without_time = {k: v for k, v in meta.items() if k != "current_time_utc"}
+        self.assertEqual(meta_without_time, {
             "caller_username": "alice", "caller_user_id": "id-alice", "caller_role": "user",
-            "channel_name": "town1", "is_managed_town": True,
+            "is_trusted": False, "channel_name": "town1", "is_managed_town": True,
         })
         self.assertEqual(len(list((self.base / "logs").rglob("*_ask_*.jsonl"))), 1)
 

@@ -16,6 +16,7 @@ from typing import Optional
 
 from twitchAPI.helper import first
 
+from bot.ai_help.memory import GLOBAL_SCOPE, MemoryError
 from bot.ai_help.service import AiHelpService
 from bot.ai_help.types import AskContext
 from bot.commands.checks import MinPermissionLevel
@@ -33,8 +34,11 @@ from database.utils import (
     clear_town_ai_help_switches,
     load_ai_help_banned_users,
     load_ai_help_switches,
+    load_ai_help_trusted_users,
     save_ai_help_switch,
+    trust_ai_help_user,
     unban_ai_help_user,
+    untrust_ai_help_user,
 )
 from utils.utils import upload_to_bin
 
@@ -58,13 +62,14 @@ class AiHelpCog(Cog):
     **What You Can Ask**
 
     - **Knowledge base & live data:** Answers draw from a maintained Markdown knowledge base as well as live town and character data — active boosts, events, stream quests, player stats, character profiles, and item info/prices.
-    - **Automatic deep code lookups:** If a game or bot mechanic isn't in the knowledge base yet (or the note is flagged outdated after a patch), the bot searches the game, RavenNest, and RavenBot source code in the background, saves a new note, and pings you in chat when it's ready. You can also ask for a deeper check directly in your question (e.g. *"check the code for..."*).
+    - **Automatic deep code lookups & audits:** If a game or bot mechanic isn't in the knowledge base yet (or the note is flagged outdated after a patch), the bot searches the game, RavenNest, and RavenBot source code in the background, saves a new note, and pings you in chat when it's ready. If the bot said something wrong, ask it to audit its knowledge (or use `!aiaudit`) to verify and fix the note against the source code.
+    - **Trusted stream memories:** Moderators and trusted regulars (`!aitrust`) can tell the bot to remember, update, or forget stream/community context outside the game code (always-on rules/persona, recall-on-demand quirks/lore, or temporary notices that auto-delete when they expire). All viewers benefit from recalled memories; inspect or remove them with `!aimemories` and `!aiforget`.
     - **Long answers:** When an answer is too long for chat (such as a list or table), the bot uploads it to a paste and replies with the link.
 
     **Limits & Moderation**
 
-    - **Rate limits:** Up to 3 questions per minute per user and 5 per minute per channel. Deep code lookups also have a per-user cooldown and a shared hourly/daily budget.
-    - **Moderator controls:** Turn `!ask` on or off per town or globally (`!aion`, `!aioff`, `!aion global`, `!aioff global`), manage user bans (`!aiban`, `!aiunban`, `!aibanlist`), force a source sync (`!aisync`), or inspect status and budgets (`!aistatus`).
+    - **Rate limits:** Up to 3 questions per minute per user and 5 per minute per channel. Deep code lookups and audits also have a per-user cooldown and a shared hourly/daily budget.
+    - **Moderator controls:** Turn `!ask` on or off per town or globally (`!aion`, `!aioff`, `!aion global`, `!aioff global`), manage bans (`!aiban`, `!aiunban`, `!aibanlist`) and trusted users (`!aitrust`, `!aiuntrust`, `!aitrustlist`), manage memories (`!aimemories`, `!aiforget`), trigger audits (`!aiaudit`), force a source sync (`!aisync`), or inspect status and budgets (`!aistatus`).
 
     **Examples**
 
@@ -81,6 +86,7 @@ class AiHelpCog(Cog):
         self._global_enabled = True
         self._town_enabled: dict[str, bool] = {}
         self._banned: dict[str, str | None] = {}
+        self._trusted: dict[str, str | None] = {}
         self._loaded = False
         self._tasks: set[asyncio.Task] = set()
         self._rate_notified: dict[str, float] = {}
@@ -91,22 +97,24 @@ class AiHelpCog(Cog):
     async def stop(self):
         await self.service.stop()
 
-    # Switches and bans
+    # Switches, bans and trusted users
 
     async def _ensure_loaded(self) -> None:
-        """Loads the saved switches and bans once. On a database error, retries next time."""
+        """Loads the saved switches, bans and trusted users once. On a database error, retries next time."""
         if self._loaded:
             return
         try:
             async with get_async_session() as session:
                 saved = await load_ai_help_switches(session)
                 banned = await load_ai_help_banned_users(session)
+                trusted = await load_ai_help_trusted_users(session)
         except Exception:
             logger.error("Failed to load !ask switches", exc_info=True)
             return
         self._global_enabled = saved.pop(AI_HELP_SWITCH_GLOBAL, True)
         self._town_enabled = saved
         self._banned = banned
+        self._trusted = trusted
         self._loaded = True
 
     def is_enabled(self, channel_id: str | int) -> bool:
@@ -118,6 +126,14 @@ class AiHelpCog(Cog):
         if login and login.lower() in self._banned:
             return True
         return user_id is not None and str(user_id) in {i for i in self._banned.values() if i}
+
+    def is_trusted(self, login: str, user_id: str | int | None, roles: set[UserRole]) -> bool:
+        """Whether this user can create, edit, or delete bot memories."""
+        if _highest_role(roles).level() >= UserRole.MODERATOR.level():
+            return True
+        if login and login.lower() in self._trusted:
+            return True
+        return user_id is not None and str(user_id) in {i for i in self._trusted.values() if i}
 
     async def _set_switch(self, ctx: CommandEvent, channel: RFChannel | None, enabled: bool) -> None:
         await self._ensure_loaded()
@@ -177,6 +193,7 @@ class AiHelpCog(Cog):
             channel_id=str(msg.room_id),
             is_managed_town=managed,
             message_id=msg.id,
+            is_trusted=self.is_trusted(msg.author_login, msg.author_id, msg.author_roles),
         )
 
     async def _answer(self, ctx: CommandEvent, ask_ctx: AskContext, question: str) -> None:
@@ -412,3 +429,177 @@ class AiHelpCog(Cog):
         if status["cooldown_s"]:
             parts.append(f"quota cooldown {status['cooldown_s']}s")
         await ctx.message.reply(" | ".join(parts))
+
+    # Trusted users, memories and audits
+
+    @command(name="aitrust")
+    @checks(MinPermissionLevel(UserRole.MODERATOR))
+    async def aitrust(self, ctx: CommandEvent, user: str):
+        """Allow a Twitch user to add, edit, or delete AI help stream memories.
+
+        Moderators, broadcasters, and bot admins are already trusted automatically.
+
+        Args:
+            user: Twitch username to trust (with or without leading @).
+        """
+        login = user.lstrip("@").lower()
+        if not TWITCH_LOGIN_RE.match(login):
+            await ctx.message.reply(f"'{user}' is not a Twitch username.")
+            return
+        await self._ensure_loaded()
+        user_id = await self._lookup_twitch_id(login)
+        async with get_async_session() as session:
+            await trust_ai_help_user(session, login, user_id, ctx.message.author_login)
+        self._trusted[login] = user_id
+        logger.info(f"!ask trusted {login} (id {user_id}) (by {ctx.message.author_login})")
+        await ctx.message.reply(f"{login} is now trusted to manage bot memories.")
+
+    @command(name="aiuntrust")
+    @checks(MinPermissionLevel(UserRole.MODERATOR))
+    async def aiuntrust(self, ctx: CommandEvent, user: str):
+        """Remove a user from the AI help trusted list.
+
+        Args:
+            user: Twitch username to remove (with or without leading @).
+        """
+        login = user.lstrip("@").lower()
+        await self._ensure_loaded()
+        async with get_async_session() as session:
+            removed = await untrust_ai_help_user(session, login)
+        __ = self._trusted.pop(login, None)
+        if not removed:
+            await ctx.message.reply(f"{login} was not on the trusted list.")
+            return
+        logger.info(f"!ask untrusted {login} (by {ctx.message.author_login})")
+        await ctx.message.reply(f"{login} is no longer on the trusted list.")
+
+    @command(name="aitrustlist", aliases=["aitrusted"])
+    @checks(MinPermissionLevel(UserRole.MODERATOR))
+    async def aitrustlist(self, ctx: CommandEvent):
+        """Show all users explicitly trusted to manage bot memories."""
+        await self._ensure_loaded()
+        if not self._trusted:
+            await ctx.message.reply("No extra trusted users (moderators and admins are trusted automatically).")
+            return
+        names = sorted(self._trusted)
+        inline = ", ".join(names)
+        if len(inline) <= BANLIST_INLINE_CHARS:
+            await ctx.message.reply(f"Trusted users ({len(names)}): {inline}")
+            return
+        stamp = datetime.now(UTC).strftime("%d %B %Y %H:%M UTC")
+        try:
+            url = await upload_to_bin("\n".join([f"AI help trusted users ({len(names)}, {stamp}):", "", *names]))
+        except Exception:
+            logger.exception("Couldn't upload the !ask trusted list")
+            url = None
+        shown = ", ".join(names[:10])
+        await ctx.message.reply(f"Trusted users ({len(names)}): {shown}…" + (f" ✦ {url}" if url else ""))
+
+    @command(name="aimemories", aliases=["aimemory"])
+    async def aimemories(self, ctx: CommandEvent):
+        """List active always-on and recallable memories for this channel (trusted users only)."""
+        await self._ensure_loaded()
+        msg = ctx.message
+        if not self.is_trusted(msg.author_login, msg.author_id, msg.author_roles):
+            await msg.reply("Only trusted stream members can inspect memories.")
+            return
+        entries = await self.service.memory.list_for_channel(str(msg.room_id))
+        if not entries:
+            await msg.reply("No active memories for this channel.")
+            return
+        summary_items = []
+        detail_lines = [f"# AI Help Memories for {msg.room_name}", ""]
+        for label, kind in (("Always-on", "always"), ("Recall", "recall")):
+            group = [e for e in entries if e.kind == kind]
+            if not group:
+                continue
+            detail_lines.append(f"## {label} ({len(group)})")
+            detail_lines.append("")
+            for e in group:
+                tags = []
+                if e.scope == GLOBAL_SCOPE:
+                    tags.append("global")
+                if e.expires_at is not None:
+                    tags.append(f"expires {e.expires_at.strftime('%Y-%m-%d %H:%M UTC')}")
+                suffix = f" ({', '.join(tags)})" if tags else ""
+                summary_items.append(f"#{e.id} [{kind}] {e.topic}{suffix}")
+                by = f" — updated by {e.updated_by}" if e.updated_by else ""
+                detail_lines.append(f"- **#{e.id} {e.topic}**{suffix}: {e.content}{by}")
+            detail_lines.append("")
+        inline = "; ".join(summary_items)
+        if len(inline) <= BANLIST_INLINE_CHARS:
+            await msg.reply(f"Memories ({len(entries)}): {inline}")
+            return
+        try:
+            url = await upload_to_bin("\n".join(detail_lines), markdown=True, title=f"Memories: {msg.room_name}")
+        except Exception:
+            logger.exception("Couldn't upload AI help memories")
+            url = None
+        shown = "; ".join(summary_items[:4])
+        await msg.reply(f"Memories ({len(entries)}): {shown}…" + (f" {url}" if url else ""))
+
+    @command(name="aiforget")
+    async def aiforget(self, ctx: CommandEvent, memory_id: int):
+        """Delete a stream memory by its numeric ID (trusted users only).
+
+        Args:
+            memory_id: Numeric memory ID shown in !aimemories.
+        """
+        await self._ensure_loaded()
+        msg = ctx.message
+        if not self.is_trusted(msg.author_login, msg.author_id, msg.author_roles):
+            await msg.reply("Only trusted stream members can delete memories.")
+            return
+        is_mod = _highest_role(msg.author_roles).level() >= UserRole.MODERATOR.level()
+        allowed = {str(msg.room_id)} | ({GLOBAL_SCOPE} if is_mod else set())
+        try:
+            deleted = await self.service.memory.delete(memory_id, allowed_scopes=allowed)
+        except MemoryError as exc:
+            await msg.reply(str(exc))
+            return
+        if not deleted:
+            await msg.reply(f"No active memory #{memory_id}.")
+            return
+        logger.info(f"!aiforget #{memory_id} in {msg.room_name} (by {msg.author_login})")
+        await msg.reply(f"Forgot memory #{memory_id}.")
+
+    @command(name="aiaudit")
+    @parameter("topic", greedy=True)
+    async def aiaudit(self, ctx: CommandEvent, topic: Optional[str] = None):
+        """Audit the bot's knowledge on a topic against the game/bot source code (trusted users only).
+
+        Args:
+            topic: The topic and/or what seemed wrong (no quotes needed).
+        """
+        if not self.service.settings.ai_help_enabled:
+            await ctx.message.reply("AI help isn't turned on for this bot.")
+            return
+        await self._ensure_loaded()
+        msg = ctx.message
+        if not self.is_trusted(msg.author_login, msg.author_id, msg.author_roles):
+            await msg.reply("Only trusted stream members can run !aiaudit directly (anyone can ask via !ask).")
+            return
+        clean = " ".join((topic or "").split())[:MAX_QUESTION_CHARS]
+        if not clean:
+            await msg.reply("Give a topic to audit, e.g. !aiaudit dungeon auto-join cost")
+            return
+        ask_ctx = self._context(ctx)
+        ticket = self.service.submit_audit(
+            clean,
+            clean,
+            None,
+            ask_ctx,
+            f"!aiaudit {clean}",
+            "",
+            bypass_user_cooldown=True,
+        )
+        if ticket.status == "queued":
+            await msg.reply("Auditing my notes against the code now. I'll reply when I've checked it.")
+        elif ticket.status == "already_in_progress":
+            await msg.reply("Already auditing that topic — I'll ping you when it's done.")
+        elif ticket.status == "budget_exhausted":
+            await msg.reply("Code-check budget is used up for now. Try again later.")
+        elif ticket.status == "busy":
+            await msg.reply("The code-check queue is full right now. Try again in a minute.")
+        else:
+            await msg.reply("Code auditing isn't available right now.")
