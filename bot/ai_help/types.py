@@ -176,11 +176,24 @@ class ResearchTicket:
     retry_after_s: int | None = None
 
     def as_dict(self) -> dict[str, Any]:
-        out: dict[str, Any] = {"status": self.status}
+        queued = self.status in ("queued", "already_in_progress")
+        out: dict[str, Any] = {"status": self.status, "queued": queued}
         if self.position is not None:
             out["position"] = self.position
         if self.retry_after_s is not None:
             out["retry_after_s"] = self.retry_after_s
+        if not queued:
+            reasons = {
+                "cooldown": f"per-user cooldown (try again in {self.retry_after_s}s)" if self.retry_after_s else "per-user cooldown",
+                "budget_exhausted": f"lookup budget exhausted (try again in {self.retry_after_s}s)" if self.retry_after_s else "lookup budget exhausted",
+                "busy": "lookup queue is full",
+                "disabled": "deep code lookup is disabled",
+            }
+            why = reasons.get(self.status, self.status)
+            out["message"] = (
+                f"NOT queued ({why}). Do NOT tell the user you are looking into it or will follow up; "
+                "answer from your notes if you can, or mention the cooldown/limit plainly."
+            )
         return out
 
 

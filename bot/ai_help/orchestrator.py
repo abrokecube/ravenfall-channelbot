@@ -195,21 +195,21 @@ class Orchestrator:
                 return {"error": "Research was already requested for this question"}
             ticket = self.research(topic, reason, existing_note_path, ctx, question, transcript.session_id)
             result.research = ticket
-            transcript.event("research_request", topic=topic, reason=reason, ticket=ticket.as_dict())
+            transcript.event("research_request", ticket=ticket.as_dict(), topic=topic, reason=reason)
             return ticket.as_dict()
 
         async def request_knowledge_audit(
             topic: str, suspected_issue: str, existing_note_path: str | None = None
         ) -> Any:
             if self.audit is None:
-                return {"status": "disabled"}
+                return {"status": "disabled", "queued": False, "message": "NOT queued (knowledge audit is disabled)."}
             if result.research is not None and result.research.status in ("queued", "already_in_progress"):
                 return {"error": "A code check or audit was already requested for this question"}
             ticket = self.audit(topic, suspected_issue, existing_note_path, ctx, question, transcript.session_id)
             result.research = ticket
             transcript.event(
-                "audit_request", topic=topic, suspected_issue=suspected_issue,
-                existing_note_path=existing_note_path, ticket=ticket.as_dict(),
+                "audit_request", ticket=ticket.as_dict(), topic=topic, suspected_issue=suspected_issue,
+                existing_note_path=existing_note_path,
             )
             return ticket.as_dict()
 
