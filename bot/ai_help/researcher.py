@@ -29,7 +29,7 @@ from bot.ai_help.memory import MemoryStore, format_always_for_researcher
 from bot.ai_help.sandbox import REPO_NAMES, SourceSandbox, SourceSession, safe_eval
 from bot.ai_help.sanitize import reply_budget, sanitize, split_for_chat, with_mention
 from bot.ai_help.transcript import Transcript
-from bot.ai_help.types import Requester, ResearchTicket, Tool
+from bot.ai_help.types import Requester, ResearchTicket, Tool, make_time_tool
 
 logger = logging.getLogger(__name__)
 
@@ -478,6 +478,7 @@ class CodeResearcher:
             Tool("create_paste", "Upload long Markdown content (tables, lists) and get a URL. At most once.",
                  {"type": "object", "properties": {"title": string, "content": string, "markdown": {"type": "boolean"}},
                   "required": ["title", "content"]}, create_paste),
+            make_time_tool(),
             make_feedback_tool(
                 self.kb,
                 agent="researcher",

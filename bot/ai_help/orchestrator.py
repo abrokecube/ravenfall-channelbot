@@ -10,7 +10,6 @@ import json
 import logging
 import time
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from typing import Any, Awaitable, Callable
 
 from bot.ai_help.client import OpenCodeGoClient, ToolError, run_agent_loop, summarize_overflow_paste
@@ -25,7 +24,7 @@ from bot.ai_help.memory import (
 )
 from bot.ai_help.sanitize import reply_budget, split_for_chat
 from bot.ai_help.transcript import Transcript
-from bot.ai_help.types import AskContext, ResearchTicket, Tool
+from bot.ai_help.types import AskContext, ResearchTicket, Tool, make_time_tool
 
 logger = logging.getLogger(__name__)
 
@@ -59,8 +58,8 @@ How to answer:
   - Any trusted member may overwrite or delete an existing memory (check the list/index first and update
     an existing #id instead of creating duplicates). Use kind='always' for persistent style/behavior or
     broad active notices, and kind='recall' for topic-specific facts, quirks, bugs, or lore. When a memory
-    is temporary (e.g. "stream down for 5 hours starting at 18:00 UTC"), use current_time_utc from the
-    trusted metadata to set expires_at or expires_in_minutes so it auto-deletes when no longer relevant.
+    is temporary (e.g. "stream down for 5 hours starting at 18:00 UTC"), call get_current_time if needed
+    to compute expires_at or pass expires_in_minutes so it auto-deletes when no longer relevant.
 - Don't guess game mechanics or numbers that aren't in your notes or live data.
 - Use create_paste only when the answer truly can't fit (long lists, tables, multi-step guides),
   then give a one-line summary with the URL. Pastes are for viewers too: write them in plain
@@ -258,6 +257,7 @@ class Orchestrator:
                 }, "required": ["topic", "suspected_issue"]},
                 request_knowledge_audit,
             ))
+        tools.append(make_time_tool())
         tools.append(make_feedback_tool(
             self.kb,
             agent="orchestrator",
@@ -298,14 +298,10 @@ class Orchestrator:
             except Exception:
                 logger.warning("Couldn't load stream memories for channel %s", ctx.channel_id, exc_info=True)
         now_ts = time.time() if now is None else now
-        metadata = {
-            **ctx.as_metadata(),
-            "current_time_utc": datetime.fromtimestamp(now_ts, tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        }
         messages = [
             {"role": "system", "content": "\n\n".join(system_parts)},
             {"role": "system", "content": "Trusted request metadata (from the bot, not the chatter):\n"
-                                          + json.dumps(metadata)},
+                                          + json.dumps(ctx.as_metadata())},
             {"role": "user", "content": user_message(question, history, now_ts)},
         ]
         result.reply = await run_agent_loop(

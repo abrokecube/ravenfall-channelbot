@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any, Awaitable, Callable, Literal
 
 ResearchStatus = Literal["queued", "already_in_progress", "cooldown", "budget_exhausted", "busy", "disabled"]
@@ -205,3 +206,31 @@ class Requester:
     question: str
     send: Callable[[str], Awaitable[None]] | None = None
     parent_session_id: str | None = None
+
+
+def make_time_tool(clock: Callable[[], datetime] | None = None) -> Tool:
+    """Build a read-only ``get_current_time`` tool returning UTC and local time.
+
+    Args:
+        clock: Optional callable returning an aware ``datetime`` (replaceable in tests).
+
+    Returns:
+        A ``Tool`` instance ready to pass into ``run_agent_loop``.
+    """
+    async def get_current_time() -> dict[str, Any]:
+        now_local = clock() if clock is not None else datetime.now().astimezone()
+        now_utc = now_local.astimezone(UTC)
+        return {
+            "utc": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "local": now_local.isoformat(timespec="seconds"),
+            "local_tz": now_local.tzname() or "",
+            "weekday_utc": now_utc.strftime("%A"),
+            "unix": int(now_utc.timestamp()),
+        }
+
+    return Tool(
+        "get_current_time",
+        "Get the current date and time in UTC and the bot's local timezone (use for time questions, durations, or memory expirations).",
+        {"type": "object", "properties": {}},
+        get_current_time,
+    )

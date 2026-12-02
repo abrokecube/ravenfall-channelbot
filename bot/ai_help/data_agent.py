@@ -20,7 +20,7 @@ from sqlalchemy import func, select
 from bot.ai_help.client import OpenCodeGoClient, ToolError, run_agent_loop
 from bot.ai_help.kb import KBStore, make_feedback_tool
 from bot.ai_help.transcript import Transcript
-from bot.ai_help.types import AskContext, Tool
+from bot.ai_help.types import AskContext, Tool, make_time_tool
 from database.models import User
 from database.session import get_async_session
 
@@ -341,6 +341,7 @@ class DataAgent:
                  character_profile),
             Tool("lookup_item", "Item definitions by fuzzy name: stats, requirements, crafting, drops, credit value.",
                  {"type": "object", "properties": {"query": string}, "required": ["query"]}, self.lookup_item),
+            make_time_tool(),
         ]
         if self.kb is not None:
             tools.append(make_feedback_tool(

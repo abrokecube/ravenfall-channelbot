@@ -18,7 +18,7 @@ from bot.ai_help.client import AiClientError, OpenCodeGoClient, ToolError, run_a
 from bot.ai_help.kb import KBStore
 from bot.ai_help.sync import SourceSyncer, SyncResult
 from bot.ai_help.transcript import Transcript
-from bot.ai_help.types import Tool
+from bot.ai_help.types import Tool, make_time_tool
 
 logger = logging.getLogger(__name__)
 
@@ -141,7 +141,7 @@ class Invalidator:
         ]
         try:
             await run_agent_loop(
-                self.client, model=self.model, messages=messages, tools=[tool], max_steps=MAX_STEPS,
+                self.client, model=self.model, messages=messages, tools=[tool, make_time_tool()], max_steps=MAX_STEPS,
                 session_id=transcript.session_id, transcript=transcript, agent="invalidator",
             )
         except AiClientError as e:

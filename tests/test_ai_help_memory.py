@@ -227,12 +227,10 @@ class TestOrchestratorMemoryAndAudit(_MemoryDBMixin, unittest.IsolatedAsyncioTes
         tools_seen = client.requests[0]["tools"]
         self.assertIn("memory_read", tools_seen)
         self.assertIn("memory_search", tools_seen)
+        self.assertIn("get_current_time", tools_seen)
         self.assertNotIn("memory_save", tools_seen)
         self.assertNotIn("memory_update", tools_seen)
         self.assertNotIn("memory_delete", tools_seen)
-        meta_msg = client.requests[0]["messages"][1]["content"]
-        self.assertIn("current_time_utc", meta_msg)
-        self.assertIn("2026-12-02T12:00:00Z", meta_msg)
 
     async def test_trusted_member_saves_expiring_memory_and_other_overwrites(self) -> None:
         client = ScriptedClient([

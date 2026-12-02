@@ -285,7 +285,7 @@ class OrchestratorTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('"caller_username": "alice"', first["messages"][1]["content"])
         self.assertEqual(first["messages"][2]["role"], "user")
         self.assertIn("how does dungeon loot work?", first["messages"][2]["content"])
-        self.assertEqual(first["tools"], ["kb_read", "kb_search", "create_paste", "leave_feedback"])
+        self.assertEqual(first["tools"], ["kb_read", "kb_search", "create_paste", "get_current_time", "leave_feedback"])
         note = client.tool_results(1)[0]["game/dungeons.md"]
         self.assertFalse(note["stale"])
         self.assertIn("3 times", note["body"])
@@ -310,7 +310,7 @@ class OrchestratorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.research.status, "queued")
         self.assertEqual(submitted, [("sailing exp formula", "game/sailing.md", self.transcript.session_id)])
         self.assertTrue(client.tool_results(1)[0]["game/sailing.md"]["stale"])
-        self.assertEqual(client.tool_results(2)[0], {"status": "queued", "position": 1})
+        self.assertEqual(client.tool_results(2)[0], {"status": "queued", "queued": True, "position": 1})
         self.assertIn("request_deep_research", client.requests[0]["tools"])
 
     async def test_research_cooldown_falls_back_to_kb_answer(self):
@@ -325,7 +325,11 @@ class OrchestratorTests(unittest.IsolatedAsyncioTestCase):
         ])
         orch = Orchestrator(client, "small", self.kb, research=research)
         result = await orch.ask(CTX, "check the code for dungeon loot", self.transcript)
-        self.assertEqual(client.tool_results(1)[0], {"status": "cooldown", "retry_after_s": 120})
+        tool_res = client.tool_results(1)[0]
+        self.assertEqual(tool_res["status"], "cooldown")
+        self.assertFalse(tool_res["queued"])
+        self.assertEqual(tool_res["retry_after_s"], 120)
+        self.assertIn("NOT queued", tool_res["message"])
         self.assertEqual(result.research.status, "cooldown")
         self.assertIn("3 times", result.reply)
 
@@ -968,9 +972,7 @@ class CogTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(replies[0].startswith(f"{INVISIBLE}!{INVISIBLE}"))
         self.assertNotIn("@someone", replies[0])
         meta = json.loads(self.client.requests[0]["messages"][1]["content"].split("\n", 1)[1])
-        self.assertIn("current_time_utc", meta)
-        meta_without_time = {k: v for k, v in meta.items() if k != "current_time_utc"}
-        self.assertEqual(meta_without_time, {
+        self.assertEqual(meta, {
             "caller_username": "alice", "caller_user_id": "id-alice", "caller_role": "user",
             "is_trusted": False, "channel_name": "town1", "is_managed_town": True,
         })
