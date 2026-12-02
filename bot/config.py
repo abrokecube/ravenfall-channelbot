@@ -108,6 +108,8 @@ class Settings:
     ai_help_deep_daily_limit: int = 50
     ai_help_researcher_max_steps: int = 20
     ai_help_max_queue_depth: int = 3
+    ai_help_history_max_messages: int = 30
+    ai_help_history_max_age_seconds: int = 600
 
 
     @classmethod
@@ -201,6 +203,8 @@ _AI_HELP_INT_FIELDS = (
     ("ai_help_deep_daily_limit", "AI_HELP_DEEP_DAILY_LIMIT"),
     ("ai_help_researcher_max_steps", "AI_HELP_RESEARCHER_MAX_STEPS"),
     ("ai_help_max_queue_depth", "AI_HELP_MAX_QUEUE_DEPTH"),
+    ("ai_help_history_max_messages", "AI_HELP_HISTORY_MAX_MESSAGES"),
+    ("ai_help_history_max_age_seconds", "AI_HELP_HISTORY_MAX_AGE_SECONDS"),
 )
 
 

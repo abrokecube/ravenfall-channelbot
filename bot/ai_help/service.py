@@ -21,12 +21,13 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable, Coroutine, TypeVar
 
 from bot.ai_help.client import AiClientError, AiUnavailableError, CircuitBreaker, OpenCodeGoClient, QuotaExceededError
 from bot.ai_help.data_agent import DataAgent
+from bot.ai_help.history import ChatHistory, should_record
 from bot.ai_help.invalidator import InvalidationResult, Invalidator
 from bot.ai_help.kb import KBStore
 from bot.ai_help.orchestrator import Orchestrator
 from bot.ai_help.researcher import CodeResearcher, ResearchQueue
 from bot.ai_help.sandbox import SourceSandbox
-from bot.ai_help.sanitize import reply_budget, sanitize
+from bot.ai_help.sanitize import reply_budget, sanitize, split_for_chat
 from bot.ai_help.sync import SourceRepoConfig, SourceSyncer, SyncResult
 from bot.ai_help.transcript import Transcript, cleanup_transcripts
 from bot.ai_help.types import AskContext, Requester, ResearchTicket
@@ -81,6 +82,13 @@ class AskOutcome:
     paste_url: str | None = None
     session_id: str | None = None
     extra: dict[str, Any] = field(default_factory=dict)
+    replies: tuple[str, ...] = ()
+
+    def messages(self) -> tuple[str, ...]:
+        """The 1-2 sanitized chat messages to post (empty if staying quiet)."""
+        if self.replies:
+            return self.replies
+        return (self.reply,) if self.reply else ()
 
 
 class AiHelpService:
@@ -136,6 +144,7 @@ class AiHelpService:
         ])
         self.user_limiter = SlidingWindowLimiter(s.ai_help_user_rate_limit, s.ai_help_user_rate_window_seconds)
         self.channel_limiter = SlidingWindowLimiter(s.ai_help_channel_rate_limit, s.ai_help_channel_rate_window_seconds)
+        self.history = ChatHistory(s.ai_help_history_max_messages, s.ai_help_history_max_age_seconds)
 
         self.data_agent = (
             DataAgent(self.client, s.ai_help_data_model or s.ai_help_orchestrator_model, global_context,
@@ -324,12 +333,18 @@ class AiHelpService:
         return await upload_to_bin(content, markdown=markdown, title=title)
 
     def _sender(self, ctx: AskContext) -> Callable[[str], Awaitable[None]]:
+        sent_first = False
+
         async def send(text: str) -> None:
+            nonlocal sent_first
             chat = self.global_context.twitch_chat
             if chat is None:
                 logger.warning("No Twitch chat to post the research answer in %s", ctx.channel_name)
                 return
-            await chat.send_message(ctx.channel_name, text, reply_id=ctx.message_id)
+            reply_id = ctx.message_id if not sent_first else None
+            sent_first = True
+            await chat.send_message(ctx.channel_name, text, reply_id=reply_id)
+            self.record_bot_reply(ctx, text)
 
         return send
 
@@ -347,6 +362,43 @@ class AiHelpService:
             return ResearchTicket("disabled")
         requester = Requester(ctx, question, self._sender(ctx), parent_session_id)
         return self.research_queue.submit(topic, reason, existing_note_path, requester)
+
+    # Chat history
+
+    def record_chat_message(
+        self,
+        channel_id: str,
+        author: str,
+        author_id: str | None,
+        text: str,
+        message_id: str | None = None,
+        *,
+        bot_user_id: str | None = None,
+    ) -> bool:
+        """Remembers an incoming chat message for `!ask` follow-ups, unless it's noise.
+
+        Args:
+            channel_id: The channel it was said in.
+            author: The sender's login.
+            author_id: The sender's user id.
+            text: The message text.
+            message_id: The Twitch message id.
+            bot_user_id: The receiving bot account's id, also skipped.
+
+        Returns:
+            True if it was recorded.
+        """
+        if not self.history.enabled:
+            return False
+        s = self.settings
+        ignored = {str(i) for i in (s.ravenbot_user_id, s.bot_user_id, bot_user_id) if i}
+        if not should_record(text, author_id, prefix=s.bot_command_prefix, ignored_user_ids=ignored):
+            return False
+        return self.history.add(channel_id, author, text, message_id=message_id) is not None
+
+    def record_bot_reply(self, ctx: AskContext, text: str) -> None:
+        """Remembers one of the helper's own replies to `ctx.caller_username`."""
+        __ = self.history.add(ctx.channel_id, "bot", text, reply_to=ctx.caller_username, is_bot=True)
 
     # !ask
 
@@ -371,10 +423,11 @@ class AiHelpService:
         budget = reply_budget(ctx.caller_username)
         if self.breaker.retry_after() > 0:
             return AskOutcome(sanitize(COOLDOWN_REPLY, budget), "circuit_open")
+        history = self.history.snapshot(ctx.channel_id, exclude_message_id=ctx.message_id)
         transcript = Transcript(
             self.transcripts_dir, "ask",
             channel=ctx.channel_name, caller=ctx.caller_username, caller_role=ctx.caller_role,
-            question=question,
+            question=question, history_count=len(history),
             models={"orchestrator": self.settings.ai_help_orchestrator_model,
                     "data": self.settings.ai_help_data_model or self.settings.ai_help_orchestrator_model},
         )
@@ -382,7 +435,7 @@ class AiHelpService:
         outcome = AskOutcome(None, "answered", session_id=transcript.session_id)
         try:
             async with asyncio.timeout(self.settings.ai_help_frontend_timeout_seconds):
-                result = await self.orchestrator.ask(ctx, question, transcript)
+                result = await self.orchestrator.ask(ctx, question, transcript, history=history)
             outcome.research = result.research
             outcome.paste_url = result.paste_url
             text = result.reply.strip()
@@ -390,7 +443,11 @@ class AiHelpService:
                 text = RESEARCH_DEFAULT_REPLY
             if result.paste_url and result.paste_url not in text:
                 text = f"{text} {result.paste_url}".strip()
-            reply = sanitize(text or ERROR_REPLY, budget)
+            parts = split_for_chat(text or ERROR_REPLY, budget, max_parts=2)
+            if parts is None:
+                parts = [sanitize(text or ERROR_REPLY, budget)]
+            outcome.replies = tuple(p for p in parts if p)
+            reply = " ".join(outcome.replies) if outcome.replies else None
         except (AiUnavailableError, QuotaExceededError) as e:
             transcript.error(repr(e))
             outcome.reason = "quota"
@@ -410,7 +467,11 @@ class AiHelpService:
             reply = sanitize(ERROR_REPLY, budget)
         finally:
             await transcript.close(reply)
+        if not outcome.replies and reply:
+            outcome.replies = (reply,)
         outcome.reply = reply
+        if reply and outcome.reason == "answered":
+            self.record_bot_reply(ctx, reply)
         return outcome
 
     # !aistatus

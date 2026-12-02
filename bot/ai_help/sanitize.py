@@ -92,7 +92,76 @@ def _shorten(text: str, max_chars: int) -> str:
     space = cut.rfind(" ")
     if space > max_chars // 2:
         cut = cut[:space]
-    return cut.rstrip(" ,;:-") + "…"
+    return cut.rstrip(" .,;:-") + "…"
+
+
+def _find_split_point(text: str, max_prefix_len: int) -> int:
+    """Pick the best split index <= max_prefix_len: sentence boundary first, then word boundary."""
+    window = text[: max_prefix_len + 1]
+    best_sentence = -1
+    for sep in (". ", "! ", "? "):
+        idx = window.rfind(sep)
+        if idx > best_sentence:
+            best_sentence = idx
+    if best_sentence >= max_prefix_len // 3:
+        return best_sentence + 1
+    space = window.rfind(" ")
+    if space > 0:
+        return space
+    return max_prefix_len
+
+
+def split_for_chat(
+    text: str,
+    first_budget: int = TWITCH_MAX_MESSAGE,
+    *,
+    continuation_budget: int = TWITCH_MAX_MESSAGE,
+    max_parts: int = 2,
+    rng: random.Random | None = None,
+) -> list[str] | None:
+    """Sanitize and split `text` into at most `max_parts` Twitch messages without truncating.
+
+    Prefers splitting at a sentence boundary (`. `, `! `, `? `), falling back to a word
+    boundary. Returns `None` when the text cannot fit in `max_parts` messages cleanly.
+
+    Args:
+        text: Text written by a model.
+        first_budget: UTF-16 code-unit budget for the first message.
+        continuation_budget: UTF-16 code-unit budget for follow-up messages.
+        max_parts: Maximum number of chat messages allowed (1 or 2).
+        rng: Optional random source for invisible-character sprinkling.
+
+    Returns:
+        A list of 1..`max_parts` sanitized messages, `[]` if empty, or `None` on overflow.
+    """
+    rng = rng or random.Random()
+    plain = _clean(text)
+    if not plain:
+        return []
+    one = _decorate(plain, rng)
+    if utf16_len(one) <= first_budget:
+        return [one]
+    if max_parts < 2 or first_budget <= 1:
+        return None
+    limit = min(len(plain) - 1, first_budget)
+    while limit > 0:
+        cut = _find_split_point(plain, limit)
+        head = plain[:cut].strip()
+        tail = plain[cut:].strip()
+        if not head or not tail:
+            return None
+        part1 = _decorate(head, rng)
+        size1 = utf16_len(part1)
+        if size1 <= first_budget:
+            part2 = _decorate(tail, rng)
+            if utf16_len(part2) <= continuation_budget:
+                return [part1, part2]
+            return None
+        next_limit = min(cut - 1, len(head) - (size1 - first_budget) - 1)
+        if next_limit >= limit:
+            next_limit = limit - 1
+        limit = next_limit
+    return None
 
 
 def sanitize(text: str, budget: int = TWITCH_MAX_MESSAGE, *, rng: random.Random | None = None) -> str:

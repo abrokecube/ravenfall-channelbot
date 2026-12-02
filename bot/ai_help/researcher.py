@@ -23,10 +23,10 @@ from typing import Any, Awaitable, Callable
 
 from rapidfuzz import fuzz
 
-from bot.ai_help.client import OpenCodeGoClient, ToolError, run_agent_loop
+from bot.ai_help.client import OpenCodeGoClient, ToolError, run_agent_loop, summarize_overflow_paste
 from bot.ai_help.kb import KBStore, make_feedback_tool
 from bot.ai_help.sandbox import REPO_NAMES, SourceSandbox, SourceSession, safe_eval
-from bot.ai_help.sanitize import reply_budget, sanitize, with_mention
+from bot.ai_help.sanitize import reply_budget, sanitize, split_for_chat, with_mention
 from bot.ai_help.transcript import Transcript
 from bot.ai_help.types import Requester, ResearchTicket, Tool
 
@@ -59,7 +59,8 @@ Rules:
 - Use create_paste only for long tables or lists, at most once.
 - Use leave_feedback sparingly for actionable notes to the bot owner (e.g. missing repo access,
   confusing docs, or a tool limitation).
-- When done, reply with the answer for chat: plain text, at most 400 characters, no Markdown,
+- When done, reply with the answer for chat: plain text, aim for 2-3 short sentences (under 350
+  characters) so it fits cleanly in one message, no Markdown (no backticks, bold, headers, or lists),
   never starting with "/" or ".", and don't @mention anyone. Mention a paste URL if you made one.
   Write in plain, friendly language for Twitch chat — avoid tech speak: never say "KB", "repo",
   "stale", or mention source file or class names unless the user specifically asked for them."""
@@ -278,11 +279,14 @@ class ResearchQueue:
                 continue
             try:
                 username = requester.context.caller_username
-                if requester.context.message_id:
-                    message = sanitize(text, reply_budget(username))
-                else:
-                    message = with_mention(username, text)
-                await requester.send(message)
+                budget = reply_budget(username)
+                parts = split_for_chat(text, budget, max_parts=2)
+                if parts is None:
+                    parts = [sanitize(text, budget)]
+                for i, part in enumerate(parts):
+                    if i == 0 and not requester.context.message_id:
+                        part = with_mention(username, text) if len(parts) == 1 else f"@{username} {part}".rstrip()
+                    await requester.send(part)
             except Exception:
                 logger.warning("Couldn't post research answer to %s", requester.context.channel_name, exc_info=True)
 
@@ -476,6 +480,27 @@ class CodeResearcher:
                     transcript=transcript,
                     agent="researcher",
                 )
+                first_budget = reply_budget(first.context.caller_username) if first else 450
+                if (
+                    answer
+                    and state["pastes"] == 0
+                    and self.paste is not None
+                    and split_for_chat(answer, first_budget, max_parts=2) is None
+                ):
+                    summary, url = await summarize_overflow_paste(
+                        self.client,
+                        model=self.model,
+                        messages=messages,
+                        full_text=answer,
+                        paste=self.paste,
+                        title=f"Research: {job.topic[:80]}",
+                        session_id=f"research-{job.id}",
+                        transcript=transcript,
+                        agent="researcher",
+                    )
+                    if url:
+                        state["pastes"] += 1
+                        answer = summary
         except TimeoutError:
             transcript.error("research timed out")
             raise

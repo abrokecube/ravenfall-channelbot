@@ -31,6 +31,11 @@ FINAL_TURN_PROMPT = (
     "You have used all your tool calls. Do not call any more tools. "
     "Write your final answer now from what you already have."
 )
+OVERFLOW_PASTE_PROMPT = (
+    "Your previous answer was too long for Twitch chat, so the full text has been uploaded to {url}. "
+    "Write a short 1-sentence reply (under 250 characters) summarizing the answer and directing the "
+    "user to {url}. Plain text only, no Markdown, never starting with '/' or '.', and don't @mention anyone."
+)
 
 
 class AiClientError(Exception):
@@ -340,3 +345,57 @@ async def run_agent_loop(
         transcript.add_usage(completion.usage)
     messages.append(completion.message)
     return completion.content
+
+
+async def summarize_overflow_paste(
+    client: OpenCodeGoClient,
+    *,
+    model: str,
+    messages: list[dict[str, Any]],
+    full_text: str,
+    paste: Any,
+    title: str,
+    session_id: str | None = None,
+    transcript: Transcript | None = None,
+    agent: str = "agent",
+) -> tuple[str, str | None]:
+    """Upload an oversized answer to a paste and ask the model for a short reply pointing to it.
+
+    Args:
+        client: The OpenCode Go client.
+        model: The model id.
+        messages: The conversation history (already ending with the model's oversized reply).
+        full_text: The full uncut answer to upload.
+        paste: Async callable `(title, content, markdown) -> url | None`.
+        title: Title for the paste.
+        session_id: Session id for routing/caching.
+        transcript: Optional session transcript.
+        agent: Agent name for transcript logging.
+
+    Returns:
+        `(reply_text, paste_url)` — if paste upload fails, returns `(full_text, None)`.
+    """
+    try:
+        url = await paste(title[:100], full_text, True)
+    except Exception:
+        logger.warning("Auto-overflow paste upload failed", exc_info=True)
+        return full_text, None
+    if not url:
+        return full_text, None
+    if transcript is not None:
+        transcript.side_effect("paste", title=title[:100], url=url, auto_overflow=True, agent=agent)
+    messages.append({"role": "user", "content": OVERFLOW_PASTE_PROMPT.format(url=url)})
+    try:
+        completion = await client.complete(model=model, messages=messages, tools=None, session_id=session_id)
+        if transcript is not None:
+            transcript.add_usage(completion.usage)
+        messages.append(completion.message)
+        summary = (completion.content or "").strip()
+    except Exception:
+        logger.warning("Overflow paste summary turn failed; falling back to default link reply", exc_info=True)
+        summary = ""
+    if not summary:
+        return f"Full answer was too long for chat — read it here: {url}", url
+    if url not in summary:
+        summary = f"{summary} {url}"
+    return summary, url

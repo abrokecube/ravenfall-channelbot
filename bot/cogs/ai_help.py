@@ -21,9 +21,9 @@ from bot.ai_help.types import AskContext
 from bot.commands.checks import MinPermissionLevel
 from bot.commands.cog import Cog
 from bot.commands.converters import RFChannelConverter
-from bot.commands.decorators import checks, command, parameter
+from bot.commands.decorators import checks, command, on_message, parameter
 from bot.commands.enums import UserRole
-from bot.commands.events import CommandEvent
+from bot.commands.events import CommandEvent, MessageEvent
 from bot.config import get_settings
 from bot.ravenfallchannel import RFChannel
 from database.session import get_async_session
@@ -147,6 +147,22 @@ class AiHelpCog(Cog):
             return None
         return str(user.id) if user is not None else None
 
+    # Chat history
+
+    @on_message(lambda e: True)
+    async def record_chat(self, ctx: MessageEvent, _result: bool):
+        """Feeds each chat message to the short-term history `!ask` uses for follow-ups."""
+        service = self.service
+        if not service.settings.ai_help_enabled or not service.history.enabled:
+            return
+        try:
+            __ = service.record_chat_message(
+                str(ctx.room_id), ctx.author_login, str(ctx.author_id) if ctx.author_id else None,
+                ctx.text or "", ctx.id, bot_user_id=str(ctx.bot_user_id) if ctx.bot_user_id else None,
+            )
+        except Exception:
+            logger.warning("Couldn't record a chat line for !ask", exc_info=True)
+
     # !ask
 
     def _context(self, ctx: CommandEvent) -> AskContext:
@@ -166,8 +182,11 @@ class AiHelpCog(Cog):
     async def _answer(self, ctx: CommandEvent, ask_ctx: AskContext, question: str) -> None:
         try:
             outcome = await self.service.ask(ask_ctx, question)
-            if outcome.reply:
-                await ctx.message.reply(outcome.reply)
+            for i, part in enumerate(outcome.messages()):
+                if i == 0:
+                    await ctx.message.reply(part)
+                else:
+                    await ctx.message.send(part)
         except Exception:
             logger.error("!ask background task failed", exc_info=True)
 
