@@ -166,6 +166,7 @@ class AiHelpService:
                 hourly_limit=s.ai_help_deep_hourly_limit,
                 daily_limit=s.ai_help_deep_daily_limit,
                 max_queue_depth=s.ai_help_max_queue_depth,
+                max_concurrency=s.ai_help_researcher_concurrency,
             )
         self.orchestrator = (
             Orchestrator(

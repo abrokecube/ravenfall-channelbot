@@ -524,6 +524,49 @@ class ResearchQueueTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("@moderator", sent[0])
         self.assertEqual(queue.history[-1].status, "done")
 
+    async def test_runs_up_to_two_jobs_concurrently_and_queues_third(self):
+        in_flight = 0
+        peak = 0
+        two_running = asyncio.Event()
+        release = asyncio.Event()
+        finished: list[str] = []
+
+        async def runner(job: ResearchJob) -> str:
+            nonlocal in_flight, peak
+            in_flight += 1
+            peak = max(peak, in_flight)
+            if in_flight == 2:
+                two_running.set()
+            await release.wait()
+            in_flight -= 1
+            finished.append(job.topic)
+            return f"done {job.topic}"
+
+        queue = ResearchQueue(runner, max_concurrency=2, max_queue_depth=3)
+        queue.start()
+        try:
+            __ = queue.submit("sailing exp", "miss", None, requester("alice", "1"))
+            __ = queue.submit("dungeon loot", "miss", None, requester("bob", "2"))
+            __ = queue.submit("pet rock", "miss", None, requester("carol", "3"))
+            await asyncio.wait_for(two_running.wait(), timeout=2)
+            snap = queue.snapshot()
+            self.assertEqual(len(snap["active_jobs"]), 2)
+            self.assertEqual(snap["queued"], ["pet rock"])
+            self.assertEqual(snap["max_concurrency"], 2)
+            # Duplicate of an active job merges cleanly
+            dup = queue.submit("dungeon loot", "miss", None, requester("dave", "4"))
+            self.assertEqual(dup.status, "already_in_progress")
+            self.assertEqual(dup.position, 0)
+            release.set()
+            for _ in range(100):
+                if len(finished) == 3:
+                    break
+                await asyncio.sleep(0.01)
+        finally:
+            await queue.stop()
+        self.assertEqual(peak, 2)
+        self.assertEqual(set(finished), {"sailing exp", "dungeon loot", "pet rock"})
+
     async def test_failed_job_sends_apology(self):
         sent: list[str] = []
 

@@ -111,6 +111,7 @@ class ResearchQueue:
         hourly_limit: int = 10,
         daily_limit: int = 50,
         max_queue_depth: int = 3,
+        max_concurrency: int = 2,
         clock: Callable[[], float] = time.monotonic,
     ):
         self.runner = runner
@@ -118,21 +119,22 @@ class ResearchQueue:
         self.hourly_limit = hourly_limit
         self.daily_limit = daily_limit
         self.max_queue_depth = max_queue_depth
+        self.max_concurrency = max(1, int(max_concurrency))
         self.clock = clock
         self._lock = threading.Lock()
         self._queue: deque[ResearchJob] = deque()
-        self._active: ResearchJob | None = None
+        self._active: dict[str, ResearchJob] = {}
         self._accepted: deque[float] = deque()
         self._last_by_user: dict[str, float] = {}
         self._loop: asyncio.AbstractEventLoop | None = None
         self._wake: asyncio.Event | None = None
-        self._task: asyncio.Task | None = None
+        self._tasks: list[asyncio.Task] = []
         self.history: deque[ResearchJob] = deque(maxlen=20)
 
     # Admission
 
     def _find_duplicate(self, key: str, existing_note_path: str | None) -> ResearchJob | None:
-        jobs = ([self._active] if self._active else []) + list(self._queue)
+        jobs = list(self._active.values()) + list(self._queue)
         for job in jobs:
             if existing_note_path and job.existing_note_path == existing_note_path:
                 return job
@@ -180,7 +182,7 @@ class ResearchQueue:
             if duplicate is not None:
                 if all(r.context.caller_username != requester.context.caller_username for r in duplicate.requesters):
                     duplicate.requesters.append(requester)
-                position = 0 if duplicate is self._active else list(self._queue).index(duplicate) + 1
+                position = 0 if duplicate.id in self._active else list(self._queue).index(duplicate) + 1
                 return ResearchTicket("already_in_progress", duplicate.id, position)
             last = self._last_by_user.get(user)
             if last is not None and now - last < self.user_cooldown_s:
@@ -202,16 +204,22 @@ class ResearchQueue:
             self._queue.append(job)
             self._accepted.append(now)
             self._last_by_user[user] = now
-            position = len(self._queue) + (1 if self._active else 0)
+            position = len(self._queue) + len(self._active)
         self._notify()
         return ResearchTicket("queued", job.id, position)
 
     def snapshot(self) -> dict[str, Any]:
-        """The running job, the waiting ones and the budget, for `!aistatus`."""
+        """The running jobs, the waiting ones and the budget, for `!aistatus`."""
         with self._lock:
-            active = self._active.topic if self._active else None
+            active_jobs = [job.topic for job in self._active.values()]
             queued = [job.topic for job in self._queue]
-        return {"active": active, "queued": queued, **self.budget()}
+        return {
+            "active": active_jobs[0] if active_jobs else None,
+            "active_jobs": active_jobs,
+            "max_concurrency": self.max_concurrency,
+            "queued": queued,
+            **self.budget(),
+        }
 
     # Worker
 
@@ -225,41 +233,51 @@ class ResearchQueue:
                 return
         except RuntimeError:
             pass
-        loop.call_soon_threadsafe(wake.set)
+        __ = loop.call_soon_threadsafe(wake.set)
 
     def start(self) -> None:
-        """Starts the worker on the running loop."""
+        """Starts `max_concurrency` worker tasks on the running loop."""
         self._loop = asyncio.get_running_loop()
         self._wake = asyncio.Event()
-        self._task = asyncio.create_task(self._worker(), name="ai-help-research")
+        self._tasks = [
+            asyncio.create_task(self._worker(), name=f"ai-help-research-{i + 1}")
+            for i in range(self.max_concurrency)
+        ]
         if self._queue:
             self._wake.set()
 
     async def stop(self) -> None:
-        if self._task is not None:
-            self._task.cancel()
+        for task in self._tasks:
+            __ = task.cancel()
+        for task in self._tasks:
             try:
-                await self._task
+                await task
             except (asyncio.CancelledError, Exception):
                 pass
-            self._task = None
+        self._tasks.clear()
+
+    def _has_queued(self) -> bool:
+        with self._lock:
+            return bool(self._queue)
 
     def _next(self) -> ResearchJob | None:
         with self._lock:
             if not self._queue:
-                self._active = None
                 return None
-            self._active = self._queue.popleft()
-            self._active.status = "running"
-            return self._active
+            job = self._queue.popleft()
+            job.status = "running"
+            self._active[job.id] = job
+            return job
 
     async def _worker(self) -> None:
         assert self._wake is not None
         while True:
-            await self._wake.wait()
-            self._wake.clear()
             while (job := self._next()) is not None:
                 await self.run_job(job)
+            self._wake.clear()
+            if self._has_queued():
+                continue
+            await self._wake.wait()
 
     async def run_job(self, job: ResearchJob) -> None:
         """Runs one job and posts its answer to every requester."""
@@ -272,8 +290,7 @@ class ResearchQueue:
             job.error = repr(e)
         finally:
             with self._lock:
-                if self._active is job:
-                    self._active = None
+                __ = self._active.pop(job.id, None)
                 requesters = list(job.requesters)
             self.history.append(job)
         text = job.answer if job.status == "done" and job.answer and job.answer.strip() else FAILED_REPLY

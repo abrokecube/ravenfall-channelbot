@@ -397,7 +397,12 @@ class AiHelpCog(Cog):
         parts.append("sources: " + (", ".join(versions) if versions else "none synced"))
         research = status["research"]
         if research is not None:
-            active = f"running '{research['active'][:60]}'" if research["active"] else "idle"
+            active_jobs = research.get("active_jobs") or ([research["active"]] if research.get("active") else [])
+            if active_jobs:
+                shown = ", ".join(f"'{t[:40]}'" for t in active_jobs)
+                active = f"running {len(active_jobs)}/{research.get('max_concurrency', 1)} ({shown})"
+            else:
+                active = "idle"
             parts.append(
                 f"research {active}, {len(research['queued'])} queued, "
                 f"budget {research['hourly_remaining']}/h {research['daily_remaining']}/day left"
