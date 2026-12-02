@@ -382,7 +382,8 @@ class ResearchQueueTests(unittest.IsolatedAsyncioTestCase):
         queue.start()
         try:
             queue.submit("sailing", "miss", None, requester("alice", "1", send))
-            queue._queue[0].requesters.append(requester("bob", "2", send))
+            no_reply_ctx = AskContext("bob", "2", "user", "town1", "100", True, message_id=None)
+            queue._queue[0].requesters.append(Requester(no_reply_ctx, "how?", send, "parent-1"))
             for _ in range(100):
                 if len(sent) == 2:
                     break
@@ -390,8 +391,9 @@ class ResearchQueueTests(unittest.IsolatedAsyncioTestCase):
         finally:
             await queue.stop()
         self.assertEqual(len(sent), 2)
-        self.assertTrue(sent[0].startswith(f"@alice {INVISIBLE}!{INVISIBLE}"))
-        self.assertTrue(sent[1].startswith("@bob "))
+        self.assertTrue(sent[0].startswith(f"{INVISIBLE}!{INVISIBLE}"))
+        self.assertNotIn("@alice", sent[0])
+        self.assertTrue(sent[1].startswith(f"@bob {INVISIBLE}!{INVISIBLE}"))
         self.assertNotIn("@moderator", sent[0])
         self.assertEqual(queue.history[-1].status, "done")
 
@@ -405,7 +407,7 @@ class ResearchQueueTests(unittest.IsolatedAsyncioTestCase):
         job = ResearchJob("j1", "t", "r", None, [requester("alice", "1", send)], topic_key("t"), 0.0)
         with self.assertLogs("bot.ai_help.researcher", "ERROR"):
             await queue.run_job(job)
-        self.assertEqual(sent, [f"@alice {FAILED_REPLY}"])
+        self.assertEqual(sent, [FAILED_REPLY])
         self.assertEqual(job.status, "failed")
 
     def test_topic_key_ignores_filler_words(self):
@@ -800,7 +802,7 @@ class CogTests(unittest.IsolatedAsyncioTestCase):
                 break
             await asyncio.sleep(0.02)
         self.gctx.twitch_chat.send_message.assert_awaited_once_with(
-            "town1", "@alice Bosses roll loot 3 times.", reply_id="msg-1",
+            "town1", "Bosses roll loot 3 times.", reply_id="msg-1",
         )
         note = await self.service.kb.read_note("game/loot.md")
         self.assertEqual(note.sources, ["ravennest:src/Loot.cs"])

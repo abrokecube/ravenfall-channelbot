@@ -26,7 +26,7 @@ from rapidfuzz import fuzz
 from bot.ai_help.client import OpenCodeGoClient, ToolError, run_agent_loop
 from bot.ai_help.kb import KBStore
 from bot.ai_help.sandbox import REPO_NAMES, SourceSandbox, SourceSession, safe_eval
-from bot.ai_help.sanitize import with_mention
+from bot.ai_help.sanitize import reply_budget, sanitize, with_mention
 from bot.ai_help.transcript import Transcript
 from bot.ai_help.types import Requester, ResearchTicket, Tool
 
@@ -273,7 +273,12 @@ class ResearchQueue:
             if requester.send is None:
                 continue
             try:
-                await requester.send(with_mention(requester.context.caller_username, text))
+                username = requester.context.caller_username
+                if requester.context.message_id:
+                    message = sanitize(text, reply_budget(username))
+                else:
+                    message = with_mention(username, text)
+                await requester.send(message)
             except Exception:
                 logger.warning("Couldn't post research answer to %s", requester.context.channel_name, exc_info=True)
 
