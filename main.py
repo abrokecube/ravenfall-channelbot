@@ -121,6 +121,14 @@ logger_config = {
         'filename': 'control.log',
         'console_level': logging.INFO,
     },
+    'bot.ai_help': {
+        'filename': 'ai_help.log',
+        'console_level': logging.INFO,
+    },
+    'bot.cogs.ai_help': {
+        'filename': 'ai_help.log',
+        'console_level': logging.INFO,
+    },
 }
 logging_level_strs = {
     "debug": logging.DEBUG,
@@ -315,6 +323,8 @@ async def run():
     await event_manager.add_cog(ExchangeCog)
     from bot.cogs.control import ControlCog
     await event_manager.add_cog(ControlCog)
+    from bot.cogs.ai_help import AiHelpCog
+    await event_manager.add_cog(AiHelpCog)
     from bot.cogs.game import GameCog
     await event_manager.add_cog(GameCog, rf_webops_url=settings.webops_url)
     from bot.cogs.info import InfoCog

@@ -247,6 +247,28 @@ class ControlBannedUser(Base):
     added_at = Column(DateTime, nullable=True)
 
 
+class AiHelpSwitch(Base):
+    """The !ask on/off switch, kept across restarts.
+
+    `scope` is "global" or a town's channel id. With no rows !ask is on, because
+    AI_HELP_ENABLED is already the opt-in.
+    """
+    __tablename__ = 'ai_help_switches'
+
+    scope = Column(String, primary_key=True)
+    enabled = Column(Boolean, nullable=False)
+
+
+class AiHelpBannedUser(Base):
+    """A Twitch user banned from !ask, matched by user id when known and by login otherwise."""
+    __tablename__ = 'ai_help_banned_users'
+
+    login = Column(String, primary_key=True)  # lowercase login at ban time
+    user_id = Column(String, nullable=True, index=True)
+    added_by = Column(String, nullable=True)
+    added_at = Column(DateTime, nullable=True)
+
+
 async def create_all_tables():
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)

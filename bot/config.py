@@ -23,6 +23,13 @@ def _optional_int(env: Mapping[str, str], name: str) -> int | None:
     return None if value is None else int(value)
 
 
+def _flag(env: Mapping[str, str], name: str, default: bool) -> bool:
+    value = env.get(name)
+    if value is None or not value.strip():
+        return default
+    return value.strip().lower() in ("1", "true", "yes", "on")
+
+
 @dataclass(frozen=True)
 class Settings:
     log_level: str = "info"
@@ -68,6 +75,40 @@ class Settings:
     max_ravenfall_mib: int = 5120
     item_values_path: str = "data/item_values.json"
 
+    # AI help (!ask). See docs/ai-help-spec.md.
+    ai_help_enabled: bool = False
+    opencode_go_api_key: str = ""
+    opencode_go_base_url: str = "https://opencode.ai/zen/go/v1"
+    ai_help_user_agent: str = "ravenfall-channelbot/1.0"
+    ai_help_orchestrator_model: str = ""
+    ai_help_data_model: str = ""
+    ai_help_researcher_model: str = ""
+    ai_help_invalidator_model: str = ""
+    ai_help_kb_dir: str = ""
+    ai_help_kb_auto_push: bool = False
+    ai_help_ravenfall_legacy_dir: str = ""
+    ai_help_ravennest_dir: str = ""
+    ai_help_ravenbot_dir: str = ""
+    ai_help_transcripts_dir: str = "logs/ai_help"
+    ai_help_transcript_retention_days: int = 30
+    ai_help_ravenfall_legacy_repo: str = "https://github.com/zerratar/Ravenfall-Legacy.git"
+    ai_help_ravennest_repo: str = "https://github.com/zerratar/RavenNest.git"
+    ai_help_ravenbot_repo: str = "https://github.com/zerratar/RavenBot.git"
+    ai_help_legacy_sync_interval_minutes: int = 60
+    ai_help_ravennest_sync_interval_minutes: int = 180
+    ai_help_ravenbot_sync_interval_minutes: int = 180
+    ai_help_frontend_timeout_seconds: int = 60
+    ai_help_researcher_timeout_seconds: int = 1200
+    ai_help_user_rate_limit: int = 3
+    ai_help_user_rate_window_seconds: int = 60
+    ai_help_channel_rate_limit: int = 5
+    ai_help_channel_rate_window_seconds: int = 60
+    ai_help_deep_user_cooldown_seconds: int = 300
+    ai_help_deep_hourly_limit: int = 10
+    ai_help_deep_daily_limit: int = 50
+    ai_help_researcher_max_steps: int = 20
+    ai_help_max_queue_depth: int = 3
+
 
     @classmethod
     def from_env(cls, env: Mapping[str, str] | None = None) -> Settings:
@@ -110,6 +151,7 @@ class Settings:
             max_ravenfall_total_mib=int(env.get("MAX_RAVENFALL_TOTAL_MIB", defaults.max_ravenfall_total_mib)),
             max_ravenfall_mib=int(env.get("MAX_RAVENFALL_MIB", defaults.max_ravenfall_mib)),
             item_values_path=env.get("ITEM_VALUES_PATH", defaults.item_values_path),
+            **_ai_help_from_env(env, defaults),
         )
 
     @property
@@ -123,6 +165,59 @@ class Settings:
         if not self.rf_middleman_host or not self.rf_middleman_port:
             raise ConfigError("RF_MIDDLEMAN_HOST and RF_MIDDLEMAN_PORT must be set")
         return f"http://{self.rf_middleman_host.rstrip('/')}:{self.rf_middleman_port}"
+
+
+_AI_HELP_STR_FIELDS = (
+    ("opencode_go_api_key", "OPENCODE_GO_API_KEY"),
+    ("opencode_go_base_url", "OPENCODE_GO_BASE_URL"),
+    ("ai_help_user_agent", "AI_HELP_USER_AGENT"),
+    ("ai_help_orchestrator_model", "AI_HELP_ORCHESTRATOR_MODEL"),
+    ("ai_help_data_model", "AI_HELP_DATA_MODEL"),
+    ("ai_help_researcher_model", "AI_HELP_RESEARCHER_MODEL"),
+    ("ai_help_invalidator_model", "AI_HELP_INVALIDATOR_MODEL"),
+    ("ai_help_kb_dir", "AI_HELP_KB_DIR"),
+    ("ai_help_ravenfall_legacy_dir", "AI_HELP_RAVENFALL_LEGACY_DIR"),
+    ("ai_help_ravennest_dir", "AI_HELP_RAVENNEST_DIR"),
+    ("ai_help_ravenbot_dir", "AI_HELP_RAVENBOT_DIR"),
+    ("ai_help_transcripts_dir", "AI_HELP_TRANSCRIPTS_DIR"),
+    ("ai_help_ravenfall_legacy_repo", "AI_HELP_RAVENFALL_LEGACY_REPO"),
+    ("ai_help_ravennest_repo", "AI_HELP_RAVENNEST_REPO"),
+    ("ai_help_ravenbot_repo", "AI_HELP_RAVENBOT_REPO"),
+)
+
+_AI_HELP_INT_FIELDS = (
+    ("ai_help_transcript_retention_days", "AI_HELP_TRANSCRIPT_RETENTION_DAYS"),
+    ("ai_help_legacy_sync_interval_minutes", "AI_HELP_LEGACY_SYNC_INTERVAL_MINUTES"),
+    ("ai_help_ravennest_sync_interval_minutes", "AI_HELP_RAVENNEST_SYNC_INTERVAL_MINUTES"),
+    ("ai_help_ravenbot_sync_interval_minutes", "AI_HELP_RAVENBOT_SYNC_INTERVAL_MINUTES"),
+    ("ai_help_frontend_timeout_seconds", "AI_HELP_FRONTEND_TIMEOUT_SECONDS"),
+    ("ai_help_researcher_timeout_seconds", "AI_HELP_RESEARCHER_TIMEOUT_SECONDS"),
+    ("ai_help_user_rate_limit", "AI_HELP_USER_RATE_LIMIT"),
+    ("ai_help_user_rate_window_seconds", "AI_HELP_USER_RATE_WINDOW_SECONDS"),
+    ("ai_help_channel_rate_limit", "AI_HELP_CHANNEL_RATE_LIMIT"),
+    ("ai_help_channel_rate_window_seconds", "AI_HELP_CHANNEL_RATE_WINDOW_SECONDS"),
+    ("ai_help_deep_user_cooldown_seconds", "AI_HELP_DEEP_USER_COOLDOWN_SECONDS"),
+    ("ai_help_deep_hourly_limit", "AI_HELP_DEEP_HOURLY_LIMIT"),
+    ("ai_help_deep_daily_limit", "AI_HELP_DEEP_DAILY_LIMIT"),
+    ("ai_help_researcher_max_steps", "AI_HELP_RESEARCHER_MAX_STEPS"),
+    ("ai_help_max_queue_depth", "AI_HELP_MAX_QUEUE_DEPTH"),
+)
+
+
+def _ai_help_from_env(env: Mapping[str, str], defaults: Settings) -> dict[str, Any]:
+    """The AI help settings. An empty variable keeps the default."""
+    values: dict[str, Any] = {
+        "ai_help_enabled": _flag(env, "AI_HELP_ENABLED", defaults.ai_help_enabled),
+        "ai_help_kb_auto_push": _flag(env, "AI_HELP_KB_AUTO_PUSH", defaults.ai_help_kb_auto_push),
+    }
+    for field, name in _AI_HELP_STR_FIELDS:
+        value = (env.get(name) or "").strip()
+        values[field] = value or getattr(defaults, field)
+    for field, name in _AI_HELP_INT_FIELDS:
+        value = (env.get(name) or "").strip()
+        values[field] = int(value) if value else getattr(defaults, field)
+    values["opencode_go_base_url"] = values["opencode_go_base_url"].rstrip("/")
+    return values
 
 
 @cache
