@@ -8,8 +8,10 @@ from __future__ import annotations
 
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from bot.ai_help.sandbox import (
     MAX_READ_LINES,
@@ -18,6 +20,7 @@ from bot.ai_help.sandbox import (
     SourceSandbox,
     SourceSession,
     safe_eval,
+    trim_wildcards,
 )
 
 
@@ -113,6 +116,42 @@ class SandboxTests(unittest.TestCase):
         self.assertTrue(capped["truncated"])
         with self.assertRaises(SandboxError):
             self.sandbox.glob("ravennest", "../*")
+
+    def test_grep_wildcards_on_a_long_line_are_fast(self):
+        # RavenNest's items.json and encoder.json are one line of up to a million
+        # characters. `.*thorn.*` over them held the GIL for minutes and froze the bot.
+        write(self.nest, "data/items.json", '{"name":"x","stat":1},' * 40_000 + '{"name":"Thorn Ring"}')
+        start = time.monotonic()
+        result = self.sandbox.grep("ravennest", "(?i).*thorn.*")
+        self.assertLess(time.monotonic() - start, 10)
+        [match] = result["matches"]
+        self.assertEqual(match["path"], "data/items.json")
+        self.assertIn("Thorn Ring", match["text"])
+        self.assertLessEqual(len(match["text"]), 241)
+
+    def test_grep_that_runs_too_long_is_stopped(self):
+        write(self.nest, "data/slow.txt", "a" * 40 + "!")
+        with patch("bot.ai_help.sandbox.GREP_TIMEOUT_SECONDS", 1):
+            start = time.monotonic()
+            with self.assertRaises(SandboxError) as caught:
+                self.sandbox.grep("ravennest", "(a+)+$", path_glob="data/slow.txt")
+        self.assertLess(time.monotonic() - start, 10)
+        self.assertIn("was stopped", str(caught.exception))
+
+    def test_trim_wildcards(self):
+        cases = {
+            ".*thorn.*": "thorn",
+            "(?i).*thorn.*$": "(?i)thorn",
+            "^.*?Enchant": "Enchant",
+            "thorn\\.*": "thorn\\.*",
+            "thorn\\\\.*": "thorn\\\\",
+            ".*a|b.*": ".*a|b.*",
+            ".*": ".*",
+            "^Thorn": "^Thorn",
+        }
+        for pattern, expected in cases.items():
+            with self.subTest(pattern=pattern):
+                self.assertEqual(trim_wildcards(pattern), expected)
 
     def test_channelbot_docs_allowlist(self):
         self.assertIn("credits", self.sandbox.read("channelbot_docs", "docs/architecture.md")[1])

@@ -14,10 +14,13 @@ from __future__ import annotations
 
 import ast
 import fnmatch
+import json
 import math
 import operator
 import os
 import re
+import subprocess
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Iterator
@@ -46,10 +49,41 @@ MAX_READ_CHARS = 16_000
 MAX_GREP_FILE_BYTES = 2 * 1024 * 1024
 MAX_WALK_FILES = 200_000
 MAX_LINE_CHARS = 240
+GREP_TIMEOUT_SECONDS = 20
+_GREP_WORKER = Path(__file__).with_name("grep_worker.py")
+
+# Inline flags such as "(?i)" at the start of a pattern
+_LEADING_FLAGS = re.compile(r"^\(\?[aiLmsux]+\)")
 
 
 class SandboxError(ToolError):
     """A path or pattern was refused."""
+
+
+def trim_wildcards(pattern: str) -> str:
+    """Drops a leading `^.*` and a trailing `.*$`, which change nothing for a search within lines.
+
+    On a long line they make the search quadratic: `.*thorn.*` over RavenNest's
+    one-line JSON files took minutes where `thorn` takes milliseconds.
+    """
+    flags_match = _LEADING_FLAGS.match(pattern)
+    flags = flags_match.group(0) if flags_match else ""
+    body = pattern[len(flags):]
+    if "|" in body:
+        # `.*a|b` ends the first branch, not the whole pattern; leave alternations alone
+        return pattern
+    while body.startswith(("^.*", ".*")):
+        body = body[3:] if body.startswith("^") else body[2:]
+        body = body.lstrip("?")
+    while body.endswith(".*") or body.endswith(".*$"):
+        cut = body[:-3] if body.endswith("$") else body[:-2]
+        escapes = len(cut) - len(cut.rstrip("\\"))
+        if escapes % 2:
+            break  # `\.*` is a run of literal dots
+        body = cut
+    if not body:
+        return pattern
+    return flags + body
 
 
 @dataclass(frozen=True)
@@ -188,42 +222,52 @@ class SourceSandbox:
         return [rel for rel, _ in self._walk(root) if _matches(rel, pattern)][:limit]
 
     def grep(self, repo: str, pattern: str, path_glob: str | None = None, limit: int = 30) -> dict[str, Any]:
-        """Lines matching a regex (or the literal text if it isn't a valid regex)."""
+        """Lines matching a regex (or the literal text if it isn't a valid regex).
+
+        The search runs in a child process (see `grep_worker.py`) and is killed
+        after `GREP_TIMEOUT_SECONDS`.
+        """
         root = self._root(repo)
         if not pattern or len(pattern) > 300:
             raise SandboxError("Pattern must be 1-300 characters")
+        pattern = trim_wildcards(pattern)
         try:
-            regex = re.compile(pattern)
+            re.compile(pattern)
         except re.error:
-            regex = re.compile(re.escape(pattern))
+            pattern = re.escape(pattern)
         glob_pattern = _normalize_rel(path_glob) if path_glob else None
         limit = max(1, min(int(limit), 100))
-        matches: list[GrepMatch] = []
-        truncated = False
-        for rel, full in self._walk(root):
-            if glob_pattern and not _matches(rel, glob_pattern):
-                continue
-            if full.suffix.lower() in BINARY_SUFFIXES:
-                continue
-            try:
-                if full.stat().st_size > MAX_GREP_FILE_BYTES:
-                    continue
-                data = full.read_bytes()
-            except OSError:
-                continue
-            if b"\0" in data[:1024]:
-                continue
-            for number, line in enumerate(data.decode("utf-8", errors="replace").splitlines(), 1):
-                if regex.search(line):
-                    if len(matches) >= limit:
-                        truncated = True
-                        break
-                    matches.append(GrepMatch(rel, number, line.strip()[:MAX_LINE_CHARS]))
-            if truncated:
-                break
+        files = [
+            [rel, str(full)] for rel, full in self._walk(root)
+            if not (glob_pattern and not _matches(rel, glob_pattern)) and full.suffix.lower() not in BINARY_SUFFIXES
+        ]
+        job = {
+            "pattern": pattern,
+            "files": files,
+            "limit": limit,
+            "max_file_bytes": MAX_GREP_FILE_BYTES,
+            "max_line_chars": MAX_LINE_CHARS,
+            "binary_suffixes": sorted(BINARY_SUFFIXES),
+        }
+        try:
+            done = subprocess.run(
+                [sys.executable, "-I", str(_GREP_WORKER)],
+                input=json.dumps(job).encode("utf-8"),
+                capture_output=True,
+                timeout=GREP_TIMEOUT_SECONDS,
+            )
+        except subprocess.TimeoutExpired:
+            raise SandboxError(
+                f"The search took over {GREP_TIMEOUT_SECONDS} seconds and was stopped. Use a simpler pattern, "
+                "without '.*' around words, or narrow it with path_glob"
+            ) from None
+        if done.returncode != 0:
+            raise SandboxError(f"The search failed: {done.stderr.decode('utf-8', errors='replace').strip()[-300:]}")
+        result = json.loads(done.stdout.decode("utf-8"))
+        matches = [GrepMatch(path, line, text) for path, line, text in result["matches"]]
         return {
             "matches": [{"path": m.path, "line": m.line, "text": m.text} for m in matches],
-            "truncated": truncated,
+            "truncated": result["truncated"],
         }
 
     def read(self, repo: str, path: str, start_line: int = 1, end_line: int = MAX_READ_LINES) -> tuple[str, str]:
