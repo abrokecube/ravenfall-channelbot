@@ -536,7 +536,7 @@ def make_memory_write_tools(
         )
         if transcript is not None:
             transcript.side_effect(
-                "memory_save", id=entry.id, kind=entry.kind, scope=entry.scope,
+                "memory_save", id=entry.id, memory_kind=entry.kind, scope=entry.scope,
                 topic=entry.topic, expires_at=_fmt_iso(entry.expires_at),
             )
         return entry.as_dict()
@@ -566,7 +566,7 @@ def make_memory_write_tools(
         )
         if transcript is not None:
             transcript.side_effect(
-                "memory_update", id=entry.id, kind=entry.kind, scope=entry.scope,
+                "memory_update", id=entry.id, memory_kind=entry.kind, scope=entry.scope,
                 topic=entry.topic, expires_at=_fmt_iso(entry.expires_at),
             )
         return entry.as_dict()

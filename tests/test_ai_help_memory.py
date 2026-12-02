@@ -243,13 +243,15 @@ class TestOrchestratorMemoryAndAudit(_MemoryDBMixin, unittest.IsolatedAsyncioTes
             text("Got it, I'll remember the 5-hour downtime until 17:00 UTC."),
         ])
         orch = Orchestrator(client, "small", self.kb, memory=self.store)
+        tr1 = Transcript(None, "ask")
         res = await orch.ask(
             self._ctx(is_trusted=True, role="user", username="regular_a"),
             "hey the stream will be down for 5 hours starting now for maintenance",
-            Transcript(None, "ask"),
+            tr1,
             now=self.now.timestamp(),
         )
         self.assertIn("17:00 UTC", res.reply)
+        self.assertTrue(all(e.get("error") is None for e in tr1.events if e["kind"] == "tool_call"))
         entries = await self.store.list_for_channel("chan1")
         self.assertEqual(len(entries), 1)
         mem_id = entries[0].id
@@ -265,12 +267,14 @@ class TestOrchestratorMemoryAndAudit(_MemoryDBMixin, unittest.IsolatedAsyncioTes
             text("Updated that notice!"),
         ])
         orch2 = Orchestrator(client2, "small", self.kb, memory=self.store)
+        tr2 = Transcript(None, "ask")
         __ = await orch2.ask(
             self._ctx(is_trusted=True, role="moderator", username="mod_b"),
             "update the downtime note, maintenance finished early",
-            Transcript(None, "ask"),
+            tr2,
             now=self.now.timestamp(),
         )
+        self.assertTrue(all(e.get("error") is None for e in tr2.events if e["kind"] == "tool_call"))
         entries = await self.store.list_for_channel("chan1")
         self.assertEqual(entries[0].updated_by, "mod_b")
         self.assertIn("finished early", entries[0].content)
