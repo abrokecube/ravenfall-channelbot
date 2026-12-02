@@ -48,6 +48,7 @@ CLEANUP_INTERVAL_SECONDS = 6 * 3600
 COOLDOWN_REPLY = "AI help is on a short break (usage limit). Try again in a few minutes."
 ERROR_REPLY = "Sorry, I couldn't answer that right now."
 TIMEOUT_REPLY = "Sorry, that took too long. Try a simpler question."
+DEFERRED_REPLY = "This is taking a bit longer than usual — still looking into it, I'll reply as soon as I have the answer."
 RESEARCH_DEFAULT_REPLY = "I don't have up-to-date notes on that, so I'm checking the game code. I'll ping you shortly."
 
 
@@ -86,6 +87,7 @@ class AskOutcome:
     extra: dict[str, Any] = field(default_factory=dict)
     replies: tuple[str, ...] = ()
     preliminary_reply: str | None = None
+    deferred_reply: str | None = None
 
     def messages(self) -> tuple[str, ...]:
         """The 1-2 sanitized chat messages to post (empty if staying quiet)."""
@@ -483,6 +485,7 @@ class AiHelpService:
         question: str,
         *,
         on_preliminary: Callable[[str], Awaitable[None]] | None = None,
+        on_deferred: Callable[[str], Awaitable[None]] | None = None,
     ) -> AskOutcome:
         """Answers one `!ask`. Rate limits and bans are checked by the caller first.
 
@@ -491,6 +494,9 @@ class AiHelpService:
             question: The chatter's question.
             on_preliminary: Optional callback invoked with a sanitized preliminary
                 reply if the orchestrator is still working past the delay threshold.
+            on_deferred: Optional callback invoked with a sanitized defer notice if
+                the orchestrator is still working past `ai_help_frontend_timeout_seconds`,
+                allowing the ask to continue up to `ai_help_deferred_timeout_seconds`.
 
         Returns:
             The sanitized reply (or None to stay quiet) and what happened.
@@ -519,8 +525,40 @@ class AiHelpService:
 
             prelim_callback = _prelim_callback
 
+        soft_timeout = float(self.settings.ai_help_frontend_timeout_seconds)
+        hard_timeout = float(self.settings.ai_help_deferred_timeout_seconds)
+        can_defer = on_deferred is not None and soft_timeout > 0 and hard_timeout > soft_timeout
+        effective_timeout = hard_timeout if can_defer else soft_timeout
+        ask_done = False
+        sending_defer = False
+        defer_task: asyncio.Task[None] | None = None
+
+        async def _send_deferred() -> None:
+            nonlocal sending_defer
+            try:
+                await asyncio.sleep(soft_timeout)
+                if ask_done:
+                    return
+                notice = sanitize(DEFERRED_REPLY, budget)
+                if not notice or ask_done:
+                    return
+                sending_defer = True
+                outcome.deferred_reply = notice
+                transcript.event("deferred", after_s=soft_timeout, text=notice)
+                await transcript.flush()
+                assert on_deferred is not None
+                await on_deferred(notice)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.debug("Deferred reply notice failed: %r", exc)
+                transcript.event("deferred_reply_error", error=repr(exc))
+
+        if can_defer:
+            defer_task = asyncio.create_task(_send_deferred(), name="ai-help-deferred")
+
         try:
-            async with asyncio.timeout(self.settings.ai_help_frontend_timeout_seconds):
+            async with asyncio.timeout(effective_timeout):
                 result = await self.orchestrator.ask(
                     ctx,
                     question,
@@ -561,6 +599,19 @@ class AiHelpService:
             outcome.reason = "error"
             reply = sanitize(ERROR_REPLY, budget)
         finally:
+            ask_done = True
+            if defer_task is not None and not defer_task.done():
+                if sending_defer:
+                    try:
+                        await asyncio.wait_for(defer_task, timeout=5.0)
+                    except (asyncio.CancelledError, TimeoutError, Exception):
+                        __ = defer_task.cancel()
+                else:
+                    __ = defer_task.cancel()
+                    try:
+                        await defer_task
+                    except asyncio.CancelledError:
+                        pass
             await transcript.close(reply)
         if not outcome.replies and reply:
             outcome.replies = (reply,)

@@ -490,6 +490,7 @@ class Orchestrator:
                     full_text=result.reply,
                     paste=self.paste,
                     title=f"!ask: {question[:80]}",
+                    tools=tools,
                     session_id=transcript.session_id,
                     transcript=transcript,
                     agent="orchestrator",

@@ -349,7 +349,8 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
             tools=[Tool("ping", "", {"type": "object", "properties": {}}, ping)], max_steps=2,
         )
         self.assertEqual(answer, "final")
-        self.assertEqual(client.requests[2]["tools"], [])
+        self.assertEqual(client.requests[2]["tools"], ["ping"], "tools stay in prefix to preserve KV cache")
+        self.assertEqual(client.requests[2]["tool_choice"], "none")
 
     async def test_bad_tool_calls_return_errors_to_the_model(self):
         async def needs_x(x: int):
@@ -494,7 +495,8 @@ class OrchestratorTests(unittest.IsolatedAsyncioTestCase):
         paste.assert_awaited_once()
         self.assertEqual(len(client.requests), 2)
         self.assertIn("https://bin.example/full", client.requests[1]["messages"][-1]["content"])
-        self.assertEqual(client.requests[1]["tools"], [])
+        self.assertEqual(client.requests[1]["tools"], client.requests[0]["tools"])
+        self.assertEqual(client.requests[1]["tool_choice"], "none")
 
     async def test_preliminary_reply_not_sent_when_fast(self):
         sent: list[str] = []
@@ -1195,6 +1197,34 @@ class DataAgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(raids["total"], 0)
         self.assertIn("raid_drop", raids["items"][0])
 
+        # list_items by item_type alias ("head"), level range, sort desc, and rich gear fields
+        head_top = await agent.list_items(item_type="head", min_level=100, max_level=900, sort="level_desc", limit=15)
+        self.assertGreater(head_top["total"], 10)
+        self.assertEqual(len(head_top["items"]), 15)
+        head_levels = [i["level"] for i in head_top["items"]]
+        self.assertEqual(head_levels, sorted(head_levels, reverse=True))
+        self.assertTrue(all(100 <= lvl <= 900 for lvl in head_levels))
+        self.assertTrue(all(i["type"] in {"Helmet", "Hat", "Mask", "HeadCovering"} for i in head_top["items"]))
+        self.assertTrue(any("gear_stats" in i and "equip_requirements" in i for i in head_top["items"]))
+
+        # list_items by stat and equip_skill
+        crit_head = await agent.list_items(item_type="headwear", stat="crit_damage", equip_skill="Attack", limit=10)
+        self.assertGreater(crit_head["total"], 0)
+        self.assertTrue(all("CRIT_DAMAGE" in i.get("gear_stats", "") for i in crit_head["items"]))
+        self.assertTrue(all("Attack" in i.get("equip_requirements", {}) for i in crit_head["items"]))
+
+        # Unknown category that is actually a slot gives an item_type hint
+        with self.assertRaises(data_agent_module.ToolError) as err_ctx:
+            __ = await agent.list_items(category="Head")
+        self.assertIn("item_type='Head'", str(err_ctx.exception))
+        self.assertIn("Armor", str(err_ctx.exception))
+
+        # Unknown item_type lists valid aliases and types
+        with self.assertRaises(data_agent_module.ToolError) as type_err:
+            __ = await agent.list_items(item_type="nonsense_slot")
+        self.assertIn("headwear", str(type_err.exception))
+        self.assertIn("Helmet", str(type_err.exception))
+
     async def test_rich_character_profile_user_characters_and_item_check(self):
         import math
         from datetime import UTC, datetime, timedelta
@@ -1649,6 +1679,67 @@ class CogTests(unittest.IsolatedAsyncioTestCase):
         ])
         bot_entries = [e for e in self.service.history.snapshot("100") if e.is_bot]
         self.assertEqual([e.text for e in bot_entries], ["Each boss rolls loot 3 times."])
+
+    async def test_ask_defers_past_frontend_timeout_and_finishes_followup_calls(self):
+        from bot.ai_help.service import DEFERRED_REPLY
+
+        self.service.settings = dataclasses.replace(
+            self.service.settings,
+            ai_help_preliminary_delay_seconds=0.0,
+            ai_help_frontend_timeout_seconds=0.03,
+            ai_help_deferred_timeout_seconds=5.0,
+        )
+        release_data = asyncio.Event()
+
+        async def slow_data_step(_messages: list[dict]) -> object:
+            await release_data.wait()
+            return text("No headwear has a built-in Mining bonus.")
+
+        async def second_data_step(_messages: list[dict]) -> object:
+            return text("Confirmed: class hats only give combat stats.")
+
+        self.client.script["small"] += [
+            calls(("query_live_data", {"question": "mining headwear?"})),
+            calls(("query_live_data", {"question": "class hats stats?"})),
+            text("None of the new headwear has a built-in Mining bonus."),
+        ]
+        self.client.script["data"] += [slow_data_step, second_data_step]
+
+        async def release_after_defer() -> None:
+            await asyncio.sleep(0.08)
+            release_data.set()
+
+        releaser = asyncio.create_task(release_after_defer())
+        try:
+            replies = await self.dispatch("!ask what headwear gives mining?", msg_id="a-defer")
+        finally:
+            await releaser
+
+        self.assertEqual(replies, [
+            DEFERRED_REPLY,
+            "None of the new headwear has a built-in Mining bonus.",
+        ])
+        bot_entries = [e for e in self.service.history.snapshot("100") if e.is_bot]
+        self.assertEqual([e.text for e in bot_entries], ["None of the new headwear has a built-in Mining bonus."])
+
+    async def test_ask_hits_hard_timeout_past_deferred_limit(self):
+        from bot.ai_help.service import DEFERRED_REPLY, TIMEOUT_REPLY
+
+        self.service.settings = dataclasses.replace(
+            self.service.settings,
+            ai_help_preliminary_delay_seconds=0.0,
+            ai_help_frontend_timeout_seconds=0.02,
+            ai_help_deferred_timeout_seconds=0.06,
+        )
+        never = asyncio.Event()
+
+        async def stuck(_messages: list[dict]) -> object:
+            await never.wait()
+            return text("never")
+
+        self.client.script["small"] += [stuck]
+        replies = await self.dispatch("!ask stuck question?", msg_id="a-stuck")
+        self.assertEqual(replies, [DEFERRED_REPLY, TIMEOUT_REPLY])
 
 
 class TranscriptCleanupTests(unittest.TestCase):

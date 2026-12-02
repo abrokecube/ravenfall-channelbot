@@ -539,7 +539,8 @@ async def run_agent_loop(
     completion = await client.complete(
         model=model,
         messages=messages,
-        tools=None,
+        tools=tools or None,
+        tool_choice="none" if tools else None,
         session_id=session_id,
         on_retry=on_retry,
     )
@@ -557,6 +558,7 @@ async def summarize_overflow_paste(
     full_text: str,
     paste: Any,
     title: str,
+    tools: list[Tool] | None = None,
     session_id: str | None = None,
     transcript: Transcript | None = None,
     agent: str = "agent",
@@ -570,6 +572,8 @@ async def summarize_overflow_paste(
         full_text: The full uncut answer to upload.
         paste: Async callable `(title, content, markdown) -> url | None`.
         title: Title for the paste.
+        tools: Optional tool definitions from the conversation, passed with `tool_choice="none"`
+            to preserve the prompt KV cache prefix.
         session_id: Session id for routing/caching.
         transcript: Optional session transcript.
         agent: Agent name for transcript logging.
@@ -602,7 +606,8 @@ async def summarize_overflow_paste(
         completion = await client.complete(
             model=model,
             messages=messages,
-            tools=None,
+            tools=tools or None,
+            tool_choice="none" if tools else None,
             session_id=session_id,
             on_retry=on_retry,
         )

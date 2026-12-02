@@ -52,6 +52,21 @@ EQUIPMENT_SLOTS = (
     "helmet", "chest", "gloves", "leggings", "boots",
     "ring", "amulet", "staff", "weapon", "bow", "pet", "shield",
 )
+ITEM_TYPE_ALIASES: dict[str, tuple[str, ...]] = {
+    "head": ("helmet", "hat", "mask", "headcovering"),
+    "headwear": ("helmet", "hat", "mask", "headcovering"),
+    "helm": ("helmet", "headcovering"),
+    "weapon": (
+        "twohandedsword", "onehandedsword", "twohandedaxe", "onehandedaxe",
+        "twohandedstaff", "twohandedbow", "twohandedspear",
+    ),
+    "shoulder": ("leftshoulder", "rightshoulder"),
+    "shoulders": ("leftshoulder", "rightshoulder"),
+}
+
+
+def _normalize_token(value: str) -> str:
+    return re.sub(r"[\s_\-]+", "", value.strip().lower())
 
 SYSTEM_PROMPT = """You look up live Ravenfall data for a Twitch chat help bot.
 Use the tools to answer the question, then reply with a short, accurate, plain-text summary of
@@ -977,14 +992,102 @@ class DataAgent:
         drop_skill: str | None = None,
         craft_skill: str | None = None,
         category: str | None = None,
+        item_type: str | None = None,
         material: str | None = None,
+        stat: str | None = None,
+        equip_skill: str | None = None,
+        min_level: int | None = None,
+        max_level: int | None = None,
         uses_ingredient: str | None = None,
         raid_drops_only: bool = False,
+        sort: str | None = None,
         limit: int = 50,
     ) -> dict[str, Any]:
-        """List Ravenfall items filtered by drop skill, craft skill, category, material, ingredient, or raid drops."""
-        if not any((drop_skill, craft_skill, category, material, uses_ingredient, raid_drops_only)):
-            raise ToolError("Pass at least one filter (drop_skill, craft_skill, category, material, uses_ingredient, or raid_drops_only)")
+        """List Ravenfall items filtered by type/slot, category, stats, level range, skill, material, ingredient, or raid drops.
+
+        Args:
+            drop_skill: Gathering skill name (e.g. `Mining`, `Woodcutting`).
+            craft_skill: Crafting skill name (e.g. `Crafting`, `Cooking`, `Alchemy`).
+            category: `ItemCategory` name (e.g. `Armor`, `Weapon`, `Cosmetic`, `Resource`).
+            item_type: `ItemTypes` name, comma-separated list, or slot alias (`head`/`headwear`,
+                `helm`, `weapon`, `shoulders`).
+            material: `ItemMaterials` name (e.g. `Abraxas`, `Voidknight`).
+            stat: Substring match against `gear_stats`, base `stats`, or `effects` (e.g. `Mining`,
+                `CRIT_DAMAGE`, `FIRE_RESISTANCE`, `ArmorPower`).
+            equip_skill: Required equip skill name (e.g. `Defense`, `Magic`, `Attack`, `Ranged`).
+            min_level: Minimum item level (inclusive).
+            max_level: Maximum item level (inclusive).
+            uses_ingredient: Fuzzy name of an ingredient used to craft the returned items.
+            raid_drops_only: When True, only include items with raid drops.
+            sort: `level_asc` (default) or `level_desc`.
+            limit: Maximum number of items to return (capped at `MAX_LIST_ITEMS`).
+
+        Returns:
+            A dict with `total` matching count and `items` list.
+        """
+        if not any((
+            drop_skill, craft_skill, category, item_type, material, stat, equip_skill,
+            min_level is not None, max_level is not None, uses_ingredient, raid_drops_only,
+        )):
+            raise ToolError(
+                "Pass at least one filter (item_type, category, stat, equip_skill, min_level, max_level, "
+                "drop_skill, craft_skill, material, uses_ingredient, or raid_drops_only)"
+            )
+
+        valid_categories = {c.name.lower(): c.name for c in ravenpy.ItemCategory}
+        valid_types = {t.name.lower(): t.name for t in ravenpy.ItemTypes}
+
+        category_norm: str | None = None
+        if category:
+            cat_key = _normalize_token(category)
+            if cat_key not in valid_categories:
+                hint = (
+                    f" Use item_type={category!r} to filter by gear slot/type."
+                    if cat_key in ITEM_TYPE_ALIASES or cat_key in valid_types else ""
+                )
+                raise ToolError(
+                    f"Unknown category {category!r}.{hint} "
+                    f"Valid categories: {', '.join(valid_categories.values())}"
+                )
+            category_norm = cat_key
+
+        target_types: set[str] | None = None
+        if item_type:
+            resolved: set[str] = set()
+            unknown: list[str] = []
+            for raw_part in str(item_type).split(","):
+                token = _normalize_token(raw_part)
+                if not token:
+                    continue
+                if token in ITEM_TYPE_ALIASES:
+                    resolved.update(ITEM_TYPE_ALIASES[token])
+                elif token in valid_types:
+                    resolved.add(token)
+                else:
+                    unknown.append(raw_part.strip())
+            if unknown or not resolved:
+                raise ToolError(
+                    f"Unknown item_type {', '.join(unknown) or item_type!r}. "
+                    f"Aliases: head, headwear, helm, weapon, shoulders. "
+                    f"Valid types: {', '.join(valid_types.values())}"
+                )
+            target_types = resolved
+
+        effective_sort = (sort or "level_asc").strip().lower()
+        if effective_sort not in ("level_asc", "level_desc"):
+            raise ToolError("sort must be one of: level_asc, level_desc")
+
+        def _matches_stat(item: Any, needle: str) -> bool:
+            gear_stats = getattr(item, "gear_stats", None)
+            if gear_stats and needle in _normalize_token(str(gear_stats)):
+                return True
+            for s in (getattr(item, "stats", None) or []):
+                if needle in _normalize_token(s.stat.name):
+                    return True
+            for eff in (getattr(item, "effects", None) or []):
+                if needle in _normalize_token(eff.effect.name):
+                    return True
+            return False
 
         def _filter() -> dict[str, Any]:
             items = list(ravenpy.get_all_items())
@@ -994,12 +1097,28 @@ class DataAgent:
             if craft_skill:
                 needle = craft_skill.strip().lower()
                 items = [i for i in items if i.craft_skill and i.craft_skill.name.lower() == needle]
-            if category:
-                needle = category.strip().lower()
-                items = [i for i in items if i.category and i.category.name.lower() == needle]
+            if category_norm:
+                items = [i for i in items if i.category and i.category.name.lower() == category_norm]
+            if target_types is not None:
+                items = [i for i in items if i.type and i.type.name.lower() in target_types]
             if material:
-                needle = material.strip().lower().replace(" ", "")
+                needle = _normalize_token(material)
                 items = [i for i in items if i.material and i.material.name.lower() == needle]
+            if stat:
+                stat_needle = _normalize_token(stat)
+                items = [i for i in items if _matches_stat(i, stat_needle)]
+            if equip_skill:
+                eq_needle = _normalize_token(equip_skill)
+                items = [
+                    i for i in items
+                    if any(r.skill.name.lower() == eq_needle for r in (getattr(i, "equip_requirements", None) or []))
+                ]
+            if min_level is not None:
+                lo = int(min_level)
+                items = [i for i in items if i.level >= lo]
+            if max_level is not None:
+                hi = int(max_level)
+                items = [i for i in items if i.level <= hi]
             if uses_ingredient:
                 ing_matches = self._match_items(uses_ingredient.strip(), 1)
                 if not ing_matches:
@@ -1010,12 +1129,13 @@ class DataAgent:
             if raid_drops_only:
                 items = [i for i in items if (getattr(i, "raid_min_drop", 0) or 0) > 0]
 
+            desc = effective_sort == "level_desc"
             if drop_skill:
-                items.sort(key=lambda i: (i.drop_level, i.name))
+                items.sort(key=lambda i: (-i.drop_level if desc else i.drop_level, i.name))
             elif craft_skill:
-                items.sort(key=lambda i: (i.craft_level, i.name))
+                items.sort(key=lambda i: (-i.craft_level if desc else i.craft_level, i.name))
             else:
-                items.sort(key=lambda i: (i.level, i.name))
+                items.sort(key=lambda i: (-i.level if desc else i.level, i.name))
 
             cap = max(1, min(int(limit), MAX_LIST_ITEMS))
             values = self._values()
@@ -1024,9 +1144,25 @@ class DataAgent:
                 row: dict[str, Any] = {
                     "name": item.name,
                     "level": item.level,
+                    "type": item.type.name if getattr(item, "type", None) else None,
                     "category": item.category.name if item.category else None,
                     "sell_price": getattr(item, "sell_price", 0),
                 }
+                item_material = getattr(item, "material", None)
+                if item_material is not None:
+                    row["material"] = item_material.name
+                stats = {s.stat.name: s.level for s in (getattr(item, "stats", None) or [])}
+                if stats:
+                    row["stats"] = stats
+                gear_stats = getattr(item, "gear_stats", None)
+                if gear_stats:
+                    row["gear_stats"] = gear_stats
+                equip_reqs = {r.skill.name: r.level for r in (getattr(item, "equip_requirements", None) or [])}
+                if equip_reqs:
+                    row["equip_requirements"] = equip_reqs
+                enchantments = getattr(item, "enchantments", 0) or 0
+                if enchantments > 0:
+                    row["enchantments"] = enchantments
                 if values.get(item.name) is not None:
                     row["credit_value"] = values[item.name]
                 if item.drop_skill:
@@ -1224,14 +1360,27 @@ class DataAgent:
             Tool("lookup_item", "Item definitions by fuzzy name: stats, gear_stats, food/potion effects, equip requirements, crafting & fail item/rates, gathering drops & cooldowns, raid/seasonal drops & slayer req, recipe uses, vendor sell/buy price, enchantment slots, credit value.",
                  {"type": "object", "properties": {"query": string, "limit": {"type": "integer"}}, "required": ["query"]},
                  self.lookup_item),
-            Tool("list_items", "List items by drop_skill (Woodcutting, Fishing, Mining, Farming, Gathering), craft_skill, category, material, uses_ingredient, or raid_drops_only.",
+            Tool("list_items",
+                 "List items with stats/gear_stats/equip_requirements, filtered by item_type (e.g. head/headwear, "
+                 "Helmet, Hat, Mask, HeadCovering, Chest, Gloves, Boots, Leggings, Shield, Ring, Amulet, weapon, "
+                 "shoulders, TwoHandedSword, TwoHandedStaff, TwoHandedBow, etc.; comma-separated allowed), "
+                 "category (Weapon, Armor, Ring, Amulet, Food, Potion, Pet, Resource, Scroll, Cosmetic, etc.), "
+                 "stat (substring match on gear_stats/stats/effects, e.g. Mining, CRIT_DAMAGE, FIRE_RESISTANCE), "
+                 "equip_skill, min_level, max_level, drop_skill, craft_skill, material, uses_ingredient, or "
+                 "raid_drops_only. Supports sort='level_asc' (default) or 'level_desc'.",
                  {"type": "object", "properties": {
+                     "item_type": string,
+                     "category": string,
+                     "stat": string,
+                     "equip_skill": string,
+                     "min_level": {"type": "integer"},
+                     "max_level": {"type": "integer"},
                      "drop_skill": string,
                      "craft_skill": string,
-                     "category": string,
                      "material": string,
                      "uses_ingredient": string,
                      "raid_drops_only": {"type": "boolean"},
+                     "sort": {"type": "string", "enum": ["level_asc", "level_desc"]},
                      "limit": {"type": "integer"},
                  }},
                  self.list_items),
