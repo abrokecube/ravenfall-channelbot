@@ -704,3 +704,5 @@ stream_quest_no_permission: "Only the streamer or a moderator can start or stop 
 stream_goal_start: "New stream goal from the streamer, {quest}! Together: {task} within {time}. The helpers share {reward}."
 stream_goal_done: "The stream goal {quest} is done! {helpers} helpers shared the reward. Top helpers: {top}."
 weather_unchangeable: "The weather does not change in this game: changing weather or the volumetric clouds are off in its settings."
+
+annoying_string: "{line}"
