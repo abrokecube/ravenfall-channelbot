@@ -19,8 +19,11 @@ import asyncio
 import json
 import logging
 import re
+import shutil
 import subprocess
+import tempfile
 import threading
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -35,6 +38,7 @@ logger = logging.getLogger(__name__)
 
 INDEX_NAME = "INDEX.md"
 FEEDBACK_NAME = "FEEDBACK.md"
+WIKI_DIR_NAME = "wiki"
 RESERVED_FILES = frozenset((INDEX_NAME, FEEDBACK_NAME))
 FEEDBACK_CATEGORIES = ("missing_info", "tool_issue", "kb_gap", "bug", "suggestion")
 MAX_FEEDBACK_CHARS = 1000
@@ -53,6 +57,21 @@ _yaml = YAML(typ="safe", pure=True)
 
 class KBError(ToolError):
     """A KB operation was refused, e.g. a locked note or a bad path."""
+
+
+@dataclass(frozen=True)
+class WikiCommitResult:
+    """Result of swapping a staged wiki dump into ``<kb>/wiki/`` and committing it.
+
+    Attributes:
+        page_count: Total number of pages in the manifest.
+        changed_pages: Number of pages added, removed, or whose sha256 changed.
+        commit_sha: Git commit SHA if changes were committed, else ``None``.
+    """
+
+    page_count: int
+    changed_pages: int
+    commit_sha: str | None
 
 
 def parse_note(path: str, text: str) -> Note:
@@ -113,6 +132,11 @@ class KBStore:
         self.auto_push = auto_push
         self._lock = threading.Lock()
 
+    @property
+    def wiki_dir(self) -> Path:
+        """Path to the wiki mirror folder inside the KB repository."""
+        return self.root / WIKI_DIR_NAME
+
     # Paths and git
 
     def _resolve(self, path: str) -> Path:
@@ -122,8 +146,11 @@ class KBStore:
         target = (self.root / rel).resolve()
         if not target.is_relative_to(self.root) or target == self.root:
             raise KBError(f"Path {path!r} is outside the KB")
-        if ".git" in target.relative_to(self.root).parts:
+        parts = target.relative_to(self.root).parts
+        if ".git" in parts:
             raise KBError("The .git folder is off limits")
+        if parts and parts[0] == WIKI_DIR_NAME:
+            raise KBError("The wiki/ folder is managed separately; use the wiki tools instead")
         return target
 
     def _rel(self, target: Path) -> str:
@@ -177,10 +204,15 @@ class KBStore:
     def _iter_note_files(self) -> list[Path]:
         if not self.root.is_dir():
             return []
-        return sorted(
-            p for p in self.root.rglob("*.md")
-            if ".git" not in p.relative_to(self.root).parts and p.name not in RESERVED_FILES
-        )
+        files: list[Path] = []
+        for p in self.root.rglob("*.md"):
+            parts = p.relative_to(self.root).parts
+            if ".git" in parts or (parts and parts[0] == WIKI_DIR_NAME):
+                continue
+            if p.name in RESERVED_FILES:
+                continue
+            files.append(p)
+        return sorted(files)
 
     def _load(self, target: Path) -> Note:
         return parse_note(self._rel(target), target.read_text(encoding="utf-8"))
@@ -272,6 +304,116 @@ class KBStore:
 
     async def head_sha(self) -> str | None:
         return await asyncio.to_thread(self.head_sha_sync)
+
+    def wiki_last_commit_sync(self) -> str | None:
+        """Return the latest git commit SHA touching ``wiki/``, or ``None``."""
+        if not (self.root / ".git").exists():
+            return None
+        result = self._git("log", "-n", "1", "--format=%H", "--", WIKI_DIR_NAME, check=False)
+        sha = result.stdout.strip()
+        return sha if result.returncode == 0 and sha else None
+
+    async def wiki_last_commit(self) -> str | None:
+        """Async wrapper around ``wiki_last_commit_sync``."""
+        return await asyncio.to_thread(self.wiki_last_commit_sync)
+
+    def _replace_wiki_sync(self, staged_dir: Path) -> WikiCommitResult:
+        staged = Path(staged_dir).resolve()
+        manifest_path = staged / "manifest.json"
+        if not staged.is_dir() or not manifest_path.is_file():
+            raise KBError("Staged wiki directory is missing manifest.json")
+        try:
+            new_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise KBError(f"Couldn't parse staged wiki manifest.json: {exc}") from exc
+        if not isinstance(new_manifest, dict):
+            raise KBError("Staged wiki manifest.json is invalid")
+        if new_manifest.get("aborted") or not new_manifest.get("complete"):
+            raise KBError("Refusing to commit an incomplete or aborted wiki dump")
+        new_pages = new_manifest.get("pages")
+        if not isinstance(new_pages, list) or not new_pages:
+            raise KBError("Refusing to commit an empty wiki dump")
+
+        new_hashes: dict[str, str] = {}
+        expected_files: set[str] = {"index.md", "manifest.json"}
+        for entry in new_pages:
+            if not isinstance(entry, dict):
+                continue
+            slug = str(entry.get("slug") or "").strip()
+            sha = str(entry.get("sha256") or "").strip()
+            filename = str(entry.get("file") or (f"{slug}.md" if slug else "")).strip()
+            if slug:
+                new_hashes[slug] = sha
+            if filename:
+                expected_files.add(filename)
+
+        with self._lock:
+            wiki_dir = self.wiki_dir
+            old_hashes: dict[str, str] = {}
+            old_intact = False
+            old_manifest_path = wiki_dir / "manifest.json"
+            if wiki_dir.is_dir() and old_manifest_path.is_file():
+                try:
+                    old_manifest = json.loads(old_manifest_path.read_text(encoding="utf-8"))
+                    if isinstance(old_manifest, dict) and isinstance(old_manifest.get("pages"), list):
+                        for entry in old_manifest["pages"]:
+                            if isinstance(entry, dict) and entry.get("slug"):
+                                old_hashes[str(entry["slug"])] = str(entry.get("sha256") or "")
+                        old_intact = all((wiki_dir / name).is_file() for name in expected_files)
+                except (OSError, json.JSONDecodeError):
+                    old_hashes = {}
+                    old_intact = False
+
+            changed_slugs = {
+                slug
+                for slug in set(old_hashes) | set(new_hashes)
+                if old_hashes.get(slug) != new_hashes.get(slug)
+            }
+            if old_intact and not changed_slugs:
+                return WikiCommitResult(
+                    page_count=len(new_pages),
+                    changed_pages=0,
+                    commit_sha=None,
+                )
+
+            with tempfile.TemporaryDirectory(prefix="kb-wiki-backup-") as bak_tmp:
+                backup_dir = Path(bak_tmp) / "wiki"
+                had_old = wiki_dir.exists()
+                if had_old:
+                    __ = shutil.move(str(wiki_dir), str(backup_dir))
+                try:
+                    __ = shutil.copytree(staged, wiki_dir)
+                except Exception:
+                    if wiki_dir.exists():
+                        shutil.rmtree(wiki_dir, ignore_errors=True)
+                    if had_old and backup_dir.exists():
+                        __ = shutil.move(str(backup_dir), str(wiki_dir))
+                    raise
+
+            changed_count = len(changed_slugs)
+            sha = self._commit(f"kb(wiki): refresh {changed_count} pages changed")
+            return WikiCommitResult(
+                page_count=len(new_pages),
+                changed_pages=changed_count,
+                commit_sha=sha,
+            )
+
+    async def replace_wiki(self, staged_dir: str | Path) -> WikiCommitResult:
+        """Atomically swap a complete staged wiki dump into ``<kb>/wiki/`` and commit it.
+
+        Holds ``self._lock`` across the swap and commit so it never interleaves
+        with note writes. Skips the swap and commit when no page contents changed.
+
+        Args:
+            staged_dir: Temporary directory containing a complete wiki dump.
+
+        Returns:
+            ``WikiCommitResult`` with page count, changed page count, and commit SHA.
+
+        Raises:
+            KBError: If the staged dump is incomplete, aborted, empty, or invalid.
+        """
+        return await asyncio.to_thread(self._replace_wiki_sync, Path(staged_dir))
 
     # Index
 

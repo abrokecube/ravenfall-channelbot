@@ -86,6 +86,9 @@ class Settings:
     ai_help_invalidator_model: str = ""
     ai_help_kb_dir: str = ""
     ai_help_kb_auto_push: bool = False
+    ai_help_wiki_enabled: bool = False
+    ai_help_wiki_base_url: str = "https://www.ravenfall.stream"
+    ai_help_wiki_sync_interval_minutes: int = 1440
     ai_help_ravenfall_legacy_dir: str = ""
     ai_help_ravennest_dir: str = ""
     ai_help_ravenbot_dir: str = ""
@@ -180,6 +183,7 @@ _AI_HELP_STR_FIELDS = (
     ("ai_help_researcher_model", "AI_HELP_RESEARCHER_MODEL"),
     ("ai_help_invalidator_model", "AI_HELP_INVALIDATOR_MODEL"),
     ("ai_help_kb_dir", "AI_HELP_KB_DIR"),
+    ("ai_help_wiki_base_url", "AI_HELP_WIKI_BASE_URL"),
     ("ai_help_ravenfall_legacy_dir", "AI_HELP_RAVENFALL_LEGACY_DIR"),
     ("ai_help_ravennest_dir", "AI_HELP_RAVENNEST_DIR"),
     ("ai_help_ravenbot_dir", "AI_HELP_RAVENBOT_DIR"),
@@ -191,6 +195,7 @@ _AI_HELP_STR_FIELDS = (
 
 _AI_HELP_INT_FIELDS = (
     ("ai_help_transcript_retention_days", "AI_HELP_TRANSCRIPT_RETENTION_DAYS"),
+    ("ai_help_wiki_sync_interval_minutes", "AI_HELP_WIKI_SYNC_INTERVAL_MINUTES"),
     ("ai_help_legacy_sync_interval_minutes", "AI_HELP_LEGACY_SYNC_INTERVAL_MINUTES"),
     ("ai_help_ravennest_sync_interval_minutes", "AI_HELP_RAVENNEST_SYNC_INTERVAL_MINUTES"),
     ("ai_help_ravenbot_sync_interval_minutes", "AI_HELP_RAVENBOT_SYNC_INTERVAL_MINUTES"),
@@ -221,6 +226,7 @@ def _ai_help_from_env(env: Mapping[str, str], defaults: Settings) -> dict[str, A
     values: dict[str, Any] = {
         "ai_help_enabled": _flag(env, "AI_HELP_ENABLED", defaults.ai_help_enabled),
         "ai_help_kb_auto_push": _flag(env, "AI_HELP_KB_AUTO_PUSH", defaults.ai_help_kb_auto_push),
+        "ai_help_wiki_enabled": _flag(env, "AI_HELP_WIKI_ENABLED", defaults.ai_help_wiki_enabled),
     }
     for field, name in _AI_HELP_STR_FIELDS:
         value = (env.get(name) or "").strip()
@@ -232,6 +238,7 @@ def _ai_help_from_env(env: Mapping[str, str], defaults: Settings) -> dict[str, A
         value = (env.get(name) or "").strip()
         values[field] = float(value) if value else getattr(defaults, field)
     values["opencode_go_base_url"] = values["opencode_go_base_url"].rstrip("/")
+    values["ai_help_wiki_base_url"] = values["ai_help_wiki_base_url"].rstrip("/")
     return values
 
 

@@ -5,6 +5,7 @@
 Add an AI-powered help system to `ravenfall-channelbot`, exposed to Twitch chat via a single `!ask` command. It answers questions about the **bot**, the **game (Ravenfall)**, and the **stream**, backed by:
 
 - A **Markdown knowledge base (KB)** stored in its own dedicated git repository with automated commits.
+- An optional **Ravenfall wiki mirror** (`<AI_HELP_KB_DIR>/wiki/`) scraped politely from `https://www.ravenfall.stream/wiki`, served read-only in memory via `WikiStore` as a secondary reference beneath code-verified KB notes.
 - **Live town and character data** from the game's HTTP query server (`QueryClient`) and `ravenpy` (`RavenNest`).
 - **Auto-updated game source repositories** (`Ravenfall-Legacy` pinned to the latest release tag; `RavenNest` and `RavenBot` tracking their latest upstream branches) so deeper questions — including exact chat command names and game mechanics — can be verified directly against code and persisted back into the KB.
 - **OpenCode Go** as the inference provider, using fast/cheap models for chat orchestration, data interpretation, and staleness checks, and a larger model for code exploration and KB authoring.
@@ -70,8 +71,8 @@ Kept separate from `!ask` so longest-first command matching never collides with 
 
 - **`!aion` / `!aioff` (`-c <channel>` or `global`)** — Enables or disables `!ask` in the current channel, a specific channel, or globally. Persisted in `data.db` (`AiHelpSwitch`) so it survives restarts. Disabling immediately blocks new `!ask` requests in that scope.
 - **`!aiban <username>` / `!aiunban <username>` / `!aibanlist`** — Bans or unbans a Twitch user from using `!ask`, or lists banned users (using a paste link if the list is long). Persisted in `data.db` (`AiHelpBannedUser`). Checked before any LLM call or cooldown is consumed.
-- **`!aisync [repo]`** — Forces an immediate sync of all tracked source repos (`ravenfall_legacy`, `ravennest`, `ravenbot`), or a single named repo if specified, followed by the hybrid invalidation pass. Replies with what updated (e.g. tag/commit changes) and how many KB notes were flagged stale.
-- **`!aistatus`** — Shows enabled/disabled state, current source versions/SHAs, active/queued research jobs, and remaining hourly/daily deep-research budget.
+- **`!aisync [repo|wiki]`** — Forces an immediate sync of all tracked source repos (`ravenfall_legacy`, `ravennest`, `ravenbot`), a single named repo, or `wiki` (forces a Ravenfall wiki refresh on the main loop without marking KB notes stale). Replies with what updated (e.g. tag/commit changes or wiki pages changed) and how many KB notes were flagged stale.
+- **`!aistatus`** — Shows enabled/disabled state, current source versions/SHAs, Ravenfall wiki mirror status (page count, last refresh, last commit, last error), active/queued research jobs, and remaining hourly/daily deep-research budget.
 
 ### Response Behaviour
 
@@ -133,6 +134,8 @@ OpenCode Go enforces rolling **5-hour (20%)** and **weekly (50%)** allowance cap
     Reads 1–3 Markdown notes from the KB, returning their body and frontmatter (`stale`, `stale_reason`, `game_version`).
   - `kb_search(query: str, limit: int = 5) -> list[SearchHit]`
     Lightweight local keyword search across `kb/` in case `INDEX.md` isn't specific enough.
+  - `wiki_search(query: str, limit: int = 5)` & `wiki_read(page: str, section: str | None = None)` *(only exposed when `AI_HELP_WIKI_ENABLED=true` and `AI_HELP_KB_DIR` is set)*
+    Searches or reads the in-memory Ravenfall wiki snapshot (resolving slugs, titles, aliases, and `page.md#anchor` links; large pages return an outline until a section is passed). Every result includes `verified_notes` listing code-verified KB notes that cite `wiki:<slug>.md`. Trust order is **code-verified KB notes > wiki**; when answering from the wiki without a code-verified note, the reply attributes it ("the wiki says..."), and exact formulas or disputed claims still go to code research/audit.
   - `query_live_data(question: str, town: str | None = None, target_user: str | None = None) -> str`
     Delegates to the **Data Agent** with trusted caller/channel metadata attached. Can be called in parallel with `kb_read`.
   - `create_paste(title: str, content: str, markdown: bool = True) -> PasteResult`
@@ -180,9 +183,11 @@ OpenCode Go enforces rolling **5-hour (20%)** and **weekly (50%)** allowance cap
 - **Output & KB Write Tools (scoped strictly to `kb/`):**
   - `create_paste(title: str, content: str, markdown: bool = True) -> PasteResult` (same sparingly-used paste tool as the Orchestrator, for long lists/tables).
   - `kb_read(path: str)`
+  - `wiki_search(query: str, limit: int = 5)` & `wiki_read(page: str, section: str | None = None)` *(when wiki is enabled)*
+    Read-only hint lookup for terminology and leads; records read pages as `wiki:<slug>.md` in the job's `SourceSession.read_files`.
   - `kb_write_note(path: str, title: str, summary: str, body: str, sources: list[str], commit_message: str) -> WriteResult`
     - Rejects writes to notes with `locked: true` in frontmatter.
-    - Requires at least one verified `sources` entry (from files actually read during this job) when writing under `game/` or `bot/`.
+    - Requires at least one verified game/bot code `sources` entry (`ravenfall_legacy`, `ravennest`, `ravenbot`, or `channelbot_docs`) read during this job when writing under `game/` or `bot/`. `wiki:<slug>.md` may be cited only alongside at least one code source (wiki-only notes are rejected); citing a contradicted wiki page causes `WikiStore` to surface the code-verified note in `verified_notes`.
     - Automatically stamps `game_version`, `ravennest_sha`, `ravenbot_sha`, `updated_at`, and clears `stale: false` / `stale_reason: null`.
     - Regenerates `kb/INDEX.md` and creates an automated git commit under the KB write lock.
   - `kb_delete_note(path: str, reason: str)` (respects `locked: true`, commits deletion).
@@ -220,7 +225,8 @@ The KB lives in a separate git repository at a configured local path (`AI_HELP_K
 ├── INDEX.md          # Auto-generated from frontmatter; never hand-edited
 ├── stream/           # Stream rules, schedule, FAQ (set `locked: true` for human-only pages)
 ├── bot/              # Channelbot commands, credits, !exchange, !control, scroll queue
-└── game/             # Ravenfall mechanics, skills, dungeons, raids, items, formulas
+├── game/             # Ravenfall mechanics, skills, dungeons, raids, items, formulas
+└── wiki/             # Managed Ravenfall wiki mirror (ignored by KBStore note/index/invalidation APIs)
 ```
 
 ### Note Frontmatter Schema
@@ -310,6 +316,9 @@ AI_HELP_INVALIDATOR_MODEL=
 # Paths
 AI_HELP_KB_DIR=
 AI_HELP_KB_AUTO_PUSH=false
+AI_HELP_WIKI_ENABLED=false
+AI_HELP_WIKI_BASE_URL=https://www.ravenfall.stream
+AI_HELP_WIKI_SYNC_INTERVAL_MINUTES=1440
 AI_HELP_RAVENFALL_LEGACY_DIR=
 AI_HELP_RAVENNEST_DIR=
 AI_HELP_RAVENBOT_DIR=
@@ -359,6 +368,7 @@ bot/
     ├── researcher.py         # Async ResearchQueue + Code Researcher agent loop
     ├── sync.py               # Git release/branch updater for Ravenfall-Legacy, RavenNest & RavenBot
     ├── invalidator.py        # Deterministic source diff + Invalidation Agent
+    ├── wiki/                 # Ravenfall wiki mirror: async fetcher, parser, Markdown converter, dumper, refresher, WikiStore
     └── service.py            # AiHelpService wiring everything together (lifecycle start/stop)
 ```
 
@@ -395,3 +405,4 @@ Using the repo's existing `unittest` runner (`uv run --no-sync python -m unittes
   - Data Agent with fake `QueryClient` / `RavenNest` responses and trusted caller metadata injection.
   - Researcher tool loop, citation requirement, deduplication, and Twitch output sanitization (leading symbols wrapped + random `\U000e0000` insertions, `@` words unpinged, length cap respected post-sanitization).
 - `tests/test_ai_help_invalidation.py` — Temp git repo diffs verifying deterministic `sources:` invalidation + mocked Invalidation Agent flagging indirect impacts.
+- `tests/test_ai_help_wiki.py` — Offline tests for wiki HTML parsing/Markdown conversion, async dumping and KB git swap/commit semantics, `KBStore` `wiki/` isolation, `WikiStore` sectioning/aliases/outlines/search/`verified_notes`, researcher wiki+code citation rules, orchestrator tool gating, and `!aisync wiki` / `!aistatus`.

@@ -32,6 +32,7 @@ from bot.ai_help.sanitize import reply_budget, sanitize, split_for_chat
 from bot.ai_help.sync import SourceRepoConfig, SourceSyncer, SyncResult
 from bot.ai_help.transcript import Transcript, cleanup_transcripts
 from bot.ai_help.types import AskContext, Requester, ResearchTicket
+from bot.ai_help.wiki import AsyncWikiFetcher, WikiRefresher, WikiRefreshResult, WikiStore
 from bot.config import Settings
 from utils.utils import upload_to_bin
 
@@ -113,6 +114,7 @@ class AiHelpService:
         client: OpenCodeGoClient | None = None,
         syncer: SourceSyncer | None = None,
         memory: MemoryStore | None = None,
+        wiki_fetcher: AsyncWikiFetcher | None = None,
     ):
         self.settings = settings
         self.global_context = global_context
@@ -131,6 +133,18 @@ class AiHelpService:
             self.breaker = self.client.breaker
         self.transcripts_dir = s.ai_help_transcripts_dir or None
         self.kb = KBStore(s.ai_help_kb_dir, auto_push=s.ai_help_kb_auto_push) if s.ai_help_kb_dir else None
+        self.wiki: WikiStore | None = None
+        self.wiki_refresher: WikiRefresher | None = None
+        if s.ai_help_wiki_enabled and self.kb is not None:
+            self.wiki = WikiStore(self.kb.wiki_dir, kb=self.kb)
+            self.wiki_refresher = WikiRefresher(
+                self.kb,
+                self.wiki,
+                base_url=s.ai_help_wiki_base_url,
+                user_agent=s.ai_help_user_agent,
+                interval_minutes=s.ai_help_wiki_sync_interval_minutes,
+                fetcher=wiki_fetcher,
+            )
         self.sandbox = SourceSandbox.from_paths(
             ravenfall_legacy=s.ai_help_ravenfall_legacy_dir or None,
             ravennest=s.ai_help_ravennest_dir or None,
@@ -160,7 +174,7 @@ class AiHelpService:
         if self.client is not None and self.kb is not None and s.ai_help_researcher_model:
             self.researcher = CodeResearcher(
                 self.client, s.ai_help_researcher_model, self.kb, self.sandbox,
-                versions=self.syncer.stamps, paste=self.paste, memory=self.memory,
+                versions=self.syncer.stamps, paste=self.paste, memory=self.memory, wiki=self.wiki,
                 max_steps=s.ai_help_researcher_max_steps, timeout=s.ai_help_researcher_timeout_seconds,
                 transcripts_dir=self.transcripts_dir,
             )
@@ -179,6 +193,7 @@ class AiHelpService:
                 research=self.submit_research if self.research_queue is not None else None,
                 audit=self.submit_audit if self.research_queue is not None else None,
                 memory=self.memory,
+                wiki=self.wiki,
                 paste=self.paste,
                 preliminary_delay=s.ai_help_preliminary_delay_seconds,
             )
@@ -224,6 +239,11 @@ class AiHelpService:
                 await self.kb.ensure_repo()
             except Exception:
                 logger.error("Couldn't set up the AI help KB at %s", self.kb.root, exc_info=True)
+        if self.wiki is not None:
+            try:
+                __ = await self.wiki.reload()
+            except Exception:
+                logger.error("Couldn't load the Ravenfall wiki snapshot", exc_info=True)
         if self.research_queue is not None:
             self.research_queue.start()
         self._tasks.append(asyncio.create_task(self._background(), name="ai-help-background"))
@@ -297,7 +317,9 @@ class AiHelpService:
                     logger.warning("Couldn't prune expired AI help memories", exc_info=True)
                 due = self.syncer.due()
                 if due:
-                    _ = await self.sync_and_invalidate(due)
+                    __ = await self.sync_and_invalidate(due)
+                if self.wiki_refresher is not None and self.wiki_refresher.due():
+                    __ = await self.wiki_refresher.refresh()
             except asyncio.CancelledError:
                 raise
             except Exception:
@@ -337,6 +359,12 @@ class AiHelpService:
         """`!aisync`: syncs now, from any loop."""
         names = [repo] if repo else None
         return await self.run_on_main(self.sync_and_invalidate(names))
+
+    async def refresh_wiki(self) -> WikiRefreshResult:
+        """`!aisync wiki`: refreshes the wiki mirror on the main loop, from any loop."""
+        if self.wiki_refresher is None:
+            return WikiRefreshResult(error="wiki sync is not enabled")
+        return await self.run_on_main(self.wiki_refresher.refresh())
 
     # Helpers for agents
 
@@ -544,13 +572,15 @@ class AiHelpService:
     # !aistatus
 
     async def status(self) -> dict[str, Any]:
-        """Source versions, research jobs and budget."""
+        """Source versions, wiki status, research jobs and budget."""
         versions = await self.syncer.state()
+        wiki_status = await self.wiki_refresher.status() if self.wiki_refresher is not None else None
         research = self.research_queue.snapshot() if self.research_queue is not None else None
         return {
             "configured": self.configured,
             "missing": self.missing_config(),
             "versions": versions,
+            "wiki": wiki_status,
             "research": research,
             "cooldown_s": int(self.breaker.retry_after()),
         }

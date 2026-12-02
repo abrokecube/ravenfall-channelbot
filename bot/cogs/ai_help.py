@@ -363,23 +363,38 @@ class AiHelpCog(Cog):
     @command(name="aisync")
     @checks(MinPermissionLevel(UserRole.MODERATOR))
     async def aisync(self, ctx: CommandEvent, repo: Optional[str] = None):
-        """Force an immediate sync of the game source clones and flag outdated knowledge base notes.
+        """Force an immediate sync of game source clones (or the Ravenfall wiki mirror).
 
         Updates Ravenfall-Legacy to the latest release tag and fast-forwards
         RavenNest and RavenBot, then marks affected knowledge base notes stale.
+        Pass `wiki` to force a Ravenfall wiki refresh instead.
 
         Args:
-            repo: Optional single repo to sync (`ravenfall_legacy`, `ravennest`, or `ravenbot`). Omit to sync all.
+            repo: Optional target to sync (`ravenfall_legacy`, `ravennest`, `ravenbot`, or `wiki`). Omit to sync all code repos.
         """
         if not self.service.settings.ai_help_enabled:
             await ctx.message.reply("AI help isn't turned on for this bot.")
+            return
+        if repo is not None and repo.lower() == "wiki":
+            if self.service.wiki_refresher is None:
+                await ctx.message.reply("Wiki sync isn't enabled (set AI_HELP_WIKI_ENABLED=true and AI_HELP_KB_DIR).")
+                return
+            await ctx.message.reply("Syncing Ravenfall wiki…")
+            try:
+                wiki_result = await self.service.refresh_wiki()
+            except Exception:
+                logger.error("!aisync wiki failed", exc_info=True)
+                await ctx.message.reply("Wiki sync failed, see the logs.")
+                return
+            await ctx.message.reply(wiki_result.describe())
             return
         names = self.service.syncer.names()
         if not names:
             await ctx.message.reply("No source repos are configured.")
             return
         if repo is not None and repo.lower() not in names:
-            await ctx.message.reply(f"Unknown repo '{repo}'. Pick one of: {', '.join(names)}")
+            options = [*names, "wiki"] if self.service.wiki_refresher is not None else names
+            await ctx.message.reply(f"Unknown repo '{repo}'. Pick one of: {', '.join(options)}")
             return
         await ctx.message.reply("Syncing sources…")
         try:
@@ -399,7 +414,7 @@ class AiHelpCog(Cog):
     @command(name="aistatus")
     @checks(MinPermissionLevel(UserRole.MODERATOR))
     async def aistatus(self, ctx: CommandEvent):
-        """Show !ask on/off state, synced source versions, research queue, and remaining budgets."""
+        """Show !ask on/off state, synced source versions, wiki status, research queue, and remaining budgets."""
         await self._ensure_loaded()
         status = await self.service.status()
         here = "on" if self.is_enabled(ctx.message.room_id) else "off"
@@ -412,6 +427,18 @@ class AiHelpCog(Cog):
             for name, v in status["versions"].items() if v.get("sha")
         ]
         parts.append("sources: " + (", ".join(versions) if versions else "none synced"))
+        wiki = status.get("wiki")
+        if wiki is not None:
+            wiki_bits = [f"wiki {wiki['page_count']} pages"]
+            if wiki.get("last_commit"):
+                wiki_bits.append(str(wiki["last_commit"])[:7])
+            if wiki.get("last_refresh"):
+                wiki_bits.append(f"refreshed {wiki['last_refresh']}")
+            if wiki.get("last_error"):
+                wiki_bits.append(f"error: {str(wiki['last_error'])[:40]}")
+            parts.append(" ".join(wiki_bits))
+        else:
+            parts.append("wiki off")
         research = status["research"]
         if research is not None:
             active_jobs = research.get("active_jobs") or ([research["active"]] if research.get("active") else [])
