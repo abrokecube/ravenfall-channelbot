@@ -30,9 +30,17 @@ from bot.ai_help.wiki.store import WikiStore
 
 logger = logging.getLogger(__name__)
 
-MAX_STEPS = 4
+MAX_STEPS = 5
 MAX_PASTE_BYTES = 64 * 1024
 PRELIMINARY_TIMEOUT_SECONDS = 20.0
+ORCHESTRATOR_FINAL_TURN_PROMPT = (
+    "You have used all your tool calls. Do not call any more tools. "
+    "Write your final answer now from what you already have. "
+    "CRITICAL: If you did NOT already call request_deep_research or request_knowledge_audit "
+    "and get status 'queued' or 'already_in_progress', do NOT tell the user you are looking into it, "
+    "checking the code, or will report back/follow up — no background job is running. "
+    "Just state what you found or couldn't confirm, and invite them to ask you to check the code if needed."
+)
 PRELIMINARY_REPLY_PROMPT = (
     "System notice (from the bot, not the chatter): Your full answer is still being prepared in the background. "
     "Write a single very short preliminary reply (1 short sentence, under 140 characters) letting the chatter know "
@@ -54,13 +62,18 @@ How to answer:
   effects, crafting, drops, raid drops, and prices), call query_live_data. You can call it in the
   same turn as kb_read or memory_read.
 - If there is no note on a game or bot mechanic yet, the note is marked outdated, or the user asks you
-  to check the code, call request_deep_research and tell the user you are looking into it and will get back to them.
+  to check the code, call request_deep_research promptly (don't burn all your steps on repeated searches
+  once KB/wiki come up empty) and tell the user you are looking into it and will get back to them.
   If a deeper lookup isn't available right now (cooldown, budget, busy), answer from your notes if you can, or say so plainly.
 - If a user says something you (or your notes) said about Ravenfall or this bot is wrong, or asks you
   to audit/fact-check your knowledge on a topic, check the relevant note(s) with kb_read/kb_search and
   call request_knowledge_audit with the topic, what they think is wrong, and the existing note path if any.
   Tell them you're double-checking the code and will report back. Never use stream memories to patch
   wrong game-code facts.
+- NEVER promise a follow-up (e.g. "I'm looking into it", "I need a deeper look and will report back",
+  "I'll check and ping you") unless you ACTUALLY called request_deep_research or request_knowledge_audit
+  in this turn and it returned status "queued" or "already_in_progress". If you didn't queue one, say
+  plainly what you could or couldn't confirm without promising to report back.
 - Stream memories (separate from the knowledge base):
   - Memories can be channel-scoped (this channel only) or global (tagged `(global)`, shared across
     every channel). Always-on memories apply to every reply (including standing tone/persona
@@ -476,6 +489,7 @@ class Orchestrator:
                 session_id=transcript.session_id,
                 transcript=transcript,
                 agent="orchestrator",
+                final_turn_prompt=ORCHESTRATOR_FINAL_TURN_PROMPT,
             )
             if (
                 result.reply

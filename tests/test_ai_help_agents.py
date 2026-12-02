@@ -1650,7 +1650,7 @@ class CogTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.client.requests[0]["messages"][2]["content"], "<<<\nhi\n>>>")
 
     async def test_aistatus(self):
-        replies = await self.dispatch("!aistatus", user="mod", roles={UserRole.MODERATOR})
+        replies = await self.dispatch("!aistatus", user="viewer", roles={UserRole.USER})
         self.assertIn("!ask on here (global on)", replies[0])
         self.assertIn("budget 10/h 50/day left", replies[0])
 

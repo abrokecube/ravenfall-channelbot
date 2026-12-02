@@ -69,7 +69,8 @@ class AiHelpCog(Cog):
     **Limits & Moderation**
 
     - **Rate limits:** Up to 3 questions per minute per user and 5 per minute per channel. Deep code lookups and audits also have a per-user cooldown and a shared hourly/daily budget.
-    - **Moderator controls:** Turn `!ask` on or off per town or globally (`!aion`, `!aioff`, `!aion global`, `!aioff global`), manage bans (`!aiban`, `!aiunban`, `!aibanlist`) and trusted users (`!aitrust`, `!aiuntrust`, `!aitrustlist`), manage memories (`!aimemories`, `!aiforget`), trigger audits (`!aiaudit`), force a source sync (`!aisync`), or inspect status and budgets (`!aistatus`).
+    - **Status:** Anyone can check `!aistatus` to see if `!ask` is enabled, synced source/wiki versions, active research jobs, and remaining budgets.
+    - **Moderator controls:** Turn `!ask` on or off per town or globally (`!aion`, `!aioff`, `!aion global`, `!aioff global`), manage bans (`!aiban`, `!aiunban`, `!aibanlist`) and trusted users (`!aitrust`, `!aiuntrust`, `!aitrustlist`), manage memories (`!aimemories`, `!aiforget`), trigger audits (`!aiaudit`), or force a source sync (`!aisync`).
 
     **Examples**
 
@@ -417,7 +418,6 @@ class AiHelpCog(Cog):
         await ctx.message.reply(f"{'; '.join(parts)}. {flagged} note(s) flagged stale.")
 
     @command(name="aistatus")
-    @checks(MinPermissionLevel(UserRole.MODERATOR))
     async def aistatus(self, ctx: CommandEvent):
         """Show !ask on/off state, synced source versions, wiki status, research queue, and remaining budgets."""
         await self._ensure_loaded()

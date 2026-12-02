@@ -484,6 +484,7 @@ async def run_agent_loop(
     session_id: str | None = None,
     transcript: Transcript | None = None,
     agent: str = "agent",
+    final_turn_prompt: str = FINAL_TURN_PROMPT,
 ) -> str:
     """Lets the model call tools until it answers or runs out of steps.
 
@@ -499,6 +500,7 @@ async def run_agent_loop(
         session_id: Sent with each request.
         transcript: Where tool calls and token use are recorded.
         agent: The agent's name in the transcript.
+        final_turn_prompt: Prompt appended when `max_steps` is exhausted.
 
     Returns:
         The model's final text.
@@ -535,7 +537,7 @@ async def run_agent_loop(
             messages.append({"role": "tool", "tool_call_id": call.id, "content": result})
     if transcript is not None:
         transcript.event("max_steps", agent=agent, max_steps=max_steps)
-    messages.append({"role": "user", "content": FINAL_TURN_PROMPT})
+    messages.append({"role": "user", "content": final_turn_prompt})
     completion = await client.complete(
         model=model,
         messages=messages,
