@@ -2,6 +2,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Callable, Awaitable, get_origin, get_args, Union, Any
 from uuid import uuid4
 import inspect
+import types
 
 if TYPE_CHECKING:
     from .events import BaseEvent, MessageEvent, CommandEvent
@@ -206,9 +207,9 @@ class CommandListener(GenericListener):
                 if annotation in builtins_map:
                     annotation = builtins_map[annotation]
 
-            # Handle Optional[T] - extract the inner type
+            # Handle Optional[T] / T | None - extract the inner type
             origin = get_origin(annotation)
-            if origin is Union:
+            if origin in (Union, types.UnionType):
                 args = get_args(annotation)
                 # Check if NoneType is in args
                 if type(None) in args:
@@ -377,7 +378,8 @@ class CommandListener(GenericListener):
             try:
                 return conv_obj(value)
             except Exception as e:
-                raise ArgumentConversionError(f"Could not convert to {conv_obj.__name__}", value, param, e)    
+                type_name = getattr(conv_obj, '__name__', str(conv_obj))
+                raise ArgumentConversionError(f"Could not convert to {type_name}", value, param, e)
 
     async def _parse_arguments(self, ctx: CommandEvent, g_ctx: GlobalContext) -> tuple[set[str], dict]:
         kwargs = {}

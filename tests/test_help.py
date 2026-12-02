@@ -168,6 +168,16 @@ class HelpCogTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Usage: !alpha", reply.await_args_list[0].args[0])
         self.assertIn("Target name to act on.", reply.await_args_list[1].args[0])
 
+    async def test_help_dispatch_parses_optional_union_argument(self) -> None:
+        ctx, reply = make_command_event(roles={UserRole.USER})
+        ctx.message.text = "!help alpha"
+
+        result = await self.dispatcher.dispatch(self.g_ctx, ctx.message, respond_to_errors=False)
+
+        self.assertIsNone(result.error)
+        reply.assert_awaited_once()
+        self.assertIn("Usage: !alpha", reply.await_args.args[0])
+
     async def test_help_falls_back_to_single_line_when_upload_fails_and_fits(self) -> None:
         ctx, reply = make_command_event(roles={UserRole.USER})
         with mock.patch("bot.cogs.help.upload_to_bin", side_effect=RuntimeError("boom")):

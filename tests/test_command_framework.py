@@ -8,6 +8,9 @@ from bot.commands.cooldown import Cooldown
 from bot.commands.decorators import checks
 from bot.commands.enums import BucketType, UserRole
 from bot.commands.events import CommandEvent, MessageEvent, TwitchMessageEvent
+from bot.commands.exceptions import ArgumentConversionError
+from bot.commands.listeners import CommandListener
+from bot.commands.command_parser import CommandArgs
 
 
 def make_message(user: str = "user1", room: str = "room1") -> MessageEvent:
@@ -131,6 +134,40 @@ class StackedChecks(unittest.TestCase):
             pass
 
         self.assertCountEqual(command._listener_command_checks, [first, second])
+
+
+class UnionAnnotationParsing(unittest.IsolatedAsyncioTestCase):
+    async def test_pep604_optional_union_unwraps_inner_type(self) -> None:
+        received: dict[str, object] = {}
+
+        async def sample(g_ctx, ctx: CommandEvent, name: str | None = None, count: int | None = None) -> None:
+            received["name"] = name
+            received["count"] = count
+
+        listener = CommandListener(sample)
+        self.assertIs(listener.parameters_map["name"].annotation, str)
+        self.assertTrue(listener.parameters_map["name"].is_optional)
+        self.assertIs(listener.parameters_map["count"].annotation, int)
+        self.assertTrue(listener.parameters_map["count"].is_optional)
+
+        event = make_command()
+        event.parsed_args = CommandArgs("ask 42")
+        await listener.invoke(None, event)
+
+        self.assertEqual(received, {"name": "ask", "count": 42})
+
+    async def test_unconvertible_union_raises_argument_conversion_error(self) -> None:
+        async def sample(g_ctx, ctx: CommandEvent, value: int | str) -> None:
+            pass
+
+        listener = CommandListener(sample)
+        event = make_command()
+        event.parsed_args = CommandArgs("abc")
+
+        with self.assertRaises(ArgumentConversionError) as ctx_err:
+            await listener.invoke(None, event)
+
+        self.assertIn("int | str", str(ctx_err.exception))
 
 
 if __name__ == "__main__":
