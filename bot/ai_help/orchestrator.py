@@ -6,6 +6,7 @@ Data Agent for live facts, makes at most one paste, and can queue deep research.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import time
@@ -22,7 +23,7 @@ from bot.ai_help.memory import (
     make_memory_read_tools,
     make_memory_write_tools,
 )
-from bot.ai_help.sanitize import reply_budget, split_for_chat
+from bot.ai_help.sanitize import reply_budget, sanitize, split_for_chat
 from bot.ai_help.transcript import Transcript
 from bot.ai_help.types import AskContext, ResearchTicket, Tool, make_time_tool
 
@@ -30,6 +31,15 @@ logger = logging.getLogger(__name__)
 
 MAX_STEPS = 4
 MAX_PASTE_BYTES = 64 * 1024
+PRELIMINARY_TIMEOUT_SECONDS = 20.0
+PRELIMINARY_REPLY_PROMPT = (
+    "System notice (from the bot, not the chatter): Your full answer is still being prepared in the background. "
+    "Write a single very short preliminary reply (1 short sentence, under 140 characters) letting the chatter know "
+    "you are still working on their question and will follow up shortly with the full answer. "
+    "Do NOT answer the question yet, do NOT guess facts or numbers, and do NOT call any tools. "
+    "Keep the same Twitch chat style rules (plain text, no Markdown, no @mentions, never starting with '/' or '.', "
+    "no internal tech terms)."
+)
 
 SYSTEM_PROMPT = """You are the help assistant of a Ravenfall Twitch channel bot. You answer viewers'
 questions about the bot, the game Ravenfall and the stream.
@@ -95,6 +105,42 @@ class AskResult:
     paste_url: str | None = None
     research: ResearchTicket | None = None
     notes_read: list[str] = field(default_factory=list)
+    preliminary_reply: str | None = None
+
+
+def _build_preliminary_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Build a valid branched message snapshot for a preliminary reply.
+
+    Preserves the full prefix of `messages` for KV prompt caching without
+    mutating the live orchestrator conversation. Handles in-flight tool calls
+    by inserting synthetic `"in_progress"` tool responses before the user turn.
+
+    Args:
+        messages: The live orchestrator message list.
+
+    Returns:
+        A shallow-copied message list ending with the preliminary prompt.
+    """
+    branch = list(messages)
+    if not branch:
+        return [{"role": "user", "content": PRELIMINARY_REPLY_PROMPT}]
+    last = branch[-1]
+    role = last.get("role")
+    if role == "assistant" and last.get("tool_calls"):
+        for i, raw_call in enumerate(last["tool_calls"]):
+            call_id = str(raw_call.get("id") or f"call_{i}")
+            branch.append({
+                "role": "tool",
+                "tool_call_id": call_id,
+                "content": json.dumps({"status": "in_progress"}),
+            })
+        branch.append({"role": "user", "content": PRELIMINARY_REPLY_PROMPT})
+        return branch
+    if role == "user" and isinstance(last.get("content"), str):
+        branch[-1] = {**last, "content": f"{last['content']}\n\n{PRELIMINARY_REPLY_PROMPT}"}
+        return branch
+    branch.append({"role": "user", "content": PRELIMINARY_REPLY_PROMPT})
+    return branch
 
 
 def user_message(question: str, history: list[ChatEntry] | None, now: float) -> str:
@@ -130,6 +176,7 @@ class Orchestrator:
         audit: Queues a knowledge audit; returns a ticket. None if not configured.
         memory: Trusted stream memory store, or None if disabled.
         paste: Uploads a paste and returns its URL.
+        preliminary_delay: Seconds before branching a preliminary reply (0 disables).
     """
 
     def __init__(
@@ -143,6 +190,7 @@ class Orchestrator:
         audit: Callable[[str, str, str | None, AskContext, str, str], ResearchTicket] | None = None,
         memory: MemoryStore | None = None,
         paste: Callable[[str, str, bool], Awaitable[str | None]] | None = None,
+        preliminary_delay: float = 0.0,
     ):
         self.client = client
         self.model = model
@@ -152,6 +200,7 @@ class Orchestrator:
         self.audit = audit
         self.memory = memory
         self.paste = paste
+        self.preliminary_delay = preliminary_delay
 
     def tools(self, ctx: AskContext, question: str, transcript: Transcript, result: AskResult) -> list[Tool]:
         """The orchestrator's tools for one question."""
@@ -275,6 +324,8 @@ class Orchestrator:
         *,
         history: list[ChatEntry] | None = None,
         now: float | None = None,
+        on_preliminary: Callable[[str], Awaitable[None]] | None = None,
+        preliminary_delay: float | None = None,
     ) -> AskResult:
         """Answers one question. The reply is not sanitized yet.
 
@@ -284,6 +335,9 @@ class Orchestrator:
             transcript: The session transcript.
             history: Recent chat in the channel, oldest first, without this question.
             now: Wall-clock time for the history's ages; now if None.
+            on_preliminary: Optional callback invoked with a sanitized preliminary
+                reply if the orchestrator is still working after `preliminary_delay`.
+            preliminary_delay: Overrides `self.preliminary_delay` (seconds; <= 0 disables).
 
         Returns:
             The reply and any paste or research ticket.
@@ -304,35 +358,100 @@ class Orchestrator:
                                           + json.dumps(ctx.as_metadata())},
             {"role": "user", "content": user_message(question, history, now_ts)},
         ]
-        result.reply = await run_agent_loop(
-            self.client,
-            model=self.model,
-            messages=messages,
-            tools=self.tools(ctx, question, transcript, result),
-            max_steps=MAX_STEPS,
-            session_id=transcript.session_id,
-            transcript=transcript,
-            agent="orchestrator",
-        )
+        tools = self.tools(ctx, question, transcript, result)
         budget = reply_budget(ctx.caller_username)
-        if (
-            result.reply
-            and result.paste_url is None
-            and self.paste is not None
-            and split_for_chat(result.reply, budget, max_parts=2) is None
-        ):
-            summary, url = await summarize_overflow_paste(
+        delay = self.preliminary_delay if preliminary_delay is None else preliminary_delay
+        done = False
+        sending_prelim = False
+        prelim_task: asyncio.Task[None] | None = None
+
+        async def _send_preliminary() -> None:
+            nonlocal sending_prelim
+            try:
+                await asyncio.sleep(delay)
+                if done:
+                    return
+                if result.research is not None and result.research.status in ("queued", "already_in_progress"):
+                    return
+                if self.client.breaker.retry_after() > 0:
+                    return
+                branch = _build_preliminary_messages(messages)
+                completion = await self.client.complete(
+                    model=self.model,
+                    messages=branch,
+                    tools=tools,
+                    tool_choice="none",
+                    session_id=transcript.session_id,
+                    request_timeout=PRELIMINARY_TIMEOUT_SECONDS,
+                    max_retries=0,
+                )
+                transcript.add_usage(completion.usage, count_step=False)
+                if done:
+                    return
+                if result.research is not None and result.research.status in ("queued", "already_in_progress"):
+                    return
+                raw = (completion.content or "").strip()
+                if not raw:
+                    return
+                cleaned = sanitize(raw, budget)
+                if not cleaned or done:
+                    return
+                sending_prelim = True
+                result.preliminary_reply = cleaned
+                transcript.event("preliminary_reply", text=cleaned)
+                assert on_preliminary is not None
+                await on_preliminary(cleaned)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.debug("Preliminary reply failed: %r", exc)
+                transcript.event("preliminary_reply_error", error=repr(exc))
+
+        if on_preliminary is not None and delay > 0:
+            prelim_task = asyncio.create_task(_send_preliminary(), name="ai-help-preliminary")
+        try:
+            result.reply = await run_agent_loop(
                 self.client,
                 model=self.model,
                 messages=messages,
-                full_text=result.reply,
-                paste=self.paste,
-                title=f"!ask: {question[:80]}",
+                tools=tools,
+                max_steps=MAX_STEPS,
                 session_id=transcript.session_id,
                 transcript=transcript,
                 agent="orchestrator",
             )
-            if url:
-                result.paste_url = url
-                result.reply = summary
+            if (
+                result.reply
+                and result.paste_url is None
+                and self.paste is not None
+                and split_for_chat(result.reply, budget, max_parts=2) is None
+            ):
+                summary, url = await summarize_overflow_paste(
+                    self.client,
+                    model=self.model,
+                    messages=messages,
+                    full_text=result.reply,
+                    paste=self.paste,
+                    title=f"!ask: {question[:80]}",
+                    session_id=transcript.session_id,
+                    transcript=transcript,
+                    agent="orchestrator",
+                )
+                if url:
+                    result.paste_url = url
+                    result.reply = summary
+        finally:
+            done = True
+            if prelim_task is not None and not prelim_task.done():
+                if sending_prelim:
+                    try:
+                        await asyncio.wait_for(prelim_task, timeout=5.0)
+                    except (asyncio.CancelledError, TimeoutError, Exception):
+                        __ = prelim_task.cancel()
+                else:
+                    __ = prelim_task.cancel()
+                    try:
+                        await prelim_task
+                    except asyncio.CancelledError:
+                        pass
         return result

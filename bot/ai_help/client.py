@@ -175,8 +175,10 @@ class OpenCodeGoClient:
         model: str,
         messages: list[dict[str, Any]],
         tools: list[Tool] | None = None,
+        tool_choice: str | None = None,
         session_id: str | None = None,
         request_timeout: float | None = None,
+        max_retries: int | None = None,
     ) -> Completion:
         """Runs one chat completion.
 
@@ -184,8 +186,10 @@ class OpenCodeGoClient:
             model: The model id.
             messages: The conversation so far.
             tools: Tools the model may call, or None for a plain answer.
+            tool_choice: Overrides `"auto"` when `tools` are supplied (e.g. `"none"`).
             session_id: A stable id per session, for routing and prompt caching.
             request_timeout: Overrides the per-request timeout.
+            max_retries: Overrides the per-request retry count.
 
         Returns:
             The completion.
@@ -204,10 +208,11 @@ class OpenCodeGoClient:
             payload["reasoning_effort"] = reasoning_effort
         if tools:
             payload["tools"] = [tool.schema() for tool in tools]
-            payload["tool_choice"] = "auto"
+            payload["tool_choice"] = tool_choice or "auto"
         timeout = aiohttp.ClientTimeout(total=request_timeout or self.request_timeout)
+        retries = self.max_retries if max_retries is None else max_retries
         last_error: Exception | None = None
-        for attempt in range(self.max_retries + 1):
+        for attempt in range(retries + 1):
             if attempt:
                 await asyncio.sleep(min(self.retry_backoff * 2 ** (attempt - 1), 8))
             try:

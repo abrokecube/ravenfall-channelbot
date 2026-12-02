@@ -98,6 +98,7 @@ class Settings:
     ai_help_ravennest_sync_interval_minutes: int = 180
     ai_help_ravenbot_sync_interval_minutes: int = 180
     ai_help_frontend_timeout_seconds: int = 60
+    ai_help_preliminary_delay_seconds: float = 5.0
     ai_help_researcher_timeout_seconds: int = 1200
     ai_help_user_rate_limit: int = 3
     ai_help_user_rate_window_seconds: int = 60
@@ -210,6 +211,11 @@ _AI_HELP_INT_FIELDS = (
 )
 
 
+_AI_HELP_FLOAT_FIELDS = (
+    ("ai_help_preliminary_delay_seconds", "AI_HELP_PRELIMINARY_DELAY_SECONDS"),
+)
+
+
 def _ai_help_from_env(env: Mapping[str, str], defaults: Settings) -> dict[str, Any]:
     """The AI help settings. An empty variable keeps the default."""
     values: dict[str, Any] = {
@@ -222,6 +228,9 @@ def _ai_help_from_env(env: Mapping[str, str], defaults: Settings) -> dict[str, A
     for field, name in _AI_HELP_INT_FIELDS:
         value = (env.get(name) or "").strip()
         values[field] = int(value) if value else getattr(defaults, field)
+    for field, name in _AI_HELP_FLOAT_FIELDS:
+        value = (env.get(name) or "").strip()
+        values[field] = float(value) if value else getattr(defaults, field)
     values["opencode_go_base_url"] = values["opencode_go_base_url"].rstrip("/")
     return values
 

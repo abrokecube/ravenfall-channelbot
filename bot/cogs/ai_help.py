@@ -198,7 +198,7 @@ class AiHelpCog(Cog):
 
     async def _answer(self, ctx: CommandEvent, ask_ctx: AskContext, question: str) -> None:
         try:
-            outcome = await self.service.ask(ask_ctx, question)
+            outcome = await self.service.ask(ask_ctx, question, on_preliminary=ctx.message.reply)
             for i, part in enumerate(outcome.messages()):
                 if i == 0:
                     await ctx.message.reply(part)

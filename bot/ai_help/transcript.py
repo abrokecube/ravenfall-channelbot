@@ -95,10 +95,17 @@ class Transcript:
         """Records something that changed the world: a paste, a KB write, notes marked stale."""
         self.event("side_effect", what=what, **data)
 
-    def add_usage(self, usage: Usage) -> None:
+    def add_usage(self, usage: Usage, *, count_step: bool = True) -> None:
+        """Accumulates token usage for the session.
+
+        Args:
+            usage: Token counts returned by a completion.
+            count_step: Whether to increment the main agent step counter.
+        """
         with self._lock:
             self.usage = self.usage + usage
-            self.steps += 1
+            if count_step:
+                self.steps += 1
 
     def error(self, message: str) -> None:
         with self._lock:

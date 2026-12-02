@@ -84,6 +84,7 @@ class AskOutcome:
     session_id: str | None = None
     extra: dict[str, Any] = field(default_factory=dict)
     replies: tuple[str, ...] = ()
+    preliminary_reply: str | None = None
 
     def messages(self) -> tuple[str, ...]:
         """The 1-2 sanitized chat messages to post (empty if staying quiet)."""
@@ -179,6 +180,7 @@ class AiHelpService:
                 audit=self.submit_audit if self.research_queue is not None else None,
                 memory=self.memory,
                 paste=self.paste,
+                preliminary_delay=s.ai_help_preliminary_delay_seconds,
             )
             if self.client is not None and self.kb is not None and s.ai_help_orchestrator_model else None
         )
@@ -447,8 +449,20 @@ class AiHelpService:
             return "channel", wait
         return None
 
-    async def ask(self, ctx: AskContext, question: str) -> AskOutcome:
+    async def ask(
+        self,
+        ctx: AskContext,
+        question: str,
+        *,
+        on_preliminary: Callable[[str], Awaitable[None]] | None = None,
+    ) -> AskOutcome:
         """Answers one `!ask`. Rate limits and bans are checked by the caller first.
+
+        Args:
+            ctx: Trusted facts about who asked and where.
+            question: The chatter's question.
+            on_preliminary: Optional callback invoked with a sanitized preliminary
+                reply if the orchestrator is still working past the delay threshold.
 
         Returns:
             The sanitized reply (or None to stay quiet) and what happened.
@@ -468,11 +482,29 @@ class AiHelpService:
         )
         reply: str | None = None
         outcome = AskOutcome(None, "answered", session_id=transcript.session_id)
+
+        prelim_callback: Callable[[str], Awaitable[None]] | None = None
+        if on_preliminary is not None:
+            async def _prelim_callback(text: str) -> None:
+                outcome.preliminary_reply = text
+                await on_preliminary(text)
+
+            prelim_callback = _prelim_callback
+
         try:
             async with asyncio.timeout(self.settings.ai_help_frontend_timeout_seconds):
-                result = await self.orchestrator.ask(ctx, question, transcript, history=history)
+                result = await self.orchestrator.ask(
+                    ctx,
+                    question,
+                    transcript,
+                    history=history,
+                    on_preliminary=prelim_callback,
+                    preliminary_delay=self.settings.ai_help_preliminary_delay_seconds,
+                )
             outcome.research = result.research
             outcome.paste_url = result.paste_url
+            if result.preliminary_reply is not None:
+                outcome.preliminary_reply = result.preliminary_reply
             text = result.reply.strip()
             if not text and result.research is not None and result.research.status in ("queued", "already_in_progress"):
                 text = RESEARCH_DEFAULT_REPLY

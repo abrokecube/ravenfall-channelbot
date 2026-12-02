@@ -33,7 +33,7 @@ from bot.ai_help.client import (
 from bot.ai_help.data_agent import DataAgent
 from bot.ai_help.history import ChatEntry, ChatHistory, clean_text, format_history, should_record
 from bot.ai_help.kb import KBStore, dump_note
-from bot.ai_help.orchestrator import Orchestrator
+from bot.ai_help.orchestrator import PRELIMINARY_REPLY_PROMPT, Orchestrator
 from bot.ai_help.researcher import FAILED_REPLY, CodeResearcher, ResearchJob, ResearchQueue, topic_key
 from bot.ai_help.sandbox import SourceSandbox
 from bot.ai_help.sanitize import INVISIBLE, reply_budget, sanitize, unping_mentions, utf16_len, with_mention
@@ -222,6 +222,29 @@ class ClientHttpTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.requests[1]["json"]["model"], "plain-model")
         self.assertNotIn("reasoning_effort", self.requests[1]["json"])
 
+    async def test_tool_choice_none_and_max_retries_zero(self):
+        async def ping():
+            return "pong"
+
+        self.responses = [
+            (200, {"choices": [{"message": {"content": "working on it"}}]}),
+            (502, "bad gateway"),
+        ]
+        tool = Tool("ping", "Ping", {"type": "object", "properties": {}}, ping)
+        res = await self.client.complete(
+            model="m",
+            messages=[{"role": "user", "content": "hi"}],
+            tools=[tool],
+            tool_choice="none",
+            max_retries=0,
+        )
+        self.assertEqual(res.content, "working on it")
+        self.assertEqual(self.requests[0]["json"]["tool_choice"], "none")
+        self.assertEqual(self.requests[0]["json"]["tools"][0]["function"]["name"], "ping")
+        with self.assertRaises(Exception):
+            __ = await self.client.complete(model="m", messages=[], max_retries=0)
+        self.assertEqual(len(self.requests), 2, "max_retries=0 should not retry 502")
+
 
 # Agent loop limits
 
@@ -383,6 +406,167 @@ class OrchestratorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(client.requests), 2)
         self.assertIn("https://bin.example/full", client.requests[1]["messages"][-1]["content"])
         self.assertEqual(client.requests[1]["tools"], [])
+
+    async def test_preliminary_reply_not_sent_when_fast(self):
+        sent: list[str] = []
+
+        async def on_prelim(msg: str) -> None:
+            sent.append(msg)
+
+        client = ScriptedClient([text("Quick answer.")])
+        orch = Orchestrator(client, "small", self.kb, preliminary_delay=5.0)
+        result = await orch.ask(CTX, "fast question?", self.transcript, on_preliminary=on_prelim)
+        self.assertEqual(result.reply, "Quick answer.")
+        self.assertIsNone(result.preliminary_reply)
+        self.assertEqual(sent, [])
+        self.assertEqual(len(client.requests), 1)
+
+    async def test_preliminary_reply_branches_mid_step_one_and_preserves_cache_prefix(self):
+        sent: list[str] = []
+        prelim_done = asyncio.Event()
+        release_main = asyncio.Event()
+
+        async def on_prelim(msg: str) -> None:
+            sent.append(msg)
+            prelim_done.set()
+            release_main.set()
+
+        async def main_step(_messages: list[dict]) -> object:
+            await release_main.wait()
+            return text("Each boss rolls loot 3 times.")
+
+        client = ScriptedClient([main_step, text("!Hold on @someone, checking that now!")])
+        orch = Orchestrator(client, "small#high", self.kb, preliminary_delay=0.02)
+        result = await orch.ask(CTX, "how does dungeon loot work?", self.transcript, on_preliminary=on_prelim)
+        self.assertTrue(prelim_done.is_set())
+        self.assertEqual(len(sent), 1)
+        self.assertTrue(sent[0].startswith(f"{INVISIBLE}!{INVISIBLE}"))
+        self.assertNotIn("@someone", sent[0])
+        self.assertEqual(result.preliminary_reply, sent[0])
+        self.assertEqual(result.reply, "Each boss rolls loot 3 times.")
+
+        main_req, prelim_req = client.requests[0], client.requests[1]
+        self.assertEqual(prelim_req["model"], "small#high")
+        self.assertEqual(prelim_req["session_id"], main_req["session_id"])
+        self.assertEqual(prelim_req["tools"], main_req["tools"])
+        self.assertEqual(prelim_req["tool_choice"], "none")
+        self.assertEqual(prelim_req["max_retries"], 0)
+        self.assertEqual(prelim_req["messages"][:2], main_req["messages"][:2])
+        self.assertEqual(len(prelim_req["messages"]), 3, "no consecutive user messages")
+        self.assertTrue(prelim_req["messages"][2]["content"].startswith(main_req["messages"][2]["content"]))
+        self.assertIn(PRELIMINARY_REPLY_PROMPT, prelim_req["messages"][2]["content"])
+        self.assertEqual(self.transcript.steps, 1, "preliminary call does not inflate agent step count")
+        self.assertTrue(any(e["kind"] == "preliminary_reply" for e in self.transcript.events))
+
+    async def test_preliminary_reply_branches_mid_tool_call_with_in_progress_stub(self):
+        sent: list[str] = []
+        release_tool = asyncio.Event()
+
+        async def on_prelim(msg: str) -> None:
+            sent.append(msg)
+            release_tool.set()
+
+        class SlowDataAgent:
+            async def run(self, *_args, **_kwargs) -> str:
+                await release_tool.wait()
+                return "woodcutting 77"
+
+        client = ScriptedClient([
+            calls(("query_live_data", {"question": "my woodcutting"})),
+            text("Looking up your character stats now, hang tight!"),
+            text("Your woodcutting level is 77."),
+        ])
+        orch = Orchestrator(client, "small", self.kb, data_agent=SlowDataAgent(), preliminary_delay=0.02)  # type: ignore[arg-type]
+        result = await orch.ask(CTX, "what is my woodcutting?", self.transcript, on_preliminary=on_prelim)
+        self.assertEqual(sent, ["Looking up your character stats now, hang tight!"])
+        self.assertEqual(result.reply, "Your woodcutting level is 77.")
+
+        prelim_req = client.requests[1]
+        self.assertEqual(prelim_req["tool_choice"], "none")
+        self.assertEqual(prelim_req["messages"][-3]["role"], "assistant")
+        self.assertEqual(prelim_req["messages"][-2]["role"], "tool")
+        self.assertEqual(prelim_req["messages"][-2]["tool_call_id"], "call_0")
+        self.assertEqual(json.loads(prelim_req["messages"][-2]["content"]), {"status": "in_progress"})
+        self.assertEqual(prelim_req["messages"][-1], {"role": "user", "content": PRELIMINARY_REPLY_PROMPT})
+
+        # Ensure the live conversation sent on step 2 was never mutated by the branch.
+        step2_req = client.requests[2]
+        self.assertEqual(step2_req["messages"][-1]["role"], "tool")
+        self.assertEqual(step2_req["messages"][-1]["content"], "woodcutting 77")
+        self.assertFalse(any(PRELIMINARY_REPLY_PROMPT in str(m.get("content", "")) for m in step2_req["messages"]))
+
+    async def test_preliminary_reply_cancelled_if_main_finishes_while_prelim_in_flight(self):
+        sent: list[str] = []
+        prelim_started = asyncio.Event()
+        release_main = asyncio.Event()
+        never = asyncio.Event()
+
+        async def on_prelim(msg: str) -> None:
+            sent.append(msg)
+
+        async def main_step(_messages: list[dict]) -> object:
+            await release_main.wait()
+            return text("Final answer.")
+
+        async def slow_prelim(_messages: list[dict]) -> object:
+            prelim_started.set()
+            release_main.set()
+            await never.wait()
+            return text("Should never be sent")
+
+        client = ScriptedClient([main_step, slow_prelim])
+        orch = Orchestrator(client, "small", self.kb, preliminary_delay=0.02)
+        result = await orch.ask(CTX, "question?", self.transcript, on_preliminary=on_prelim)
+        self.assertTrue(prelim_started.is_set())
+        self.assertEqual(sent, [])
+        self.assertIsNone(result.preliminary_reply)
+        self.assertEqual(result.reply, "Final answer.")
+
+    async def test_preliminary_reply_failure_does_not_break_ask(self):
+        sent: list[str] = []
+        release_main = asyncio.Event()
+
+        async def on_prelim(msg: str) -> None:
+            sent.append(msg)
+
+        async def main_step(_messages: list[dict]) -> object:
+            await release_main.wait()
+            return text("Still answered.")
+
+        async def failing_prelim(_messages: list[dict]) -> object:
+            release_main.set()
+            raise RuntimeError("upstream hiccup")
+
+        client = ScriptedClient([main_step, failing_prelim])
+        orch = Orchestrator(client, "small", self.kb, preliminary_delay=0.02)
+        result = await orch.ask(CTX, "question?", self.transcript, on_preliminary=on_prelim)
+        self.assertEqual(sent, [])
+        self.assertEqual(result.reply, "Still answered.")
+        self.assertTrue(any(e["kind"] == "preliminary_reply_error" for e in self.transcript.events))
+
+    async def test_preliminary_reply_skipped_when_research_already_queued(self):
+        sent: list[str] = []
+        queue = ResearchQueue(mock.AsyncMock(return_value="x"))
+
+        def research(topic, reason, existing, ctx, question, parent):
+            return queue.submit(topic, reason, existing, Requester(ctx, question, None, parent))
+
+        async def on_prelim(msg: str) -> None:
+            sent.append(msg)
+
+        async def slow_final(_messages: list[dict]) -> object:
+            await asyncio.sleep(0.06)
+            return text("Checking the code, I'll ping you shortly.")
+
+        client = ScriptedClient([
+            calls(("request_deep_research", {"topic": "sailing exp", "reason": "miss"})),
+            slow_final,
+        ])
+        orch = Orchestrator(client, "small", self.kb, research=research, preliminary_delay=0.02)
+        result = await orch.ask(CTX, "sailing exp?", self.transcript, on_preliminary=on_prelim)
+        self.assertEqual(sent, [])
+        self.assertEqual(len(client.requests), 2)
+        self.assertEqual(result.research.status, "queued")
 
 
 # Chat history
@@ -1107,6 +1291,27 @@ class CogTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("e.g.", (await self.dispatch("!ask"))[0])
         self.service.settings = make_settings(self.base, ai_help_enabled=False)
         self.assertEqual(await self.dispatch("!ask hi"), ["AI help isn't turned on for this bot."])
+
+    async def test_ask_sends_preliminary_reply_before_final_and_keeps_it_out_of_history(self):
+        self.service.settings = dataclasses.replace(self.service.settings, ai_help_preliminary_delay_seconds=0.02)
+        release_main = asyncio.Event()
+
+        async def main_step(_messages: list[dict]) -> object:
+            await release_main.wait()
+            return text("Each boss rolls loot 3 times.")
+
+        async def prelim_step(_messages: list[dict]) -> object:
+            release_main.set()
+            return text("Hang tight, checking dungeon loot for you!")
+
+        self.client.script["small"] += [main_step, prelim_step]
+        replies = await self.dispatch("!ask how does dungeon loot work?", msg_id="a1")
+        self.assertEqual(replies, [
+            "Hang tight, checking dungeon loot for you!",
+            "Each boss rolls loot 3 times.",
+        ])
+        bot_entries = [e for e in self.service.history.snapshot("100") if e.is_bot]
+        self.assertEqual([e.text for e in bot_entries], ["Each boss rolls loot 3 times."])
 
 
 class TranscriptCleanupTests(unittest.TestCase):

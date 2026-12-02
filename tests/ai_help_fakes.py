@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import inspect
 import json
 import os
 import subprocess
@@ -47,12 +48,24 @@ class ScriptedClient:
         self.requests: list[dict[str, Any]] = []
         self.breaker = CircuitBreaker()
 
-    async def complete(self, *, model: str, messages: list[dict[str, Any]], tools=None, session_id=None, request_timeout=None):
+    async def complete(
+        self,
+        *,
+        model: str,
+        messages: list[dict[str, Any]],
+        tools=None,
+        tool_choice=None,
+        session_id=None,
+        request_timeout=None,
+        max_retries=None,
+    ):
         self.requests.append({
             "model": model,
             "messages": copy.deepcopy(messages),
             "tools": [t.name for t in tools] if tools else [],
+            "tool_choice": tool_choice,
             "session_id": session_id,
+            "max_retries": max_retries,
         })
         steps = self.script[model] if isinstance(self.script, dict) else self.script
         if not steps:
@@ -60,6 +73,8 @@ class ScriptedClient:
         step = steps.pop(0)
         if callable(step) and not isinstance(step, Completion):
             step = step(messages)
+            if inspect.isawaitable(step):
+                step = await step
         if isinstance(step, BaseException):
             raise step
         return step
