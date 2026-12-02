@@ -24,6 +24,7 @@ COG_CATEGORY_NAMES: dict[str | None, str] = {
     "RedeemRFCog": "Credits, Stock & Scrolls",
     "ExchangeCog": "Item Exchange",
     "ControlCog": "Character Control",
+    "AiHelpCog": "AI Help",
     "MusicCog": "Music",
     "GameCog": "Game & Towns",
     "BotStuffCog": "Bot & Processes",

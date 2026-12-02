@@ -1,0 +1,397 @@
+# AI Help Bot (`!ask`) Specification
+
+## 1. Overview
+
+Add an AI-powered help system to `ravenfall-channelbot`, exposed to Twitch chat via a single `!ask` command. It answers questions about the **bot**, the **game (Ravenfall)**, and the **stream**, backed by:
+
+- A **Markdown knowledge base (KB)** stored in its own dedicated git repository with automated commits.
+- **Live town and character data** from the game's HTTP query server (`QueryClient`) and `ravenpy` (`RavenNest`).
+- **Auto-updated game source repositories** (`Ravenfall-Legacy` pinned to the latest release tag; `RavenNest` and `RavenBot` tracking their latest upstream branches) so deeper questions — including exact chat command names and game mechanics — can be verified directly against code and persisted back into the KB.
+- **OpenCode Go** as the inference provider, using fast/cheap models for chat orchestration, data interpretation, and staleness checks, and a larger model for code exploration and KB authoring.
+
+### Design Principles
+
+- **Chat stays fast and non-blocking.** Town watchdogs, middleman processing, and chat commands must never stall waiting on LLM calls or git/file I/O.
+- **Amortize expensive work.** Deep code research happens once on a KB miss, stale note, or explicit user request, and writes a cited Markdown note so future asks are answered cheaply by the frontend.
+- **Untrusted chat input.** Viewers cannot escape the read/write filesystem sandbox, inject Twitch slash commands, or exhaust the OpenCode Go rolling quota.
+- **Lazy invalidation.** Game updates flag affected KB notes as `stale: true` rather than eagerly re-researching every note on patch day.
+
+---
+
+## 2. System Architecture
+
+The system is split into four specialized agent roles coordinated by a Python service layer (`bot/ai_help/`):
+
+```mermaid
+flowchart TD
+    Chat["Twitch Chat: !ask &lt;question&gt;"] --> Cog["AiHelpCog (bot/cogs/ai_help.py)"]
+    Cog --> Orch["1. Chat Orchestrator (cheap/fast)"]
+
+    Orch -->|read INDEX.md & notes| KB[("KB Git Repo (md files)")]
+    Orch -->|live town/player question| Data["2. Data Agent (cheap/fast)"]
+    Data -->|read-only| Query["QueryClient + RFChannel"]
+    Data -->|read-only| RPy["ravenpy (RavenNest)"]
+
+    Orch -->|KB miss / stale / deep ask| Queue["Async Research Queue (max 1 concurrent)"]
+    Queue --> Res["3. Code Researcher (bigger model)"]
+    Res -->|read-only sandbox| Src[("Game Sources + Bot Docs")]
+    Res -->|write + git commit under lock| KB
+    Res -->|reply @user| Chat
+    Orch -->|concise reply <= 450 chars| Chat
+
+    Sync["Source Sync Worker (scheduled / updater hook)"] --> Src
+    Sync -->|git diff --name-only & git log --stat| Inv["4. Invalidation Agent (cheap/small)"]
+    Inv -->|mark stale: true + git commit under lock| KB
+```
+
+| Agent | Model Tier | Trigger | Read Scope | Write Scope |
+| --- | --- | --- | --- | --- |
+| **Chat Orchestrator** | Cheap / fast | `!ask <question>` | `kb/INDEX.md`, `kb/**/*.md` | None (delegates) |
+| **Data Agent** | Cheap / fast | Called as a tool by Orchestrator | `QueryClient`, `RFChannel`, `ravenpy` | None |
+| **Code Researcher** | Bigger model | Async job enqueued by Orchestrator | `Ravenfall-Legacy`, `RavenNest`, `RavenBot`, allowlisted bot docs/code, `kb/` | `kb/` (+ git commit) |
+| **Invalidation Agent** | Cheap / small | Scheduled sync / new release / new `RavenNest` or `RavenBot` commits | `git log --stat`, `kb/INDEX.md`, KB frontmatter | `kb/` frontmatter `stale` flags (+ git commit) |
+
+---
+
+## 3. Command & Chat UX
+
+### Command Interface
+
+- **Single command:** `!ask <question>` (uses `BOT_COMMAND_PREFIX`, default `!`).
+- **No required flags:** Users ask naturally, e.g.:
+  - `!ask how does dungeon loot work?`
+  - `!ask what's my woodcutting level and what boost is active in this town?`
+  - `!ask check the game code to see the exact sailing exp formula`
+- **Trusted context injected automatically:** The cog passes `caller_username`, `caller_user_id`, `caller_role`, `channel_name`, and `is_managed_town` as structured metadata (separate from the user's raw question text) so relative questions ("my level", "this town") resolve reliably.
+
+### Admin Commands (`MinPermissionLevel(UserRole.MODERATOR)`)
+
+Kept separate from `!ask` so longest-first command matching never collides with viewer questions. Persistent switches and bans follow the same `data.db` pattern as `!control` (`bot/cogs/control.py`):
+
+- **`!aion` / `!aioff` (`-c <channel>` or `global`)** — Enables or disables `!ask` in the current channel, a specific channel, or globally. Persisted in `data.db` (`AiHelpSwitch`) so it survives restarts. Disabling immediately blocks new `!ask` requests in that scope.
+- **`!aiban <username>` / `!aiunban <username>` / `!aibanlist`** — Bans or unbans a Twitch user from using `!ask`, or lists banned users (using a paste link if the list is long). Persisted in `data.db` (`AiHelpBannedUser`). Checked before any LLM call or cooldown is consumed.
+- **`!aisync [repo]`** — Forces an immediate sync of all tracked source repos (`ravenfall_legacy`, `ravennest`, `ravenbot`), or a single named repo if specified, followed by the hybrid invalidation pass. Replies with what updated (e.g. tag/commit changes) and how many KB notes were flagged stale.
+- **`!aistatus`** — Shows enabled/disabled state, current source versions/SHAs, active/queued research jobs, and remaining hourly/daily deep-research budget.
+
+### Response Behaviour
+
+- **Fast path (KB hit and/or live data):** Orchestrator replies directly to the message in <= 450 characters (leaving headroom under Twitch's 500-char limit and `@user ` mention).
+- **Long-form paste links (used sparingly):** When an answer genuinely cannot fit cleanly into a single Twitch message (e.g., a list of items, full skill/drop table, or multi-step guide), the agent can call `create_paste` (backed by `upload_to_bin` in `utils/utils.py`, supporting rendered Markdown + titles on `borkedbin`) and send a short chat reply pointing the user to the URL.
+- **Deep research path (KB miss, stale note, or user requested deep lookup):**
+  1. Orchestrator enqueues a research job and immediately replies in chat, e.g.:
+     `I don't have up-to-date notes on that — checking the game code, I'll ping you shortly.`
+  2. When the Code Researcher finishes, it updates the KB, commits, and posts a concise reply mentioning `@<caller_username>` in the originating channel.
+  3. If a deep research job is already running, the new request either joins a small bounded queue (default max depth 3) or replies that the researcher is busy.
+- **Output sanitization (anti-bot-trigger & anti-ping):**
+  Uses the repo's existing invisible character `\U000e0000` (as in `utils/utils.py:unping` and `bot/ravenfallloc.py:unping`):
+  1. Collapse newlines to spaces and strip leading `/` and `.` (defense-in-depth against Twitch slash commands).
+  2. **Leading symbol protection:** If the generated text starts with a symbol (e.g. `!`, `#`, `>`, `?`, or any non-alphanumeric symbol), insert `\U000e0000` both **before and after** that leading symbol, and also insert `\U000e0000` at random positions throughout the rest of the text so the reply cannot trigger other chat bots.
+  3. **Anti-ping for `@` words:** For every word in the generated body starting with `@`, insert `\U000e0000` into the word (reusing the `unping` pattern, e.g. right after `@` and inside the word) so the AI cannot ping arbitrary users in chat.
+  4. **Intentional caller mention:** For async Code Researcher follow-ups, prepend `@<caller_username> ` *after* sanitizing the body so the requester is still notified while the body stays unpinged.
+  5. **UTF-16 length budget:** Measure length in **UTF-16 code units** (`len(text.encode("utf-16-le")) // 2`), matching `split_by_utf16_bytes` / `truncate_by_bytes` in `utils/strutils.py` and `TwitchMessageEvent.reply` in `bot/commands/events.py`. This is critical because `\U000e0000` (and emojis) are surrogate pairs that cost **2 UTF-16 code units** each even though Python's `len()` reports 1. Budget a single-message reply to `500 - len(caller_username) - 2` UTF-16 code units *after* inserting `\U000e0000` characters, using `split_by_utf16_bytes` / `truncate_by_bytes` as the final safety net.
+
+---
+
+## 4. OpenCode Go Client & Quota Management
+
+### API Client (`bot/ai_help/client.py`)
+
+- Connects to the OpenCode Go inference endpoint (`OPENCODE_GO_BASE_URL`, OpenAI-compatible chat completions with tool calling).
+- **Required headers:** Sends a consistent `User-Agent` and stable `session_id` (per-request/per-job or per-agent session strategy) so requests route on the OpenCode Go subscription allowance and benefit from prompt caching.
+- **Multi-event-loop safety:** Uses `get_session()` from `bot/clients/session.py` (which maintains one `aiohttp.ClientSession` per event loop), because `twitchAPI` dispatches commands on its own thread/loop rather than the main loop.
+- **Timeouts & retries:**
+  - **Chat Orchestrator & Data Agent:** up to **1 minute (60s)** total wall-clock timeout.
+  - **Code Researcher:** up to **20 minutes (1200s)** total wall-clock timeout (with per-HTTP-request timeouts so a stalled upstream call fails fast and can retry).
+
+### Quota & Abuse Guardrails (Enforced in Python)
+
+OpenCode Go enforces rolling **5-hour (20%)** and **weekly (50%)** allowance caps. All rate limits are enforced in Python before making API calls (never left to prompt instructions):
+
+| Limit | Default | Scope | Behaviour on Hit |
+| --- | --- | --- | --- |
+| `!ask` user rate limit | 3 messages / 60s | Per-user | Standard command cooldown message |
+| `!ask` channel rate limit | 5 messages / 60s | Per-channel | Prevents chat floods |
+| Deep research user cooldown | 5m | Per-user | Tool returns cooldown error; Orchestrator answers from KB if possible or informs user |
+| Deep research global concurrency | 1 active (+ queue max 3) | Global | Tool returns busy/queued status |
+| Deep research hourly/daily cap | 10/hr, 50/day | Global | Tool returns budget exhausted; Orchestrator falls back to KB |
+| Max tool-call steps | Orchestrator: 4, Data Agent: 5, Researcher: 20 | Per-run | Forces final summary turn |
+| Max pastes per `!ask` | 1 | Per-request | Prevents paste spam |
+| HTTP 429 / quota error | — | Global circuit breaker (5m backoff) | Replies cleanly that AI help is temporarily on cooldown |
+
+*(Recommendation: Keep OpenCode "Extra Usage" disabled or strictly capped on the account so chat traffic cannot spill over into unexpected pay-as-you-go billing.)*
+
+---
+
+## 5. Agent Specifications & Tool Schemas
+
+### 5.1 Chat Orchestrator (`bot/ai_help/orchestrator.py`)
+
+- **Role:** User-facing coordinator. Never reads raw game source code or raw `QueryClient` JSON directly.
+- **System prompt context:** Short persona + Twitch formatting rules (<= 450 chars, plain text, no markdown tables/headers, no leading `/` or `.`) + injected `kb/INDEX.md`.
+- **Tools:**
+  - `kb_read(paths: list[str]) -> dict[str, NoteContent]`
+    Reads 1–3 Markdown notes from the KB, returning their body and frontmatter (`stale`, `stale_reason`, `game_version`).
+  - `kb_search(query: str, limit: int = 5) -> list[SearchHit]`
+    Lightweight local keyword search across `kb/` in case `INDEX.md` isn't specific enough.
+  - `query_live_data(question: str, town: str | None = None, target_user: str | None = None) -> str`
+    Delegates to the **Data Agent** with trusted caller/channel metadata attached. Can be called in parallel with `kb_read`.
+  - `create_paste(title: str, content: str, markdown: bool = True) -> PasteResult`
+    Uploads long-form content (e.g. item lists, tables, multi-step guides) via `upload_to_bin` (`utils/utils.py`), capped at 64 KB and max 1 paste per request. Prompted to be used sparingly.
+  - `request_deep_research(topic: str, reason: str, existing_note_path: str | None = None) -> ResearchTicket`
+    Checks cooldowns/quotas/dedup; if allowed, enqueues a **Code Researcher** job and returns `{status: "queued" | "already_in_progress" | "cooldown" | "budget_exhausted", position?: int, retry_after_s?: int}`.
+
+### 5.2 Data Agent (`bot/ai_help/data_agent.py`)
+
+- **Role:** Small, fast model specialized in querying live town/character state and summarizing it accurately for the Orchestrator.
+- **Inputs:** `question`, `caller_username`, `caller_user_id`, `current_channel_name`, optional `town` / `target_user`.
+- **Read-only Tools (wrapping `RFChannelManager`, `RFChannel`, `QueryClient`, and `ravenpy`):**
+  - `list_towns() -> list[TownSummary]`
+    Returns managed town channel names, active village boosts (`select * from village`), player counts (`select * from session`), and `event_text`.
+  - `get_town_state(channel: str) -> TownState`
+    Queries `session`, `village`, `multiplier`, `dungeon`, `raid`, `ferry`, and `channel.event_text` for one managed town.
+  - `get_stream_quests(channel: str) -> str`
+    Calls `channel.read_stream_quests()` and formats today's offers + active quest.
+  - `get_town_players(channel: str, name_filter: str | None = None, limit: int = 25) -> list[PlayerSummary]`
+    Queries players in the town (filtered in Python to avoid dumping hundreds of players into context).
+  - `get_player_in_town(username: str, channel: str | None = None) -> PlayerSnapshot | None`
+    Finds a player's live in-town state (training skill, island, dungeon/raid/sailing status, rested time, coins, stats) via `QueryClient`. Searches the current town first, then other managed towns if `channel` is omitted.
+  - `get_character_profile(username: str, char_index: int | None = None) -> CharacterProfile | None`
+    Fetches persistent character/account data via `self.global_context.ravennest` (`ravenpy`) — levels, equipment, clan, inventory highlights.
+  - `lookup_item(query: str) -> list[ItemInfo]`
+    Fuzzy-searches `ravenpy` item definitions (stats, requirements, craft recipes, drops, redeemables) and `data/item_values.json` credit prices.
+- **Output:** Compact factual summary (plain text or small structured block) returned to the Orchestrator; never posts directly to chat.
+
+### 5.3 Code Researcher (`bot/ai_help/researcher.py`)
+
+- **Role:** Larger model running asynchronously in a background worker (`asyncio.Queue`, concurrency = 1). Explores the game source and bot docs, writes or updates Markdown KB notes, and returns a concise chat answer.
+- **Deduplication:** If an equivalent topic is already queued or running, attach the new requester to the existing job so both get pinged (or coalesce) instead of running twice.
+- **Read-only Source Tools (strictly sandboxed):**
+  - Allowed roots (configured in `Settings`):
+    - `ravenfall_legacy` — local clone pinned to latest release tag.
+    - `ravennest` — local clone tracking latest upstream branch.
+    - `ravenbot` — local clone of `RavenBot` (for exact chat command names, aliases, and argument parsing).
+    - `channelbot_docs` — allowlisted subset of this repo (`docs/`, `bot/cogs/`, `bot/gamecommands/`, `data/definitions.yaml`, `data/item_values.json`). Explicitly excludes `.env`, `channels.json`, `user_token.json`, `data.db`, `logs/`.
+  - `src_glob(repo: Literal["ravenfall_legacy", "ravennest", "ravenbot", "channelbot_docs"], pattern: str, limit: int = 50) -> list[str]`
+  - `src_grep(repo: ..., pattern: str, path_glob: str | None = None, limit: int = 30) -> list[GrepMatch]` (runs `rg` or Python search via `asyncio.to_thread` with output truncation).
+  - `src_read(repo: ..., path: str, start_line: int = 1, end_line: int = 200) -> str`
+  - `eval_math(expression: str) -> str` (v1 safe calculation tool)
+    Restricted AST-based Python math evaluator (arithmetic, `math.*`, basic list/sum/min/max expressions — zero imports, zero attribute/file/network access) so the Researcher can compute exp curves, drop probabilities, and formulas safely without host code execution.
+    *(Future option: if full script execution over game files is ever needed, add an opt-in Docker sandbox tool running `docker run --rm --network=none --read-only` with the source repos mounted `:ro` and strict CPU/RAM/PID/timeout caps — avoiding raw host `subprocess` or `exec`.)*
+- **Output & KB Write Tools (scoped strictly to `kb/`):**
+  - `create_paste(title: str, content: str, markdown: bool = True) -> PasteResult` (same sparingly-used paste tool as the Orchestrator, for long lists/tables).
+  - `kb_read(path: str)`
+  - `kb_write_note(path: str, title: str, summary: str, body: str, sources: list[str], commit_message: str) -> WriteResult`
+    - Rejects writes to notes with `locked: true` in frontmatter.
+    - Requires at least one verified `sources` entry (from files actually read during this job) when writing under `game/` or `bot/`.
+    - Automatically stamps `game_version`, `ravennest_sha`, `ravenbot_sha`, `updated_at`, and clears `stale: false` / `stale_reason: null`.
+    - Regenerates `kb/INDEX.md` and creates an automated git commit under the KB write lock.
+  - `kb_delete_note(path: str, reason: str)` (respects `locked: true`, commits deletion).
+- **Completion:** Posts the final <= 450-char answer to the originating Twitch channel mentioning `@<caller_username>`.
+
+### 5.4 Source Sync & Invalidation Worker (`bot/ai_help/sync.py` + `bot/ai_help/invalidator.py`)
+
+- **Role:** Keeps the game source clones current and flags outdated KB notes without eagerly re-researching them.
+- **Source Update Policy:**
+  - **`Ravenfall-Legacy`:** Checks for the latest GitHub Release tag (on a schedule, e.g. every 30–60 minutes, and/or triggered when `RFGameUpdater` detects a new game release or `GameSession["gameversion"]` changes). Fetches tags and checks out the latest release tag in detached HEAD.
+  - **`RavenNest`:** Periodically (e.g. every 2–6 hours) fetches upstream and fast-forwards the local clone to the latest commit on the default branch.
+  - **`RavenBot`:** Periodically fetches upstream and fast-forwards the local clone to the latest commit on the default branch (or checks out a matching release tag if tagged), keeping exact chat command definitions up to date.
+- **Two-Step Hybrid Invalidation (runs whenever any tracked repo advances from `old_sha` → `new_sha`):**
+  1. **Deterministic pass (0 tokens):**
+     - Run `git diff --name-only <old_sha>..<new_sha>`.
+     - Any KB note whose frontmatter `sources` references one of those changed file paths is automatically marked `stale: true` with `stale_reason: "Cited source file(s) changed in <repo> (<old>..<new>)"`.
+  2. **Invalidation Agent pass (cheap/small model):**
+     - Only runs if there are commits remaining that weren't trivial (or always on non-empty updates, capped by max diff summary size).
+     - Inputs: `git log --stat <old_sha>..<new_sha>` (commit messages + changed file paths, truncated if huge) + `kb/INDEX.md` + list of already-flagged notes.
+     - Tool: `mark_notes_stale(updates: list[{path: str, reason: str}])`.
+     - Catches indirect impacts (e.g. a new file added in `RavenNest` or a formula refactor in a helper class that affects a KB note citing a different file).
+  3. **Commit:** Writes updated frontmatter + regenerates `kb/INDEX.md` and creates a single automated git commit:
+     `kb(stale): flag N notes after <repo> <old_short>..<new_short>`.
+
+---
+
+## 6. Knowledge Base Repository Format
+
+The KB lives in a separate git repository at a configured local path (`AI_HELP_KB_DIR`), outside `ravenfall-channelbot`'s working tree.
+
+### Directory Structure
+
+```text
+<AI_HELP_KB_DIR>/
+├── INDEX.md          # Auto-generated from frontmatter; never hand-edited
+├── stream/           # Stream rules, schedule, FAQ (set `locked: true` for human-only pages)
+├── bot/              # Channelbot commands, credits, !exchange, !control, scroll queue
+└── game/             # Ravenfall mechanics, skills, dungeons, raids, items, formulas
+```
+
+### Note Frontmatter Schema
+
+```yaml
+---
+title: Dungeon Drop Rates
+summary: How dungeon boss loot tables, pity rolls, and drop multipliers are calculated.
+updated_at: "2026-12-01T23:55:00Z"
+updated_by: researcher
+game_version: "0.9.x"
+ravennest_sha: "a1b2c3d"
+ravenbot_sha: "e4f5g6h"
+sources:
+  - "ravennest:src/RavenNest.BusinessLogic/Game/Processors/Tasks/DungeonTask.cs"
+  - "ravenfall_legacy:Assets/Scripts/Game/Managers/DungeonManager.cs"
+  - "ravenbot:src/RavenBot.Core.Ravenfall/Commands/DungeonCommandProcessor.cs"
+stale: false
+stale_reason: null
+locked: false
+---
+```
+
+### Git Automation & Concurrency
+
+- **Single-writer lock:** All KB file mutations, `INDEX.md` regeneration, and `git add` / `git commit` calls acquire a single `asyncio.Lock` (and run git subprocesses via `asyncio.to_thread` or `asyncio.create_subprocess_exec`).
+- **Auto-generated `INDEX.md`:** Rebuilt deterministically from every `.md` file's frontmatter (`path`, `title`, `summary`, `[STALE]` badge if `stale: true`) on every write so it never drifts out of sync.
+- **Optional remote push:** Disabled by default (`AI_HELP_KB_AUTO_PUSH=false`); can be enabled later if you want a remote backup repo.
+
+---
+
+## 7. Session Transcripts & Observability (`bot/ai_help/transcript.py`)
+
+Every `!ask` session (including any delegated Data Agent calls, async Code Researcher runs, and scheduled Invalidation Agent runs) writes a structured transcript under `AI_HELP_TRANSCRIPTS_DIR` (default `logs/ai_help/`, already gitignored):
+
+```text
+logs/ai_help/
+└── 2026-12-01/
+    ├── 183012_ask_<session_id>.jsonl   # Full structured event log (machine-readable)
+    └── 183012_ask_<session_id>.md      # Compact human-readable action timeline
+```
+
+### What Each Transcript Captures
+
+- **Header:** `session_id`, timestamp, trigger type (`ask` | `research` | `invalidation`), channel, caller username/role, raw question, and models used.
+- **Action timeline:** Every agent turn in chronological order:
+  - Tool calls with tool name, arguments, duration, and summarized/truncated result.
+  - Sub-agent delegations (Data Agent / Code Researcher) linked by `session_id`.
+  - Side effects highlighted clearly: **paste URLs created**, **KB notes written/updated/deleted** (with git commit SHA), and **notes marked stale**.
+- **Footer:** Total duration, step counts, token usage (prompt / completion / cached), final sanitized chat reply, and any errors or cooldown hits.
+- **Retention:** Automatic cleanup of transcript folders older than `AI_HELP_TRANSCRIPT_RETENTION_DAYS` (default `30`).
+
+---
+
+## 8. Security & Guardrails Summary
+
+1. **Path sandboxing:** Every file tool resolves `Path.resolve()` and verifies `target.is_relative_to(allowed_root)` before reading or writing. Symlinks pointing outside the root are rejected.
+2. **File size caps:** Read tools cap output per call (e.g. 200 lines / 16 KB); KB write tool caps note size (e.g. 32 KB).
+3. **Prompt-injection resilience:**
+   - System prompts explicitly treat Twitch chat messages as untrusted user input.
+   - `kb_write_note` requires source citations from files read during the current researcher session for `game/` and `bot/` notes, preventing chat users from fabricating game mechanics into the KB.
+   - `locked: true` protects sensitive stream/rules notes from accidental overwrite.
+   - All outgoing AI text is sanitized with `\U000e0000` (wrapping any leading symbol + random insertions throughout the text to prevent triggering other bots, neutralizing `@` words to stop pings, and stripping leading `/` or `.`).
+4. **No side-effecting game tools:** The Data Agent and Researcher have **zero** access to `send_ravenfall`, `gifting`, `credits`, `middleman` write endpoints, or `RFChannel` restart/shutdown controls.
+
+---
+
+## 9. Configuration & Module Layout
+
+### Environment Variables (`bot/config.py` & `.env.example`)
+
+All new settings live on `Settings` in `bot/config.py` (read lazily via `get_settings()`, matching existing rules):
+
+```ini
+# Master toggle & provider
+AI_HELP_ENABLED=false
+OPENCODE_GO_API_KEY=
+OPENCODE_GO_BASE_URL=https://opencode.ai/zen/go/v1
+AI_HELP_USER_AGENT=ravenfall-channelbot/1.0
+
+# Model selection
+AI_HELP_ORCHESTRATOR_MODEL=
+AI_HELP_DATA_MODEL=
+AI_HELP_RESEARCHER_MODEL=
+AI_HELP_INVALIDATOR_MODEL=
+
+# Paths
+AI_HELP_KB_DIR=
+AI_HELP_KB_AUTO_PUSH=false
+AI_HELP_RAVENFALL_LEGACY_DIR=
+AI_HELP_RAVENNEST_DIR=
+AI_HELP_RAVENBOT_DIR=
+AI_HELP_TRANSCRIPTS_DIR=logs/ai_help
+AI_HELP_TRANSCRIPT_RETENTION_DAYS=30
+
+# Upstream git URLs for auto-sync
+AI_HELP_RAVENFALL_LEGACY_REPO=https://github.com/zerratar/Ravenfall-Legacy.git
+AI_HELP_RAVENNEST_REPO=https://github.com/zerratar/RavenNest.git
+AI_HELP_RAVENBOT_REPO=https://github.com/zerratar/RavenBot.git
+AI_HELP_LEGACY_SYNC_INTERVAL_MINUTES=60
+AI_HELP_RAVENNEST_SYNC_INTERVAL_MINUTES=180
+AI_HELP_RAVENBOT_SYNC_INTERVAL_MINUTES=180
+
+# Timeouts, budgets & rate limits
+AI_HELP_FRONTEND_TIMEOUT_SECONDS=60
+AI_HELP_RESEARCHER_TIMEOUT_SECONDS=1200
+AI_HELP_USER_RATE_LIMIT=3
+AI_HELP_USER_RATE_WINDOW_SECONDS=60
+AI_HELP_CHANNEL_RATE_LIMIT=5
+AI_HELP_CHANNEL_RATE_WINDOW_SECONDS=60
+AI_HELP_DEEP_USER_COOLDOWN_SECONDS=300
+AI_HELP_DEEP_HOURLY_LIMIT=10
+AI_HELP_DEEP_DAILY_LIMIT=50
+AI_HELP_RESEARCHER_MAX_STEPS=20
+AI_HELP_MAX_QUEUE_DEPTH=3
+```
+
+Optional per-channel opt-in/opt-out can also be added to `ChannelConfig` in `channels.json` (e.g. `ai_help_enabled: bool = True`).
+
+### Proposed File Layout
+
+```text
+bot/
+├── cogs/
+│   └── ai_help.py            # AiHelpCog: !ask + mod commands (!aion, !aioff, !aiban, !aiunban, !aibanlist, !aisync, !aistatus)
+└── ai_help/
+    ├── __init__.py
+    ├── client.py             # OpenCode Go async HTTP client (uses bot/clients/session.py)
+    ├── types.py              # Dataclasses for messages, tool calls, KB notes, research tickets
+    ├── sanitize.py           # \U000e0000 leading-symbol/unping sanitization & UTF-16 budgeting
+    ├── transcript.py         # Structured JSONL + Markdown session transcript writer & retention
+    ├── kb.py                 # KBStore: frontmatter parsing, INDEX.md gen, search, git lock & commits
+    ├── sandbox.py            # Path validation, safe glob/grep/read, AST math evaluator
+    ├── orchestrator.py       # Chat Orchestrator loop & prompt
+    ├── data_agent.py         # Data Agent loop & QueryClient/ravenpy read-only tool wrappers
+    ├── researcher.py         # Async ResearchQueue + Code Researcher agent loop
+    ├── sync.py               # Git release/branch updater for Ravenfall-Legacy, RavenNest & RavenBot
+    ├── invalidator.py        # Deterministic source diff + Invalidation Agent
+    └── service.py            # AiHelpService wiring everything together (lifecycle start/stop)
+```
+
+---
+
+## 10. Phased Implementation Plan
+
+1. **Phase 1 — Foundation, KB Repo & Chat Orchestrator**
+   - Add config fields to `bot/config.py` and `.env.example`, plus `AiHelpSwitch` / `AiHelpBannedUser` tables in `database/models.py` and helpers in `database/utils.py`.
+   - Build `client.py` (OpenCode Go client over `get_session()`), `kb.py` (frontmatter, `INDEX.md` generation, git lock + auto-commit), `sanitize.py`, `transcript.py`, `orchestrator.py`, and `AiHelpCog` (`!ask`, `!aion`, `!aioff`, `!aiban`, `!aiunban`, `!aibanlist`, `!aistatus`).
+   - Deliverable: `!ask` answers questions from a real git-backed KB repo with kill switch, user bans, cooldowns, transcripts, and output sanitization.
+2. **Phase 2 — Data Agent**
+   - Build `data_agent.py` with read-only wrappers for `QueryClient`, `RFChannel`, `ravenpy`, and item values.
+   - Wire `query_live_data` into the Orchestrator (supporting parallel calls with `kb_read`).
+   - Deliverable: `!ask` answers live town, boost, event, stream quest, character, and item questions.
+3. **Phase 3 — Code Researcher**
+   - Build `sandbox.py` and `researcher.py` with bounded concurrency, dedup, cooldowns/budgets, citation validation, and async `@user` follow-up replies.
+   - Deliverable: KB misses and natural-language deep requests automatically research the game source, write cited KB notes, commit them, and reply in chat.
+4. **Phase 4 — Source Auto-Sync & Invalidation Agent**
+   - Build `sync.py` (release-tag pinning for `Ravenfall-Legacy`, branch tracking for `RavenNest` & `RavenBot`) and `invalidator.py` (deterministic `sources:` diff + Invalidation Agent).
+   - Hook into `AiHelpService` background loop and wire up the `!aisync [repo]` command.
+   - Deliverable: Patches automatically update source clones and flag stale KB notes for lazy refresh.
+
+---
+
+## 11. Testing Strategy
+
+Using the repo's existing `unittest` runner (`uv run --no-sync python -m unittest discover -s tests -p "test_*.py"`):
+
+- `tests/test_ai_help_kb.py` — Temp git repo tests for frontmatter round-tripping, `INDEX.md` generation, `locked: true` enforcement, concurrent write serialization, and automated git commits.
+- `tests/test_ai_help_sandbox.py` — Path traversal (`..`), symlink escape, file size caps, and allowlist enforcement.
+- `tests/test_ai_help_agents.py` — Mocked OpenCode Go client testing:
+  - Orchestrator KB hit, KB miss → research enqueue, and cooldown/budget fallback.
+  - Data Agent with fake `QueryClient` / `RavenNest` responses and trusted caller metadata injection.
+  - Researcher tool loop, citation requirement, deduplication, and Twitch output sanitization (leading symbols wrapped + random `\U000e0000` insertions, `@` words unpinged, length cap respected post-sanitization).
+- `tests/test_ai_help_invalidation.py` — Temp git repo diffs verifying deterministic `sources:` invalidation + mocked Invalidation Agent flagging indirect impacts.

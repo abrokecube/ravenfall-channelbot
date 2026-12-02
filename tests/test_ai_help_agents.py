@@ -1,0 +1,869 @@
+"""Run with: python -m unittest tests.test_ai_help_agents
+
+The AI help agents with a scripted stand-in for OpenCode Go: output sanitizing,
+the HTTP client, the Chat Orchestrator, the research queue and Code Researcher,
+the Data Agent (fake towns and RavenNest), the service and the `!ask` cog.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import random
+import tempfile
+import unittest
+from contextlib import asynccontextmanager
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+from aiohttp import web
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+from sqlalchemy.pool import StaticPool
+
+from bot.ai_help import data_agent as data_agent_module
+from bot.ai_help.client import (
+    AiUnavailableError,
+    OpenCodeGoClient,
+    QuotaExceededError,
+    SESSION_HEADER,
+    run_agent_loop,
+)
+from bot.ai_help.data_agent import DataAgent
+from bot.ai_help.kb import KBStore, dump_note
+from bot.ai_help.orchestrator import Orchestrator
+from bot.ai_help.researcher import FAILED_REPLY, CodeResearcher, ResearchJob, ResearchQueue, topic_key
+from bot.ai_help.sandbox import SourceSandbox
+from bot.ai_help.sanitize import INVISIBLE, reply_budget, sanitize, unping_mentions, utf16_len, with_mention
+from bot.ai_help.service import AiHelpService
+from bot.ai_help.sync import SourceSyncer
+from bot.ai_help.transcript import Transcript, cleanup_transcripts
+from bot.ai_help.types import AskContext, Requester, Tool
+from bot.clients.session import close_session
+from bot.cogs import ai_help as ai_help_cog
+from bot.cogs.ai_help import AiHelpCog
+from bot.commands.dispatchers import CommandDispatcher
+from bot.commands.enums import EventSource, UserRole
+from bot.commands.event_manager import EventManager
+from bot.commands.events import TwitchMessageEvent
+from bot.commands.global_context import GlobalContext
+from bot.config import Settings
+from bot.streamquests import RunningQuest, StreamQuestOffer
+from database.models import Base, User
+from tests.ai_help_fakes import ScriptedClient, calls, text
+
+CTX = AskContext(
+    caller_username="alice",
+    caller_user_id="1001",
+    caller_role="user",
+    channel_name="town1",
+    channel_id="100",
+    is_managed_town=True,
+    message_id="msg-1",
+)
+
+
+def write_note(root: Path, path: str, title: str, summary: str, body: str, **meta) -> None:
+    target = root / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(dump_note({"title": title, "summary": summary, **meta}, body), encoding="utf-8")
+
+
+# Sanitizing
+
+
+class SanitizeTests(unittest.TestCase):
+    def test_leading_symbol_is_wrapped_and_text_sprinkled(self):
+        out = sanitize("!train fishing is how you start training the fishing skill in any town", rng=random.Random(3))
+        self.assertTrue(out.startswith(f"{INVISIBLE}!{INVISIBLE}"))
+        self.assertGreater(out.count(INVISIBLE), 2, "random insertions expected after the leading symbol")
+        self.assertEqual(out.replace(INVISIBLE, ""), "!train fishing is how you start training the fishing skill in any town")
+
+    def test_plain_text_is_left_alone(self):
+        self.assertEqual(sanitize("Dungeons drop loot."), "Dungeons drop loot.")
+
+    def test_slash_and_dot_commands_are_stripped(self):
+        self.assertEqual(sanitize("/ban someone"), "ban someone")
+        self.assertEqual(sanitize(" ./me dances\n\nhere"), "me dances here")
+        self.assertEqual(sanitize("..."), "")
+
+    def test_mentions_are_unpinged(self):
+        out = unping_mentions("ask @moderator or @ab, mail a@b.com")
+        self.assertIn(f"@{INVISIBLE}moder", out)
+        self.assertNotIn("moderator", out)
+        self.assertEqual(out.replace(INVISIBLE, ""), "ask @moderator or @ab, mail a@b.com")
+        self.assertIn(f"@{INVISIBLE}ab,", out)
+        self.assertIn("a@b.com", out)
+        self.assertNotIn("@moderator", sanitize("hi @moderator"))
+
+    def test_links_are_not_broken(self):
+        out = sanitize("#1 see https://bin.example.com/abc.md for details " + "word " * 30, rng=random.Random(1))
+        self.assertIn("https://bin.example.com/abc.md", out)
+
+    def test_budget_counts_utf16_units(self):
+        username = "someviewer"
+        budget = reply_budget(username)
+        long = "!" + "🙂 dungeon loot explained " * 60
+        out = sanitize(long, budget, rng=random.Random(5))
+        self.assertLessEqual(utf16_len(out), budget)
+        self.assertGreater(utf16_len(out), budget - 40)
+        self.assertTrue(out.endswith("…"))
+
+    def test_with_mention_fits_one_message(self):
+        msg = with_mention("alice", "@bob " + "x" * 600)
+        self.assertTrue(msg.startswith("@alice "))
+        self.assertNotIn("@bob", msg)
+        self.assertLessEqual(utf16_len(msg), 500)
+
+
+# HTTP client
+
+
+class ClientHttpTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.requests: list[dict] = []
+        self.responses: list[tuple[int, dict | str]] = []
+
+        async def handler(request: web.Request):
+            self.requests.append({"headers": dict(request.headers), "json": await request.json()})
+            status, body = self.responses.pop(0)
+            return web.Response(status=status, text=body if isinstance(body, str) else json.dumps(body))
+
+        app = web.Application()
+        app.router.add_post("/v1/chat/completions", handler)
+        self.runner = web.AppRunner(app)
+        await self.runner.setup()
+        site = web.TCPSite(self.runner, "127.0.0.1", 0)
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]
+        self.client = OpenCodeGoClient("key123", f"http://127.0.0.1:{port}/v1/", "test-agent/1", retry_backoff=0)
+
+    async def asyncTearDown(self):
+        await close_session()
+        await self.runner.cleanup()
+
+    async def test_tool_call_round_trip_with_headers(self):
+        self.responses = [(200, {
+            "choices": [{"finish_reason": "tool_calls", "message": {
+                "role": "assistant", "content": None,
+                "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "echo", "arguments": '{"x": 2}'}}],
+            }}],
+            "usage": {"prompt_tokens": 50, "completion_tokens": 5, "prompt_tokens_details": {"cached_tokens": 40}},
+        }), (200, {"choices": [{"finish_reason": "stop", "message": {"role": "assistant", "content": "done 4"}}]})]
+
+        async def echo(x: int):
+            return {"double": x * 2}
+
+        transcript = Transcript(None, "ask")
+        messages = [{"role": "user", "content": "hi"}]
+        answer = await run_agent_loop(
+            self.client, model="m1", messages=messages,
+            tools=[Tool("echo", "Echo", {"type": "object", "properties": {"x": {"type": "integer"}}}, echo)],
+            max_steps=3, session_id="sess-1", transcript=transcript,
+        )
+        self.assertEqual(answer, "done 4")
+        first = self.requests[0]
+        self.assertEqual(first["headers"]["Authorization"], "Bearer key123")
+        self.assertEqual(first["headers"]["User-Agent"], "test-agent/1")
+        self.assertEqual(first["headers"][SESSION_HEADER], "sess-1")
+        self.assertEqual(first["json"]["model"], "m1")
+        self.assertEqual(first["json"]["tools"][0]["function"]["name"], "echo")
+        tool_msg = self.requests[1]["json"]["messages"][-1]
+        self.assertEqual(tool_msg, {"role": "tool", "tool_call_id": "c1", "content": '{"double": 4}'})
+        self.assertEqual(transcript.usage.cached_tokens, 40)
+
+    async def test_quota_error_opens_the_circuit_breaker(self):
+        self.responses = [(429, "rate limited")]
+        with self.assertRaises(QuotaExceededError):
+            await self.client.complete(model="m", messages=[])
+        self.assertGreater(self.client.breaker.retry_after(), 200)
+        with self.assertRaises(AiUnavailableError):
+            await self.client.complete(model="m", messages=[])
+        self.assertEqual(len(self.requests), 1, "no request while the breaker is open")
+
+    async def test_server_errors_are_retried(self):
+        self.responses = [(502, "bad gateway"), (200, {"choices": [{"message": {"content": "ok"}}]})]
+        result = await self.client.complete(model="m", messages=[])
+        self.assertEqual(result.content, "ok")
+        self.assertEqual(len(self.requests), 2)
+
+
+# Agent loop limits
+
+
+class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
+    async def test_max_steps_forces_a_final_answer_without_tools(self):
+        async def ping():
+            return "pong"
+
+        client = ScriptedClient([calls(("ping", {})), calls(("ping", {})), text("final")])
+        answer = await run_agent_loop(
+            client, model="m", messages=[{"role": "user", "content": "x"}],
+            tools=[Tool("ping", "", {"type": "object", "properties": {}}, ping)], max_steps=2,
+        )
+        self.assertEqual(answer, "final")
+        self.assertEqual(client.requests[2]["tools"], [])
+
+    async def test_bad_tool_calls_return_errors_to_the_model(self):
+        async def needs_x(x: int):
+            return x
+
+        client = ScriptedClient([calls(("missing", {}), ("needs_x", {"y": 1})), text("ok")])
+        await run_agent_loop(
+            client, model="m", messages=[], max_steps=3,
+            tools=[Tool("needs_x", "", {"type": "object", "properties": {}}, needs_x)],
+        )
+        results = client.tool_results(1)
+        self.assertIn("Unknown tool", results[0]["error"])
+        self.assertIn("Bad arguments", results[1]["error"])
+
+
+# Orchestrator
+
+
+class OrchestratorTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.kb_root = Path(self.tmp.name) / "kb"
+        write_note(self.kb_root, "game/dungeons.md", "Dungeon Loot", "How dungeon loot is rolled.",
+                   "Each boss rolls loot 3 times.", sources=["ravennest:src/D.cs"], stale=False)
+        write_note(self.kb_root, "game/sailing.md", "Sailing", "Sailing exp.", "Old formula.",
+                   stale=True, stale_reason="Cited source changed")
+        self.kb = KBStore(self.kb_root)
+        (self.kb_root / "INDEX.md").write_text(KBStore.build_index(self.kb.list_notes_sync()), encoding="utf-8")
+        self.transcript = Transcript(None, "ask")
+
+    async def asyncTearDown(self):
+        self.tmp.cleanup()
+
+    async def test_kb_hit_answers_from_notes(self):
+        client = ScriptedClient([
+            calls(("kb_read", {"paths": ["game/dungeons.md"]})),
+            text("Each boss rolls loot 3 times."),
+        ])
+        orch = Orchestrator(client, "small", self.kb)
+        result = await orch.ask(CTX, "how does dungeon loot work?", self.transcript)
+        self.assertEqual(result.reply, "Each boss rolls loot 3 times.")
+        self.assertEqual(result.notes_read, ["game/dungeons.md"])
+        first = client.requests[0]
+        self.assertIn("game/dungeons.md", first["messages"][0]["content"], "INDEX.md is in the system prompt")
+        self.assertIn('"caller_username": "alice"', first["messages"][1]["content"])
+        self.assertEqual(first["messages"][2]["role"], "user")
+        self.assertIn("how does dungeon loot work?", first["messages"][2]["content"])
+        self.assertEqual(first["tools"], ["kb_read", "kb_search", "create_paste"])
+        note = client.tool_results(1)[0]["game/dungeons.md"]
+        self.assertFalse(note["stale"])
+        self.assertIn("3 times", note["body"])
+
+    async def test_kb_miss_queues_research(self):
+        queue = ResearchQueue(mock.AsyncMock(return_value="x"))
+        submitted = []
+
+        def research(topic, reason, existing, ctx, question, parent):
+            ticket = queue.submit(topic, reason, existing, Requester(ctx, question, None, parent))
+            submitted.append((topic, existing, parent))
+            return ticket
+
+        client = ScriptedClient([
+            calls(("kb_read", {"paths": ["game/sailing.md"]})),
+            calls(("request_deep_research", {"topic": "sailing exp formula", "reason": "note is stale",
+                                             "existing_note_path": "game/sailing.md"})),
+            text("Checking the game code, I'll ping you shortly."),
+        ])
+        orch = Orchestrator(client, "small", self.kb, research=research)
+        result = await orch.ask(CTX, "what is the sailing exp formula?", self.transcript)
+        self.assertEqual(result.research.status, "queued")
+        self.assertEqual(submitted, [("sailing exp formula", "game/sailing.md", self.transcript.session_id)])
+        self.assertTrue(client.tool_results(1)[0]["game/sailing.md"]["stale"])
+        self.assertEqual(client.tool_results(2)[0], {"status": "queued", "position": 1})
+        self.assertIn("request_deep_research", client.requests[0]["tools"])
+
+    async def test_research_cooldown_falls_back_to_kb_answer(self):
+        def research(*_args):
+            from bot.ai_help.types import ResearchTicket
+            return ResearchTicket("cooldown", retry_after_s=120)
+
+        client = ScriptedClient([
+            calls(("request_deep_research", {"topic": "dungeon loot", "reason": "user asked to check code"})),
+            calls(("kb_read", {"paths": ["game/dungeons.md"]})),
+            text("Can't check the code right now, but from my notes: each boss rolls loot 3 times."),
+        ])
+        orch = Orchestrator(client, "small", self.kb, research=research)
+        result = await orch.ask(CTX, "check the code for dungeon loot", self.transcript)
+        self.assertEqual(client.tool_results(1)[0], {"status": "cooldown", "retry_after_s": 120})
+        self.assertEqual(result.research.status, "cooldown")
+        self.assertIn("3 times", result.reply)
+
+    async def test_only_one_paste_per_question(self):
+        paste = mock.AsyncMock(return_value="https://bin.example/abc")
+        client = ScriptedClient([
+            calls(("create_paste", {"title": "Items", "content": "| a |"}), ("create_paste", {"title": "More", "content": "b"})),
+            text("Full list: https://bin.example/abc"),
+        ])
+        orch = Orchestrator(client, "small", self.kb, paste=paste)
+        result = await orch.ask(CTX, "list all items", self.transcript)
+        self.assertEqual(result.paste_url, "https://bin.example/abc")
+        paste.assert_awaited_once_with("Items", "| a |", True)
+        self.assertIn("Only one paste", client.tool_results(1)[1]["error"])
+
+
+# Research queue and researcher
+
+
+def requester(name: str, user_id: str, send=None, question: str = "q") -> Requester:
+    ctx = AskContext(name, user_id, "user", "town1", "100", True, f"m-{name}")
+    return Requester(ctx, question, send)
+
+
+class ResearchQueueTests(unittest.IsolatedAsyncioTestCase):
+    def make_queue(self, **kwargs) -> tuple[ResearchQueue, list[float]]:
+        now = [1000.0]
+        defaults = dict(user_cooldown_s=300, hourly_limit=10, daily_limit=50, max_queue_depth=3)
+        defaults.update(kwargs)
+        return ResearchQueue(mock.AsyncMock(return_value="answer"), clock=lambda: now[0], **defaults), now
+
+    async def test_dedup_attaches_requester_to_existing_job(self):
+        queue, _ = self.make_queue()
+        first = queue.submit("sailing exp formula", "miss", None, requester("alice", "1"))
+        dup = queue.submit("What is the formula for sailing exp?", "miss", None, requester("bob", "2"))
+        self.assertEqual(first.status, "queued")
+        self.assertEqual(dup.status, "already_in_progress")
+        self.assertEqual(dup.job_id, first.job_id)
+        job = queue._queue[0]
+        self.assertEqual([r.context.caller_username for r in job.requesters], ["alice", "bob"])
+        same_note = queue.submit("totally different words", "stale", None, requester("carol", "3"))
+        self.assertEqual(same_note.status, "queued")
+        by_note = queue.submit("x", "stale", "game/a.md", requester("dave", "4"))
+        again = queue.submit("y", "stale", "game/a.md", requester("erin", "5"))
+        self.assertEqual(by_note.status, "queued")
+        self.assertEqual(again.status, "already_in_progress")
+        self.assertEqual(queue.budget()["hourly_remaining"], 7, "joining a job costs no budget")
+
+    async def test_user_cooldown_budget_and_queue_depth(self):
+        queue, now = self.make_queue(hourly_limit=3, daily_limit=4, max_queue_depth=2)
+        self.assertEqual(queue.submit("topic one", "r", None, requester("alice", "1")).status, "queued")
+        cooldown = queue.submit("topic two", "r", None, requester("alice", "1"))
+        self.assertEqual(cooldown.status, "cooldown")
+        self.assertEqual(cooldown.retry_after_s, 301)
+        self.assertEqual(queue.submit("topic three", "r", None, requester("bob", "2")).status, "queued")
+        self.assertEqual(queue.submit("topic four", "r", None, requester("carol", "3")).status, "busy")
+        queue._queue.clear()
+        self.assertEqual(queue.submit("topic five", "r", None, requester("dave", "4")).status, "queued")
+        hourly = queue.submit("topic six", "r", None, requester("erin", "5"))
+        self.assertEqual(hourly.status, "budget_exhausted")
+        self.assertEqual(hourly.retry_after_s, 3601)
+        queue._queue.clear()
+        now[0] += 3600
+        self.assertEqual(queue.submit("topic seven", "r", None, requester("frank", "6")).status, "queued")
+        daily = queue.submit("topic eight", "r", None, requester("gina", "7"))
+        self.assertEqual(daily.status, "budget_exhausted")
+        self.assertGreater(daily.retry_after_s, 3600 * 20)
+
+    async def test_worker_runs_jobs_and_pings_every_requester_sanitized(self):
+        sent: list[str] = []
+
+        async def send(text_: str):
+            sent.append(text_)
+
+        runner = mock.AsyncMock(return_value="!sail is the command, ask @moderator for help")
+        queue = ResearchQueue(runner)
+        queue.start()
+        try:
+            queue.submit("sailing", "miss", None, requester("alice", "1", send))
+            queue._queue[0].requesters.append(requester("bob", "2", send))
+            for _ in range(100):
+                if len(sent) == 2:
+                    break
+                await asyncio.sleep(0.01)
+        finally:
+            await queue.stop()
+        self.assertEqual(len(sent), 2)
+        self.assertTrue(sent[0].startswith(f"@alice {INVISIBLE}!{INVISIBLE}"))
+        self.assertTrue(sent[1].startswith("@bob "))
+        self.assertNotIn("@moderator", sent[0])
+        self.assertEqual(queue.history[-1].status, "done")
+
+    async def test_failed_job_sends_apology(self):
+        sent: list[str] = []
+
+        async def send(text_: str):
+            sent.append(text_)
+
+        queue = ResearchQueue(mock.AsyncMock(side_effect=RuntimeError("boom")))
+        job = ResearchJob("j1", "t", "r", None, [requester("alice", "1", send)], topic_key("t"), 0.0)
+        with self.assertLogs("bot.ai_help.researcher", "ERROR"):
+            await queue.run_job(job)
+        self.assertEqual(sent, [f"@alice {FAILED_REPLY}"])
+        self.assertEqual(job.status, "failed")
+
+    def test_topic_key_ignores_filler_words(self):
+        self.assertEqual(topic_key("What is the sailing exp formula?"), topic_key("formula for sailing exp"))
+
+
+class CodeResearcherTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        nest = base / "RavenNest"
+        (nest / "src").mkdir(parents=True)
+        (nest / "src" / "Sailing.cs").write_text("int Exp(int level) => level * 25;\n", encoding="utf-8")
+        (nest / "src" / "Other.cs").write_text("// unrelated\n", encoding="utf-8")
+        self.sandbox = SourceSandbox.from_paths(ravennest=nest)
+        self.kb = KBStore(base / "kb")
+        await self.kb.ensure_repo()
+        self.logs = base / "logs"
+
+    async def asyncTearDown(self):
+        self.tmp.cleanup()
+
+    def researcher(self, client) -> CodeResearcher:
+        async def versions():
+            return {"game_version": "v1.2", "ravennest_sha": "abc1234", "ravenbot_sha": None}
+
+        return CodeResearcher(client, "big", self.kb, self.sandbox, versions=versions, max_steps=6,
+                              timeout=30, transcripts_dir=str(self.logs))
+
+    def job(self) -> ResearchJob:
+        return ResearchJob("job1", "sailing exp formula", "kb miss", None, [requester("alice", "1")], "k", 0.0)
+
+    async def test_reads_source_writes_cited_note_and_answers(self):
+        client = ScriptedClient([
+            calls(("src_grep", {"repo": "ravennest", "pattern": "Exp\\("})),
+            calls(("src_read", {"repo": "ravennest", "path": "src/Sailing.cs"}), ("eval_math", {"expression": "50 * 25"})),
+            calls(("kb_write_note", {
+                "path": "game/sailing-exp.md", "title": "Sailing Exp", "summary": "Exp per sailing level.",
+                "body": "Exp = level * 25 (level 50: 1250).", "sources": ["ravennest:src/Sailing.cs"],
+                "commit_message": "kb: sailing exp formula",
+            })),
+            text("Sailing exp is level x 25, so level 50 gives 1250."),
+        ])
+        answer = await self.researcher(client).run(self.job())
+        self.assertEqual(answer, "Sailing exp is level x 25, so level 50 gives 1250.")
+        self.assertEqual(client.tool_results(2)[1], {"result": "1250"})
+        write_result = client.tool_results(3)[0]
+        self.assertTrue(write_result["created"])
+        note = await self.kb.read_note("game/sailing-exp.md")
+        self.assertEqual(note.sources, ["ravennest:src/Sailing.cs"])
+        self.assertEqual(note.meta["game_version"], "v1.2")
+        self.assertEqual(note.meta["ravennest_sha"], "abc1234")
+        self.assertEqual(note.meta["updated_by"], "researcher")
+        self.assertIn("game/sailing-exp.md", await self.kb.index_text())
+        transcripts = list(self.logs.rglob("*_research_*.jsonl"))
+        self.assertEqual(len(transcripts), 1)
+        events = [json.loads(line) for line in transcripts[0].read_text(encoding="utf-8").splitlines()]
+        self.assertTrue(any(e.get("what") == "kb_write" for e in events))
+        self.assertTrue(list(self.logs.rglob("*_research_*.md")))
+
+    async def test_citations_must_be_files_read_in_this_job(self):
+        client = ScriptedClient([
+            calls(("src_read", {"repo": "ravennest", "path": "src/Other.cs"})),
+            calls(("kb_write_note", {
+                "path": "game/sailing-exp.md", "title": "Sailing", "summary": "s", "body": "made up",
+                "sources": ["ravennest:src/Sailing.cs"], "commit_message": "kb: x",
+            }), ("kb_write_note", {
+                "path": "game/sailing-exp.md", "title": "Sailing", "summary": "s", "body": "made up",
+                "sources": [], "commit_message": "kb: x",
+            }), ("kb_write_note", {
+                "path": "stream/rules.md", "title": "Rules", "summary": "s", "body": "x",
+                "sources": ["ravennest:src/Other.cs"], "commit_message": "kb: x",
+            })),
+            text("I couldn't verify that."),
+        ])
+        await self.researcher(client).run(self.job())
+        errors = [r["error"] for r in client.tool_results(2)]
+        self.assertIn("not read in this job", errors[0])
+        self.assertIn("at least one source", errors[1])
+        self.assertIn("game/ or bot/", errors[2])
+        self.assertIsNone(await self.kb.read_note("game/sailing-exp.md"))
+
+    async def test_sandbox_escape_attempts_return_errors(self):
+        client = ScriptedClient([
+            calls(("src_read", {"repo": "ravennest", "path": "../kb/INDEX.md"}),
+                  ("src_glob", {"repo": "ravennest", "pattern": "../../*"})),
+            text("nothing"),
+        ])
+        await self.researcher(client).run(self.job())
+        for result in client.tool_results(1):
+            self.assertIn("error", result)
+
+
+# Data agent
+
+
+class FakeTown:
+    def __init__(self, name: str, cid: str, players: list[dict], village_boost: str = "Mining 50%"):
+        self.channel_name = name
+        self.channel_id = cid
+        self.players = players
+        self.village_boost = village_boost
+        self.event_text = "Dungeon is active."
+        self.queries: list[str] = []
+
+    async def get_query(self, query: str, timeout: int = 5, suppress_timeout_error: bool = False):
+        self.queries.append(query)
+        if query == "select * from village":
+            return {"name": self.channel_name, "level": 120, "tier": 3, "boost": self.village_boost}
+        if query == "select * from session":
+            return {"players": len(self.players), "twitchusername": self.channel_name}
+        if query.startswith("select * from players where name = "):
+            name = query.split("'")[1]
+            return next((p for p in self.players if p["name"].lower() == name.lower()), {})
+        if query.startswith("select * from "):
+            return {"table": query.rsplit(" ", 1)[-1]}
+        return None
+
+    async def get_players(self):
+        return self.players
+
+    def is_restarting(self):
+        return False
+
+    async def read_stream_quests(self):
+        return [StreamQuestOffer(1, "Defeat 10 dungeon bosses", "dungeon", 10, 30)], RunningQuest("Chop trees", "chop", 500, 120, 12)
+
+
+class FakeManager:
+    def __init__(self, *towns):
+        self.channels = list(towns)
+
+    def get_channel(self, *, channel_id=None, channel_name=None):
+        for town in self.channels:
+            if channel_id is not None and str(town.channel_id) == str(channel_id):
+                return town
+            if channel_name is not None and town.channel_name == channel_name:
+                return town
+        return None
+
+
+def player(name: str, char_id: str, **extra) -> dict:
+    return {
+        "id": char_id, "name": name, "training": "Woodcutting", "taskargument": "", "island": "Home",
+        "sailing": False, "resting": False, "restedtime": 0, "inarena": False, "induel": False,
+        "indungeon": True, "inraid": False, "coins": 5000, "commandidletime": 10,
+        "stats": {"combatlevel": 80, "woodcutting": {"level": 77}},
+        **extra,
+    }
+
+
+def fake_character(name: str):
+    skill = lambda n, lvl: SimpleNamespace(skill=SimpleNamespace(name=n), level=lvl)  # noqa: E731
+    item = lambda n, amt: SimpleNamespace(item=SimpleNamespace(name=n), amount=amt)  # noqa: E731
+    from datetime import timedelta
+    return SimpleNamespace(
+        user_name=name, character_index=1, combat_level=80, coins=5000,
+        stats=[skill("Woodcutting", 77), skill("Mining", 60)],
+        clan=SimpleNamespace(name="Ravens"), training=SimpleNamespace(name="Woodcutting"),
+        island=SimpleNamespace(name="Home"), rested_time=timedelta(minutes=30),
+        in_raid=False, in_dungeon=True, _equipment=[item("Rune Sword", 1)],
+        items=[item("Logs", 900), item("Ore", 10)],
+    )
+
+
+class DataAgentTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.town1 = FakeTown("town1", "100", [player("bob", "c-bob")])
+        self.town2 = FakeTown("town2", "200", [player("alice", "c-alice"), player("bob", "c-bob2")], "Fishing 20%")
+        self.rf = SimpleNamespace(
+            get_character_from_id=mock.AsyncMock(side_effect=lambda cid: fake_character("alice") if cid == "c-alice" else None),
+            get_character=mock.AsyncMock(return_value=fake_character("carol")),
+        )
+        self.gctx = GlobalContext()
+        self.gctx.ravenfall_manager = FakeManager(self.town1, self.town2)
+        self.gctx.ravennest = self.rf
+        self.tmp = tempfile.TemporaryDirectory()
+        values = Path(self.tmp.name) / "values.json"
+        values.write_text(json.dumps({"Rune Sword": 400}), encoding="utf-8")
+        self.values_path = str(values)
+
+    async def asyncTearDown(self):
+        self.tmp.cleanup()
+
+    def agent(self, client=None) -> DataAgent:
+        return DataAgent(client, "data", self.gctx, item_values_path=self.values_path)
+
+    async def test_list_towns_and_town_state(self):
+        agent = self.agent()
+        towns = await agent.list_towns()
+        self.assertEqual(
+            [(t["channel"], t["players"], t["village_boost"]) for t in towns],
+            [("town1", 1, "Mining 50%"), ("town2", 2, "Fishing 20%")],
+        )
+        state = await agent.get_town_state("TOWN2")
+        self.assertEqual(state["event"], "Dungeon is active.")
+        self.assertEqual(state["raid"], {"table": "raid"})
+        with self.assertRaises(Exception):
+            await agent.get_town_state("nowhere")
+
+    async def test_player_lookup_prefers_callers_town_and_rejects_injection(self):
+        agent = self.agent()
+        found = await agent.get_player_in_town("bob", _prefer="town2")
+        self.assertEqual(found["channel"], "town2")
+        self.assertEqual(found["stats"]["woodcutting"], 77)
+        found = await agent.get_player_in_town("bob", "town1")
+        self.assertEqual(found["channel"], "town1")
+        self.assertIsNone(await agent.get_player_in_town("nobody"))
+        with self.assertRaises(Exception):
+            await agent.get_player_in_town("x' or name like '%")
+        self.assertFalse(any("like" in q for q in self.town1.queries + self.town2.queries))
+
+    async def test_character_profile_by_town_id_then_user_table(self):
+        agent = self.agent()
+        profile = await agent.get_character_profile("alice")
+        self.assertEqual(profile["levels"], {"Woodcutting": 77, "Mining": 60})
+        self.assertEqual(profile["clan"], "Ravens")
+        self.assertEqual(profile["equipped"], ["Rune Sword"])
+        self.assertEqual(profile["inventory_highlights"][0], "Logs x900")
+        self.rf.get_character_from_id.assert_awaited_with("c-alice")
+
+        engine = create_async_engine("sqlite+aiosqlite://", poolclass=StaticPool)
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        async with AsyncSession(engine) as session:
+            session.add(User(twitch_id=4242, name="carol", display_name="Carol"))
+            await session.commit()
+
+        @asynccontextmanager
+        async def session_factory():
+            async with AsyncSession(engine) as session:
+                yield session
+
+        with mock.patch.object(data_agent_module, "get_async_session", session_factory):
+            profile = await agent.get_character_profile("Carol", 2)
+            self.assertIsNone(await agent.get_character_profile("ghost"))
+        await engine.dispose()
+        self.rf.get_character.assert_awaited_with("4242", 2)
+        self.assertEqual(profile["name"], "carol")
+
+    async def test_stream_quests_and_item_lookup(self):
+        agent = self.agent()
+        quests = await agent.get_stream_quests("town1")
+        self.assertIn("Running: Chop trees (120/500, 12 min left)", quests)
+        self.assertIn("Offer 1: Defeat 10 dungeon bosses (30 min)", quests)
+        enum = lambda n: SimpleNamespace(name=n)  # noqa: E731
+        sword = SimpleNamespace(
+            name="Rune Sword", type=enum("TwoHandedSword"), category=enum("Weapon"), level=60,
+            stats=[SimpleNamespace(stat=enum("WeaponPower"), level=40)],
+            equip_requirements=[SimpleNamespace(skill=enum("Attack"), level=60)], soulbound=False,
+            craft_skill=enum("Crafting"), craft_level=55,
+            craft_ingredients=[SimpleNamespace(item=SimpleNamespace(name="Rune Bar"), amount=3)],
+            drop_skill=None, used_in=[], description="Sharp.",
+        )
+        with mock.patch.object(data_agent_module.ravenpy, "search_item", return_value=[(sword, 95), (sword, 20)]):
+            items = await agent.lookup_item("rune swrd")
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["credit_value"], 400)
+        self.assertEqual(items[0]["craft"]["ingredients"], ["Rune Bar x3"])
+
+    async def test_run_injects_trusted_metadata_and_uses_tools(self):
+        client = ScriptedClient([
+            calls(("get_player_in_town", {"username": "alice"}), ("list_towns", {})),
+            text("alice: woodcutting 77 in town2. town1 boost: Mining 50%."),
+        ])
+        transcript = Transcript(None, "ask")
+        answer = await self.agent(client).run("what's my woodcutting level?", CTX, transcript=transcript, session_id="s1")
+        self.assertIn("woodcutting 77", answer)
+        trusted = client.requests[0]["messages"][1]["content"]
+        self.assertIn('"caller_username": "alice"', trusted)
+        self.assertIn('"current_channel_name": "town1"', trusted)
+        self.assertIn('"managed_towns": ["town1", "town2"]', trusted)
+        self.assertEqual(client.requests[0]["session_id"], "s1-data")
+        found = client.tool_results(1)[0]
+        self.assertEqual(found["channel"], "town2")
+        self.assertTrue(any(e["kind"] == "delegate" for e in transcript.events))
+        self.assertTrue(any(e.get("agent") == "data" for e in transcript.events if e["kind"] == "tool_call"))
+
+
+# Service and cog
+
+
+def make_settings(base: Path, **overrides) -> Settings:
+    values = dict(
+        ai_help_enabled=True,
+        opencode_go_api_key="key",
+        ai_help_orchestrator_model="small",
+        ai_help_data_model="data",
+        ai_help_researcher_model="big",
+        ai_help_kb_dir=str(base / "kb"),
+        ai_help_transcripts_dir=str(base / "logs"),
+        ai_help_user_rate_limit=3,
+        ai_help_channel_rate_limit=5,
+    )
+    values.update(overrides)
+    return Settings(**values)
+
+
+class CogTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self.tmp.name)
+        nest = self.base / "RavenNest"
+        (nest / "src").mkdir(parents=True)
+        (nest / "src" / "Loot.cs").write_text("int Rolls = 3;\n", encoding="utf-8")
+        self.engine = create_async_engine("sqlite+aiosqlite://", poolclass=StaticPool)
+        async with self.engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+
+        @asynccontextmanager
+        async def session_factory():
+            async with AsyncSession(self.engine) as session:
+                try:
+                    yield session
+                    await session.commit()
+                except BaseException:
+                    await session.rollback()
+                    raise
+
+        self.patch = mock.patch.object(ai_help_cog, "get_async_session", session_factory)
+        self.patch.start()
+        self.town = FakeTown("town1", "100", [player("alice", "c-alice")])
+        self.gctx = GlobalContext()
+        self.gctx.ravenfall_manager = FakeManager(self.town)
+        self.gctx.twitch_chat = mock.AsyncMock()
+        self.client = ScriptedClient({"small": [], "data": [], "big": []})
+        settings = make_settings(self.base, ai_help_ravennest_dir=str(nest))
+        self.service = AiHelpService(settings, self.gctx, channelbot_root=self.base, client=self.client,
+                                     syncer=SourceSyncer([]))
+        self.event_manager = EventManager(self.gctx)
+        self.event_manager.add_dispatcher(CommandDispatcher())
+        await self.event_manager.add_cog(AiHelpCog, service=self.service)
+        self.cog: AiHelpCog = self.event_manager.cogs["AiHelpCog"]
+        self.cog._lookup_twitch_id = mock.AsyncMock(return_value=None)
+
+    async def asyncTearDown(self):
+        await self.cog.stop()
+        self.patch.stop()
+        await self.engine.dispose()
+        self.tmp.cleanup()
+
+    async def dispatch(self, text_: str, *, user="alice", user_id=None, roles=None) -> list[str]:
+        twitch_chat = mock.AsyncMock()
+        event = TwitchMessageEvent(
+            platform=EventSource.Twitch, data=mock.Mock(), text=text_, id="msg-1",
+            author_login=user, author_name=user, author_id=user_id or f"id-{user}",
+            author_roles=roles if roles is not None else {UserRole.USER},
+            room_name="town1", room_id="100", bot_user_login="bot", bot_user_name="bot",
+            bot_user_id="bot-id", bot_twitch=mock.Mock(), channel_twitch=None, twitch_chat=twitch_chat,
+        )
+        await self.event_manager.process_event(event)
+        await self.cog.wait_idle()
+        return [c.args[1] for c in twitch_chat.send_message.call_args_list]
+
+    def kb_note(self, path, title, summary, body, **meta):
+        write_note(Path(self.service.kb.root), path, title, summary, body, **meta)
+
+    async def test_ask_answers_from_kb_with_sanitized_reply(self):
+        self.kb_note("game/dungeons.md", "Dungeon Loot", "Loot rolls", "3 rolls per boss.")
+        self.client.script["small"] += [
+            calls(("kb_read", {"paths": ["game/dungeons.md"]})),
+            text("!Each boss rolls loot 3 times, says @someone"),
+        ]
+        replies = await self.dispatch("!ask how does dungeon loot work?")
+        self.assertEqual(len(replies), 1)
+        self.assertTrue(replies[0].startswith(f"{INVISIBLE}!{INVISIBLE}"))
+        self.assertNotIn("@someone", replies[0])
+        meta = json.loads(self.client.requests[0]["messages"][1]["content"].split("\n", 1)[1])
+        self.assertEqual(meta, {
+            "caller_username": "alice", "caller_user_id": "id-alice", "caller_role": "user",
+            "channel_name": "town1", "is_managed_town": True,
+        })
+        self.assertEqual(len(list((self.base / "logs").rglob("*_ask_*.jsonl"))), 1)
+
+    async def test_kb_miss_researches_and_pings_caller(self):
+        self.client.script["small"] += [
+            calls(("request_deep_research", {"topic": "dungeon loot rolls", "reason": "kb miss"})),
+            text("I don't have notes on that yet, checking the game code. I'll ping you."),
+        ]
+        self.client.script["big"] += [
+            calls(("src_read", {"repo": "ravennest", "path": "src/Loot.cs"})),
+            calls(("kb_write_note", {
+                "path": "game/loot.md", "title": "Loot", "summary": "Loot rolls", "body": "3 rolls.",
+                "sources": ["ravennest:src/Loot.cs"], "commit_message": "kb: loot",
+            })),
+            text("Bosses roll loot 3 times."),
+        ]
+        replies = await self.dispatch("!ask how many loot rolls do bosses get?")
+        self.assertIn("checking the game code", replies[0])
+        for _ in range(500):
+            if self.gctx.twitch_chat.send_message.await_count:
+                break
+            await asyncio.sleep(0.02)
+        self.gctx.twitch_chat.send_message.assert_awaited_once_with(
+            "town1", "@alice Bosses roll loot 3 times.", reply_id="msg-1",
+        )
+        note = await self.service.kb.read_note("game/loot.md")
+        self.assertEqual(note.sources, ["ravennest:src/Loot.cs"])
+
+    async def test_banned_user_is_refused_before_any_model_call(self):
+        await self.dispatch("!aiban bob", user="mod", roles={UserRole.MODERATOR})
+        replies = await self.dispatch("!ask hello", user="bob")
+        self.assertEqual(replies, ["You can't use !ask."])
+        self.assertEqual(self.client.requests, [])
+        listing = await self.dispatch("!aibanlist", user="mod", roles={UserRole.MODERATOR})
+        self.assertEqual(listing, ["Banned from !ask (1): bob"])
+        await self.dispatch("!aiunban bob", user="mod", roles={UserRole.MODERATOR})
+        self.cog._loaded = False
+        await self.cog._ensure_loaded()
+        self.assertFalse(self.cog.is_banned("bob", None))
+
+    async def test_kill_switch_is_saved_and_scoped(self):
+        replies = await self.dispatch("!aioff", user="viewer")
+        self.assertTrue(self.cog.is_enabled("100"))
+        self.assertIn("permission", replies[0].lower())
+        replies = await self.dispatch("!aioff", user="mod", roles={UserRole.MODERATOR})
+        self.assertEqual(replies, ["!ask is now off in town1."])
+        self.assertEqual(await self.dispatch("!ask hi"), ["!ask is turned off here."])
+        self.cog._loaded = False
+        self.cog._town_enabled = {}
+        await self.cog._ensure_loaded()
+        self.assertFalse(self.cog.is_enabled("100"), "switch survives a reload from the database")
+        self.assertTrue(self.cog.is_enabled("200"))
+        replies = await self.dispatch("!aion global", user="mod", roles={UserRole.MODERATOR})
+        self.assertEqual(replies, ["!ask is now on everywhere."])
+        self.assertTrue(self.cog.is_enabled("100"))
+        await self.dispatch("!aioff -g", user="mod", roles={UserRole.MODERATOR})
+        self.assertFalse(self.cog.is_enabled("200"))
+        self.assertEqual(self.client.requests, [])
+
+    async def test_user_rate_limit(self):
+        self.client.script["small"] += [text("a"), text("b"), text("c")]
+        for _ in range(3):
+            self.assertEqual(len(await self.dispatch("!ask q")), 1)
+        replies = await self.dispatch("!ask q")
+        self.assertEqual(len(replies), 1)
+        self.assertIn("too fast", replies[0])
+        self.assertEqual(await self.dispatch("!ask q"), [], "the slow-down notice is sent once per window")
+        self.assertEqual(len(self.client.requests), 3)
+
+    async def test_quota_error_replies_with_cooldown(self):
+        self.client.script["small"] += [QuotaExceededError("429")]
+        replies = await self.dispatch("!ask q")
+        self.assertIn("usage limit", replies[0])
+        self.client.breaker.trip()
+        replies = await self.dispatch("!ask q2", user="bob")
+        self.assertIn("usage limit", replies[0])
+        self.assertEqual(len(self.client.requests), 1)
+
+    async def test_aistatus(self):
+        replies = await self.dispatch("!aistatus", user="mod", roles={UserRole.MODERATOR})
+        self.assertIn("!ask on here (global on)", replies[0])
+        self.assertIn("budget 10/h 50/day left", replies[0])
+
+    async def test_disabled_bot_and_empty_question(self):
+        self.assertIn("e.g.", (await self.dispatch("!ask"))[0])
+        self.service.settings = make_settings(self.base, ai_help_enabled=False)
+        self.assertEqual(await self.dispatch("!ask hi"), ["AI help isn't turned on for this bot."])
+
+
+class TranscriptCleanupTests(unittest.TestCase):
+    def test_old_day_folders_are_removed(self):
+        from datetime import UTC, datetime
+        with tempfile.TemporaryDirectory() as tmp:
+            for day in ("2026-10-01", "2026-11-25", "not-a-date"):
+                (Path(tmp) / day).mkdir()
+            removed = cleanup_transcripts(tmp, 30, now=datetime(2026, 12, 1, tzinfo=UTC))
+            self.assertEqual(removed, ["2026-10-01"])
+            self.assertTrue((Path(tmp) / "not-a-date").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

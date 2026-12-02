@@ -1,0 +1,411 @@
+"""The knowledge base: Markdown notes with YAML frontmatter in their own git repository.
+
+Every change (note writes, deletes, stale flags, the regenerated `INDEX.md` and the
+git commit) happens in a worker thread under one `threading.Lock`. A thread lock
+rather than an `asyncio.Lock` because the bot runs several event loops, and writes
+can come from the researcher on the main loop or from `!aisync` on a chat loop.
+
+Layout:
+
+    INDEX.md   generated from the frontmatter on every write
+    stream/    stream rules and FAQ (often `locked: true`)
+    bot/       channelbot features
+    game/      Ravenfall mechanics
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+import subprocess
+import threading
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from ruamel.yaml import YAML
+from ruamel.yaml.error import YAMLError
+
+from bot.ai_help.client import ToolError
+from bot.ai_help.types import Note, SearchHit, WriteResult
+
+logger = logging.getLogger(__name__)
+
+INDEX_NAME = "INDEX.md"
+SECTIONS = ("stream", "bot", "game")
+MAX_NOTE_BYTES = 32 * 1024
+MAX_READ_CHARS = 16_000
+GIT_AUTHOR = ("-c", "user.name=ravenfall-ai-help", "-c", "user.email=ai-help@localhost")
+NOTE_PATH_RE = re.compile(r"^(stream|bot|game)/[a-z0-9][a-z0-9_\-]*(/[a-z0-9][a-z0-9_\-]*)*\.md$")
+FRONTMATTER_ORDER = (
+    "title", "summary", "updated_at", "updated_by", "game_version", "ravennest_sha",
+    "ravenbot_sha", "sources", "stale", "stale_reason", "locked",
+)
+
+_yaml = YAML(typ="safe", pure=True)
+
+
+class KBError(ToolError):
+    """A KB operation was refused, e.g. a locked note or a bad path."""
+
+
+def parse_note(path: str, text: str) -> Note:
+    """Splits a note into frontmatter and body. A note without frontmatter has empty meta."""
+    text = text.replace("\r\n", "\n")
+    if text.startswith("---\n"):
+        end = text.find("\n---", 4)
+        if end != -1:
+            raw = text[4:end]
+            rest = text[end + 4:]
+            rest = rest[1:] if rest.startswith("\n") else rest
+            try:
+                meta = _yaml.load(raw) or {}
+            except YAMLError:
+                meta = {}
+            if isinstance(meta, dict):
+                return Note(path=path, meta=dict(meta), body=rest)
+    return Note(path=path, meta={}, body=text)
+
+
+def _scalar(value: Any) -> str:
+    # JSON scalars are valid YAML, and quoting every string avoids YAML surprises.
+    return json.dumps(value, ensure_ascii=False, default=str)
+
+
+def dump_note(meta: dict[str, Any], body: str) -> str:
+    """Renders frontmatter (in a fixed key order) and body back into a note."""
+    keys = [k for k in FRONTMATTER_ORDER if k in meta] + sorted(k for k in meta if k not in FRONTMATTER_ORDER)
+    lines = ["---"]
+    for key in keys:
+        value = meta[key]
+        if isinstance(value, (list, tuple)):
+            if not value:
+                lines.append(f"{key}: []")
+            else:
+                lines.append(f"{key}:")
+                lines.extend(f"  - {_scalar(v)}" for v in value)
+        else:
+            lines.append(f"{key}: {_scalar(value)}")
+    lines.append("---")
+    return "\n".join(lines) + "\n" + body.rstrip("\n") + "\n"
+
+
+def _now() -> str:
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class KBStore:
+    """Reads and writes the knowledge base repository.
+
+    Args:
+        root: The KB repository folder.
+        auto_push: Push after every commit, if the repo has a remote.
+    """
+
+    def __init__(self, root: str | Path, *, auto_push: bool = False):
+        self.root = Path(root).resolve()
+        self.auto_push = auto_push
+        self._lock = threading.Lock()
+
+    # Paths and git
+
+    def _resolve(self, path: str) -> Path:
+        rel = str(path).replace("\\", "/").strip().lstrip("/")
+        if not rel or ".." in rel.split("/") or ":" in rel:
+            raise KBError(f"Bad KB path {path!r}")
+        target = (self.root / rel).resolve()
+        if not target.is_relative_to(self.root) or target == self.root:
+            raise KBError(f"Path {path!r} is outside the KB")
+        if ".git" in target.relative_to(self.root).parts:
+            raise KBError("The .git folder is off limits")
+        return target
+
+    def _rel(self, target: Path) -> str:
+        return target.relative_to(self.root).as_posix()
+
+    def _git(self, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["git", *args],
+            cwd=self.root,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=check,
+        )
+
+    def _commit(self, message: str) -> str | None:
+        self._git("add", "-A")
+        committed = self._git(*GIT_AUTHOR, "commit", "-q", "-m", message, check=False)
+        if committed.returncode != 0:
+            if "nothing to commit" in committed.stdout + committed.stderr or "nothing added" in committed.stdout:
+                return None
+            raise subprocess.CalledProcessError(committed.returncode, committed.args, committed.stdout, committed.stderr)
+        sha = self._git("rev-parse", "HEAD").stdout.strip()
+        if self.auto_push and self._git("remote", check=False).stdout.strip():
+            pushed = self._git("push", "-q", check=False)
+            if pushed.returncode != 0:
+                logger.warning("KB push failed: %s", pushed.stderr.strip())
+        return sha
+
+    # Setup
+
+    def _ensure_repo(self) -> None:
+        with self._lock:
+            self.root.mkdir(parents=True, exist_ok=True)
+            if not (self.root / ".git").exists():
+                self._git("init", "-q")
+            for section in SECTIONS:
+                folder = self.root / section
+                folder.mkdir(exist_ok=True)
+                if not any(folder.iterdir()):
+                    (folder / ".gitkeep").write_text("", encoding="utf-8")
+            self._write_index()
+            self._commit("kb: initialize")
+
+    async def ensure_repo(self) -> None:
+        """Creates the repo, its folders and `INDEX.md` if they're missing."""
+        await asyncio.to_thread(self._ensure_repo)
+
+    # Reading
+
+    def _iter_note_files(self) -> list[Path]:
+        if not self.root.is_dir():
+            return []
+        return sorted(
+            p for p in self.root.rglob("*.md")
+            if ".git" not in p.relative_to(self.root).parts and p.name != INDEX_NAME
+        )
+
+    def _load(self, target: Path) -> Note:
+        return parse_note(self._rel(target), target.read_text(encoding="utf-8"))
+
+    def list_notes_sync(self) -> list[Note]:
+        """Every note except `INDEX.md`."""
+        notes = []
+        for target in self._iter_note_files():
+            try:
+                notes.append(self._load(target))
+            except OSError:
+                logger.warning("Couldn't read KB note %s", target, exc_info=True)
+        return notes
+
+    async def list_notes(self) -> list[Note]:
+        return await asyncio.to_thread(self.list_notes_sync)
+
+    def read_note_sync(self, path: str) -> Note | None:
+        """One note, or None if it doesn't exist."""
+        target = self._resolve(path)
+        if target.suffix != ".md" or not target.is_file():
+            return None
+        return self._load(target)
+
+    async def read_note(self, path: str) -> Note | None:
+        return await asyncio.to_thread(self.read_note_sync, path)
+
+    async def read_notes_for_tool(self, paths: list[str]) -> dict[str, Any]:
+        """Up to three notes for an agent: frontmatter that matters plus the (capped) body."""
+        if not isinstance(paths, list) or not paths:
+            raise KBError("Pass 1 to 3 note paths")
+        out: dict[str, Any] = {}
+        for path in paths[:3]:
+            try:
+                note = await self.read_note(str(path))
+            except KBError as e:
+                out[str(path)] = {"error": str(e)}
+                continue
+            if note is None:
+                out[str(path)] = {"error": "No such note"}
+                continue
+            body = note.body if len(note.body) <= MAX_READ_CHARS else note.body[:MAX_READ_CHARS] + "\n… (truncated)"
+            out[note.path] = {
+                "title": note.title,
+                "stale": note.stale,
+                "stale_reason": note.meta.get("stale_reason"),
+                "game_version": note.meta.get("game_version"),
+                "updated_at": note.meta.get("updated_at"),
+                "locked": note.locked,
+                "sources": note.sources,
+                "body": body,
+            }
+        return out
+
+    def index_text_sync(self) -> str:
+        """The current `INDEX.md`, or a freshly built one if the file is missing."""
+        index = self.root / INDEX_NAME
+        if index.is_file():
+            return index.read_text(encoding="utf-8")
+        return self.build_index(self.list_notes_sync())
+
+    async def index_text(self) -> str:
+        return await asyncio.to_thread(self.index_text_sync)
+
+    def search_sync(self, query: str, limit: int = 5) -> list[SearchHit]:
+        """Keyword search over paths, titles, summaries and bodies."""
+        words = [w for w in re.findall(r"[a-z0-9]+", query.lower()) if len(w) >= 2]
+        if not words:
+            return []
+        hits = []
+        for note in self.list_notes_sync():
+            title, summary, body = note.title.lower(), note.summary.lower(), note.body.lower()
+            path = note.path.lower()
+            score = 0.0
+            for w in words:
+                score += 3 * (w in title) + 2 * (w in summary) + 2 * (w in path)
+                score += 0.5 * min(body.count(w), 5)
+            if score > 0:
+                hits.append(SearchHit(note.path, note.title, note.summary, score, note.stale))
+        hits.sort(key=lambda h: (-h.score, h.path))
+        return hits[: max(1, min(int(limit), 20))]
+
+    async def search(self, query: str, limit: int = 5) -> list[SearchHit]:
+        return await asyncio.to_thread(self.search_sync, query, limit)
+
+    def head_sha_sync(self) -> str | None:
+        result = self._git("rev-parse", "HEAD", check=False)
+        return result.stdout.strip() if result.returncode == 0 else None
+
+    async def head_sha(self) -> str | None:
+        return await asyncio.to_thread(self.head_sha_sync)
+
+    # Index
+
+    @staticmethod
+    def build_index(notes: list[Note]) -> str:
+        """`INDEX.md`, built from the notes' frontmatter only."""
+        lines = [
+            "# Knowledge Base Index",
+            "",
+            "_Generated from note frontmatter on every change. Do not edit by hand._",
+        ]
+        by_section: dict[str, list[Note]] = {}
+        for note in notes:
+            by_section.setdefault(note.path.split("/", 1)[0], []).append(note)
+        for section in sorted(by_section, key=lambda s: (s not in SECTIONS, SECTIONS.index(s) if s in SECTIONS else 0, s)):
+            lines += ["", f"## {section}", ""]
+            for note in sorted(by_section[section], key=lambda n: n.path):
+                badge = " [STALE]" if note.stale else ""
+                summary = f": {note.summary}" if note.summary else ""
+                lines.append(f"- `{note.path}` **{note.title}**{badge}{summary}")
+        if not notes:
+            lines += ["", "_No notes yet._"]
+        return "\n".join(lines) + "\n"
+
+    def _write_index(self) -> None:
+        (self.root / INDEX_NAME).write_text(self.build_index(self.list_notes_sync()), encoding="utf-8")
+
+    # Writing
+
+    def _write_note_sync(
+        self,
+        path: str,
+        title: str,
+        summary: str,
+        body: str,
+        sources: list[str],
+        updated_by: str,
+        stamps: dict[str, Any],
+        commit_message: str,
+    ) -> WriteResult:
+        rel = str(path).replace("\\", "/").strip().lstrip("/")
+        if not NOTE_PATH_RE.match(rel):
+            raise KBError("Note paths look like game/some-topic.md (stream/, bot/ or game/, lowercase, a-z 0-9 - _)")
+        target = self._resolve(rel)
+        with self._lock:
+            existing = self._load(target) if target.is_file() else None
+            if existing is not None and existing.locked:
+                raise KBError(f"{rel} is locked and can only be edited by hand")
+            meta: dict[str, Any] = dict(existing.meta) if existing else {}
+            meta.update({
+                "title": " ".join(str(title).split())[:120],
+                "summary": " ".join(str(summary).split())[:300],
+                "updated_at": _now(),
+                "updated_by": updated_by,
+                **stamps,
+                "sources": list(dict.fromkeys(str(s) for s in sources)),
+                "stale": False,
+                "stale_reason": None,
+                "locked": False,
+            })
+            content = dump_note(meta, str(body))
+            if len(content.encode("utf-8")) > MAX_NOTE_BYTES:
+                raise KBError(f"Note is too big (max {MAX_NOTE_BYTES // 1024} KB)")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding="utf-8")
+            self._write_index()
+            sha = self._commit(commit_message.strip()[:200] or f"kb: update {rel}")
+            return WriteResult(rel, sha, existing is None)
+
+    async def write_note(
+        self,
+        path: str,
+        *,
+        title: str,
+        summary: str,
+        body: str,
+        sources: list[str],
+        updated_by: str,
+        commit_message: str,
+        stamps: dict[str, Any] | None = None,
+    ) -> WriteResult:
+        """Writes a note, clears its stale flag, rebuilds `INDEX.md` and commits.
+
+        Raises:
+            KBError: The path is bad, the note is locked or too big.
+        """
+        return await asyncio.to_thread(
+            self._write_note_sync, path, title, summary, body, sources, updated_by, stamps or {}, commit_message,
+        )
+
+    def _delete_note_sync(self, path: str, reason: str) -> str | None:
+        target = self._resolve(path)
+        with self._lock:
+            if target.suffix != ".md" or target.name == INDEX_NAME or not target.is_file():
+                raise KBError(f"No such note {path!r}")
+            note = self._load(target)
+            if note.locked:
+                raise KBError(f"{note.path} is locked and can only be removed by hand")
+            target.unlink()
+            self._write_index()
+            return self._commit(f"kb: delete {note.path}: {' '.join(reason.split())[:120]}")
+
+    async def delete_note(self, path: str, reason: str) -> str | None:
+        """Deletes a note and commits. Returns the commit sha."""
+        return await asyncio.to_thread(self._delete_note_sync, path, reason)
+
+    def _mark_stale_sync(self, updates: list[tuple[str, str]], commit_message: str) -> tuple[list[str], str | None]:
+        with self._lock:
+            changed: list[str] = []
+            for path, reason in updates:
+                try:
+                    target = self._resolve(path)
+                except KBError:
+                    continue
+                if not target.is_file() or target.name == INDEX_NAME:
+                    continue
+                note = self._load(target)
+                if note.locked or note.stale:
+                    continue
+                meta = dict(note.meta)
+                meta["stale"] = True
+                meta["stale_reason"] = " ".join(str(reason).split())[:300]
+                target.write_text(dump_note(meta, note.body), encoding="utf-8")
+                changed.append(note.path)
+            if not changed:
+                return [], None
+            self._write_index()
+            return changed, self._commit(commit_message.replace("{n}", str(len(changed))))
+
+    async def mark_stale(self, updates: list[tuple[str, str]], commit_message: str) -> tuple[list[str], str | None]:
+        """Flags notes as stale in one commit. Locked, missing and already stale notes are skipped.
+
+        Args:
+            updates: (path, reason) pairs.
+            commit_message: The commit message; `{n}` becomes the number of notes flagged.
+
+        Returns:
+            The paths flagged and the commit sha (None if nothing changed).
+        """
+        return await asyncio.to_thread(self._mark_stale_sync, updates, commit_message)
+

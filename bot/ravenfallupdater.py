@@ -346,6 +346,34 @@ class RFGameUpdater:
         # each town said it runs, so that offline towns still count
         self.latest_version: str | None = None
         self.known_versions: dict[str, str] = {}
+        self._on_updated: list[Callable[[str], Awaitable[None] | None]] = []
+
+    def add_on_updated(self, callback: Callable[[str], Awaitable[None] | None]) -> None:
+        """Register a callback invoked with the installed version after an update succeeds.
+
+        Args:
+            callback: Sync or async callable taking the installed version string.
+        """
+        if callback not in self._on_updated:
+            self._on_updated.append(callback)
+
+    def remove_on_updated(self, callback: Callable[[str], Awaitable[None] | None]) -> None:
+        """Unregister a previously added post-update callback.
+
+        Args:
+            callback: Callback to remove if present.
+        """
+        if callback in self._on_updated:
+            self._on_updated.remove(callback)
+
+    async def _notify_updated(self, version: str) -> None:
+        for callback in list(self._on_updated):
+            try:
+                result = callback(version)
+                if asyncio.iscoroutine(result) or isinstance(result, Awaitable):
+                    await result
+            except Exception:
+                logger.warning("Post-update callback failed for version %s", version, exc_info=True)
 
     @property
     def in_progress(self) -> bool:
@@ -543,6 +571,7 @@ class RFGameUpdater:
             await say(f"Installed Ravenfall {release.version}, but these towns aren't running it: {towns}")
         else:
             await say(f"Ravenfall and RavenBot have been updated to {release.version}!")
+        await self._notify_updated(release.version)
 
     async def _wait_for_events_to_finish(self, say: Report) -> None:
         clear_since = None
