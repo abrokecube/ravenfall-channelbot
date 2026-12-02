@@ -595,6 +595,28 @@ class CodeResearcherTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any(e.get("what") == "kb_write" for e in events))
         self.assertTrue(list(self.logs.rglob("*_research_*.md")))
 
+    async def test_wrap_up_turn_saves_note_when_max_steps_reached(self):
+        client = ScriptedClient([
+            # Step 1 (hits max_steps=1): reads source, no time left for kb_write_note
+            calls(("src_read", {"repo": "ravennest", "path": "src/Sailing.cs"})),
+            # Forced final answer turn (tools=None)
+            text("Sailing exp is level x 25."),
+            # Wrap-up turn (only kb_write_note exposed)
+            calls(("kb_write_note", {
+                "path": "game/sailing-exp.md", "title": "Sailing Exp", "summary": "Exp per sailing level.",
+                "body": "Exp = level * 25.", "sources": ["ravennest:src/Sailing.cs"],
+                "commit_message": "kb: sailing exp",
+            })),
+            text("Saved."),
+        ])
+        researcher = CodeResearcher(client, "big", self.kb, self.sandbox, max_steps=1, timeout=30)
+        answer = await researcher.run(self.job())
+        self.assertEqual(answer, "Sailing exp is level x 25.")
+        note = await self.kb.read_note("game/sailing-exp.md")
+        self.assertIsNotNone(note)
+        self.assertEqual(note.sources, ["ravennest:src/Sailing.cs"])
+        self.assertEqual(client.requests[2]["tools"], ["kb_write_note"])
+
     async def test_citations_must_be_files_read_in_this_job(self):
         client = ScriptedClient([
             calls(("src_read", {"repo": "ravennest", "path": "src/Other.cs"})),
