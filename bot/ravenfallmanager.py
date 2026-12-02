@@ -16,7 +16,7 @@ from utils.websocket_client import AutoReconnectingWebSocket
 from datetime import timedelta, datetime, timezone
 import time
 from .ravenfallrestarttask import RestartReason
-from .ravenfallupdater import RFGameUpdater
+from .ravenfallupdater import RFGameUpdater, fetch_latest_release
 from .ravenfallshutdown import RFTownShutdown
 from .prometheus import get_prometheus_instant
 from utils.alert_monitor import BatchAlertMonitor
@@ -232,11 +232,8 @@ class RFChannelManager:
     @alru_cache(ttl=10)
     async def check_update_endpoint(self):
         try:
-            async with get_session().get(f"https://www.ravenfall.stream/api/version/check", ssl=False, timeout=RAVENNEST_TIMEOUT) as response:
-                if response.status != 200:
-                    return False
-                latest = await response.json(content_type=None)
-            self.game_updater.note_latest_version(latest.get("version"))
+            release = await fetch_latest_release()
+            self.game_updater.note_latest_version(release.version)
             return True
         except Exception:
             return False

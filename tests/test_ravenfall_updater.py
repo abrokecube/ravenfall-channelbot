@@ -57,6 +57,10 @@ class VersionTests(unittest.TestCase):
         self.assertEqual(updater.normalize_version(" 0.9.6.0A "), "0.9.6.0")
         self.assertEqual(updater.normalize_version("0.9.6.0"), "0.9.6.0")
 
+    def test_version_from_tag(self):
+        self.assertEqual(updater.version_from_tag("v0.9.8.0a-alpha"), "0.9.8.0a")
+        self.assertEqual(updater.version_from_tag("v0.9.9.0"), "0.9.9.0")
+
     def test_is_newer_than(self):
         release = make_release("0.9.6.0a")
         self.assertTrue(release.is_newer_than({"a": "0.9.4.3a"}))
@@ -187,6 +191,12 @@ class PredownloadedUpdateTests(unittest.TestCase):
         ready.write_text(ready.read_text(), encoding="utf-8-sig")
         self.assertTrue(self.copy(self.root / "box"))
 
+    def test_uses_a_download_noted_with_the_release_tag(self):
+        # ready.json can carry the tag (v0.9.6.1a-alpha) instead of the bare
+        # version (0.9.6.1a); the checksum is what decides the archive fits.
+        write_background_download(self.root / "box", "v0.9.6.1a-alpha", self.content)
+        self.assertTrue(self.copy(self.root / "box"))
+
     def test_ignores_downloads_that_do_not_match(self):
         cases = {
             "other version": ("0.9.6.0a", self.content, None),
@@ -232,18 +242,40 @@ class FindAssetTests(unittest.TestCase):
 
 
 class FetchReleaseTests(unittest.IsolatedAsyncioTestCase):
-    async def test_rejects_download_from_elsewhere(self):
-        self.addAsyncCleanup(close_session)
+    def response(self, payload):
         class Response:
             status = 200
             def raise_for_status(self): pass
-            async def json(self): return {"version": "1", "downloadUrl": "https://evil.example/update.7z"}
+            async def json(self): return payload
             async def __aenter__(self): return self
             async def __aexit__(self, *_): pass
+        return Response()
 
-        with mock.patch("aiohttp.ClientSession.get", return_value=Response()):
-            with self.assertRaises(updater.GameUpdateError):
-                await updater.fetch_latest_release()
+    async def test_fetches_the_latest_github_release(self):
+        self.addAsyncCleanup(close_session)
+        payload = {
+            "tag_name": "v0.9.8.0a-alpha",
+            "assets": [
+                {"name": "update.7z", "digest": "sha256:" + "a" * 64},
+                {"name": "RavenBot.7z", "digest": "sha256:" + "b" * 64},
+            ],
+        }
+        with mock.patch("aiohttp.ClientSession.get", return_value=self.response(payload)) as get:
+            release = await updater.fetch_latest_release()
+        self.assertIn(updater.RELEASE_URL, str(get.call_args))
+        self.assertEqual(release.version, "0.9.8.0a")
+        self.assertEqual(release.game, ReleaseAsset(
+            "update.7z", f"{updater.DOWNLOAD_URL_PREFIX}v0.9.8.0a-alpha/update.7z", "a" * 64))
+        self.assertEqual(release.ravenbot, ReleaseAsset(
+            "RavenBot.7z", f"{updater.DOWNLOAD_URL_PREFIX}v0.9.8.0a-alpha/RavenBot.7z", "b" * 64))
+
+    async def test_rejects_release_without_a_tag(self):
+        self.addAsyncCleanup(close_session)
+        for payload in ({}, {"tag_name": "", "assets": []}):
+            with self.subTest(payload):
+                with mock.patch("aiohttp.ClientSession.get", return_value=self.response(payload)):
+                    with self.assertRaises(updater.GameUpdateError):
+                        await updater.fetch_latest_release()
 
 
 class FakeManager:

@@ -153,8 +153,9 @@ The estimate assumes the town keeps doing what it's doing now:
 and `--cancel`) updates all towns from upstream `zerratar/Ravenfall-Legacy`. The
 module docstring has the details. In short:
 
-1. `fetch_latest_release` compares `GameRelease.is_newer_than` with
-   `installed_versions`.
+1. `fetch_latest_release` looks up the release GitHub marks as latest
+   (`/releases/latest`, the version derived from the tag) and compares
+   `GameRelease.is_newer_than` with `installed_versions`.
 2. Towns pre-download `update.7z` to `update/` inside each box, with a `ready.json`
    marker, so `copy_predownloaded_update` tries that before `download_asset`.
 3. `extract_archive` needs 7-Zip (`find_seven_zip`, `SEVEN_ZIP_PATH`) because the
@@ -172,10 +173,13 @@ module docstring has the details. In short:
 While any town runs an older version than the newest one, no town restarts
 (`blocks_restart`), because a game that starts with an update out goes to its update
 screen and launches RavenWeave, which isn't there, so the town stays down.
-`latest_version` comes from the version check endpoint (`latest_version_routine` and
+`latest_version` comes from GitHub's latest release (`latest_version_routine` and
 `check_update_endpoint`), and `known_versions` holds the last version each town
 reported, so offline towns still count. `rfupdate` compares offline towns by their
 last version too, and installs without asking when no town has ever reported one.
+GitHub's unauthenticated API allows 60 requests per hour per IP, and the routine
+polls every 5 minutes (12 an hour, plus one per restart countdown check), so a
+token would be needed if the polling is ever sped up.
 
 RavenWeave must not be installed, because the game moves anything in `updater/` into
 its own folder on startup. `iter_update_files` skips `updater/`, and `install_files`

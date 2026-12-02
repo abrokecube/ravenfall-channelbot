@@ -19,6 +19,10 @@ they find it running. Only the exe is touched, which leaves its settings alone.
 RavenWeave, the game's own updater, is removed on purpose. Note that the update
 carries it in updater\\, and that the game moves anything it finds there into its
 own folder on startup, so that folder must not be installed.
+
+The newest release is whatever GitHub marks as the repo's latest, not what the
+game's version check endpoint is telling clients to install, so a release can be
+picked up before every other game client is told about it.
 """
 
 from __future__ import annotations
@@ -49,8 +53,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-VERSION_URL = "https://www.ravenfall.stream/api/version/check"
 GITHUB_REPO = "zerratar/Ravenfall-Legacy"
+RELEASE_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 GAME_ASSET = "update.7z"
 RAVENBOT_ASSET = "RavenBot.7z"
 DOWNLOAD_URL_PREFIX = f"https://github.com/{GITHUB_REPO}/releases/download/"
@@ -87,6 +91,12 @@ def normalize_version(version: str) -> str:
     return version.strip().lower().removeprefix("v").split("-")[0].rstrip(ascii_lowercase)
 
 
+def version_from_tag(tag: str) -> str:
+    """Reduces the release tag "v0.9.8.0a-alpha" to "0.9.8.0a", which is how the
+    towns report their version and the game's own downloader notes it in ready.json."""
+    return tag.strip().removeprefix("v").split("-")[0]
+
+
 @dataclass(frozen=True)
 class ReleaseAsset:
     name: str
@@ -109,26 +119,19 @@ class GameRelease:
 
 
 async def fetch_latest_release() -> GameRelease:
-    """Looks up the release that game clients are being told to install."""
+    """Looks up the release that GitHub marks as the repo's latest."""
     session = get_session()
     timeout = aiohttp.ClientTimeout(total=20)
-    async with session.get(VERSION_URL, timeout=timeout) as response:
-        response.raise_for_status()
-        latest = await response.json()
-
-    url: str = latest["downloadUrl"]
-    if not url.startswith(DOWNLOAD_URL_PREFIX) or not url.endswith(f"/{GAME_ASSET}"):
-        raise GameUpdateError(f"Unexpected download url: {url}")
-    tag = url.split("/")[-2]
-
-    release_url = f"https://api.github.com/repos/{GITHUB_REPO}/releases/tags/{tag}"
     headers = {"Accept": "application/vnd.github+json"}
-    async with session.get(release_url, headers=headers, timeout=timeout) as response:
+    async with session.get(RELEASE_URL, headers=headers, timeout=timeout) as response:
         response.raise_for_status()
         release = await response.json()
 
+    tag = release.get("tag_name") or ""
+    if not tag:
+        raise GameUpdateError("The latest release has no tag")
     return GameRelease(
-        version=latest["version"],
+        version=version_from_tag(tag),
         game=find_asset(release, tag, GAME_ASSET),
         ravenbot=find_asset(release, tag, RAVENBOT_ASSET),
     )
@@ -166,9 +169,13 @@ def copy_predownloaded_update(release: GameRelease, folders: Iterable[Path], des
     for folder in folders:
         archive = folder / DOWNLOAD_FOLDER / GAME_ASSET
         try:
-            # The game writes the ready file itself, so it may come with a BOM
+            # The game writes the version its own check API gave it, which may be
+            # worded differently from the release tag, so compare them loosely.
+            # The checksum below is what actually decides the archive is the one.
             ready = json.loads((folder / DOWNLOAD_FOLDER / DOWNLOAD_READY_FILE).read_text("utf-8-sig"))
-            if ready.get("Version") != release.version or ready.get("Bytes") != archive.stat().st_size:
+            if normalize_version(ready.get("Version") or "") != normalize_version(release.version):
+                continue
+            if ready.get("Bytes") != archive.stat().st_size:
                 continue
             shutil.copyfile(archive, destination)
             with destination.open("rb") as file:
@@ -389,9 +396,7 @@ class RFGameUpdater:
 
     async def refresh_latest_version(self) -> None:
         try:
-            async with get_session().get(VERSION_URL, timeout=aiohttp.ClientTimeout(total=20)) as response:
-                response.raise_for_status()
-                self.note_latest_version((await response.json()).get("version"))
+            self.note_latest_version((await fetch_latest_release()).version)
         except Exception as e:
             logger.warning(f"Failed to check the latest game version: {e}")
 
