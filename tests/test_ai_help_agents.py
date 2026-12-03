@@ -32,6 +32,7 @@ from bot.ai_help.client import (
     run_agent_loop,
 )
 from bot.ai_help.data_agent import DataAgent
+from bot.ai_help.document import DraftDocument
 from bot.ai_help.history import ChatEntry, ChatHistory, clean_text, format_history, should_record
 from bot.ai_help.kb import KBStore, dump_note
 from bot.ai_help.orchestrator import PRELIMINARY_REPLY_PROMPT, Orchestrator
@@ -451,7 +452,7 @@ class OrchestratorTests(unittest.IsolatedAsyncioTestCase):
         queue = ResearchQueue(mock.AsyncMock(return_value="verified: sailing exp is level x 25"))
         submitted = []
 
-        def research(topic, reason, existing, ctx, question, parent, requester=None):
+        def research(topic, reason, existing, ctx, question, parent, requester=None, **_kwargs):
             ticket = queue.submit(topic, reason, existing, requester or Requester(ctx, question, None, parent))
             submitted.append((topic, existing, parent))
             return ticket
@@ -723,7 +724,7 @@ class OrchestratorTests(unittest.IsolatedAsyncioTestCase):
 
         queue = ResearchQueue(runner)
 
-        def research(topic, reason, existing, ctx, question, parent, requester=None):
+        def research(topic, reason, existing, ctx, question, parent, requester=None, **_kwargs):
             return queue.submit(topic, reason, existing, requester or Requester(ctx, question, None, parent))
 
         async def on_prelim(msg: str) -> None:
@@ -852,7 +853,7 @@ class OrchestratorTests(unittest.IsolatedAsyncioTestCase):
 
         queue = ResearchQueue(gated_runner)
 
-        def research(topic, reason, existing, ctx, question, parent, requester=None):
+        def research(topic, reason, existing, ctx, question, parent, requester=None, **_kwargs):
             return queue.submit(topic, reason, existing, requester or Requester(ctx, question, None, parent))
 
         def cancel_task(job_id, ctx, reason):
@@ -1092,6 +1093,71 @@ class ResearchQueueTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(again.status, "already_in_progress")
         self.assertEqual(queue.budget()["hourly_remaining"], 7, "joining a job costs no budget")
 
+    async def test_personalized_dedup_scopes_to_the_same_caller(self):
+        queue, _ = self.make_queue(max_queue_depth=8, hourly_limit=20)
+        a1 = queue.submit("my cooldowns and gear", "miss", None, requester("alice", "1"), target_user="alice")
+        b1 = queue.submit("my cooldowns and gear", "miss", None, requester("bob", "2"), target_user="bob")
+        self.assertEqual(a1.status, "queued")
+        self.assertEqual(b1.status, "queued", "a different caller's personalized question is its own job")
+        self.assertNotEqual(b1.job_id, a1.job_id)
+
+        # The same caller's near-duplicate joins their own job (dedup beats the cooldown).
+        a2 = queue.submit("my cooldowns and gear again", "miss", None, requester("alice", "1"), target_user="alice")
+        self.assertEqual(a2.status, "already_in_progress")
+        self.assertEqual(a2.job_id, a1.job_id)
+
+        # Someone else asking about the same target player still gets their own job.
+        b2 = queue.submit("alice cooldowns", "miss", None, requester("bob", "2"),
+                          target_user="alice", bypass_user_cooldown=True)
+        self.assertEqual(b2.status, "queued")
+        self.assertNotEqual(b2.job_id, a1.job_id)
+
+        job = queue.get_job(a1.job_id)
+        assert job is not None
+        self.assertEqual(job.target_user, "alice")
+        self.assertTrue(job.personalized)
+
+        # Explicitly personalized jobs without a target user stay caller-scoped too.
+        m1 = queue.submit("my own gear breakdown", "miss", None, requester("erin", "5"), personalized=True)
+        m2 = queue.submit("my own gear breakdown", "miss", None, requester("frank", "6"), personalized=True)
+        self.assertEqual(m1.status, "queued")
+        self.assertEqual(m2.status, "queued")
+        self.assertNotEqual(m2.job_id, m1.job_id)
+        m3 = queue.submit("my own gear breakdown please", "miss", None, requester("erin", "5"),
+                          personalized=True, bypass_user_cooldown=True)
+        self.assertEqual(m3.status, "already_in_progress")
+        self.assertEqual(m3.job_id, m1.job_id)
+
+        # A town-only job stays general: any caller's identical brief still dedups.
+        t1 = queue.submit("scroll queue state in town1", "miss", None, requester("carol", "3"), town="town1")
+        t2 = queue.submit("scroll queue state in town1", "miss", None, requester("dave", "4"), town="town1")
+        self.assertEqual(t1.status, "queued")
+        self.assertEqual(t2.status, "already_in_progress")
+        self.assertEqual(t2.job_id, t1.job_id)
+        town_job = queue.get_job(t1.job_id)
+        assert town_job is not None
+        self.assertEqual(town_job.town, "town1")
+        self.assertFalse(town_job.personalized)
+
+    async def test_personalized_jobs_never_merge_with_general_ones(self):
+        queue, _ = self.make_queue(max_queue_depth=8, hourly_limit=20)
+        # A general job running first doesn't absorb a personalized one...
+        g1 = queue.submit("attack cooldown mechanics", "miss", None, requester("carol", "3"))
+        p1 = queue.submit("attack cooldown mechanics", "miss", None, requester("dave", "4"), target_user="dave")
+        self.assertEqual(g1.status, "queued")
+        self.assertEqual(p1.status, "queued", "personalized jobs never join general ones")
+        self.assertNotEqual(p1.job_id, g1.job_id)
+        # ...and a personalized job first doesn't absorb a general one.
+        p2 = queue.submit("sailing exp formula", "miss", None, requester("erin", "5"), target_user="erin")
+        g2 = queue.submit("sailing exp formula", "miss", None, requester("frank", "6"))
+        self.assertEqual(p2.status, "queued")
+        self.assertEqual(g2.status, "queued", "general jobs never join personalized ones")
+        self.assertNotEqual(g2.job_id, p2.job_id)
+        # General research still dedups across callers.
+        g3 = queue.submit("what is the formula for sailing exp?", "miss", None, requester("gina", "7"))
+        self.assertEqual(g3.status, "already_in_progress")
+        self.assertEqual(g3.job_id, g2.job_id)
+
     async def test_user_cooldown_budget_and_queue_depth(self):
         queue, now = self.make_queue(hourly_limit=3, daily_limit=4, max_queue_depth=2)
         self.assertEqual(queue.submit("topic one", "r", None, requester("alice", "1")).status, "queued")
@@ -1279,12 +1345,12 @@ class CodeResearcherTests(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self):
         self.tmp.cleanup()
 
-    def researcher(self, client) -> CodeResearcher:
+    def researcher(self, client, *, data_agent: DataAgent | None = None) -> CodeResearcher:
         async def versions():
             return {"game_version": "v1.2", "ravennest_sha": "abc1234", "ravenbot_sha": None}
 
         return CodeResearcher(client, "big", self.kb, self.sandbox, versions=versions, max_steps=6,
-                              timeout=30, transcripts_dir=str(self.logs))
+                              timeout=30, transcripts_dir=str(self.logs), data_agent=data_agent)
 
     def job(self) -> ResearchJob:
         return ResearchJob("job1", "sailing exp formula", "kb miss", None, [requester("alice", "1")], "k", 0.0)
@@ -1370,6 +1436,137 @@ class CodeResearcherTests(unittest.IsolatedAsyncioTestCase):
         await self.researcher(client).run(self.job())
         for result in client.tool_results(1):
             self.assertIn("error", result)
+
+    async def test_live_data_tools_and_metadata_when_data_agent_wired(self):
+        town = FakeTown("town1", "100", [player("bob", "c-bob")])
+        gctx = GlobalContext()
+        gctx.ravenfall_manager = FakeManager(town)
+        data_agent = DataAgent(None, "data", gctx)
+
+        client = ScriptedClient([
+            calls(("get_player_in_town", {"username": "bob"}),
+                  ("src_read", {"repo": "ravennest", "path": "src/Sailing.cs"})),
+            calls(("kb_write_note", {
+                "path": "game/sailing-exp.md", "title": "Sailing Exp", "summary": "Exp per sailing level.",
+                "body": "Exp = level x 25 for every player.", "sources": ["ravennest:src/Sailing.cs"],
+                "commit_message": "kb: sailing exp",
+            })),
+            text("Bob trains Woodcutting (77) in town1; sailing exp is level x 25."),
+        ])
+        job = ResearchJob(
+            "job-live", "bob's cooldowns", "kb miss", None,
+            [requester("alice", "1", question="what are bob's cooldowns?")], "k", 0.0,
+            town="town1", target_user="bob", personalized=True,
+        )
+        answer = await self.researcher(client, data_agent=data_agent).run(job)
+        self.assertEqual(answer, "Bob trains Woodcutting (77) in town1; sailing exp is level x 25.")
+
+        first = client.requests[0]
+        base_tools = ["src_glob", "src_grep", "src_read", "eval_math", "kb_read", "kb_search",
+                      "kb_write_note", "kb_delete_note", "get_current_time", "leave_feedback"]
+        live_tools = ["list_towns", "get_town_state", "get_stream_quests", "get_town_players",
+                      "get_player_in_town", "get_town_bot_state", "get_character_profile",
+                      "get_user_characters", "check_character_items", "lookup_item", "list_items",
+                      "lookup_marketplace", "get_global_info", "get_highscore"]
+        self.assertEqual(first["tools"], base_tools + live_tools)
+        self.assertEqual(len(first["tools"]), len(set(first["tools"])), "no tool may be registered twice")
+
+        # The live lookup actually ran and its result reached the model.
+        results = client.tool_results(1)
+        self.assertEqual(results[0]["channel"], "town1")
+        self.assertEqual(results[0]["name"], "bob")
+
+        # Live-data guidance and the KB hygiene rule are in the (cache-stable) system prompt.
+        system = first["messages"][0]["content"]
+        self.assertIn("Live game data (read-only tools", system)
+        self.assertIn("NEVER a specific player's personal stats", system)
+
+        # Trusted caller/town/target metadata rides in the user turn, not the system prompt.
+        user = first["messages"][2]["content"]
+        self.assertIn("Trusted request metadata", user)
+        self.assertIn('"caller_username": "alice"', user)
+        self.assertIn('"channel_name": "town1"', user)
+        self.assertIn('"managed_towns": ["town1"]', user)
+        self.assertIn('"town": "town1"', user)
+        self.assertIn('"target_user": "bob"', user)
+
+        # The KB note was written and cited only the code source.
+        note = await self.kb.read_note("game/sailing-exp.md")
+        self.assertIsNotNone(note)
+        assert note is not None
+        self.assertEqual(note.sources, ["ravennest:src/Sailing.cs"])
+
+    async def test_without_data_agent_the_researcher_keeps_its_base_tools(self):
+        client = ScriptedClient([
+            calls(("src_read", {"repo": "ravennest", "path": "src/Sailing.cs"})),
+            calls(("kb_write_note", {
+                "path": "game/sailing-exp.md", "title": "Sailing Exp", "summary": "Exp per sailing level.",
+                "body": "Exp = level x 25.", "sources": ["ravennest:src/Sailing.cs"],
+                "commit_message": "kb: sailing exp",
+            })),
+            text("Sailing exp is level x 25."),
+        ])
+        answer = await self.researcher(client).run(self.job())
+        self.assertEqual(answer, "Sailing exp is level x 25.")
+        first = client.requests[0]
+        self.assertEqual(first["tools"], [
+            "src_glob", "src_grep", "src_read", "eval_math", "kb_read", "kb_search",
+            "kb_write_note", "kb_delete_note", "get_current_time", "leave_feedback",
+        ])
+        system = first["messages"][0]["content"]
+        self.assertNotIn("Live game data (read-only tools", system)
+        user = first["messages"][2]["content"]
+        self.assertNotIn("Trusted request metadata", user)
+
+    async def test_town_bot_state_from_researcher_flags_private_digest(self):
+        town = FakeTown("town1", "100", [player("alice", "c-alice")])
+        gctx = GlobalContext()
+        gctx.ravenfall_manager = FakeManager(town)
+        data_agent = DataAgent(None, "data", gctx)
+        engine = create_async_engine("sqlite+aiosqlite://", poolclass=StaticPool)
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+
+        @asynccontextmanager
+        async def session_factory():
+            async with AsyncSession(engine) as session:
+                yield session
+
+        offline = {"status": 500, "error": "offline"}
+        with mock.patch.object(data_agent_module, "get_async_session", session_factory), \
+                mock.patch.object(data_agent_module.multichat_command, "get_desync_info",
+                                  mock.AsyncMock(return_value=offline)), \
+                mock.patch.object(data_agent_module.multichat_command, "get_scroll_counts",
+                                  mock.AsyncMock(return_value=offline)), \
+                mock.patch.object(data_agent_module.multichat_command, "get_char_coins",
+                                  mock.AsyncMock(return_value=offline)), \
+                mock.patch.object(data_agent_module.multichat_command, "get_char_items",
+                                  mock.AsyncMock(return_value=offline)):
+            client = ScriptedClient([
+                calls(("get_town_bot_state", {"channel": "town1"}),
+                      ("src_read", {"repo": "ravennest", "path": "src/Sailing.cs"})),
+                calls(("kb_write_note", {
+                    "path": "game/sailing-exp.md", "title": "Sailing Exp", "summary": "Exp per sailing level.",
+                    "body": "Exp = level x 25 for every player.", "sources": ["ravennest:src/Sailing.cs"],
+                    "commit_message": "kb: sailing exp",
+                })),
+                text("Sailing exp is level x 25 for everyone."),
+            ])
+            answer = await self.researcher(client, data_agent=data_agent).run(self.job())
+        await engine.dispose()
+        self.assertEqual(answer, "Sailing exp is level x 25 for everyone.")
+
+        # The caller's own credits came back through the live tool to the model...
+        state = client.tool_results(1)[0]
+        self.assertEqual(state["caller_credits"], 0)
+        self.assertEqual(state["channel"], "town1")
+
+        # ...and the session digest flags the transcript as private for later readers.
+        transcripts = list(self.logs.rglob("*_research_*.jsonl"))
+        self.assertEqual(len(transcripts), 1)
+        records = [json.loads(line) for line in transcripts[0].read_text(encoding="utf-8").splitlines()]
+        digest = next(r for r in records if r.get("kind") == "session_digest")
+        self.assertTrue(digest["has_private_caller_data"])
 
 
 # Data agent
@@ -1832,6 +2029,40 @@ class DataAgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(expired["active"])
         self.assertEqual(expired["multiplier"], 1.0)
         self.assertIsNone(expired["event_name"])
+
+    async def test_live_data_tools_exclude_shared_agent_tools(self):
+        LIVE_TOOL_NAMES = [
+            "list_towns", "get_town_state", "get_stream_quests", "get_town_players",
+            "get_player_in_town", "get_town_bot_state", "get_character_profile",
+            "get_user_characters", "check_character_items", "lookup_item", "list_items",
+            "lookup_marketplace", "get_global_info", "get_highscore",
+        ]
+        agent = self.agent()
+        live = agent.live_data_tools(CTX)
+        names = [t.name for t in live]
+        self.assertEqual(names, LIVE_TOOL_NAMES)
+        for shared in ("get_current_time", "document", "leave_feedback"):
+            self.assertNotIn(shared, names)
+
+        # A live tool is fully wired and callable through its handler.
+        by_name = {t.name: t for t in live}
+        state = await by_name["get_town_state"].handler(channel="town1")
+        self.assertEqual(state["channel"], "town1")
+
+        # tools() composes the same live tools with the shared ones, in order, without duplicates.
+        self.assertEqual([t.name for t in agent.tools(CTX)], names + ["get_current_time"])
+
+        kb_agent = DataAgent(
+            None, "data", self.gctx, item_values_path=self.values_path,
+            kb=KBStore(Path(self.tmp.name) / "kb"),
+        )
+        full = kb_agent.tools(CTX, document=DraftDocument())
+        full_names = [t.name for t in full]
+        self.assertEqual(
+            full_names,
+            names + ["get_current_time", "document", "leave_feedback"],
+        )
+        self.assertEqual(len(full_names), len(set(full_names)), "no tool may be registered twice")
 
 
 # Service and cog

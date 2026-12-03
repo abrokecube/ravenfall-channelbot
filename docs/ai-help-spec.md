@@ -49,7 +49,7 @@ flowchart TD
 | --- | --- | --- | --- | --- |
 | **Chat Orchestrator** | Cheap / fast | `!ask <question>` | `kb/INDEX.md`, `kb/**/*.md` | None (delegates) |
 | **Data Agent** | Cheap / fast | Called as a tool by Orchestrator | `QueryClient`, `RFChannel`, `ravenpy` | None |
-| **Code Researcher** | Bigger model | Async job enqueued by Orchestrator | `Ravenfall-Legacy`, `RavenNest`, `RavenBot`, allowlisted bot docs/code, `kb/` | `kb/` (+ git commit) |
+| **Code Researcher** | Bigger model | Async job enqueued by Orchestrator | `Ravenfall-Legacy`, `RavenNest`, `RavenBot`, allowlisted bot docs/code, `kb/`, and (when a DataAgent is wired) the same read-only live-data tools as the Data Agent | `kb/` (+ git commit) |
 | **Invalidation Agent** | Cheap / small | Scheduled sync / new release / new `RavenNest` or `RavenBot` commits | `git log --stat`, `kb/INDEX.md`, KB frontmatter | `kb/` frontmatter `stale` flags (+ git commit) |
 
 ---
@@ -141,7 +141,7 @@ OpenCode Go enforces rolling **5-hour (20%)** and **weekly (50%)** allowance cap
   - `bot_help_read(commands?: list[str], category?: str, include_commands?: bool)` & `bot_help_search(query: str, limit?: int = 8)` *(when an `EventManager` is attached; `bot/ai_help/help_store.py`)*
     Reads this channelbot's own live command helptext, generated straight from the command dispatcher's currently registered listeners on every call (so cogs registered after startup or dynamically reloaded are always reflected, matching `!help -a`: every non-hidden command, with its `Limited to:` permission checks preserved in the output). `bot_help_read` takes 1–5 exact command names/aliases (with or without the `!` prefix) and returns full Markdown usage blocks per command, or a category name for its feature guide (`help_doc`) plus compact command summaries (`include_commands=true` returns full blocks, capped at ~16,000 chars with a `truncated: true` flag). `bot_help_search` keyword-searches command names, aliases, descriptions, parameter help, and category guides, returning ranked commands plus matching categories. The system prompt also carries a compact categorized bot commands index (`BotHelpStore.index_text()`), and `BOT_HELP_PROMPT_SECTION` tells the Orchestrator this helptext is the live, authoritative reference for the bot's own commands — to be consulted before falling back to `kb_search` or a researcher.
   - `delegate_task(agent: "data" | "researcher" | "audit", title: str, task: str, mode: "async" | "wait" = "async", timeout_s?: number, town?: str, target_user?: str, existing_note_path?: str, suspected_issue?: str)` *(when any delegation backend is configured; backed by `bot/ai_help/subagents.py`)*
-    Starts a specialist child with a self-contained brief (children never see the parent's chat). `data` children are `DataAgent` conversations run as `asyncio` tasks on the Orchestrator's loop (up to 3 concurrently, 6 subagents per session); `mode='wait'` blocks up to `min(timeout_s, 45)` seconds for a quick result, and a steer or timeout interrupts the wait by backgrounding the child (never cancelling it — pick it up again with `task_wait`). `researcher`/`audit` children go through the existing `ResearchQueue` admission control (dedup, per-user cooldown, hourly/daily budget, queue depth; max 2 per session) and return `{status, queued, position?, retry_after_s?, message?}` — a denial keeps every "NOT queued" guardrail. A live parent subscribes to the job, so the queue wakes it cross-loop (`loop.call_soon_threadsafe`) when the job finishes; if the parent session died first, the queue falls back to posting the researcher's answer directly to chat.
+    Starts a specialist child with a self-contained brief (children never see the parent's chat). `data` children are `DataAgent` conversations run as `asyncio` tasks on the Orchestrator's loop (up to 3 concurrently, 6 subagents per session); `mode='wait'` blocks up to `min(timeout_s, 45)` seconds for a quick result, and a steer or timeout interrupts the wait by backgrounding the child (never cancelling it — pick it up again with `task_wait`). `researcher`/`audit` children go through the existing `ResearchQueue` admission control (dedup, per-user cooldown, hourly/daily budget, queue depth; max 2 per session) and return `{status, queued, position?, retry_after_s?, message?}` — a denial keeps every "NOT queued" guardrail. `town`/`target_user` apply to `data` children and are also forwarded into researcher/audit jobs (their briefs then carry the live-data context, and a `target_user` job is personalized, deduping only within the same caller). The researcher also holds the DataAgent's read-only live-data tools, so a question needing both live state and unverified code mechanics can be delegated to it directly. A live parent subscribes to the job, so the queue wakes it cross-loop (`loop.call_soon_threadsafe`) when the job finishes; if the parent session died first, the queue falls back to posting the researcher's answer directly to chat.
   - `task_status(task_id?: str)`
     Inspects one child by `task_id`, or lists all session children plus other pending background tasks. Reading a completed child's summary marks it delivered. The prompt forbids polling running tasks in a loop.
   - `task_message(task_id: str, message: str, mode: "async" | "wait" = "async", timeout_s?: number)`
@@ -197,8 +197,8 @@ OpenCode Go enforces rolling **5-hour (20%)** and **weekly (50%)** allowance cap
 
 ### 5.3 Code Researcher (`bot/ai_help/researcher.py`)
 
-- **Role:** Larger model running asynchronously in a background worker (`asyncio.Queue`, concurrency = 1). Explores the game source and bot docs, writes or updates Markdown KB notes, and returns a concise chat answer.
-- **Deduplication:** If an equivalent topic is already queued or running, attach the new requester to the existing job so both get pinged (or coalesce) instead of running twice. A live parent-Orchestrator subscriber is woken cross-loop on completion; each requester is delivered either by its parent (unified reply) or, if that parent session died, by the queue's direct chat post.
+- **Role:** Larger model running asynchronously in a background worker (`asyncio.Queue`, concurrency = 1). Explores the game source and bot docs, writes or updates Markdown KB notes, and returns a concise chat answer. When a `DataAgent` is wired into the service, the researcher ALSO receives the DataAgent's read-only live-data tools (`DataAgent.live_data_tools(ctx)`, minus `get_current_time`/`document`/`leave_feedback`, which the researcher already has): hybrid questions — a player's or town's live state plus game-code mechanics that aren't verified yet — can be answered by one job instead of a slow `data` → `researcher` handoff. The extra `LIVE_DATA_RESEARCHER_PROMPT` section tells it to use live data only to answer the caller's personalized question (applying code-verified formulas to the live facts), while any `kb_write_note` MUST document general, reusable mechanics only — never a specific player's stats, gear, or a town's transient state — and the job's prompt carries trusted caller/channel metadata (caller username, channel, managed towns, optional `town`/`target_user`).
+- **Deduplication:** If an equivalent topic is already queued or running, attach the new requester to the existing job so both get pinged (or coalesce) instead of running twice. General (non-personalized) jobs dedup across all callers by topic similarity or note path. Personalized jobs — ones with a `target_user` (or `personalized` passed explicitly by the delegating orchestrator) — dedup only within the same caller and the same target player, so two different viewers asking personalized questions each get their own job and answer; a personalized job is never merged with a general one. A live parent-Orchestrator subscriber is woken cross-loop on completion; each requester is delivered either by its parent (unified reply) or, if that parent session died, by the queue's direct chat post.
 - **Steering:** `ResearchJob.steer_inbox` lets a parent Orchestrator steer a running job mid-research (`task_message`), and `extra_instructions` clarifications are folded into the brief before a queued job starts. Both are blocked politely for non-moderators when other viewers are deduplicated onto the same job.
 - **Read-only Source Tools (strictly sandboxed):**
   - Allowed roots (configured in `Settings`):
@@ -378,7 +378,15 @@ AI_HELP_CHANNEL_RATE_WINDOW_SECONDS=60
 AI_HELP_DEEP_USER_COOLDOWN_SECONDS=300
 AI_HELP_DEEP_HOURLY_LIMIT=10
 AI_HELP_DEEP_DAILY_LIMIT=50
+# Agent turn limits: tool-calling turns each agent may use
+AI_HELP_ORCHESTRATOR_MAX_STEPS=5
+AI_HELP_ORCHESTRATOR_STEPS_PER_WAKE=3
+AI_HELP_ORCHESTRATOR_STEPS_PER_STEER=3
+AI_HELP_ORCHESTRATOR_MAX_TOTAL_STEPS=16
+AI_HELP_DATA_MAX_STEPS=5
 AI_HELP_RESEARCHER_MAX_STEPS=20
+AI_HELP_RESEARCHER_STEPS_PER_STEER=4
+AI_HELP_INVALIDATOR_MAX_STEPS=3
 AI_HELP_MAX_QUEUE_DEPTH=3
 ```
 

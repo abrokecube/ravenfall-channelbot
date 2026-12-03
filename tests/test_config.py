@@ -27,6 +27,14 @@ class SettingsFromEnv(unittest.TestCase):
         self.assertEqual(settings.ai_help_preliminary_delay_seconds, 5.0)
         self.assertEqual(settings.ai_help_router_model, "")
         self.assertEqual(settings.ai_help_session_history_days, 7)
+        self.assertEqual(settings.ai_help_orchestrator_max_steps, 5)
+        self.assertEqual(settings.ai_help_orchestrator_steps_per_wake, 3)
+        self.assertEqual(settings.ai_help_orchestrator_steps_per_steer, 3)
+        self.assertEqual(settings.ai_help_orchestrator_max_total_steps, 16)
+        self.assertEqual(settings.ai_help_data_max_steps, 5)
+        self.assertEqual(settings.ai_help_researcher_max_steps, 20)
+        self.assertEqual(settings.ai_help_researcher_steps_per_steer, 4)
+        self.assertEqual(settings.ai_help_invalidator_max_steps, 3)
 
     def test_values_keep_their_env_names(self):
         settings = Settings.from_env({
@@ -39,6 +47,14 @@ class SettingsFromEnv(unittest.TestCase):
             "AI_HELP_PRELIMINARY_DELAY_SECONDS": "7.5",
             "AI_HELP_ROUTER_MODEL": "tiny-router#low",
             "AI_HELP_SESSION_HISTORY_DAYS": "14",
+            "AI_HELP_ORCHESTRATOR_MAX_STEPS": "7",
+            "AI_HELP_ORCHESTRATOR_STEPS_PER_WAKE": "4",
+            "AI_HELP_ORCHESTRATOR_STEPS_PER_STEER": "5",
+            "AI_HELP_ORCHESTRATOR_MAX_TOTAL_STEPS": "20",
+            "AI_HELP_DATA_MAX_STEPS": "8",
+            "AI_HELP_RESEARCHER_MAX_STEPS": "25",
+            "AI_HELP_RESEARCHER_STEPS_PER_STEER": "6",
+            "AI_HELP_INVALIDATOR_MAX_STEPS": "9",
         })
         self.assertEqual(settings.bot_user_id, "1")
         self.assertEqual(settings.private_server_port, 7110)
@@ -49,6 +65,14 @@ class SettingsFromEnv(unittest.TestCase):
         self.assertEqual(settings.ai_help_preliminary_delay_seconds, 7.5)
         self.assertEqual(settings.ai_help_router_model, "tiny-router#low")
         self.assertEqual(settings.ai_help_session_history_days, 14)
+        self.assertEqual(settings.ai_help_orchestrator_max_steps, 7)
+        self.assertEqual(settings.ai_help_orchestrator_steps_per_wake, 4)
+        self.assertEqual(settings.ai_help_orchestrator_steps_per_steer, 5)
+        self.assertEqual(settings.ai_help_orchestrator_max_total_steps, 20)
+        self.assertEqual(settings.ai_help_data_max_steps, 8)
+        self.assertEqual(settings.ai_help_researcher_max_steps, 25)
+        self.assertEqual(settings.ai_help_researcher_steps_per_steer, 6)
+        self.assertEqual(settings.ai_help_invalidator_max_steps, 9)
         self.assertEqual(Settings.from_env({"AI_HELP_PRELIMINARY_DELAY_SECONDS": "0"}).ai_help_preliminary_delay_seconds, 0.0)
 
     def test_flags(self):

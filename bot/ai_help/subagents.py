@@ -104,8 +104,10 @@ class SubagentRecord:
         edit_token: The data child's document edit token (rollback).
         research_job_id: The linked `ResearchQueue` job id, if any.
         asyncio_task: The running `asyncio` task for data children.
-        town: Optional target town for data children.
-        target_user: Optional target player for data children.
+        town: Optional target town for data children, and for researcher/audit
+            children whose brief is about that town's live state.
+        target_user: Optional target player for data children, and for
+            researcher/audit children whose brief is about that player's live state.
         created_at: Monotonic creation time.
         started_at: Monotonic start time, when it started.
         finished_at: Monotonic finish time, when it finished.
@@ -202,7 +204,7 @@ class SubagentManager:
         session: The live steering session, when there is one.
         doc: The shared session draft document, when drafts are enabled.
         data_agent: The DataAgent backing `data` children, or None.
-        submit_research: `(topic, reason, path, ctx, question, parent_id, requester=...) -> ticket`.
+        submit_research: `(topic, reason, path, ctx, question, parent_id, requester=..., town=..., target_user=...) -> ticket`.
         submit_audit: Same shape as `submit_research` for audit jobs.
         research_queue: The queue, for job lookup and subscribe/cancel.
         cancel_research: `(job_id, ctx, reason) -> result dict`.
@@ -335,8 +337,12 @@ class SubagentManager:
                 quick `data` results up to `timeout_s` (max 45s) without
                 cancelling the child on timeout or steer.
             timeout_s: Wait-mode timeout (default 30, capped at 45).
-            town: Optional target town name for data children.
-            target_user: Optional target player login for data children.
+            town: Optional target town name for `data` children, and for
+                `researcher`/`audit` children whose brief needs live town state.
+            target_user: Optional target player login for `data` children, and
+                for `researcher`/`audit` children whose brief is about that
+                player's live state (such jobs are personalized and only dedup
+                within the same caller).
             existing_note_path: Optional KB note path for researcher/audit children.
             suspected_issue: Optional reported inaccuracy hint for audit children.
 
@@ -369,6 +375,7 @@ class SubagentManager:
         return await self._delegate_research(
             agent_norm, clean_title, brief,  # type: ignore[arg-type]
             existing_note_path=existing_note_path, suspected_issue=suspected_issue, mode=mode_norm,
+            town=_compact(town, 100) or None, target_user=_compact(target_user, 50) or None,
         )
 
     def _async_result(self, record: SubagentRecord) -> dict[str, Any]:
@@ -528,8 +535,15 @@ class SubagentManager:
         existing_note_path: str | None,
         suspected_issue: str | None,
         mode: str,
+        town: str | None = None,
+        target_user: str | None = None,
     ) -> dict[str, Any]:
-        """Queue a researcher/audit child through the ResearchQueue and subscribe."""
+        """Queue a researcher/audit child through the ResearchQueue and subscribe.
+
+        `town` and `target_user` travel with the job so the researcher knows which
+        live town/player its brief is about; `target_user` marks the job
+        personalized, which limits deduplication to the same caller.
+        """
         submit = self._submit_research if agent == "researcher" else self._submit_audit
         if submit is None:
             return {
@@ -546,9 +560,15 @@ class SubagentManager:
         requester = Requester(eff_ctx, question, send, self._session_id)
         reason = f"!ask: {self._question[:200]}"
         if agent == "researcher":
-            ticket = submit(brief, reason, existing_note_path, eff_ctx, question, self._session_id, requester=requester)
+            ticket = submit(
+                brief, reason, existing_note_path, eff_ctx, question, self._session_id,
+                requester=requester, town=town, target_user=target_user,
+            )
         else:
-            ticket = submit(brief, suspected_issue, existing_note_path, eff_ctx, question, self._session_id, requester=requester)
+            ticket = submit(
+                brief, suspected_issue, existing_note_path, eff_ctx, question, self._session_id,
+                requester=requester, town=town, target_user=target_user,
+            )
         if self.first_ticket is None:
             self.first_ticket = ticket
         if ticket.status not in ("queued", "already_in_progress"):
@@ -556,6 +576,8 @@ class SubagentManager:
         record = self._new_record(agent, title, brief)
         record.research_job_id = ticket.job_id
         record.state = "queued"
+        record.town = town
+        record.target_user = target_user
         if self.first_ticket is None:
             self.first_ticket = ticket
         job = self._queue.get_job(ticket.job_id) if self._queue is not None else None
@@ -1157,8 +1179,12 @@ def make_subagent_tools(manager: SubagentManager) -> list[Tool]:
             "lookups (towns, boosts, players, characters, items, marketplace, highscores, credits; "
             "pass town/target_user when the question names them; it can edit the shared document). "
             "agent='researcher': background code verification of a game/bot mechanic (use on KB miss, "
-            "stale note, or 'check the code'). agent='audit': fact-check an existing note when someone "
-            "reports it wrong (pass suspected_issue and existing_note_path). mode='async' (default) "
+            "stale note, or 'check the code') — it ALSO has the same read-only live-data tools as "
+            "'data', so delegate straight to it (passing town/target_user) when the question needs "
+            "BOTH a player's/town's live state AND code mechanics that aren't verified yet; two "
+            "viewers asking about their own live state are never merged into one answer. "
+            "agent='audit': fact-check an existing note when someone reports it wrong (pass "
+            "suspected_issue and existing_note_path). mode='async' (default) "
             "returns at once — keep working or end your turn and you'll be woken with the result; "
             "mode='wait' (data only) blocks up to timeout_s (max 45s). If a caller steer or the "
             "timeout interrupts the wait, the child is backgrounded, NOT cancelled: read and "
@@ -1174,8 +1200,8 @@ def make_subagent_tools(manager: SubagentManager) -> list[Tool]:
                     "description": "Default 'async'. Use 'wait' only when this turn immediately needs a quick 'data' result.",
                 },
                 "timeout_s": {"type": "number", "description": "Mode 'wait' only, max 45s. Steer or timeout backgrounds the child without cancelling it."},
-                "town": {"type": "string", "description": "Optional target town name (for 'data')."},
-                "target_user": {"type": "string", "description": "Optional target player login (for 'data')."},
+                "town": {"type": "string", "description": "Optional target town name ('data', or 'researcher'/'audit' briefs about that town's live state)."},
+                "target_user": {"type": "string", "description": "Optional target player login ('data', or 'researcher'/'audit' briefs about that player's live state)."},
                 "existing_note_path": {"type": "string", "description": "Optional KB note path to update/audit (for 'researcher'/'audit')."},
                 "suspected_issue": {"type": "string", "description": "Optional reported inaccuracy hint (for 'audit')."},
             }, "required": ["agent", "title", "task"]},

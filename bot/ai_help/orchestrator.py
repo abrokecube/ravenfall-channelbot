@@ -113,12 +113,20 @@ How to answer:
   question names them). Use mode='wait' only when this turn immediately needs the number; otherwise
   mode='async' and keep reading notes — when you end your turn you are woken with the result, and the
   data child can also write the shared Markdown document. You may run up to 3 data lookups at once
-  instead of one giant one.
+  instead of one giant one. A 'data' child is also the right one for hybrid questions (live state plus
+  mechanics) when the mechanics are ALREADY covered by a verified KB note: read the note yourself,
+  delegate only the live part, and combine.
 - If there is no note on a game or bot mechanic yet, the note is marked outdated, or the user asks you
   to check the code, call delegate_task(agent='researcher') promptly (don't burn all your steps on
   repeated searches once KB/wiki come up empty) and tell the user you are looking into it and will
-  get back to them. If a deeper lookup isn't available right now (cooldown, budget, busy — the tool
-  result says NOT queued), answer from your notes if you can, or say so plainly.
+  get back to them. The researcher ALSO has read-only live-data tools (same as 'data'), so when the
+  question clearly needs BOTH a player's/town's live state AND game-code mechanics you haven't
+  verified (KB/wiki miss), delegate straight to agent='researcher' with one self-contained brief and
+  pass town/target_user — do NOT stage a slow data lookup first and a researcher afterwards. (If you
+  want to acknowledge immediately, you may start a quick 'data' child in parallel with the researcher
+  and answer from whichever finishes first, but the researcher alone can handle both halves.) If a
+  deeper lookup isn't available right now (cooldown, budget, busy — the tool result says NOT queued),
+  answer from your notes if you can, or say so plainly.
 - If a user says something you (or your notes) said about Ravenfall or this bot is wrong, or asks you
   to audit/fact-check your knowledge on a topic, check the relevant note(s) with kb_read/kb_search and
   call delegate_task(agent='audit') with the topic, what they think is wrong (suspected_issue), and
@@ -337,6 +345,10 @@ class Orchestrator:
         wiki: Read-only Ravenfall wiki store, or None if disabled.
         paste: Uploads a paste and returns its URL.
         preliminary_delay: Seconds before branching a preliminary reply (0 disables).
+        max_steps: Tool-calling turns in the first orchestrator turn.
+        steps_per_wake: Tool-calling turns granted each time a subagent wakes the orchestrator.
+        steps_per_steer: Extra tool-calling turns granted per caller steer.
+        max_total_steps: Hard cap on tool-calling turns across the whole ask.
         session_history: Previous-session history store, or None if disabled.
         help_store: Live bot command helptext store, or None if not wired.
     """
@@ -358,6 +370,10 @@ class Orchestrator:
         wiki: WikiStore | None = None,
         paste: Callable[[str, str, bool], Awaitable[str | None]] | None = None,
         preliminary_delay: float = 0.0,
+        max_steps: int = MAX_STEPS,
+        steps_per_wake: int = STEPS_PER_WAKE,
+        steps_per_steer: int = STEPS_PER_STEER,
+        max_total_steps: int = MAX_TOTAL_STEPS,
         session_history: SessionHistoryStore | None = None,
         help_store: BotHelpStore | None = None,
     ):
@@ -375,6 +391,10 @@ class Orchestrator:
         self.wiki = wiki
         self.paste = paste
         self.preliminary_delay = preliminary_delay
+        self.max_steps = max_steps
+        self.steps_per_wake = steps_per_wake
+        self.steps_per_steer = steps_per_steer
+        self.max_total_steps = max_total_steps
         self.session_history = session_history
         self.help_store = help_store
 
@@ -804,7 +824,7 @@ class Orchestrator:
                         "subagent updated the shared draft, and merge any handed-off document into it)."
                     ),
                 })
-            remaining = MAX_TOTAL_STEPS - used_budget
+            remaining = self.max_total_steps - used_budget
             if not first_turn and not pending and wake_reason != "steer":
                 if not live or remaining <= 0:
                     break
@@ -847,7 +867,7 @@ class Orchestrator:
                 continue
             if remaining <= 0:
                 break
-            step_budget = min(MAX_STEPS if first_turn else STEPS_PER_WAKE, remaining)
+            step_budget = min(self.max_steps if first_turn else self.steps_per_wake, remaining)
             raw_reply = await run_agent_loop(
                 self.client,
                 model=self.model,
@@ -859,8 +879,8 @@ class Orchestrator:
                 agent="orchestrator",
                 final_turn_prompt=ORCHESTRATOR_FINAL_TURN_PROMPT,
                 drain_steer=drain_steer,
-                steps_per_steer=STEPS_PER_STEER,
-                max_total_steps=step_budget + STEPS_PER_STEER * 2,
+                steps_per_steer=self.steps_per_steer,
+                max_total_steps=step_budget + self.steps_per_steer * 2,
                 on_steer_delivered=on_steer_delivered,
             )
             used_budget += step_budget

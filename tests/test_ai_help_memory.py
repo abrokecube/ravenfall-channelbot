@@ -412,7 +412,7 @@ class TestOrchestratorMemoryAndAudit(_MemoryDBMixin, unittest.IsolatedAsyncioTes
         recorded: list[tuple[str, str, str | None]] = []
         queue = ResearchQueue(mock.AsyncMock(return_value="verified: auto-join cost unchanged"))
 
-        def fake_audit(topic, issue, path, ctx, q, sid, requester=None):
+        def fake_audit(topic, issue, path, ctx, q, sid, requester=None, **_kwargs):
             recorded.append((topic, issue, path))
             return queue.submit(
                 topic, "knowledge audit", path, requester or Requester(ctx, q, None, sid),

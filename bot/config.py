@@ -113,7 +113,14 @@ class Settings:
     ai_help_deep_user_cooldown_seconds: int = 300
     ai_help_deep_hourly_limit: int = 10
     ai_help_deep_daily_limit: int = 50
+    ai_help_orchestrator_max_steps: int = 5
+    ai_help_orchestrator_steps_per_wake: int = 3
+    ai_help_orchestrator_steps_per_steer: int = 3
+    ai_help_orchestrator_max_total_steps: int = 16
+    ai_help_data_max_steps: int = 5
     ai_help_researcher_max_steps: int = 20
+    ai_help_researcher_steps_per_steer: int = 4
+    ai_help_invalidator_max_steps: int = 3
     ai_help_researcher_concurrency: int = 2
     ai_help_max_queue_depth: int = 3
     ai_help_history_max_messages: int = 30
@@ -214,7 +221,14 @@ _AI_HELP_INT_FIELDS = (
     ("ai_help_deep_user_cooldown_seconds", "AI_HELP_DEEP_USER_COOLDOWN_SECONDS"),
     ("ai_help_deep_hourly_limit", "AI_HELP_DEEP_HOURLY_LIMIT"),
     ("ai_help_deep_daily_limit", "AI_HELP_DEEP_DAILY_LIMIT"),
+    ("ai_help_orchestrator_max_steps", "AI_HELP_ORCHESTRATOR_MAX_STEPS"),
+    ("ai_help_orchestrator_steps_per_wake", "AI_HELP_ORCHESTRATOR_STEPS_PER_WAKE"),
+    ("ai_help_orchestrator_steps_per_steer", "AI_HELP_ORCHESTRATOR_STEPS_PER_STEER"),
+    ("ai_help_orchestrator_max_total_steps", "AI_HELP_ORCHESTRATOR_MAX_TOTAL_STEPS"),
+    ("ai_help_data_max_steps", "AI_HELP_DATA_MAX_STEPS"),
     ("ai_help_researcher_max_steps", "AI_HELP_RESEARCHER_MAX_STEPS"),
+    ("ai_help_researcher_steps_per_steer", "AI_HELP_RESEARCHER_STEPS_PER_STEER"),
+    ("ai_help_invalidator_max_steps", "AI_HELP_INVALIDATOR_MAX_STEPS"),
     ("ai_help_researcher_concurrency", "AI_HELP_RESEARCHER_CONCURRENCY"),
     ("ai_help_max_queue_depth", "AI_HELP_MAX_QUEUE_DEPTH"),
     ("ai_help_history_max_messages", "AI_HELP_HISTORY_MAX_MESSAGES"),

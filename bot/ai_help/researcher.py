@@ -7,11 +7,15 @@ runs on twitchAPI's loops.
 
 The `CodeResearcher` reads the game sources through the sandbox, writes cited KB
 notes, and returns a short answer that the queue posts to everyone who asked.
+When a `DataAgent` is wired in, it also carries that agent's read-only live-data
+tools, so one job can answer a caller's live state AND verify the mechanics
+behind it; the KB still only ever records the general mechanics.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 import threading
@@ -20,7 +24,7 @@ import uuid
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from typing import Any, Awaitable, Callable, Literal
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Literal
 
 from rapidfuzz import fuzz
 
@@ -39,8 +43,11 @@ from bot.ai_help.sandbox import REPO_NAMES, SourceSandbox, SourceSession, safe_e
 from bot.ai_help.sanitize import reply_budget, sanitize, split_for_chat, with_mention
 from bot.ai_help.session_store import SessionDigest
 from bot.ai_help.transcript import Transcript
-from bot.ai_help.types import Requester, ResearchTicket, Tool, make_time_tool
+from bot.ai_help.types import AskContext, Requester, ResearchTicket, Tool, make_time_tool
 from bot.ai_help.wiki.store import WikiStore
+
+if TYPE_CHECKING:
+    from bot.ai_help.data_agent import DataAgent
 
 logger = logging.getLogger(__name__)
 
@@ -100,6 +107,24 @@ WIKI_RESEARCHER_PROMPT = """Ravenfall wiki (wiki_search / wiki_read):
   out of date on that point and cite the wiki page ("wiki:<slug>.md") in `sources` so future wiki
   lookups automatically surface your code-verified note."""
 
+LIVE_DATA_RESEARCHER_PROMPT = """Live game data (read-only tools, when they are listed):
+- You also have read-only live-data tools (list_towns, get_town_state, get_stream_quests,
+  get_town_players, get_player_in_town, get_town_bot_state, get_character_profile,
+  get_user_characters, check_character_items, lookup_item, list_items, lookup_marketplace,
+  get_global_info, get_highscore) for the CURRENT live state of towns, players, characters,
+  items, and the marketplace.
+- Use them ONLY to answer the caller's personalized question: inspect the relevant live facts
+  (a player's gear, sockets, skill_build, loadout, levels, status effects, or a town's state)
+  and apply your code-verified formulas and mechanics to that data. Live data never proves a
+  mechanic: verify every formula, cooldown, cap, and effect in the source code as usual, and
+  cite only files you read with src_read (or wiki_read alongside code).
+- KB hygiene (CRITICAL): the knowledge base stores general, reusable game/bot mechanics ONLY.
+  Any note you write with kb_write_note must document the general mechanic (formula, cooldown,
+  caps, commands) — NEVER a specific player's personal stats, gear, inventory, or a town's
+  transient state. Use live facts in your final chat reply (and the `document` tool) only.
+- "my"/"me" means the caller and "this town" means their channel, per the trusted request
+  metadata below; the live-data tools resolve them the same way."""
+
 
 def topic_key(topic: str) -> str:
     """The topic's significant words, sorted, for spotting duplicate requests."""
@@ -140,6 +165,9 @@ class ResearchJob:
     created: float
     mode: Literal["research", "audit"] = "research"
     suspected_issue: str | None = None
+    town: str | None = None
+    target_user: str | None = None
+    personalized: bool = False
     status: str = "queued"
     answer: str | None = None
     error: str | None = None
@@ -232,12 +260,51 @@ class ResearchQueue:
     # Admission
 
     def _find_duplicate(
-        self, key: str, existing_note_path: str | None, mode: Literal["research", "audit"] = "research"
+        self,
+        key: str,
+        existing_note_path: str | None,
+        mode: Literal["research", "audit"] = "research",
+        *,
+        personalized: bool = False,
+        requester: Requester | None = None,
+        target_user: str | None = None,
     ) -> ResearchJob | None:
+        """Find a queued or running job this request can join.
+
+        General jobs dedup across all callers (by note path or topic similarity).
+        Personalized jobs — ones about a specific player's live state — dedup only
+        against the same caller's job about the same target player, so two viewers
+        asking personalized questions never get merged into one caller's answer,
+        and a personalized job never merges with a general one.
+
+        Args:
+            key: The new topic's significant-word key.
+            existing_note_path: A stale note to update, if any.
+            mode: Research or audit.
+            personalized: Whether the new job is caller-specific.
+            requester: The new job's requester (needed for personalized matching).
+            target_user: The player the new job is about, when personalized.
+
+        Returns:
+            The matching `ResearchJob` to join, or None.
+        """
         jobs = list(self._active.values()) + list(self._queue)
         for job in jobs:
             if job.mode != mode:
                 continue
+            if job.personalized != personalized:
+                continue
+            if personalized:
+                same_caller = requester is not None and any(
+                    self._requester_matches(
+                        r, requester.context.caller_user_id, requester.context.caller_username,
+                    )
+                    for r in job.requesters
+                )
+                if not same_caller:
+                    continue
+                if (job.target_user or "").lower() != (target_user or "").lower():
+                    continue
             if existing_note_path and job.existing_note_path == existing_note_path:
                 return job
             if key and (job.key == key or fuzz.token_set_ratio(job.key, key) >= DEDUP_SIMILARITY):
@@ -278,19 +345,47 @@ class ResearchQueue:
         mode: Literal["research", "audit"] = "research",
         suspected_issue: str | None = None,
         bypass_user_cooldown: bool = False,
+        town: str | None = None,
+        target_user: str | None = None,
+        personalized: bool | None = None,
     ) -> ResearchTicket:
         """Queues a job, joins the requester to a matching one, or says why not.
 
         Order of checks: duplicate (joins it), user cooldown, budget, queue depth.
+        A job about a specific player's live state (`target_user` set, or
+        `personalized` passed explicitly) dedups only within the same caller, so
+        different callers' personalized questions run as their own jobs.
+
+        Args:
+            topic: What to research.
+            reason: Why (for the transcript and the researcher's brief).
+            existing_note_path: A stale note to update, if any.
+            requester: Who asked and how to ping them.
+            mode: Research or audit.
+            suspected_issue: What the caller thinks is wrong, for audits.
+            bypass_user_cooldown: Skip the per-user cooldown (admin audits).
+            town: A town the job's live-data context is about, if known.
+            target_user: A player the job is about, when not the caller.
+            personalized: Whether the job is caller-specific; None auto-detects
+                from `target_user`.
+
+        Returns:
+            The admission ticket.
         """
         topic = " ".join(str(topic).split())[:300]
         if not topic:
             raise ToolError("Pass a topic")
         key = topic_key(topic)
         user = requester.context.caller_user_id or requester.context.caller_username
+        clean_town = " ".join(str(town).split())[:100] if town else None
+        clean_target = " ".join(str(target_user).split())[:50].lstrip("@") if target_user else None
+        is_personalized = bool(clean_target) if personalized is None else bool(personalized)
         with self._lock:
             now = self.clock()
-            duplicate = self._find_duplicate(key, existing_note_path, mode=mode)
+            duplicate = self._find_duplicate(
+                key, existing_note_path, mode=mode,
+                personalized=is_personalized, requester=requester, target_user=clean_target,
+            )
             if duplicate is not None:
                 if all(r.context.caller_username != requester.context.caller_username for r in duplicate.requesters):
                     duplicate.requesters.append(requester)
@@ -316,6 +411,9 @@ class ResearchQueue:
                 created=now,
                 mode=mode,
                 suspected_issue=clean_issue,
+                town=clean_town,
+                target_user=clean_target,
+                personalized=is_personalized,
             )
             self._queue.append(job)
             self._accepted.append(now)
@@ -693,8 +791,11 @@ class CodeResearcher:
         versions: Returns the stamps for notes (game_version, ravennest_sha, ravenbot_sha).
         paste: Uploads a paste and returns its URL.
         max_steps: Tool-calling turns allowed.
+        steps_per_steer: Extra turns granted per caller steer.
         timeout: Seconds a job may take in all.
         transcripts_dir: Where research transcripts go.
+        data_agent: Optional DataAgent whose read-only live-data tools the
+            researcher also gets (for hybrid live-state + code-mechanic jobs).
     """
 
     def __init__(
@@ -709,8 +810,10 @@ class CodeResearcher:
         memory: MemoryStore | None = None,
         wiki: WikiStore | None = None,
         max_steps: int = 20,
+        steps_per_steer: int = RESEARCHER_STEPS_PER_STEER,
         timeout: float = 1200,
         transcripts_dir: str | None = None,
+        data_agent: DataAgent | None = None,
     ):
         self.client = client
         self.model = model
@@ -721,8 +824,10 @@ class CodeResearcher:
         self.memory = memory
         self.wiki = wiki
         self.max_steps = max_steps
+        self.steps_per_steer = steps_per_steer
         self.timeout = timeout
         self.transcripts_dir = transcripts_dir
+        self.data_agent = data_agent
 
     def tools(
         self,
@@ -733,8 +838,20 @@ class CodeResearcher:
         channel: str = "",
         caller: str = "",
         doc: DraftDocument | None = None,
+        ctx: AskContext | None = None,
     ) -> list[Tool]:
-        """The researcher's tools for one job."""
+        """The researcher's tools for one job.
+
+        Args:
+            session: The job's read-file tracker (for citation checks).
+            transcript: The job's transcript.
+            state: The job's mutable state (`notes_written`, `pastes`).
+            channel: The caller's channel name, for feedback attribution.
+            caller: The caller's login, for feedback attribution.
+            doc: Optional shared draft document, for long-form answers.
+            ctx: The caller's trusted context; when both it and a DataAgent are
+                available, the read-only live-data tools are appended.
+        """
         repo = {"type": "string", "enum": list(REPO_NAMES)}
         string = {"type": "string"}
 
@@ -858,6 +975,8 @@ class CodeResearcher:
                 {"type": "object", "properties": {"page": string, "section": string}, "required": ["page"]},
                 wiki_read,
             ))
+        if self.data_agent is not None and ctx is not None:
+            tools.extend(self.data_agent.live_data_tools(ctx))
         return tools
 
     async def run(self, job: ResearchJob) -> str:
@@ -905,9 +1024,23 @@ class CodeResearcher:
             user_parts.append(f"Clarification added before the check started (from the parent assistant):\n<<<\n{extra}\n>>>")
         if first is not None:
             user_parts.append(f"Original chat question:\n<<<\n{first.question}\n>>>")
+        has_live_data = self.data_agent is not None and first is not None
+        if has_live_data:
+            user_parts.append(
+                "Trusted request metadata (from the bot, not the chatter):\n"
+                + json.dumps({
+                    "caller_username": first.context.caller_username,
+                    "channel_name": first.context.channel_name,
+                    "managed_towns": self._managed_town_names(),
+                    "town": job.town,
+                    "target_user": job.target_user,
+                })
+            )
         system_content = SYSTEM_PROMPT.format(repos=", ".join(self.sandbox.available()) or "none")
         if self.wiki is not None:
             system_content += "\n\n" + WIKI_RESEARCHER_PROMPT
+        if has_live_data:
+            system_content += "\n\n" + LIVE_DATA_RESEARCHER_PROMPT
         if self.memory is not None and first is not None:
             try:
                 always = await self.memory.list_always_for_channel(first.context.channel_id)
@@ -932,6 +1065,7 @@ class CodeResearcher:
             channel=first.context.channel_name if first else "",
             caller=first.context.caller_username if first else "",
             doc=doc,
+            ctx=first.context if first else None,
         )
         answer = ""
         try:
@@ -946,7 +1080,7 @@ class CodeResearcher:
                     transcript=transcript,
                     agent="researcher",
                     drain_steer=job.drain_steers,
-                    steps_per_steer=RESEARCHER_STEPS_PER_STEER,
+                    steps_per_steer=self.steps_per_steer,
                 )
                 has_code_read = any(f.startswith(CODE_SOURCE_PREFIXES) for f in session.read_files)
                 if answer and not state["notes_written"] and has_code_read:
@@ -1019,6 +1153,16 @@ class CodeResearcher:
             await transcript.close(answer)
         return answer
 
+    def _managed_town_names(self) -> list[str]:
+        """Managed town names from the data agent, or an empty list if unavailable."""
+        if self.data_agent is None:
+            return []
+        try:
+            return [str(name) for name in self.data_agent.managed_town_names()]
+        except Exception:
+            logger.warning("Couldn't list managed towns for the researcher brief", exc_info=True)
+            return []
+
     @staticmethod
     def _record_session_digest(job: ResearchJob, transcript: Transcript, answer: str) -> None:
         """Write a compact `session_digest` event so earlier sessions stay readable.
@@ -1029,6 +1173,10 @@ class CodeResearcher:
             answer: The final chat answer, if any.
         """
         first = job.requesters[0] if job.requesters else None
+        has_private = any(
+            e.get("kind") == "tool_call" and e.get("tool") == "get_town_bot_state"
+            for e in transcript.events
+        )
         digest = SessionDigest(
             session_id=transcript.session_id,
             trigger=job.mode,
@@ -1045,5 +1193,6 @@ class CodeResearcher:
             document_content=job.draft_content,
             final_reply=answer or None,
             outcome_reason=job.status,
+            has_private_caller_data=has_private,
         )
         transcript.event("session_digest", **digest.to_event())

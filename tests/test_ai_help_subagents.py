@@ -230,7 +230,7 @@ class DelegateTaskTests(OrchestratorBase):
         try:
             orch = Orchestrator(
                 client, "small", self.kb,
-                research=lambda topic, reason, existing, ctx, question, parent, requester=None: queue.submit(
+                research=lambda topic, reason, existing, ctx, question, parent, requester=None, **_kwargs: queue.submit(
                     topic, reason, existing, requester or Requester(ctx, question, None, parent),
                 ),
                 research_queue=queue,
@@ -279,7 +279,7 @@ class ManagerLevelTests(unittest.IsolatedAsyncioTestCase):
 
     def make_manager(self, *, data_agent=None, queue=None, ctx: AskContext = CTX,
                      send=None, session: AskSession | None = None) -> SubagentManager:
-        def submit(topic, reason, existing, c, question, parent, requester=None):
+        def submit(topic, reason, existing, c, question, parent, requester=None, **_kwargs):
             assert queue is not None
             return queue.submit(topic, reason, existing, requester or Requester(c, question, send, parent))
 
@@ -509,6 +509,48 @@ class ManagerLevelTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ToolError):
             __ = await bob_manager.message(bob_record.task_id, "make it about sailing instead")
 
+    async def test_delegate_researcher_forwards_town_and_target_user(self) -> None:
+        queue = ResearchQueue(mock.AsyncMock(return_value="verified"))
+        seen: dict[str, Any] = {}
+
+        def submit(topic, reason, existing, c, question, parent, requester=None,
+                   town=None, target_user=None, **_kwargs):
+            seen.update(topic=topic, town=town, target_user=target_user)
+            return queue.submit(
+                topic, reason, existing, requester or Requester(c, question, None, parent),
+                town=town, target_user=target_user,
+            )
+
+        manager = SubagentManager(
+            ctx=CTX, question="the question", transcript=Transcript(None, "ask"),
+            session_id="sess-1", submit_research=submit, submit_audit=submit, research_queue=queue,
+        )
+        res = await manager.delegate(
+            agent="researcher", title="Bob cooldowns", task="check bob's attack cooldowns",
+            town="town1", target_user="bob",
+        )
+        self.assertEqual(res["status"], "queued")
+        self.assertEqual(seen, {"topic": "check bob's attack cooldowns", "town": "town1", "target_user": "bob"})
+        record = manager._records[0]
+        self.assertEqual((record.town, record.target_user), ("town1", "bob"))
+        job = queue.get_job(res["research_job_id"])
+        assert job is not None
+        self.assertEqual(job.town, "town1")
+        self.assertEqual(job.target_user, "bob")
+        self.assertTrue(job.personalized)
+
+        # A different caller's personalized duplicate is NOT merged onto that job.
+        bob_manager = SubagentManager(
+            ctx=_ctx("bob", "2002"), question="bob question", transcript=Transcript(None, "ask"),
+            session_id="sess-bob", submit_research=submit, submit_audit=submit, research_queue=queue,
+        )
+        res2 = await bob_manager.delegate(
+            agent="researcher", title="Bob cooldowns", task="check bob's attack cooldowns",
+            target_user="bob",
+        )
+        self.assertEqual(res2["status"], "queued")
+        self.assertNotEqual(res2["research_job_id"], res["research_job_id"])
+
     async def test_task_status_marks_delivered_and_lists_children(self) -> None:
         queue = ResearchQueue(mock.AsyncMock(return_value="verified"))
         manager = self.make_manager(queue=queue, data_agent=StubDataAgent())
@@ -579,7 +621,7 @@ class ParkingAndFallbackTests(OrchestratorBase):
         try:
             orch = Orchestrator(
                 client, "small", self.kb,
-                research=lambda topic, reason, existing, ctx, question, parent, requester=None: queue.submit(
+                research=lambda topic, reason, existing, ctx, question, parent, requester=None, **_kwargs: queue.submit(
                     topic, reason, existing, requester or Requester(ctx, question, None, parent),
                 ),
                 research_queue=queue,
@@ -614,7 +656,7 @@ class ParkingAndFallbackTests(OrchestratorBase):
             sent.append(msg)
 
         def make(user: str, uid: str) -> SubagentManager:
-            def submit(topic, reason, existing, c, question, parent, requester=None):
+            def submit(topic, reason, existing, c, question, parent, requester=None, **_kwargs):
                 return queue.submit(topic, reason, existing, requester or Requester(c, question, send, parent))
 
             return SubagentManager(
@@ -660,7 +702,7 @@ class ParkingAndFallbackTests(OrchestratorBase):
         queue = ResearchQueue(mock.AsyncMock(return_value="sailing exp verified"))
         manager = SubagentManager(
             ctx=CTX, question="sailing?", transcript=Transcript(None, "ask"), session_id="sess-1",
-            submit_research=lambda topic, reason, existing, c, question, parent, requester=None: queue.submit(
+            submit_research=lambda topic, reason, existing, c, question, parent, requester=None, **_kwargs: queue.submit(
                 topic, reason, existing, requester or Requester(c, question, send, parent),
             ),
             research_queue=queue, make_send=lambda c: send,
@@ -733,7 +775,7 @@ class ParkingAndFallbackTests(OrchestratorBase):
         try:
             orch = Orchestrator(
                 client, "small", self.kb,
-                research=lambda topic, reason, existing, ctx, question, parent, requester=None: queue.submit(
+                research=lambda topic, reason, existing, ctx, question, parent, requester=None, **_kwargs: queue.submit(
                     topic, reason, existing, requester or Requester(ctx, question, None, parent),
                 ),
                 research_queue=queue,

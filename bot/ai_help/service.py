@@ -198,7 +198,8 @@ class AiHelpService:
 
         self.data_agent = (
             DataAgent(self.client, s.ai_help_data_model or s.ai_help_orchestrator_model, global_context,
-                      item_values_path=s.item_values_path, kb=self.kb)
+                      item_values_path=s.item_values_path, kb=self.kb,
+                      max_steps=s.ai_help_data_max_steps)
             if self.client is not None else None
         )
         router_model = s.ai_help_router_model or s.ai_help_data_model or s.ai_help_orchestrator_model
@@ -212,8 +213,11 @@ class AiHelpService:
             self.researcher = CodeResearcher(
                 self.client, s.ai_help_researcher_model, self.kb, self.sandbox,
                 versions=self.syncer.stamps, paste=self.paste, memory=self.memory, wiki=self.wiki,
-                max_steps=s.ai_help_researcher_max_steps, timeout=s.ai_help_researcher_timeout_seconds,
+                max_steps=s.ai_help_researcher_max_steps,
+                steps_per_steer=s.ai_help_researcher_steps_per_steer,
+                timeout=s.ai_help_researcher_timeout_seconds,
                 transcripts_dir=self.transcripts_dir,
+                data_agent=self.data_agent,
             )
             self.research_queue = ResearchQueue(
                 self.researcher.run,
@@ -241,6 +245,10 @@ class AiHelpService:
                 wiki=self.wiki,
                 paste=self.paste,
                 preliminary_delay=s.ai_help_preliminary_delay_seconds,
+                max_steps=s.ai_help_orchestrator_max_steps,
+                steps_per_wake=s.ai_help_orchestrator_steps_per_wake,
+                steps_per_steer=s.ai_help_orchestrator_steps_per_steer,
+                max_total_steps=s.ai_help_orchestrator_max_total_steps,
                 session_history=self.session_history,
                 help_store=self.help_store,
             )
@@ -248,6 +256,7 @@ class AiHelpService:
         )
         self.invalidator = (
             Invalidator(self.kb, self.syncer, self.client, s.ai_help_invalidator_model,
+                        max_steps=s.ai_help_invalidator_max_steps,
                         transcripts_dir=self.transcripts_dir)
             if self.kb is not None else None
         )
@@ -445,6 +454,8 @@ class AiHelpService:
         parent_session_id: str,
         *,
         requester: Requester | None = None,
+        town: str | None = None,
+        target_user: str | None = None,
     ) -> ResearchTicket:
         """Queues deep research for the orchestrator's tool. Safe from any loop.
 
@@ -456,6 +467,8 @@ class AiHelpService:
             question: The caller's (combined) question.
             parent_session_id: The `!ask` session that asked.
             requester: Pre-built requester (with a fallback send), or None to build one.
+            town: A town the question's live context is about, if known.
+            target_user: A player the question is about, when not the caller.
 
         Returns:
             The admission ticket.
@@ -463,7 +476,9 @@ class AiHelpService:
         if self.research_queue is None:
             return ResearchTicket("disabled")
         req = requester or Requester(ctx, question, self._sender(ctx), parent_session_id)
-        return self.research_queue.submit(topic, reason, existing_note_path, req)
+        return self.research_queue.submit(
+            topic, reason, existing_note_path, req, town=town, target_user=target_user,
+        )
 
     def submit_audit(
         self,
@@ -476,6 +491,8 @@ class AiHelpService:
         *,
         bypass_user_cooldown: bool = False,
         requester: Requester | None = None,
+        town: str | None = None,
+        target_user: str | None = None,
     ) -> ResearchTicket:
         """Queues a knowledge audit job against the source code. Safe from any loop.
 
@@ -488,6 +505,8 @@ class AiHelpService:
             parent_session_id: The `!ask` session that asked.
             bypass_user_cooldown: `!aiaudit` skips the per-user cooldown.
             requester: Pre-built requester (with a fallback send), or None to build one.
+            town: A town the question's live context is about, if known.
+            target_user: A player the question is about, when not the caller.
 
         Returns:
             The admission ticket.
@@ -503,6 +522,8 @@ class AiHelpService:
             mode="audit",
             suspected_issue=suspected_issue,
             bypass_user_cooldown=bypass_user_cooldown,
+            town=town,
+            target_user=target_user,
         )
 
     def list_pending_research_tasks(self, ctx: AskContext) -> list[dict[str, Any]]:

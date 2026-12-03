@@ -60,6 +60,7 @@ class Invalidator:
         syncer: For diffs and logs.
         client: The OpenCode Go client, or None for the deterministic pass only.
         model: The invalidator model id.
+        max_steps: Tool-calling turns allowed for the invalidation pass.
         transcripts_dir: Where invalidation transcripts go.
     """
 
@@ -70,12 +71,14 @@ class Invalidator:
         client: OpenCodeGoClient | None = None,
         model: str = "",
         *,
+        max_steps: int = MAX_STEPS,
         transcripts_dir: str | None = None,
     ):
         self.kb = kb
         self.syncer = syncer
         self.client = client
         self.model = model
+        self.max_steps = max_steps
         self.transcripts_dir = transcripts_dir
 
     async def deterministic(self, repo: str, changed_files: list[str], range_text: str) -> list[tuple[str, str]]:
@@ -141,7 +144,8 @@ class Invalidator:
         ]
         try:
             await run_agent_loop(
-                self.client, model=self.model, messages=messages, tools=[tool, make_time_tool()], max_steps=MAX_STEPS,
+                self.client, model=self.model, messages=messages, tools=[tool, make_time_tool()],
+                max_steps=self.max_steps,
                 session_id=transcript.session_id, transcript=transcript, agent="invalidator",
             )
         except AiClientError as e:
