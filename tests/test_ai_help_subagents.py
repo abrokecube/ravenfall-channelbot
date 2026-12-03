@@ -338,6 +338,104 @@ class ManagerLevelTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(records[0].summary, "Mining is 82.")
         self.assertEqual(agent.drained, [["narrow it to mining"]])
 
+    async def test_task_message_wait_mode_on_running_child_steers_and_waits(self) -> None:
+        blocker = asyncio.Event()
+        agent = StubDataAgent(blocker=blocker)
+        manager = self.make_manager(data_agent=agent)
+        tools = {t.name: t for t in make_subagent_tools(manager)}
+        __ = await tools["delegate_task"].handler(agent="data", title="Slow", task="slow lookup")
+
+        async def release_soon() -> None:
+            await asyncio.sleep(0.05)
+            blocker.set()
+
+        releaser = asyncio.create_task(release_soon())
+        try:
+            waited = await tools["task_message"].handler(
+                task_id="t1", message="narrow it to mining", mode="wait", timeout_s=5.0,
+            )
+        finally:
+            await releaser
+        record = manager._records[0]
+        self.assertEqual(waited["status"], "completed")
+        self.assertEqual(waited["summary"], "Mining is 82.")
+        self.assertEqual(record.state, "completed")
+        self.assertTrue(record.delivered, "the inline wait delivered the result")
+        self.assertEqual(agent.drained, [["narrow it to mining"]])
+
+    async def test_task_wait_edge_cases(self) -> None:
+        agent = StubDataAgent()
+        manager = self.make_manager(data_agent=agent)
+        tools = {t.name: t for t in make_subagent_tools(manager)}
+        self.assertIn("task_wait", tools)
+        __ = await tools["delegate_task"].handler(agent="data", title="Quick", task="quick lookup", mode="wait")
+        record = manager._records[0]
+        record.delivered = False
+        completed = await tools["task_wait"].handler(task_id="t1")
+        self.assertEqual(completed["status"], "completed")
+        self.assertEqual(completed["summary"], "Mining is 82.")
+        self.assertTrue(record.delivered, "task_wait marks a completed child delivered")
+
+        class FailingAgent(StubDataAgent):
+            async def run_conversation(self, messages, ctx, **kwargs):
+                raise RuntimeError("boom")
+
+        fail_manager = self.make_manager(data_agent=FailingAgent())
+        fail_tools = {t.name: t for t in make_subagent_tools(fail_manager)}
+        __ = await fail_tools["delegate_task"].handler(agent="data", title="Bad", task="bad lookup")
+        for _ in range(200):
+            if fail_manager._records[0].state == "failed":
+                break
+            await asyncio.sleep(0.01)
+        failed = await fail_tools["task_wait"].handler(task_id="t1")
+        self.assertEqual(failed["status"], "failed")
+        self.assertIn("boom", failed["error"])
+
+        blocker = asyncio.Event()
+        cancel_manager = self.make_manager(data_agent=StubDataAgent(blocker=blocker))
+        cancel_tools = {t.name: t for t in make_subagent_tools(cancel_manager)}
+        __ = await cancel_tools["delegate_task"].handler(agent="data", title="Slow", task="slow lookup")
+        __ = await cancel_tools["task_cancel"].handler(task_id="t1")
+        cancelled = await cancel_tools["task_wait"].handler(task_id="t1")
+        self.assertEqual(cancelled["status"], "cancelled")
+        self.assertIn("delegate_task", cancelled["note"])
+
+        queue = ResearchQueue(mock.AsyncMock(return_value="verified"))
+        research_manager = self.make_manager(queue=queue)
+        research_tools = {t.name: t for t in make_subagent_tools(research_manager)}
+        __ = await research_tools["delegate_task"].handler(agent="researcher", title="Sailing", task="sailing exp")
+        queued = await research_tools["task_wait"].handler(task_id="t1")
+        self.assertEqual(queued["status"], "queued")
+        self.assertEqual(queued["agent"], "researcher")
+        self.assertIn("END YOUR TURN", queued["note"])
+        self.assertIn("research_job_id", queued)
+
+        gate = asyncio.Event()
+
+        async def gated_runner(job: ResearchJob) -> str:
+            await gate.wait()
+            return "verified"
+
+        running_queue = ResearchQueue(gated_runner)
+        running_manager = self.make_manager(queue=running_queue)
+        running_tools = {t.name: t for t in make_subagent_tools(running_manager)}
+        __ = await running_tools["delegate_task"].handler(agent="researcher", title="Sailing", task="sailing exp")
+        running_queue.start()
+        try:
+            for _ in range(200):
+                if running_manager._records[0].work_state(running_queue) == "running":
+                    break
+                await asyncio.sleep(0.01)
+            running = await running_tools["task_wait"].handler(task_id="t1")
+            self.assertEqual(running["status"], "running")
+            self.assertIn("END YOUR TURN", running["note"])
+        finally:
+            gate.set()
+            await running_queue.stop()
+
+        with self.assertRaises(ToolError):
+            __ = await tools["task_wait"].handler(task_id="nope")
+
     async def test_task_message_on_cancelled_child_raises(self) -> None:
         blocker = asyncio.Event()
         manager = self.make_manager(data_agent=StubDataAgent(blocker=blocker))
@@ -649,6 +747,246 @@ class ParkingAndFallbackTests(OrchestratorBase):
             worker_loop.close()
         self.assertIn("cross-loop sailing exp verified", client.requests[2]["messages"][-1]["content"])
         self.assertEqual(result.reply, "Sailing exp verified from the code.")
+
+
+class SteerBackgroundingTests(OrchestratorBase):
+    """A steer interrupting an awaited child backgrounds it; task_wait picks it up."""
+
+    def _blocking_agent(self, started: asyncio.Event, blocker: asyncio.Event, answer: str) -> Any:
+        class SignallingAgent(StubDataAgent):
+            async def run_conversation(self, messages, ctx, **kwargs):
+                started.set()
+                return await super().run_conversation(messages, ctx, **kwargs)
+
+        return SignallingAgent(blocker=blocker, answer=answer)
+
+    async def test_wait_delegation_interrupted_by_steer_then_task_wait_inline_result(self) -> None:
+        sent: list[str] = []
+
+        async def reply_1(msg: str) -> None:
+            sent.append(f"m1:{msg}")
+
+        async def reply_2(msg: str) -> None:
+            sent.append(f"m2:{msg}")
+
+        session = AskSession(CTX, reply_fn=reply_1, max_steers=3)
+        data_started = asyncio.Event()
+        release_data = asyncio.Event()
+        agent = self._blocking_agent(data_started, release_data, "Mining 900: no headwear bonus.")
+
+        async def steer_when_data_starts() -> None:
+            await data_started.wait()
+            __ = session.steer("I meant mining at level 900 actually", message_id="msg-2", reply_fn=reply_2)
+
+        def release_then_ack_and_wait(_messages: list[dict]) -> object:
+            release_data.set()
+            return calls(
+                ("send_chat_update", {"message": "Got it, checking Mining 900 headwear instead!"}),
+                ("task_wait", {"task_id": "t1"}),
+            )
+
+        client = ScriptedClient([
+            calls(("delegate_task", {"agent": "data", "title": "Gathering headwear",
+                                     "task": "best gathering headwear", "mode": "wait"})),
+            release_then_ack_and_wait,
+            text("No headwear has a built-in Mining bonus."),
+        ])
+        orch = Orchestrator(client, "small", self.kb, data_agent=agent)
+        steerer = asyncio.create_task(steer_when_data_starts())
+        try:
+            transcript = Transcript(None, "ask")
+            result = await orch.ask(CTX, "best gathering headwear?", transcript, session=session)
+        finally:
+            await steerer
+
+        self.assertFalse(agent.cancelled, "the steered data child must keep running, not cancel")
+        self.assertEqual(result.reply, "No headwear has a built-in Mining bonus.")
+        # Step 1: the steer interrupted the inline wait; the child was backgrounded.
+        backgrounded = client.tool_results(1)[0]
+        self.assertEqual(backgrounded["status"], "running")
+        self.assertEqual(backgrounded["interrupted_by"], "steer")
+        self.assertIn("NOT cancelled", backgrounded["message"])
+        self.assertIn("task_wait", backgrounded["message"])
+        # The steer message was injected before the second completion call.
+        wake_msg = client.requests[1]["messages"][-1]
+        self.assertEqual(wake_msg["role"], "user")
+        self.assertIn("I meant mining at level 900", wake_msg["content"])
+        # Step 2: the ack went out and task_wait returned the finished result inline.
+        step2 = client.tool_results(2)
+        self.assertTrue(step2[0]["sent"])
+        self.assertEqual(step2[1]["status"], "completed")
+        self.assertEqual(step2[1]["summary"], "Mining 900: no headwear bonus.")
+        self.assertEqual(sent, ["m2:Got it, checking Mining 900 headwear instead!"])
+        # Exactly one backgrounding event, and no duplicate completion notice anywhere.
+        backgroundings = [
+            (e.get("task_id"), e.get("reason"))
+            for e in transcript.events if e["kind"] == "subagent_backgrounded"
+        ]
+        self.assertEqual(backgroundings, [("t1", "steer")])
+        for req in client.requests:
+            for message in req["messages"]:
+                self.assertNotIn("[Subagent t1", str(message.get("content")))
+
+    async def test_task_wait_interrupted_by_second_steer_backgrounds_again(self) -> None:
+        session = AskSession(CTX, max_steers=3)
+        data_started = asyncio.Event()
+        release_data = asyncio.Event()
+        agent = self._blocking_agent(data_started, release_data, "Mining 900: no headwear bonus.")
+
+        async def steer_first_when_data_starts() -> None:
+            await data_started.wait()
+            __ = session.steer("first: mining at 900", message_id="msg-2")
+
+        async def steer_second_soon() -> None:
+            await asyncio.sleep(0.05)
+            __ = session.steer("second: also show fishing", message_id="msg-3")
+
+        def release_then_wait(_messages: list[dict]) -> object:
+            release_data.set()
+            return calls(("task_wait", {"task_id": "t1"}))
+
+        client = ScriptedClient([
+            calls(("delegate_task", {"agent": "data", "title": "Slow lookup", "task": "slow lookup",
+                                     "mode": "wait"})),
+            calls(("task_wait", {"task_id": "t1"})),
+            release_then_wait,
+            text("Mining 900 checked; fishing noted."),
+        ])
+        orch = Orchestrator(client, "small", self.kb, data_agent=agent)
+        first = asyncio.create_task(steer_first_when_data_starts())
+        second = asyncio.create_task(steer_second_soon())
+        try:
+            transcript = Transcript(None, "ask")
+            result = await orch.ask(CTX, "best gathering headwear?", transcript, session=session)
+        finally:
+            await first
+            await second
+
+        self.assertFalse(agent.cancelled, "repeated backgrounding must never cancel the child")
+        self.assertEqual(result.reply, "Mining 900 checked; fishing noted.")
+        # Both waits were interrupted by a steer and backgrounded the child again.
+        self.assertEqual(client.tool_results(1)[0]["interrupted_by"], "steer")
+        again = client.tool_results(2)[0]
+        self.assertEqual(again["status"], "running")
+        self.assertEqual(again["interrupted_by"], "steer")
+        self.assertIn("NOT cancelled", again["message"])
+        # The final task_wait returned the completed result inline, so no completion notice.
+        final_wait = client.tool_results(3)[0]
+        self.assertEqual(final_wait["status"], "completed")
+        self.assertEqual(final_wait["summary"], "Mining 900: no headwear bonus.")
+        backgroundings = [
+            (e.get("task_id"), e.get("reason"))
+            for e in transcript.events if e["kind"] == "subagent_backgrounded"
+        ]
+        self.assertEqual(backgroundings, [("t1", "steer"), ("t1", "steer")])
+        for req in client.requests:
+            for message in req["messages"]:
+                self.assertNotIn("[Subagent t1", str(message.get("content")))
+
+    async def test_steer_wake_injects_message_before_first_completion_and_budget_is_live(self) -> None:
+        sent: list[str] = []
+
+        async def reply_1(msg: str) -> None:
+            sent.append(f"m1:{msg}")
+
+        async def reply_2(msg: str) -> None:
+            sent.append(f"m2:{msg}")
+
+        session = AskSession(CTX, reply_fn=reply_1, max_steers=3)
+        release_data = asyncio.Event()
+        agent = StubDataAgent(blocker=release_data, answer="Mining is 82.")
+
+        async def steer_then_release() -> None:
+            await asyncio.sleep(0.05)
+            __ = session.steer("also show my woodcutting", message_id="msg-2", reply_fn=reply_2)
+            await asyncio.sleep(0.10)
+            release_data.set()
+
+        client = ScriptedClient([
+            calls(("delegate_task", {"agent": "data", "title": "Mining level", "task": "my mining level"})),
+            text("Checking your mining level now."),
+            calls(("send_chat_update", {"message": "Got it, adding woodcutting too."})),
+            text("Still checking, one moment."),
+            text("Your Mining is 82 and Woodcutting is 50."),
+        ])
+        orch = Orchestrator(client, "small", self.kb, data_agent=agent)
+        background = asyncio.create_task(steer_then_release())
+        try:
+            transcript = Transcript(None, "ask")
+            result = await orch.ask(CTX, "my mining level?", transcript, session=session)
+        finally:
+            await background
+
+        # The steer message was injected before the wake turn's first completion:
+        # the message list ends with the user steer, not the parked assistant reply.
+        wake = client.requests[2]["messages"]
+        self.assertEqual(wake[-1]["role"], "user")
+        self.assertIn("also show my woodcutting", wake[-1]["content"])
+        self.assertEqual(wake[-2]["role"], "assistant")
+        # The send_chat_update budget was live immediately in the wake turn.
+        self.assertTrue(client.tool_results(3)[0]["sent"])
+        # Exactly one chat post: the end-of-turn text was not re-posted (budget consumed).
+        self.assertEqual(sent, ["m2:Got it, adding woodcutting too."])
+        self.assertEqual(result.interim_replies, [])
+        self.assertEqual(result.reply, "Your Mining is 82 and Woodcutting is 50.")
+        self.assertFalse(agent.cancelled, "the parked child kept running through the steer wake")
+        parks = [e for e in transcript.events if e["kind"] == "waiting_for_children"]
+        self.assertEqual(len(parks), 2, "parked once before the steer and once after")
+        self.assertIn("[Subagent t1 (data", client.requests[4]["messages"][-1]["content"])
+        self.assertEqual(session.state, "working", "state restored after the final wake")
+
+    async def test_steer_ack_text_without_send_chat_update_posts_once_and_re_parks(self) -> None:
+        sent: list[str] = []
+
+        async def reply_1(msg: str) -> None:
+            sent.append(f"m1:{msg}")
+
+        async def reply_2(msg: str) -> None:
+            sent.append(f"m2:{msg}")
+
+        session = AskSession(CTX, reply_fn=reply_1, max_steers=3)
+        release_data = asyncio.Event()
+        agent = StubDataAgent(blocker=release_data, answer="Mining is 82.")
+
+        async def steer_then_release() -> None:
+            await asyncio.sleep(0.05)
+            __ = session.steer("also show my woodcutting", message_id="msg-2", reply_fn=reply_2)
+            await asyncio.sleep(0.10)
+            release_data.set()
+
+        client = ScriptedClient([
+            calls(("delegate_task", {"agent": "data", "title": "Mining level", "task": "my mining level"})),
+            text("Checking your mining level now."),
+            text("Got it, I'll add woodcutting when the lookup lands."),
+            text("Your Mining is 82 and Woodcutting is 50."),
+        ])
+        orch = Orchestrator(client, "small", self.kb, data_agent=agent)
+        background = asyncio.create_task(steer_then_release())
+        try:
+            transcript = Transcript(None, "ask")
+            result = await orch.ask(CTX, "my mining level?", transcript, session=session)
+        finally:
+            await background
+
+        # The wake turn's first completion saw the injected steer message first.
+        wake = client.requests[2]["messages"]
+        self.assertEqual(wake[-1]["role"], "user")
+        self.assertIn("also show my woodcutting", wake[-1]["content"])
+        self.assertEqual(wake[-2]["role"], "assistant")
+        # The model's ack text was posted exactly once without any send_chat_update call.
+        expected_ack = "Got it, I'll add woodcutting when the lookup lands."
+        self.assertEqual(sent, [f"m2:{expected_ack}"])
+        self.assertEqual(result.interim_replies, [expected_ack])
+        self.assertTrue(any(
+            e["kind"] == "interim_ack" and e.get("text") == expected_ack
+            for e in transcript.events
+        ))
+        self.assertEqual(result.reply, "Your Mining is 82 and Woodcutting is 50.")
+        self.assertFalse(agent.cancelled, "the parked child kept running through the steer wake")
+        parks = [e for e in transcript.events if e["kind"] == "waiting_for_children"]
+        self.assertEqual(len(parks), 2, "silent park before the steer, posted ack park after")
+        self.assertIn("[Subagent t1 (data", client.requests[3]["messages"][-1]["content"])
+        self.assertEqual(session.state, "working", "state restored after the final wake")
 
 
 class RouterParkingTests(unittest.IsolatedAsyncioTestCase):

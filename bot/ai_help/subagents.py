@@ -1,14 +1,18 @@
 """T3-style subagent delegation for one `!ask` orchestrator session.
 
-The `SubagentManager` gives the Chat Orchestrator four tools — `delegate_task`,
-`task_status`, `task_message`, and `task_cancel` — that replace the older bespoke
-`query_live_data`, `request_deep_research`, `request_knowledge_audit`, and
-`cancel_pending_task` tools, matching T3's subagent workflow:
+The `SubagentManager` gives the Chat Orchestrator five tools — `delegate_task`,
+`task_status`, `task_message`, `task_wait`, and `task_cancel` — that replace the
+older bespoke `query_live_data`, `request_deep_research`,
+`request_knowledge_audit`, and `cancel_pending_task` tools, matching T3's
+subagent workflow:
 
 - `data` children are `DataAgent` conversations run as `asyncio` tasks on the
   orchestrator's own loop. They can be steered mid-run and resumed after they
   finish (their saved conversation keeps the KV prompt cache prefix), and their
-  partial `DraftDocument` edits roll back if they are cancelled.
+  partial `DraftDocument` edits roll back if they are cancelled. A `mode='wait'`
+  delegation (or `task_wait`) that a caller steer or its own timeout interrupts
+  backgrounds the child instead of cancelling it, so the orchestrator can read
+  the steer, acknowledge it, and wait on the same child again.
 - `researcher` and `audit` children go through the existing `ResearchQueue`
   (dedup, per-user cooldown, hourly/daily budget, queue depth). A live parent
   subscribes to the job: when it finishes, the queue wakes the parent cross-loop
@@ -472,16 +476,29 @@ class SubagentManager:
         if child_task in done:
             return self._child_result(record)
         reason = "steer" if steer_task is not None and steer_task in done else "timeout"
+        self._transcript.event(
+            "subagent_backgrounded", task_id=record.task_id, agent=record.agent, reason=reason,
+        )
+        if reason == "steer":
+            message = (
+                "The child moved to the background (NOT cancelled) so you can read the caller's "
+                "new message. Acknowledge it (e.g. send_chat_update), then task_wait to wait for "
+                "this child again, task_message to steer it, task_cancel to stop it, or end your "
+                "turn to keep waiting in the background."
+            )
+        else:
+            message = (
+                "The child is still running in the background (NOT cancelled). Call task_wait to "
+                "wait for it again, task_message to steer it, task_cancel to stop it, or end "
+                "your turn to keep waiting in the background."
+            )
         return {
             "task_id": record.task_id,
             "agent": record.agent,
             "title": record.title,
             "status": "running",
             "interrupted_by": reason,
-            "message": (
-                "The child is still running; it was NOT cancelled. Read the caller's new message, then "
-                "task_message it to steer, task_cancel it, or end your turn to wait for its result."
-            ),
+            "message": message,
         }
 
     def _child_result(self, record: SubagentRecord) -> dict[str, Any]:
@@ -739,9 +756,15 @@ class SubagentManager:
         return self._message_research(record, msg)
 
     async def _message_data(self, record: SubagentRecord, msg: str, *, mode: str, timeout_s: float | None) -> dict[str, Any]:
-        """Steer a running data child, or resume a completed one with its saved chat."""
+        """Steer a running data child, or resume a completed one with its saved chat.
+
+        With `mode="wait"` on a running child, the steer is queued and the call
+        then blocks for the child's result like `delegate_task(mode="wait")`.
+        """
         if record.state == "running":
             record.steer_inbox.append(msg)
+            if str(mode or "async").strip().lower() == "wait":
+                return await self._await_child(record, timeout_s)
             return {
                 "task_id": record.task_id,
                 "status": "steered",
@@ -806,6 +829,54 @@ class SubagentManager:
             "status": "steered",
             "note": "The running check will read this on its next step.",
         }
+
+    # task_wait
+
+    async def wait(self, task_id: str, *, timeout_s: float | None = None) -> dict[str, Any]:
+        """Wait for one child again after a steer or timeout backgrounded it.
+
+        Args:
+            task_id: The child to wait on.
+            timeout_s: How long a running `data` child may block (default 30,
+                capped at 45); ignored for background code checks.
+
+        Returns:
+            The child's result once it finishes, or its current state with
+            guidance when it can't be awaited inline.
+
+        Raises:
+            ToolError: No child with this task_id exists in this session.
+        """
+        record = self._record(task_id)
+        if record is None:
+            raise ToolError(f"No subagent with task_id {task_id!r} in this session.")
+        if record.state in ("completed", "failed"):
+            return self._child_result(record)
+        if record.state == "cancelled":
+            return {
+                "task_id": record.task_id,
+                "agent": record.agent,
+                "title": record.title,
+                "status": "cancelled",
+                "note": "Cancelled; start a new one with delegate_task if you still need it.",
+            }
+        if record.agent == "data" and record.state == "running":
+            return await self._await_child(record, timeout_s)
+        # Researcher/audit children (or a not-yet-started child): minutes-long
+        # work that must not block this turn — park reactively instead.
+        out: dict[str, Any] = {
+            "task_id": record.task_id,
+            "agent": record.agent,
+            "title": record.title,
+            "status": record.work_state(self._queue),
+            "note": (
+                "Background code checks take minutes, so waiting here isn't useful. Write a "
+                "short chat ack and END YOUR TURN — you will be woken with the verified result."
+            ),
+        }
+        if record.research_job_id:
+            out["research_job_id"] = record.research_job_id
+        return out
 
     # task_cancel
 
@@ -1038,13 +1109,15 @@ class SubagentManager:
 
 
 def make_subagent_tools(manager: SubagentManager) -> list[Tool]:
-    """Build the `delegate_task`, `task_status`, `task_message`, `task_cancel` tools.
+    """Build the delegation tools for one orchestrator session.
 
     Args:
         manager: The session-scoped subagent manager.
 
     Returns:
-        The four delegation tools with fixed, KV-cache-stable schemas.
+        The five delegation tools (`delegate_task`, `task_status`,
+        `task_message`, `task_wait`, `task_cancel`) with fixed, KV-cache-stable
+        schemas.
     """
     string = {"type": "string"}
 
@@ -1071,6 +1144,9 @@ def make_subagent_tools(manager: SubagentManager) -> list[Tool]:
     async def task_message(task_id: str, message: str, mode: str = "async", timeout_s: float | None = None) -> Any:
         return await manager.message(task_id, message, mode=mode, timeout_s=timeout_s)
 
+    async def task_wait(task_id: str, timeout_s: float | None = None) -> Any:
+        return await manager.wait(task_id, timeout_s=timeout_s)
+
     async def task_cancel(task_id: str | None = None, all: bool = False, reason: str | None = None) -> Any:
         return await manager.cancel(task_id, all=all, reason=reason)
 
@@ -1084,7 +1160,10 @@ def make_subagent_tools(manager: SubagentManager) -> list[Tool]:
             "stale note, or 'check the code'). agent='audit': fact-check an existing note when someone "
             "reports it wrong (pass suspected_issue and existing_note_path). mode='async' (default) "
             "returns at once — keep working or end your turn and you'll be woken with the result; "
-            "mode='wait' (data only) blocks up to timeout_s (max 45s) without cancelling on timeout.",
+            "mode='wait' (data only) blocks up to timeout_s (max 45s). If a caller steer or the "
+            "timeout interrupts the wait, the child is backgrounded, NOT cancelled: read and "
+            "acknowledge the steer, then task_wait to wait for the child again, task_message to "
+            "steer it, task_cancel to stop it, or end your turn to keep waiting in the background.",
             {"type": "object", "properties": {
                 "agent": {"type": "string", "enum": ["data", "researcher", "audit"]},
                 "title": {"type": "string", "description": "Short 3-8 word label for this task."},
@@ -1094,7 +1173,7 @@ def make_subagent_tools(manager: SubagentManager) -> list[Tool]:
                     "enum": ["async", "wait"],
                     "description": "Default 'async'. Use 'wait' only when this turn immediately needs a quick 'data' result.",
                 },
-                "timeout_s": {"type": "number", "description": "Mode 'wait' only, max 45s. Timeout does not cancel the child."},
+                "timeout_s": {"type": "number", "description": "Mode 'wait' only, max 45s. Steer or timeout backgrounds the child without cancelling it."},
                 "town": {"type": "string", "description": "Optional target town name (for 'data')."},
                 "target_user": {"type": "string", "description": "Optional target player login (for 'data')."},
                 "existing_note_path": {"type": "string", "description": "Optional KB note path to update/audit (for 'researcher'/'audit')."},
@@ -1115,19 +1194,36 @@ def make_subagent_tools(manager: SubagentManager) -> list[Tool]:
             "task_message",
             "Send a follow-up or steering update to a subagent: running children read it on their next "
             "step; completed 'data' children resume their saved conversation (max 2 follow-ups each); "
-            "queued background checks append it to their brief. mode='wait' (data only) blocks for the "
-            "resumed answer up to timeout_s (max 45s).",
+            "queued background checks append it to their brief. mode='wait' (data only) steers a "
+            "running child and then waits inline for its result up to timeout_s (max 45s), or waits "
+            "for a resumed child; if a caller steer or the timeout interrupts the wait, the child is "
+            "backgrounded, NOT cancelled — acknowledge the steer, then task_wait to wait for it "
+            "again, or end your turn to keep waiting in the background.",
             {"type": "object", "properties": {
                 "task_id": string,
                 "message": string,
                 "mode": {
                     "type": "string",
                     "enum": ["async", "wait"],
-                    "description": "Default 'async'. 'wait' blocks briefly for a resumed 'data' answer.",
+                    "description": "Default 'async'. 'wait' blocks briefly for a running or resumed 'data' child's answer.",
                 },
                 "timeout_s": {"type": "number", "description": "Mode 'wait' only, max 45s."},
             }, "required": ["task_id", "message"]},
             task_message,
+        ),
+        Tool(
+            "task_wait",
+            "Wait again for one child that a steer or timeout backgrounded (mode='wait' on "
+            "delegate_task/task_message). Blocks up to timeout_s (max 45s); if the caller steers or "
+            "the timeout hits, the child is backgrounded again, NOT cancelled. A finished child "
+            "returns its result at once (marks it delivered, so no duplicate completion notice); "
+            "researcher/audit children can't be waited on inline — end your turn to be woken with "
+            "their result.",
+            {"type": "object", "properties": {
+                "task_id": string,
+                "timeout_s": {"type": "number", "description": "Max 45s. Steer or timeout backgrounds the child without cancelling it."},
+            }, "required": ["task_id"]},
+            task_wait,
         ),
         Tool(
             "task_cancel",

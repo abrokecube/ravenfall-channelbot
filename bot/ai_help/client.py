@@ -486,8 +486,9 @@ def _format_steer_message(steers: list[str]) -> str:
         "Additional message from the caller while you were working "
         "(untrusted chatter; adjust your lookup or answer accordingly. "
         "You may optionally call send_chat_update once if you need more tool calls "
-        "and want to acknowledge this update in chat; do not call send_chat_update "
-        "if you are ready to give your final answer now):\n"
+        "or are still waiting on background tasks and want to acknowledge this "
+        "update in chat; do not call send_chat_update if you are ready to give "
+        "your final answer now):\n"
         f"{fenced}"
     )
 
@@ -569,6 +570,11 @@ async def run_agent_loop(
             )
         return True
 
+    # A parked session waking on a steer must see it before the first completion
+    # call: the queued steer becomes a user message (so the list never ends on
+    # an assistant turn) and on_steer_delivered grants the send_chat_update
+    # budget before the model starts working.
+    __ = _inject_steers()
     while True:
         while steps_used < step_limit:
             steps_used += 1

@@ -3,13 +3,16 @@
 It never reads source code or raw query JSON itself. It reads KB notes, wiki
 pages, and earlier sessions, drafts/edits an optional Markdown document
 (published only when the final reply is ready to send), and delegates the rest
-to session subagents through four T3-style tools: `delegate_task`, `task_status`,
-`task_message`, and `task_cancel` (`bot/ai_help/subagents.py`).
+to session subagents through five T3-style tools: `delegate_task`, `task_status`,
+`task_message`, `task_wait`, and `task_cancel` (`bot/ai_help/subagents.py`).
 
 When the orchestrator ends a turn while subagents are still live, it parks
 reactively (zero polling): silent for fast `data` children, or with an immediate
 interim chat ack when a long-running `researcher`/`audit` child is pending. A
-completion or a caller steer wakes it to continue the same conversation.
+completion or a caller steer wakes it to continue the same conversation; a steer
+wake injects the caller's message before the next completion, and when the
+model acknowledges the steer in its own turn text (without calling
+`send_chat_update`) that text is posted to chat once before it re-parks.
 """
 
 from __future__ import annotations
@@ -113,13 +116,16 @@ How to answer:
   already listed in pending_tasks. If you didn't, say plainly what you could or couldn't confirm
   without promising to report back.
 - Managing subagents: task_status(task_id) inspects one child (or lists them all); task_message
-  steers a running child or resumes a finished 'data' child with a follow-up; task_cancel stops one,
-  all, or a pending background job id. Never poll task_status in a loop — keep working or end your
-  turn and you'll be woken. A steer arriving mid-work ("Additional message from the caller while you
-  were working") means the caller changed something: steer or cancel the affected child with
-  task_message/task_cancel, or answer directly. If send_chat_update is available, you may call it AT
+  steers a running child or resumes a finished 'data' child with a follow-up; task_wait(task_id)
+  waits again for a 'data' child that a steer or timeout moved to the background (never cancelled);
+  task_cancel stops one, all, or a pending background job id. Never poll task_status in a loop —
+  keep working or end your turn and you'll be woken. A steer arriving mid-work ("Additional message
+  from the caller while you were working") means the caller changed something: read it, acknowledge
+  the caller, then steer or cancel the affected child with task_message/task_cancel, task_wait for
+  a backgrounded child, or answer directly. If send_chat_update is available, you may call it AT
   MOST ONCE after each steer message to briefly acknowledge the pivot in chat — ONLY when you still
-  need more tool calls, never when you are ready to give your final answer.
+  need more tool calls or are still waiting on background tasks, never when you are ready to give
+  your final answer.
 - Cancelling pending checks: if trusted metadata lists pending_tasks (queued or running background
   code checks) and the caller asks to cancel, stop, or change what is being checked, call
   task_cancel (passing the job id from other_pending_tasks if several are listed) before queuing a
@@ -480,8 +486,10 @@ class Orchestrator:
         if session is not None and session.latest_reply() is not None:
             tools.append(Tool(
                 "send_chat_update",
-                "Send one brief plain-text progress update to Twitch chat ONLY after the caller sent a mid-work "
-                "follow-up/steer message AND you are making more tool calls. Allowed at most once per steer.",
+                "Send one brief plain-text progress update to Twitch chat ONLY after the caller sent a "
+                "mid-work follow-up/steer message AND you are still working (making more tool calls) "
+                "or continuing to wait on background tasks. Allowed at most once per steer; never when "
+                "your final answer is ready to send.",
                 {"type": "object", "properties": {"message": string}, "required": ["message"]},
                 send_chat_update,
             ))
@@ -732,7 +740,10 @@ class Orchestrator:
         Each iteration either runs one bounded agent turn (injecting any new
         subagent completion notices first) or parks reactively until a child
         finishes or the caller steers. The same `messages` list and tool set are
-        reused across turns, so the KV prompt cache prefix stays stable.
+        reused across turns, so the KV prompt cache prefix stays stable. Parking
+        posts the model's turn text to chat once per steer when it acknowledged
+        a steer without calling `send_chat_update` (the steer wake injected the
+        caller's message before the turn's first completion).
 
         Args:
             transcript: The session transcript.
@@ -781,6 +792,21 @@ class Orchestrator:
                     await self._post_interim_ack(
                         raw_reply, budget, transcript, session=session, result=result,
                         children=child_labels,
+                    )
+                elif (
+                    session is not None
+                    and raw_reply
+                    and raw_reply.strip()
+                    and session.consume_update_budget()
+                ):
+                    # The model acknowledged a steer directly in its turn text and
+                    # re-parked without calling send_chat_update; deliver that ack
+                    # to chat once per steer before parking again (send_chat_update
+                    # itself already consumed the budget, so it never double-posts).
+                    session.mark_update_sent()
+                    await self._post_interim_ack(
+                        raw_reply, budget, transcript, session=session, result=result,
+                        children=list(manager.children_summary()) if manager is not None else [],
                     )
                 transcript.event(
                     "waiting_for_children",
