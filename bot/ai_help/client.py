@@ -613,28 +613,24 @@ async def run_agent_loop(
         return completion.content
 
 
-async def summarize_overflow_paste(
+async def summarize_overflow_reply(
     client: OpenCodeGoClient,
     *,
     model: str,
     messages: list[dict[str, Any]],
-    full_text: str,
-    paste: Any,
-    title: str,
+    url: str,
     tools: list[Tool] | None = None,
     session_id: str | None = None,
     transcript: Transcript | None = None,
     agent: str = "agent",
-) -> tuple[str, str | None]:
-    """Upload an oversized answer to a paste and ask the model for a short reply pointing to it.
+) -> str:
+    """Ask the model to condense an oversized chat reply while pointing to an existing paste `url`.
 
     Args:
         client: The OpenCode Go client.
         model: The model id.
         messages: The conversation history (already ending with the model's oversized reply).
-        full_text: The full uncut answer to upload.
-        paste: Async callable `(title, content, markdown) -> url | None`.
-        title: Title for the paste.
+        url: Already-published paste URL to reference in the short chat reply.
         tools: Optional tool definitions from the conversation, passed with `tool_choice="none"`
             to preserve the prompt KV cache prefix.
         session_id: Session id for routing/caching.
@@ -642,17 +638,8 @@ async def summarize_overflow_paste(
         agent: Agent name for transcript logging.
 
     Returns:
-        `(reply_text, paste_url)` — if paste upload fails, returns `(full_text, None)`.
+        A concise chat reply referencing `url`.
     """
-    try:
-        url = await paste(title[:100], full_text, True)
-    except Exception:
-        logger.warning("Auto-overflow paste upload failed", exc_info=True)
-        return full_text, None
-    if not url:
-        return full_text, None
-    if transcript is not None:
-        transcript.side_effect("paste", title=title[:100], url=url, auto_overflow=True, agent=agent)
     messages.append({"role": "user", "content": OVERFLOW_PASTE_PROMPT.format(url=url)})
     on_retry = (
         (lambda attempt, max_attempts, wait_s, reason: transcript.event(
@@ -682,7 +669,61 @@ async def summarize_overflow_paste(
         logger.warning("Overflow paste summary turn failed; falling back to default link reply", exc_info=True)
         summary = ""
     if not summary:
-        return f"Full answer was too long for chat — read it here: {url}", url
+        return f"Full answer was too long for chat — read it here: {url}"
     if url not in summary:
         summary = f"{summary} {url}"
+    return summary
+
+
+async def summarize_overflow_paste(
+    client: OpenCodeGoClient,
+    *,
+    model: str,
+    messages: list[dict[str, Any]],
+    full_text: str,
+    paste: Any,
+    title: str,
+    tools: list[Tool] | None = None,
+    session_id: str | None = None,
+    transcript: Transcript | None = None,
+    agent: str = "agent",
+) -> tuple[str, str | None]:
+    """Upload an oversized answer to a paste and ask the model for a short reply pointing to it.
+
+    Args:
+        client: The OpenCode Go client.
+        model: The model id.
+        messages: The conversation history (already ending with the model's oversized reply).
+        full_text: The full uncut answer to upload.
+        paste: Async callable `(title, content, markdown) -> url | None`.
+        title: Title for the paste (truncated to 80 characters for BorkedBin).
+        tools: Optional tool definitions from the conversation, passed with `tool_choice="none"`
+            to preserve the prompt KV cache prefix.
+        session_id: Session id for routing/caching.
+        transcript: Optional session transcript.
+        agent: Agent name for transcript logging.
+
+    Returns:
+        `(reply_text, paste_url)` — if paste upload fails, returns `(full_text, None)`.
+    """
+    short_title = title[:80]
+    try:
+        url = await paste(short_title, full_text, True)
+    except Exception:
+        logger.warning("Auto-overflow paste upload failed", exc_info=True)
+        return full_text, None
+    if not url:
+        return full_text, None
+    if transcript is not None:
+        transcript.side_effect("paste", title=short_title, url=url, auto_overflow=True, agent=agent)
+    summary = await summarize_overflow_reply(
+        client,
+        model=model,
+        messages=messages,
+        url=url,
+        tools=tools,
+        session_id=session_id,
+        transcript=transcript,
+        agent=agent,
+    )
     return summary, url

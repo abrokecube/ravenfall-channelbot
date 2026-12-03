@@ -64,7 +64,7 @@ class AiHelpCog(Cog):
     - **Knowledge base & live data:** Answers draw from a maintained Markdown knowledge base as well as live town, global, and character data — active boosts, islands, events, stream quests, scroll queue, shared stock, restart countdown, your own credit balance, global highscores, hero leaderboards, live game version, marketplace listings/valuations, player stats, character profiles, and item info/redeemables/prices.
     - **Automatic deep code lookups & audits:** If a game or bot mechanic isn't in the knowledge base yet (or the note is flagged outdated after a patch), the bot searches the game, RavenNest, and RavenBot source code in the background, saves a new note, and pings you in chat when it's ready. If the bot said something wrong, ask it to audit its knowledge (or use `!aiaudit`) to verify and fix the note against the source code.
     - **Trusted stream memories:** Moderators and trusted regulars (`!aitrust`) can tell the bot to remember, update, or forget channel-specific or global (shared across every channel) stream/community context outside the game code (always-on rules/persona, recall-on-demand quirks/lore, or temporary notices that auto-delete when they expire). All viewers benefit from recalled memories; inspect or remove them with `!aimemories` (`!aimemories global` / `!aimemories channel`) and `!aiforget`.
-    - **Long answers:** When an answer is too long for chat (such as a list or table), the bot uploads it to a paste and replies with the link.
+    - **Long answers:** When an answer is too long for chat (such as a list, table, or guide), the bot drafts a Markdown document and publishes it to a paste link when sending its reply.
 
     **Limits & Moderation**
 

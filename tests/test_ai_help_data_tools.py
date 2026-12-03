@@ -479,6 +479,8 @@ class Phase2DataAgentTests(unittest.IsolatedAsyncioTestCase):
         await engine.dispose()
 
     async def test_tool_list_compact_and_kv_cache_stable(self):
+        from bot.ai_help.document import DraftDocument
+
         agent = self.agent()
         first = [t.schema() for t in agent.tools(CTX)]
         second = [t.schema() for t in agent.tools(CTX)]
@@ -487,6 +489,13 @@ class Phase2DataAgentTests(unittest.IsolatedAsyncioTestCase):
         names = {t["function"]["name"] for t in first}
         self.assertTrue({"get_town_bot_state", "get_global_info", "get_highscore"}.issubset(names))
         self.assertNotIn("get_global_multiplier", names)
+        self.assertNotIn("document", names)
+
+        doc = DraftDocument()
+        with_doc_first = [t.schema() for t in agent.tools(CTX, document=doc)]
+        with_doc_second = [t.schema() for t in agent.tools(CTX, document=doc)]
+        self.assertEqual(with_doc_first, with_doc_second)
+        self.assertIn("document", {t["function"]["name"] for t in with_doc_first})
 
 
 if __name__ == "__main__":

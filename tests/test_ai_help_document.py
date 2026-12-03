@@ -1,0 +1,518 @@
+"""Unit and integration tests for the deferred Markdown `document` tool.
+
+Run with: uv run python -m unittest tests.test_ai_help_document
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from bot.ai_help.client import AiClientError, ToolError
+from bot.ai_help.data_agent import DataAgent
+from bot.ai_help.document import (
+    DOCUMENT_URL_PLACEHOLDER,
+    MAX_DOCUMENT_BYTES,
+    MAX_READ_CHARS,
+    MAX_TITLE_CHARS,
+    DraftDocument,
+    finalize_document_reply,
+    lint_borkedbin_markdown,
+    make_document_tool,
+    strip_document_placeholder,
+)
+from bot.ai_help.kb import KBStore, dump_note
+from bot.ai_help.orchestrator import Orchestrator
+from bot.ai_help.researcher import CodeResearcher, ResearchJob
+from bot.ai_help.sandbox import SourceSandbox
+from bot.ai_help.transcript import Transcript
+from bot.ai_help.types import AskContext, AskSession, Requester
+from bot.commands.global_context import GlobalContext
+from tests.ai_help_fakes import ScriptedClient, calls, text
+
+
+def _write_note(root: Path, rel: str, title: str, summary: str, body: str) -> None:
+    target = root / rel
+    target.parent.mkdir(parents=True, exist_ok=True)
+    __ = target.write_text(dump_note({"title": title, "summary": summary, "sources": ["ravennest:D.cs"]}, body), encoding="utf-8")
+
+CTX = AskContext(
+    caller_username="alice",
+    caller_user_id="1001",
+    caller_role="user",
+    channel_name="town1",
+    channel_id="100",
+    is_managed_town=True,
+    message_id="msg-1",
+)
+
+
+class DraftDocumentTests(unittest.TestCase):
+    def test_write_append_edit_read_and_clear(self) -> None:
+        doc = DraftDocument()
+        self.assertTrue(doc.is_empty())
+        self.assertEqual(doc.read()["exists"], False)
+
+        res = doc.write("# Mining Gear\n\n| Item | Bonus |\n| --- | --- |\n| Pick | +5% |", title="  Mining   Gear  ", agent="data")
+        self.assertEqual(res["title"], "Mining Gear")
+        self.assertEqual(res["version"], 1)
+        self.assertFalse(doc.is_empty())
+        self.assertEqual(doc.last_edited_by, "data")
+
+        app = doc.append("## Notes\n\n- Works on all islands.", agent="orchestrator")
+        self.assertEqual(app["version"], 2)
+        self.assertIn("| Pick | +5% |\n\n## Notes", doc.content)
+
+        edited = doc.edit(old_text="| Pick | +5% |", new_text="| Dragon Pick | +15% |", title="Best Mining Gear", agent="orchestrator")
+        self.assertEqual(edited["replacements"], 1)
+        self.assertEqual(edited["title"], "Best Mining Gear")
+        self.assertEqual(edited["version"], 3)
+        self.assertIn("| Dragon Pick | +15% |", doc.content)
+
+        full = doc.read()
+        self.assertTrue(full["exists"])
+        self.assertEqual(full["title"], "Best Mining Gear")
+        self.assertEqual(full["version"], 3)
+        self.assertIn("## Notes", full["content"])
+
+        sliced = doc.read(start_line=1, end_line=2)
+        self.assertEqual(sliced["showing_lines"], "1-2")
+        self.assertEqual(sliced["content"], "# Mining Gear\n")
+
+        cleared = doc.clear(agent="orchestrator")
+        self.assertTrue(cleared["had_content"])
+        self.assertEqual(cleared["version"], 4)
+        self.assertTrue(doc.is_empty())
+        self.assertEqual(doc.title, "")
+
+    def test_edit_errors_and_replace_all_and_title_only(self) -> None:
+        doc = DraftDocument()
+        with self.assertRaises(ToolError):
+            __ = doc.edit(old_text="x", new_text="y")
+
+        __ = doc.write("foo bar foo", title="Original")
+        with self.assertRaises(ToolError):
+            __ = doc.edit(old_text="missing", new_text="z")
+        with self.assertRaises(ToolError):
+            __ = doc.edit(old_text="foo", new_text="baz")
+
+        res = doc.edit(old_text="foo", new_text="baz", replace_all=True)
+        self.assertEqual(res["replacements"], 2)
+        self.assertEqual(doc.content, "baz bar baz")
+
+        renamed = doc.edit(title="Renamed Title")
+        self.assertEqual(renamed["replacements"], 0)
+        self.assertEqual(doc.title, "Renamed Title")
+        self.assertEqual(doc.content, "baz bar baz")
+
+        with self.assertRaises(ToolError):
+            __ = doc.edit(old_text="baz bar baz", new_text="   ")
+
+    def test_size_and_title_limits_and_read_truncation(self) -> None:
+        doc = DraftDocument()
+        long_title = "T" * 120
+        __ = doc.write("valid", title=long_title)
+        self.assertEqual(len(doc.title), MAX_TITLE_CHARS)
+
+        too_big = "x" * (MAX_DOCUMENT_BYTES + 1)
+        with self.assertRaises(ToolError):
+            __ = doc.write(too_big)
+        self.assertEqual(doc.content, "valid")
+
+        with self.assertRaises(ToolError):
+            __ = doc.append(too_big)
+        self.assertEqual(doc.content, "valid")
+
+        big_but_valid = "\n".join(f"line {i}: " + ("a" * 80) for i in range(200))
+        __ = doc.write(big_but_valid)
+        read_res = doc.read()
+        self.assertTrue(read_res.get("truncated"))
+        self.assertLessEqual(len(read_res["content"]), MAX_READ_CHARS + 80)
+
+    def test_snapshot_and_restore_if_token(self) -> None:
+        doc = DraftDocument()
+        __ = doc.write("initial", title="T0", agent="orchestrator", edit_token="tok-0")
+        snap = doc.snapshot()
+
+        __ = doc.append("partial from data", agent="data", edit_token="tok-data")
+        self.assertIn("partial from data", doc.content)
+
+        # Wrong token does not roll back.
+        self.assertFalse(doc.restore_if_token(snap, "other-token"))
+        self.assertIn("partial from data", doc.content)
+
+        # Matching token rolls back cleanly.
+        self.assertTrue(doc.restore_if_token(snap, "tok-data"))
+        self.assertEqual(doc.content, "initial")
+        self.assertEqual(doc.version, snap.version)
+
+
+class BorkedBinMarkdownLintTests(unittest.TestCase):
+    def test_clean_borkedbin_markdown_has_no_warnings(self) -> None:
+        md = (
+            "# Raid Gear\n\n"
+            "Use `!craft <item>` or visit [Wiki](https://example.com) or <https://example.com>.\n\n"
+            "| Item | Bonus |\n"
+            "| --- | --- |\n"
+            "| Dragon Helm | **+15%** |\n\n"
+            "- Top tier\n"
+            "    - Nested with 4 spaces\n"
+            "- Inline code `<br>` and `~~ok~~` are ignored\n\n"
+            "```html\n<details><summary>ignored in fence</summary></details>\n~~also ignored~~\n```\n"
+        )
+        self.assertEqual(lint_borkedbin_markdown(md), [])
+
+    def test_detects_html_gfm_and_missing_blank_lines(self) -> None:
+        md = (
+            "Intro line\n"
+            "| A | B |\n"
+            "| --- | --- |\n"
+            "| 1 | 2 |\n\n"
+            "Another intro\n"
+            "- item 1\n"
+            "- [x] task item\n\n"
+            "Use <br> and ~~strike~~ here.\n"
+        )
+        warnings = lint_borkedbin_markdown(md)
+        joined = " ".join(warnings)
+        self.assertIn("Raw HTML", joined)
+        self.assertIn("strikethrough", joined)
+        self.assertIn("pipe tables", joined)
+        self.assertIn("before lists", joined)
+
+    def test_strip_document_placeholder_cleans_punctuation(self) -> None:
+        self.assertEqual(strip_document_placeholder("Full list: {{document_url}}"), "Full list")
+        self.assertEqual(strip_document_placeholder("See {{ DOCUMENT_URL }} for details."), "See for details.")
+        self.assertEqual(strip_document_placeholder("Plain reply"), "Plain reply")
+
+
+class FinalizeDocumentReplyTests(unittest.IsolatedAsyncioTestCase):
+    async def test_substitutes_placeholder_and_uploads_once(self) -> None:
+        doc = DraftDocument()
+        __ = doc.write("# Table\n\n| A | B |\n| --- | --- |\n| 1 | 2 |", title="My Table", agent="orchestrator")
+        paste = mock.AsyncMock(return_value="https://bin.example/doc1")
+        transcript = Transcript(None, "ask")
+        client = ScriptedClient([])
+
+        reply, url = await finalize_document_reply(
+            doc=doc,
+            reply=f"Here is the full table: {DOCUMENT_URL_PLACEHOLDER}",
+            paste=paste,
+            fallback_title="!ask: table",
+            budget=480,
+            client=client,
+            model="small",
+            messages=[],
+            transcript=transcript,
+            agent="orchestrator",
+        )
+        self.assertEqual(url, "https://bin.example/doc1")
+        self.assertEqual(reply, "Here is the full table: https://bin.example/doc1")
+        paste.assert_awaited_once_with("My Table", doc.content, True)
+        side_effects = [e for e in transcript.events if e["kind"] == "side_effect"]
+        self.assertEqual(len(side_effects), 1)
+        self.assertEqual(side_effects[0]["what"], "paste")
+        self.assertEqual(side_effects[0]["url"], "https://bin.example/doc1")
+
+    async def test_appends_url_when_placeholder_omitted(self) -> None:
+        doc = DraftDocument()
+        __ = doc.write("Details", title="Details")
+        paste = mock.AsyncMock(return_value="https://bin.example/doc2")
+        reply, url = await finalize_document_reply(
+            doc=doc,
+            reply="I put the full breakdown in the document.",
+            paste=paste,
+            fallback_title="!ask: details",
+            budget=480,
+            client=ScriptedClient([]),
+            model="small",
+            messages=[],
+        )
+        self.assertEqual(url, "https://bin.example/doc2")
+        self.assertEqual(reply, "I put the full breakdown in the document. https://bin.example/doc2")
+
+    async def test_empty_doc_strips_stray_placeholder_without_uploading(self) -> None:
+        doc = DraftDocument()
+        paste = mock.AsyncMock(return_value="https://bin.example/never")
+        reply, url = await finalize_document_reply(
+            doc=doc,
+            reply=f"Quick answer: {DOCUMENT_URL_PLACEHOLDER}",
+            paste=paste,
+            fallback_title="!ask: quick",
+            budget=480,
+            client=ScriptedClient([]),
+            model="small",
+            messages=[],
+        )
+        self.assertIsNone(url)
+        self.assertEqual(reply, "Quick answer")
+        paste.assert_not_awaited()
+
+    async def test_upload_failure_is_graceful(self) -> None:
+        doc = DraftDocument()
+        __ = doc.write("Long content", title="Guide")
+        paste = mock.AsyncMock(side_effect=RuntimeError("borkedbin down"))
+        transcript = Transcript(None, "ask")
+        reply, url = await finalize_document_reply(
+            doc=doc,
+            reply=f"Full guide: {DOCUMENT_URL_PLACEHOLDER}",
+            paste=paste,
+            fallback_title="!ask: guide",
+            budget=480,
+            client=ScriptedClient([]),
+            model="small",
+            messages=[],
+            transcript=transcript,
+            agent="orchestrator",
+        )
+        self.assertIsNone(url)
+        self.assertNotIn("{{document_url}}", reply)
+        self.assertIn("couldn't upload", reply)
+        self.assertTrue(any(e["kind"] == "document_publish_failed" for e in transcript.events))
+
+    async def test_overflow_with_existing_document_does_not_upload_twice(self) -> None:
+        doc = DraftDocument()
+        __ = doc.write("# Full Guide\n\nLots of detail.", title="Full Guide")
+        paste = mock.AsyncMock(return_value="https://bin.example/only-once")
+        client = ScriptedClient([text("Short summary here: https://bin.example/only-once")])
+        huge_chat_reply = "This chat reply is way too long even though a doc exists. " * 25
+        messages = [{"role": "assistant", "content": huge_chat_reply}]
+        tools = [make_document_tool(doc, agent="orchestrator")]
+
+        reply, url = await finalize_document_reply(
+            doc=doc,
+            reply=f"{huge_chat_reply} {DOCUMENT_URL_PLACEHOLDER}",
+            paste=paste,
+            fallback_title="!ask: guide",
+            budget=480,
+            client=client,
+            model="small",
+            messages=messages,
+            tools=tools,
+        )
+        self.assertEqual(url, "https://bin.example/only-once")
+        self.assertEqual(reply, "Short summary here: https://bin.example/only-once")
+        paste.assert_awaited_once_with("Full Guide", "# Full Guide\n\nLots of detail.", True)
+        self.assertEqual(len(client.requests), 1)
+        self.assertEqual(client.requests[0]["tool_choice"], "none")
+        self.assertEqual(client.requests[0]["tools"], ["document"])
+
+
+class AgentDocumentIntegrationTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.kb_root = Path(self.tmp.name) / "kb"
+        self.kb_root.mkdir()
+        _write_note(self.kb_root, "game/dungeons.md", "Dungeon Loot", "How dungeon loot works.", "Each boss rolls 3x.")
+        self.kb = KBStore(self.kb_root)
+        (self.kb_root / "INDEX.md").write_text(KBStore.build_index(self.kb.list_notes_sync()), encoding="utf-8")
+
+    async def asyncTearDown(self) -> None:
+        self.tmp.cleanup()
+
+    async def test_orchestrator_can_write_edit_append_and_uploads_only_at_end(self) -> None:
+        paste = mock.AsyncMock(return_value="https://bin.example/final")
+        upload_count_during_loop: list[int] = []
+
+        client = ScriptedClient([
+            calls(("document", {"action": "write", "title": "Items", "content": "# Items\n\n- Sword"})),
+            calls(
+                ("document", {"action": "append", "content": "- Shield"}),
+                ("document", {"action": "edit", "old_text": "- Sword", "new_text": "- Iron Sword"}),
+            ),
+            lambda _msgs: (upload_count_during_loop.append(paste.await_count) or text(f"Full list: {DOCUMENT_URL_PLACEHOLDER}")),
+        ])
+        orch = Orchestrator(client, "small", self.kb, paste=paste)
+        result = await orch.ask(CTX, "list items", Transcript(None, "ask"))
+        self.assertEqual(upload_count_during_loop, [0], "Must not upload until final reply is ready")
+        paste.assert_awaited_once()
+        title, content, is_md = paste.await_args.args
+        self.assertEqual(title, "Items")
+        self.assertTrue(is_md)
+        self.assertIn("- Iron Sword", content)
+        self.assertIn("- Shield", content)
+        self.assertEqual(result.paste_url, "https://bin.example/final")
+        self.assertEqual(result.reply, "Full list: https://bin.example/final")
+
+    async def test_orchestrator_clear_or_error_never_uploads(self) -> None:
+        paste = mock.AsyncMock(return_value="https://bin.example/nope")
+        client = ScriptedClient([
+            calls(("document", {"action": "write", "title": "Draft", "content": "Lots of text"})),
+            calls(("document", {"action": "clear"})),
+            text("Actually it fits right here!"),
+        ])
+        orch = Orchestrator(client, "small", self.kb, paste=paste)
+        result = await orch.ask(CTX, "short question", Transcript(None, "ask"))
+        self.assertIsNone(result.paste_url)
+        self.assertEqual(result.reply, "Actually it fits right here!")
+        paste.assert_not_awaited()
+
+        # Error mid-session also never uploads.
+        def fail_step(_msgs: list[dict]) -> object:
+            raise AiClientError("boom")
+
+        client_err = ScriptedClient([
+            calls(("document", {"action": "write", "title": "Draft", "content": "Unfinished"})),
+            fail_step,
+        ])
+        orch_err = Orchestrator(client_err, "small", self.kb, paste=paste)
+        with self.assertRaises(AiClientError):
+            __ = await orch_err.ask(CTX, "boom", Transcript(None, "ask"))
+        paste.assert_not_awaited()
+
+    async def test_data_agent_and_orchestrator_collaborate_on_shared_document(self) -> None:
+        paste = mock.AsyncMock(return_value="https://bin.example/shared")
+        client = ScriptedClient({
+            "small": [
+                calls(("document", {"action": "write", "title": "Gear Report", "content": "# Gear Report\n\nIntro."})),
+                calls(("query_live_data", {"question": "add mining gear table to the document"})),
+                calls(("document", {"action": "read"})),
+                calls(("document", {"action": "edit", "old_text": "Intro.", "new_text": "Verified live gear:"})),
+                text(f"Check the full mining gear table: {DOCUMENT_URL_PLACEHOLDER}"),
+            ],
+            "tiny": [
+                calls(("document", {"action": "read"})),
+                calls(("document", {
+                    "action": "append",
+                    "content": "| Item | Mining |\n| --- | --- |\n| Dragon Helm | +15% |",
+                })),
+                text("Added the mining gear table to the draft document."),
+            ],
+        })
+        data_agent = DataAgent(client, "tiny", GlobalContext())
+        orch = Orchestrator(client, "small", self.kb, data_agent=data_agent, paste=paste)
+        result = await orch.ask(CTX, "make a mining gear report", Transcript(None, "ask"))
+
+        # DataAgent saw document metadata in trusted message and had the document tool.
+        data_reqs = [r for r in client.requests if r["model"] == "tiny"]
+        self.assertIn("document", data_reqs[0]["tools"])
+        data_meta = json.loads(data_reqs[0]["messages"][1]["content"].split("\n", 1)[1])
+        self.assertTrue(data_meta["document"]["exists"])
+        self.assertEqual(data_meta["document"]["title"], "Gear Report")
+
+        # Orchestrator saw the update annotation from query_live_data.
+        orch_reqs = [r for r in client.requests if r["model"] == "small"]
+        tool_msg = orch_reqs[2]["messages"][-1]["content"]
+        self.assertIn("Draft document updated", tool_msg)
+
+        # Single final upload combines Orchestrator + DataAgent edits.
+        paste.assert_awaited_once()
+        title, content, is_md = paste.await_args.args
+        self.assertEqual(title, "Gear Report")
+        self.assertTrue(is_md)
+        self.assertIn("Verified live gear:", content)
+        self.assertIn("| Dragon Helm | +15% |", content)
+        self.assertEqual(result.paste_url, "https://bin.example/shared")
+        self.assertEqual(result.reply, "Check the full mining gear table: https://bin.example/shared")
+
+    async def test_data_agent_steer_cancel_rolls_back_partial_document_edit(self) -> None:
+        paste = mock.AsyncMock(return_value="https://bin.example/steered")
+        data_wrote = asyncio.Event()
+        release_data = asyncio.Event()
+
+        async def slow_data_step(_msgs: list[dict]) -> object:
+            data_wrote.set()
+            await release_data.wait()
+            return text("never reached")
+
+        client = ScriptedClient({
+            "small": [
+                calls(("document", {"action": "write", "title": "Base", "content": "Base content"})),
+                calls(("query_live_data", {"question": "fetch huge table"})),
+                calls(("document", {"action": "read"})),
+                calls(("document", {"action": "clear"})),
+                text("Got it, skipping the table — Mining is Lv 50."),
+            ],
+            "tiny": [
+                calls(("document", {"action": "append", "content": "Partial stale table"})),
+                slow_data_step,
+            ],
+        })
+        data_agent = DataAgent(client, "tiny", GlobalContext())
+        orch = Orchestrator(client, "small", self.kb, data_agent=data_agent, paste=paste)
+        session = AskSession(CTX, initial_question="fetch huge table")
+
+        async def steer_once_data_wrote() -> None:
+            await data_wrote.wait()
+            __ = session.steer("actually never mind the table, just give my mining level")
+
+        steer_task = asyncio.create_task(steer_once_data_wrote())
+        result = await orch.ask(CTX, "fetch huge table", Transcript(None, "ask"), session=session)
+        await steer_task
+
+        # Verify read after steer-cancel saw the rolled-back base content without DataAgent's partial edit.
+        orch_reqs = [r for r in client.requests if r["model"] == "small"]
+        read_tool_msg = json.loads(orch_reqs[3]["messages"][-1]["content"])
+        self.assertEqual(read_tool_msg["content"], "Base content")
+        self.assertNotIn("Partial stale table", read_tool_msg["content"])
+
+        self.assertIsNone(result.paste_url)
+        self.assertEqual(result.reply, "Got it, skipping the table — Mining is Lv 50.")
+        paste.assert_not_awaited()
+
+    async def test_researcher_deferred_document_and_cancel_zero_upload(self) -> None:
+        await self.kb.ensure_repo()
+        repo_dir = Path(self.tmp.name) / "ravennest"
+        repo_dir.mkdir()
+        (repo_dir / "Loot.cs").write_text("public class Loot { int Rolls = 3; }\n", encoding="utf-8")
+        sandbox = SourceSandbox.from_paths(ravennest=repo_dir)
+        paste = mock.AsyncMock(return_value="https://bin.example/res1")
+
+        client = ScriptedClient([
+            calls(("src_read", {"repo": "ravennest", "path": "Loot.cs"})),
+            calls(("document", {"action": "write", "title": "Dungeon Loot Table", "content": "# Loot\n\n| Boss | Rolls |\n| --- | --- |\n| All | 2 |"})),
+            calls(("document", {"action": "edit", "old_text": "| All | 2 |", "new_text": "| All | 3 |"})),
+            calls(("kb_write_note", {
+                "path": "game/loot.md",
+                "title": "Loot",
+                "summary": "Boss loot rolls.",
+                "body": "Each boss rolls 3 times.",
+                "sources": ["ravennest:Loot.cs"],
+                "commit_message": "kb: add loot",
+            })),
+            text(f"Each boss rolls 3 times. Full table: {DOCUMENT_URL_PLACEHOLDER}"),
+        ])
+        researcher = CodeResearcher(client, "big", self.kb, sandbox, paste=paste)
+        job = ResearchJob(
+            id="job-doc",
+            topic="dungeon loot table",
+            reason="user asked",
+            existing_note_path=None,
+            requesters=[Requester(CTX, "dungeon loot table", None, "sess-1")],
+            key="dungeon loot table",
+            created=0.0,
+        )
+        answer = await researcher.run(job)
+        self.assertEqual(answer, "Each boss rolls 3 times. Full table: https://bin.example/res1")
+        paste.assert_awaited_once()
+        self.assertIn("| All | 3 |", paste.await_args.args[1])
+
+        # Cancelled researcher job never uploads even if it drafted a document.
+        paste_cancel = mock.AsyncMock(return_value="https://bin.example/never")
+        drafted = asyncio.Event()
+        hold = asyncio.Event()
+
+        async def wait_forever(_msgs: list[dict]) -> object:
+            drafted.set()
+            await hold.wait()
+            return text("unreachable")
+
+        client_cancel = ScriptedClient([
+            calls(("document", {"action": "write", "title": "WIP", "content": "Work in progress"})),
+            wait_forever,
+        ])
+        researcher_cancel = CodeResearcher(client_cancel, "big", self.kb, sandbox, paste=paste_cancel)
+        task = asyncio.create_task(researcher_cancel.run(job))
+        await drafted.wait()
+        __ = task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            __ = await task
+        paste_cancel.assert_not_awaited()
+
+
+if __name__ == "__main__":
+    unittest.main()

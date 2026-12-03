@@ -77,7 +77,7 @@ Kept separate from `!ask` so longest-first command matching never collides with 
 ### Response Behaviour
 
 - **Fast path (KB hit and/or live data):** Orchestrator replies directly to the message in <= 450 characters (leaving headroom under Twitch's 500-char limit and `@user ` mention).
-- **Long-form paste links (used sparingly):** When an answer genuinely cannot fit cleanly into a single Twitch message (e.g., a list of items, full skill/drop table, or multi-step guide), the agent can call `create_paste` (backed by `upload_to_bin` in `utils/utils.py`, supporting rendered Markdown + titles on `borkedbin`) and send a short chat reply pointing the user to the URL.
+- **Long-form Markdown documents (deferred paste publishing):** When an answer genuinely cannot fit cleanly into a single Twitch message (e.g., a list of items, full skill/drop table, or multi-step guide), agents (`Orchestrator`, `DataAgent`, and `CodeResearcher`) draft and freely edit an in-memory Markdown document via the `document` tool (targeting BorkedBin's Python-Markdown flavor: `fenced_code` + pipe `tables`, 80-char title limit, blank lines before lists/tables, no raw HTML). Nothing is uploaded until the final reply is ready to send, at which point the draft is published once via `upload_to_bin(..., markdown=True)` (`utils/utils.py`) and its URL replaces `{{document_url}}` (or is appended cleanly). Cancelled, timed-out, errored, or cleared drafts never upload a paste.
 - **Deep research path (KB miss, stale note, or user requested deep lookup):**
   1. Orchestrator enqueues a research job and immediately replies in chat, e.g.:
      `I don't have up-to-date notes on that — checking the game code, I'll ping you shortly.`
@@ -138,8 +138,8 @@ OpenCode Go enforces rolling **5-hour (20%)** and **weekly (50%)** allowance cap
     Searches or reads the in-memory Ravenfall wiki snapshot (resolving slugs, titles, aliases, and `page.md#anchor` links; large pages return an outline until a section is passed). Every result includes `verified_notes` listing code-verified KB notes that cite `wiki:<slug>.md`. Trust order is **code-verified KB notes > wiki**; when answering from the wiki without a code-verified note, the reply attributes it ("the wiki says..."), and exact formulas or disputed claims still go to code research/audit.
   - `query_live_data(question: str, town: str | None = None, target_user: str | None = None) -> str`
     Delegates to the **Data Agent** with trusted caller/channel metadata attached. Can be called in parallel with `kb_read`.
-  - `create_paste(title: str, content: str, markdown: bool = True) -> PasteResult`
-    Uploads long-form content (e.g. item lists, tables, multi-step guides) via `upload_to_bin` (`utils/utils.py`), capped at 64 KB and max 1 paste per request. Prompted to be used sparingly.
+  - `document(action: "write" | "append" | "edit" | "read" | "clear", ...)` *(when paste upload is configured)*
+    Manages the session's mutable in-memory Markdown draft (capped at 64 KB, 80-char title, BorkedBin Python-Markdown flavor with non-blocking lint hints). Shared with the **Data Agent** (with rollback on steer-cancel). Only uploaded once via `upload_to_bin(..., markdown=True)` when the final reply is ready to send (`{{document_url}}` substitution or auto-append).
   - `request_deep_research(topic: str, reason: str, existing_note_path: str | None = None) -> ResearchTicket`
     Checks cooldowns/quotas/dedup; if allowed, enqueues a **Code Researcher** job and returns `{status: "queued" | "already_in_progress" | "cooldown" | "budget_exhausted", position?: int, retry_after_s?: int}`.
 
@@ -176,6 +176,8 @@ OpenCode Go enforces rolling **5-hour (20%)** and **weekly (50%)** allowance cap
     Returns the active global exp multiplier event, latest released game version (`/version/check`), and optional all-time or daily hero-mode leaderboard (`/Quests/hero/(daily/)?leaderboard`).
   - `get_highscore(skill: str | None = None, page: int = 1, per_page: int = 25) -> dict`
     Returns a paged global RavenNest highscore leaderboard (overall or per skill, capped at 25 per page).
+  - `document(action: "write" | "append" | "edit" | "read" | "clear", ...)` *(when delegated from an Orchestrator session with paste upload configured)*
+    Shares the Orchestrator's in-memory Markdown draft so large tables/lists can be written directly without hitting the 12 KB tool-result truncation cap (rolled back automatically if cancelled by a user steer).
   - `get_current_time()` & `leave_feedback(...)` *(when `kb` is configured)*.
 - **Data source coverage:** Pure read-only access across PipeSQL query-server tables (`session`, `village`, `multiplier`, `dungeon`, `raid`, `ferry`, `players`, `islands`, `redeemables`; `observed` and `settings` excluded), RavenNest/`ravenpy` public & auth-token endpoints, and read-only MultiChat/channelbot state. Direct in-game command execution is intentionally excluded from the Data Agent.
 - **Output:** Compact factual summary (plain text or small structured block) returned to the Orchestrator; never posts directly to chat.
@@ -197,7 +199,7 @@ OpenCode Go enforces rolling **5-hour (20%)** and **weekly (50%)** allowance cap
     Restricted AST-based Python math evaluator (arithmetic, `math.*`, basic list/sum/min/max expressions — zero imports, zero attribute/file/network access) so the Researcher can compute exp curves, drop probabilities, and formulas safely without host code execution.
     *(Future option: if full script execution over game files is ever needed, add an opt-in Docker sandbox tool running `docker run --rm --network=none --read-only` with the source repos mounted `:ro` and strict CPU/RAM/PID/timeout caps — avoiding raw host `subprocess` or `exec`.)*
 - **Output & KB Write Tools (scoped strictly to `kb/`):**
-  - `create_paste(title: str, content: str, markdown: bool = True) -> PasteResult` (same sparingly-used paste tool as the Orchestrator, for long lists/tables).
+  - `document(action: "write" | "append" | "edit" | "read" | "clear", ...)` *(same deferred Markdown document tool as the Orchestrator, for long lists/tables; published once when the job completes and ready to send).*
   - `kb_read(path: str)`
   - `wiki_search(query: str, limit: int = 5)` & `wiki_read(page: str, section: str | None = None)` *(when wiki is enabled)*
     Read-only hint lookup for terminology and leads; records read pages as `wiki:<slug>.md` in the job's `SourceSession.read_files`.

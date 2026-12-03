@@ -442,7 +442,7 @@ class OrchestratorTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('"caller_username": "alice"', first["messages"][1]["content"])
         self.assertEqual(first["messages"][2]["role"], "user")
         self.assertIn("how does dungeon loot work?", first["messages"][2]["content"])
-        self.assertEqual(first["tools"], ["kb_read", "kb_search", "create_paste", "get_current_time", "leave_feedback"])
+        self.assertEqual(first["tools"], ["kb_read", "kb_search", "get_current_time", "leave_feedback"])
         note = client.tool_results(1)[0]["game/dungeons.md"]
         self.assertFalse(note["stale"])
         self.assertIn("3 times", note["body"])
@@ -513,17 +513,21 @@ class OrchestratorTests(unittest.IsolatedAsyncioTestCase):
         __ = await Orchestrator(client, "small", self.kb).ask(CTX, "hi", self.transcript, history=[])
         self.assertEqual(client.requests[0]["messages"][2]["content"], "<<<\nhi\n>>>")
 
-    async def test_only_one_paste_per_question(self):
+    async def test_document_allows_multiple_edits_and_uploads_once_on_send(self):
         paste = mock.AsyncMock(return_value="https://bin.example/abc")
         client = ScriptedClient([
-            calls(("create_paste", {"title": "Items", "content": "| a |"}), ("create_paste", {"title": "More", "content": "b"})),
-            text("Full list: https://bin.example/abc"),
+            calls(
+                ("document", {"action": "write", "title": "Items", "content": "| a |\n| --- |\n| 1 |"}),
+                ("document", {"action": "append", "content": "More details"}),
+            ),
+            text("Full list: {{document_url}}"),
         ])
         orch = Orchestrator(client, "small", self.kb, paste=paste)
         result = await orch.ask(CTX, "list all items", self.transcript)
+        self.assertIn("document", client.requests[0]["tools"])
         self.assertEqual(result.paste_url, "https://bin.example/abc")
-        paste.assert_awaited_once_with("Items", "| a |", True)
-        self.assertIn("Only one paste", client.tool_results(1)[1]["error"])
+        self.assertEqual(result.reply, "Full list: https://bin.example/abc")
+        paste.assert_awaited_once_with("Items", "| a |\n| --- |\n| 1 |\n\nMore details", True)
 
     async def test_overflow_past_two_messages_auto_pastes_and_notifies_model(self):
         paste = mock.AsyncMock(return_value="https://bin.example/full")
