@@ -39,7 +39,7 @@ from bot.ai_help.document import (
 )
 from bot.ai_help.kb import KBStore, make_feedback_tool
 from bot.ai_help.memory import MemoryStore, format_always_for_researcher
-from bot.ai_help.sandbox import REPO_NAMES, SourceSandbox, SourceSession, safe_eval
+from bot.ai_help.sandbox import REPO_NAMES, SourceSandbox, SourceSession, make_eval_math_tool
 from bot.ai_help.sanitize import reply_budget, sanitize, split_for_chat, with_mention
 from bot.ai_help.session_store import SessionDigest
 from bot.ai_help.transcript import Transcript
@@ -870,9 +870,6 @@ class CodeResearcher:
         async def src_read(repo: str, path: str, start_line: int = 1, end_line: int = 200) -> Any:
             return await asyncio.to_thread(session.read, repo, path, start_line, end_line)
 
-        async def eval_math(expression: str) -> Any:
-            return {"result": repr(safe_eval(expression))}
-
         async def kb_read(path: str) -> Any:
             return await self.kb.read_notes_for_tool([path])
 
@@ -938,8 +935,7 @@ class CodeResearcher:
             Tool("src_read", "Read numbered lines of a file (max 200 lines per call).",
                  {"type": "object", "properties": {"repo": repo, "path": string, "start_line": {"type": "integer"}, "end_line": {"type": "integer"}},
                   "required": ["repo", "path"]}, src_read),
-            Tool("eval_math", "Evaluate a math expression safely (arithmetic, math.*, sum/min/max, comprehensions over range).",
-                 {"type": "object", "properties": {"expression": string}, "required": ["expression"]}, eval_math),
+            make_eval_math_tool(),
             Tool("kb_read", "Read a KB note.",
                  {"type": "object", "properties": {"path": string}, "required": ["path"]}, kb_read),
             Tool("kb_search", "Keyword search over KB notes.",

@@ -190,7 +190,7 @@ OpenCode Go enforces rolling **5-hour (20%)** and **weekly (50%)** allowance cap
     Returns a paged global RavenNest highscore leaderboard (overall or per skill, capped at 25 per page).
   - `document(action: "write" | "append" | "edit" | "read" | "clear", ...)` *(when delegated from an Orchestrator session with paste upload configured)*
     Shares the Orchestrator's in-memory Markdown draft so large tables/lists can be written directly without hitting the 12 KB tool-result truncation cap (rolled back automatically if the child is cancelled).
-  - `get_current_time()` & `leave_feedback(...)` *(when `kb` is configured)*.
+  - `get_current_time()`, `eval_math(expression: str)` (the same restricted AST evaluator the researcher uses — no Python runs), & `leave_feedback(...)` *(when `kb` is configured)*.
 - **Conversation API:** `build_initial_messages(...)` plus `run_conversation(messages, ctx, ..., drain_steer=...)` let the `SubagentManager` start a `data` child, steer it mid-run (its steer inbox is drained on the next step, granting extra tool steps), and resume its saved conversation after completion with the KV cache prefix intact.
 - **Data source coverage:** Pure read-only access across PipeSQL query-server tables (`session`, `village`, `multiplier`, `dungeon`, `raid`, `ferry`, `players`, `islands`, `redeemables`; `observed` and `settings` excluded), RavenNest/`ravenpy` public & auth-token endpoints, and read-only MultiChat/channelbot state. Direct in-game command execution is intentionally excluded from the Data Agent.
 - **Output:** Compact factual summary (plain text or small structured block) returned to the Orchestrator; never posts directly to chat.

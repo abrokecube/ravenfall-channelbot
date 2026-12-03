@@ -1,7 +1,8 @@
 """The Data Agent: a small model that reads live town and character data for the orchestrator.
 
 Its tools only read: the game's query server (through each `RFChannel`), the
-RavenNest API (`ravenpy`), ravenpy's item definitions and `data/item_values.json`.
+RavenNest API (`ravenpy`), ravenpy's item definitions, `data/item_values.json`,
+and a local `eval_math` expression evaluator (no Python runs).
 It never sends anything to the game, chat or the middleman.
 """
 
@@ -24,6 +25,7 @@ from bot import multichat_command
 from bot.ai_help.client import OpenCodeGoClient, ToolError, run_agent_loop
 from bot.ai_help.document import BORKEDBIN_MARKDOWN_GUIDE, DraftDocument, make_document_tool
 from bot.ai_help.kb import KBStore, make_feedback_tool
+from bot.ai_help.sandbox import make_eval_math_tool
 from bot.ai_help.transcript import Transcript
 from bot.ai_help.types import AskContext, Tool, make_time_tool
 from database.models import User, UserCredits
@@ -83,6 +85,8 @@ def _normalize_token(value: str) -> str:
 SYSTEM_PROMPT = """You look up live Ravenfall data for a Twitch chat help bot.
 Use the tools to answer the question, then reply with a short, accurate, plain-text summary of
 the facts found (numbers, names, states). Say plainly when something could not be found.
+Use eval_math for any arithmetic (totals, averages, exp per level, percent changes) instead of
+calculating it in your head.
 You can look up managed towns (boosts, tiers, versions, desync, islands, town redeemables,
 dungeon/raid/ferry state), live town players (sorted by level, skill, or idle time, with skill exp),
 stream quests, town bot state (scroll queue, restart countdown, shared stock coins/items/scrolls,
@@ -2104,6 +2108,7 @@ class DataAgent:
         """
         tools = self.live_data_tools(ctx)
         tools.append(make_time_tool())
+        tools.append(make_eval_math_tool())
         if document is not None:
             tools.append(make_document_tool(document, agent="data", transcript=transcript, edit_token=edit_token))
         if self.kb is not None:

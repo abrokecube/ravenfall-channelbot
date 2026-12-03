@@ -26,6 +26,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Iterator
 
 from bot.ai_help.client import ToolError
+from bot.ai_help.types import Tool
 
 REPO_NAMES = ("ravenfall_legacy", "ravennest", "ravenbot", "channelbot_docs")
 CHANNELBOT_DOCS_ALLOW = (
@@ -574,3 +575,23 @@ def safe_eval(expression: str) -> Any:
     except SyntaxError as e:
         raise MathError(f"Syntax error: {e.msg}") from e
     return _Evaluator().eval(tree.body)
+
+
+def make_eval_math_tool() -> Tool:
+    """Build the `eval_math` tool shared by the researcher and data agents.
+
+    It is the closest thing to a script tool any agent gets, and it still runs no
+    Python: `safe_eval()` interprets the AST itself.
+
+    Returns:
+        A `Tool` named `"eval_math"` taking one `expression` string.
+    """
+    async def eval_math(expression: str) -> Any:
+        return {"result": repr(safe_eval(expression))}
+
+    return Tool(
+        "eval_math",
+        "Evaluate a math expression safely (arithmetic, math.*, sum/min/max, comprehensions over range).",
+        {"type": "object", "properties": {"expression": {"type": "string"}}, "required": ["expression"]},
+        eval_math,
+    )

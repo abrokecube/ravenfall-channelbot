@@ -2041,7 +2041,7 @@ class DataAgentTests(unittest.IsolatedAsyncioTestCase):
         live = agent.live_data_tools(CTX)
         names = [t.name for t in live]
         self.assertEqual(names, LIVE_TOOL_NAMES)
-        for shared in ("get_current_time", "document", "leave_feedback"):
+        for shared in ("get_current_time", "eval_math", "document", "leave_feedback"):
             self.assertNotIn(shared, names)
 
         # A live tool is fully wired and callable through its handler.
@@ -2050,7 +2050,7 @@ class DataAgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(state["channel"], "town1")
 
         # tools() composes the same live tools with the shared ones, in order, without duplicates.
-        self.assertEqual([t.name for t in agent.tools(CTX)], names + ["get_current_time"])
+        self.assertEqual([t.name for t in agent.tools(CTX)], names + ["get_current_time", "eval_math"])
 
         kb_agent = DataAgent(
             None, "data", self.gctx, item_values_path=self.values_path,
@@ -2060,7 +2060,7 @@ class DataAgentTests(unittest.IsolatedAsyncioTestCase):
         full_names = [t.name for t in full]
         self.assertEqual(
             full_names,
-            names + ["get_current_time", "document", "leave_feedback"],
+            names + ["get_current_time", "eval_math", "document", "leave_feedback"],
         )
         self.assertEqual(len(full_names), len(set(full_names)), "no tool may be registered twice")
 
