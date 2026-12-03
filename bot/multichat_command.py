@@ -12,7 +12,8 @@ from .config import get_settings
 logger = logging.getLogger(__name__)
 
 async def _post(path: str, payload: Dict[str, Any]) -> Dict[str, Any]:
-    async with get_session().post(f"{get_settings().multichat_url}/{path}", json=payload) as response:
+    url = f"{get_settings().multichat_url}/{path}"
+    async with get_session().post(url, json=payload) as response:
         response_data = await response.json()
         return {
             "status": response.status,
@@ -20,7 +21,8 @@ async def _post(path: str, payload: Dict[str, Any]) -> Dict[str, Any]:
         }
 
 async def _get(path: str) -> Dict[str, Any]:
-    async with get_session().get(f"{get_settings().multichat_url}/{path}") as response:
+    url = f"{get_settings().multichat_url}/{path}"
+    async with get_session().get(url) as response:
         response_data = await response.json()
         return {
             "status": response.status,

@@ -807,6 +807,85 @@ class OrchestratorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(queue._queue), 1)
         self.assertEqual(queue._queue[0].topic, "mining headwear")
 
+    async def test_orchestrator_delegates_phase2_live_data_and_preserves_kv_cache_tool_schemas(self):
+        from datetime import UTC, datetime, timedelta
+        import ravenpy
+
+        now = datetime.now(UTC)
+
+        class Phase2Town:
+            channel_name = "town1"
+            channel_id = "100"
+            event_text = "Idle."
+
+            def is_restarting(self) -> bool:
+                return False
+
+            async def get_query(self, query: str, timeout: int = 5, suppress: bool = True):
+                low = query.lower()
+                if "from islands" in low:
+                    return [{"name": "Heim", "players": 9, "level": {"skill": 150, "combat": 120}}]
+                if "from redeemables" in low:
+                    return [{"itemid": "i-1", "name": "Santa Hat", "description": "Hat", "currency": "Christmas Token", "cost": 25}]
+                return {}
+
+        rf = SimpleNamespace(
+            get_highscore=mock.AsyncMock(return_value=ravenpy.HighScoreBoard(
+                players=[ravenpy.HighScoreEntry("c1", 0, "TopMiner", 1, "Mining", 999999.0, 999)],
+                skill="Mining", offset=0, total=100,
+            )),
+            get_global_mult=mock.AsyncMock(return_value=SimpleNamespace(
+                multiplier=2.0, event_name="Weekend", start_time=now - timedelta(hours=1), end_time=now + timedelta(hours=1),
+            )),
+            get_latest_game_version=mock.AsyncMock(return_value=SimpleNamespace(
+                version="0.9.8.1a", description="Release", is_alpha=True, is_beta=False, released=now,
+            )),
+            get_hero_leaderboard=mock.AsyncMock(return_value=ravenpy.HeroLeaderboard(
+                day=0, twists=[], entries=[ravenpy.HeroRunRecord("abrokecube", 50, 1200, 900, now)],
+            )),
+        )
+        gctx = GlobalContext()
+        gctx.ravenfall_manager = SimpleNamespace(channels=[Phase2Town()])
+        gctx.ravennest = rf
+
+        client = ScriptedClient({
+            "small": [
+                calls(("query_live_data", {"question": "Who is #1 in Mining and what redeemables/islands does town1 have?", "town": "town1"})),
+                text("TopMiner is #1 in Mining (999), Heim needs skill 150, and Santa Hat costs 25 Christmas Tokens."),
+                calls(("query_live_data", {"question": "What is the latest game version and top hero run?"})),
+                text("Latest game version is 0.9.8.1a and abrokecube leads Hero Mode with 50 waves."),
+            ],
+            "data": [
+                calls(
+                    ("get_highscore", {"skill": "Mining", "page": 1, "per_page": 5}),
+                    ("get_town_state", {"channel": "town1", "tables": ["islands", "redeemables"]}),
+                ),
+                text("TopMiner is rank 1 Mining level 999. Heim has 9 players (skill 150). Santa Hat costs 25 Christmas Tokens."),
+                calls(("get_global_info", {"include_hero_leaderboard": True, "hero_limit": 5})),
+                text("Latest version 0.9.8.1a; hero leader abrokecube with 50 waves."),
+            ],
+        })
+        data_agent = DataAgent(client, "data", gctx, kb=self.kb)
+        orch = Orchestrator(client, "small", self.kb, data_agent=data_agent)
+
+        r1 = await orch.ask(CTX, "Who is #1 in Mining and what is on town1?", Transcript(None, "ask"))
+        r2 = await orch.ask(CTX, "What is the latest game version and hero leaderboard?", Transcript(None, "ask"))
+
+        self.assertIn("TopMiner", r1.reply)
+        self.assertIn("Santa Hat", r1.reply)
+        self.assertIn("0.9.8.1a", r2.reply)
+        self.assertIn("abrokecube", r2.reply)
+
+        # Verify KV-cache stability: tool lists are identical across consecutive Orchestrator & DataAgent calls
+        orch_reqs = [r for r in client.requests if r["model"] == "small"]
+        data_reqs = [r for r in client.requests if r["model"] == "data"]
+        self.assertEqual(len(orch_reqs), 4)
+        self.assertEqual(len(data_reqs), 4)
+        for req in orch_reqs[1:]:
+            self.assertEqual(req["tools"], orch_reqs[0]["tools"])
+        for req in data_reqs[1:]:
+            self.assertEqual(req["tools"], data_reqs[0]["tools"])
+
 
 # Chat history
 

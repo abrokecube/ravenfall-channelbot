@@ -145,23 +145,39 @@ OpenCode Go enforces rolling **5-hour (20%)** and **weekly (50%)** allowance cap
 
 ### 5.2 Data Agent (`bot/ai_help/data_agent.py`)
 
-- **Role:** Small, fast model specialized in querying live town/character state and summarizing it accurately for the Orchestrator.
-- **Inputs:** `question`, `caller_username`, `caller_user_id`, `current_channel_name`, optional `town` / `target_user`.
-- **Read-only Tools (wrapping `RFChannelManager`, `RFChannel`, `QueryClient`, and `ravenpy`):**
-  - `list_towns() -> list[TownSummary]`
-    Returns managed town channel names, active village boosts (`select * from village`), player counts (`select * from session`), and `event_text`.
-  - `get_town_state(channel: str) -> TownState`
-    Queries `session`, `village`, `multiplier`, `dungeon`, `raid`, `ferry`, and `channel.event_text` for one managed town.
+- **Role:** Small, fast model specialized in querying live town/character/global state and summarizing it accurately for the Orchestrator (max 5 steps per delegation).
+- **Inputs:** `question`, `caller_username`, `caller_user_id`, `current_channel_name`, optional `town` / `target_user`, and list of `managed_towns`.
+- **Read-only Tools (wrapping `RFChannelManager`, `RFChannel`, `QueryClient`, `ravenpy`, read-only MultiChat endpoints, and read-only SQLite queries):**
+  - `list_towns() -> list[dict]`
+    Returns managed town channel names, active village boosts/level/tier (`select * from village`), player counts and live game version (`select * from session`), `restarting` state, stale-guarded `desync_s` (MultiChat, ≤5 min), and `event_text`.
+  - `get_town_state(channel: str, tables: list[str] | None = None) -> dict`
+    Queries PipeSQL tables for one managed town. Defaults to `session`, `village`, `multiplier`, `dungeon`, `raid`, and `ferry`; `tables` also accepts `islands` (populations + skill/combat level requirements) and `redeemables` (town redeemable catalog). Explicitly rejects `observed` and `settings`.
   - `get_stream_quests(channel: str) -> str`
     Calls `channel.read_stream_quests()` and formats today's offers + active quest.
-  - `get_town_players(channel: str, name_filter: str | None = None, limit: int = 25) -> list[PlayerSummary]`
-    Queries players in the town (filtered in Python to avoid dumping hundreds of players into context).
-  - `get_player_in_town(username: str, channel: str | None = None) -> PlayerSnapshot | None`
-    Finds a player's live in-town state (training skill, island, dungeon/raid/sailing status, rested time, coins, stats) via `QueryClient`. Searches the current town first, then other managed towns if `channel` is omitted.
-  - `get_character_profile(username: str, char_index: int | None = None) -> CharacterProfile | None`
-    Fetches persistent character/account data via `self.global_context.ravennest` (`ravenpy`) — levels, equipment, clan, inventory highlights.
-  - `lookup_item(query: str) -> list[ItemInfo]`
-    Fuzzy-searches `ravenpy` item definitions (stats, requirements, craft recipes, drops, redeemables) and `data/item_values.json` credit prices.
+  - `get_town_players(channel: str, name_filter: str | None = None, sort: str | None = None, skill: str | None = None, limit: int = 25) -> dict`
+    Queries players in the town with optional substring filter and sorting by `level_desc`, `idle_desc`, or `skill:<name>` (including per-skill level and experience).
+  - `get_player_in_town(username: str, channel: str | None = None) -> dict | None`
+    Finds a player's live in-town state (training skill, island, dungeon/raid/sailing status, rested time, coins, skill levels, and `skill_details` experience/max-level columns) via `QueryClient`. Searches the current town first, then other managed towns if `channel` is omitted.
+  - `get_town_bot_state(channel: str, item_filter: str | None = None) -> dict`
+    Returns bot-managed state for a town: restart countdown/pause status, `scroll_queue` (`in_use`, counts by type, next entries without exposing other users' IDs), `desync_s`, MultiChat scroll counts (`channel` + `total`), shared stock (`coins`, `item_filter` fuzzy match or top items, degrading cleanly when 0 helper characters are joined in town or MultiChat is unavailable), and the caller's own `caller_credits` (strictly read-only query scoped to `caller_user_id` only).
+  - `get_character_profile(username: str, char_index: int | None = None) -> dict | None`
+    Fetches full persistent character data via `self.global_context.ravennest` (`ravenpy`) — all skills/exp/enchants, training ETA/desync, equipment with enchantments & socket gems, status effects, auto-join/auto-rest timers, clan & clan skills, net worth, inspect URL, and inventory highlights.
+  - `get_user_characters(username: str) -> dict | None`
+    Fetches all characters (slots 1–3) for a user with per-character summaries and combined net worth.
+  - `check_character_items(username: str, item_query: str, char_index: int | None = None) -> dict | None`
+    Checks exact inventory + equipped stacks for one or more comma-separated item names across a user's character(s).
+  - `lookup_item(query: str, limit: int = 5) -> list[dict]`
+    Fuzzy-searches `ravenpy` item definitions (stats, `gear_stats`, effects, equip requirements, craft recipes/fail items/rates, gathering drops/cooldowns, raid/seasonal drops, `redeemables` currency/cost/dates, `used_in`, vendor prices, enchantment slots) and `data/item_values.json` credit prices.
+  - `list_items(...) -> dict`
+    Filters all `ravenpy` items by `item_type` (with aliases like `head`/`headwear`/`weapon`/`shoulders`), `category`, `stat`, `equip_skill`, `min_level`/`max_level`, `drop_skill`, `craft_skill`, `material`, `uses_ingredient`, `raid_drops_only`, or `redeemable_only` (with cached live fallback to `rf.get_redeemables()`), sorted ascending or descending by level.
+  - `lookup_marketplace(item_query: str | None = None, sort: str | None = None, limit: int = 15, include_sellers: bool = False) -> dict`
+    Searches or browses live RavenNest marketplace listings (20 s cache) and attaches RavenNest `/Marketplace/v2/value/...` market valuation (`item_value`) when querying a specific item.
+  - `get_global_info(include_hero_leaderboard: bool = False, daily_hero: bool = False, hero_limit: int = 10) -> dict`
+    Returns the active global exp multiplier event, latest released game version (`/version/check`), and optional all-time or daily hero-mode leaderboard (`/Quests/hero/(daily/)?leaderboard`).
+  - `get_highscore(skill: str | None = None, page: int = 1, per_page: int = 25) -> dict`
+    Returns a paged global RavenNest highscore leaderboard (overall or per skill, capped at 25 per page).
+  - `get_current_time()` & `leave_feedback(...)` *(when `kb` is configured)*.
+- **Data source coverage:** Pure read-only access across PipeSQL query-server tables (`session`, `village`, `multiplier`, `dungeon`, `raid`, `ferry`, `players`, `islands`, `redeemables`; `observed` and `settings` excluded), RavenNest/`ravenpy` public & auth-token endpoints, and read-only MultiChat/channelbot state. Direct in-game command execution is intentionally excluded from the Data Agent.
 - **Output:** Compact factual summary (plain text or small structured block) returned to the Orchestrator; never posts directly to chat.
 
 ### 5.3 Code Researcher (`bot/ai_help/researcher.py`)

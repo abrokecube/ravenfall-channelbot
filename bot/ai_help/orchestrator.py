@@ -59,10 +59,11 @@ How to answer:
 - Check the knowledge base index and stream memories below first. Read matching notes with kb_read
   (or kb_search if unsure), and read matching recallable stream memories with memory_read (or
   memory_search) whenever a question touches that topic.
-- For live state (towns, boosts, events, stream quests, global exp multiplier, marketplace listings,
-  a player's characters/levels/exp/equipment/effects/auto-settings/net worth/items, or item stats,
-  effects, crafting, drops, raid drops, and prices), call query_live_data. You can call it in the
-  same turn as kb_read or memory_read.
+- For live state (towns, boosts, tiers, islands, events, stream quests, scroll queue, shared stock,
+  restart countdown, caller's credits, live game version, global exp multiplier, global highscores,
+  hero leaderboards, marketplace listings/valuations, a player's characters/levels/exp/equipment/effects/
+  auto-settings/net worth/items, or item stats, effects, crafting, drops, raid drops, redeemables, and
+  prices), call query_live_data. You can call it in the same turn as kb_read or memory_read.
 - If there is no note on a game or bot mechanic yet, the note is marked outdated, or the user asks you
   to check the code, call request_deep_research promptly (don't burn all your steps on repeated searches
   once KB/wiki come up empty) and tell the user you are looking into it and will get back to them.
@@ -433,9 +434,12 @@ class Orchestrator:
         if self.data_agent is not None:
             tools.insert(2, Tool(
                 "query_live_data",
-                "Ask the live data agent about towns, boosts, events, stream quests, global exp multiplier, "
-                "marketplace listings, players, characters (skills, exp, equipment, effects, auto-rest/join, "
-                "inventory counts, net worth, inspect links), or items (stats, effects, crafting, drops, prices).",
+                "Ask the live data agent about towns (boosts, tiers, islands, events, redeemables, desync, "
+                "stream quests, scroll queue, shared stock, restart countdown), caller's own credits, "
+                "global exp multiplier, live game version, global highscores, hero leaderboards, "
+                "marketplace listings/valuations, players, characters (skills, exp, equipment, effects, "
+                "auto-rest/join, inventory counts, net worth, inspect links), or items (stats, effects, "
+                "crafting, drops, redeemables, prices).",
                 {"type": "object", "properties": {"question": string, "town": string, "target_user": string},
                  "required": ["question"]},
                 query_live_data,
