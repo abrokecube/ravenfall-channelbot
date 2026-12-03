@@ -1,8 +1,9 @@
 """Scheduled and on-demand Ravenfall wiki refresher.
 
-Dumps the wiki into a temporary directory outside the KB git repository, swaps
-it into ``<kb>/wiki/`` via ``KBStore.replace_wiki`` only when the dump is
-complete and not aborted, and reloads the in-memory ``WikiStore`` snapshot.
+Syncs the wiki into a temporary directory outside the KB git repository,
+fetching only the pages edited since the previous sync, swaps it into
+``<kb>/wiki/`` via ``KBStore.replace_wiki`` only when the sync is complete and
+not aborted, and reloads the in-memory ``WikiStore`` snapshot.
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from bot.ai_help.kb import KBStore
-from bot.ai_help.wiki.dump import dump_wiki
+from bot.ai_help.wiki.dump import sync_wiki
 from bot.ai_help.wiki.fetcher import AsyncWikiFetcher, DEFAULT_BASE, DEFAULT_USER_AGENT, WikiFetcher
 from bot.ai_help.wiki.store import WikiStore
 
@@ -36,6 +37,8 @@ class WikiRefreshResult:
         aborted: True if the dump aborted early after repeated network failures.
         errors: Per-page failure records from the dump, if any.
         error: Top-level error message if the refresh failed before/during swap.
+        fetched_pages: Pages downloaded this run (unchanged pages are reused).
+        incremental: True when only pages edited since the last sync were fetched.
     """
 
     page_count: int = 0
@@ -44,6 +47,8 @@ class WikiRefreshResult:
     aborted: bool = False
     errors: list[dict[str, str]] = field(default_factory=list)
     error: str | None = None
+    fetched_pages: int = 0
+    incremental: bool = False
 
     @property
     def ok(self) -> bool:
@@ -146,7 +151,11 @@ class WikiRefresher:
         return (current - self.last_refresh_mono) >= self.interval_minutes * 60
 
     async def refresh(self) -> WikiRefreshResult:
-        """Run one full wiki dump into a temp folder, swap into the KB if complete, and reload.
+        """Run one wiki sync into a temp folder, swap into the KB if complete, and reload.
+
+        Only pages edited since the last sync are fetched (see ``sync_wiki``);
+        the run falls back to a full dump when the previous snapshot or the
+        recent-changes page can't be used.
 
         A failed, partial, or aborted run leaves the existing ``<kb>/wiki/``
         directory and in-memory ``WikiStore`` untouched.
@@ -163,9 +172,10 @@ class WikiRefresher:
             try:
                 with tempfile.TemporaryDirectory(prefix="ravenfall-wiki-") as tmp_dir:
                     staged = Path(tmp_dir) / "wiki"
-                    dump_result = await dump_wiki(
+                    dump_result = await sync_wiki(
                         fetcher,
                         staged,
+                        previous_dir=self.kb.wiki_dir,
                         base_url=self.base_url,
                         log=logger.debug,
                     )
@@ -180,6 +190,8 @@ class WikiRefresher:
                         self.last_error = err_msg
                         result = WikiRefreshResult(
                             page_count=len(dump_result.pages),
+                            fetched_pages=dump_result.fetched,
+                            incremental=dump_result.incremental,
                             aborted=dump_result.aborted,
                             errors=dump_result.errors,
                         )
@@ -197,6 +209,8 @@ class WikiRefresher:
                         page_count=commit_res.page_count,
                         changed_pages=commit_res.changed_pages,
                         commit_sha=commit_res.commit_sha,
+                        fetched_pages=dump_result.fetched,
+                        incremental=dump_result.incremental,
                     )
                     self.last_result = result
                     logger.info("Ravenfall wiki refresh: %s", result.describe())

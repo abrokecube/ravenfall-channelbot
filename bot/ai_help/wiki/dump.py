@@ -4,6 +4,12 @@ Network fetches stay on the event loop via ``AsyncWikiFetcher``; BeautifulSoup
 parsing, Markdown conversion and file writes run in worker threads via
 ``asyncio.to_thread`` so large pages (such as the ~340 KB ``armor.md``) never
 block the loop.
+
+``sync_wiki`` refreshes incrementally: it reads ``Special:RecentChanges``, asks
+only for the pages edited since the last sync, seeds the rest of the staged
+directory from the existing snapshot, and drops pages that left
+``Special:AllPages``. It falls back to the full ``dump_wiki`` walk whenever the
+snapshot, the sync cursor or the recent-changes page can't be trusted.
 """
 
 from __future__ import annotations
@@ -17,6 +23,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 from urllib.parse import unquote
 
 from bot.ai_help.wiki.fetcher import AsyncWikiFetcher, FetchError
@@ -26,14 +33,17 @@ from bot.ai_help.wiki.parse import (
     PageIndex,
     PageMeta,
     PageRef,
+    RecentChange,
     parse_page,
     parse_page_index,
+    parse_recent_changes,
     slugify,
 )
 
 logger = logging.getLogger(__name__)
 
 ALL_PAGES = "/wiki/Special:AllPages"
+RECENT_CHANGES = "/wiki/Special:RecentChanges"
 MAX_CONSECUTIVE_FAILURES = 3
 
 
@@ -64,6 +74,12 @@ class DumpResult:
         index_url: Full URL of ``Special:AllPages``.
         generated_at: UTC ISO-8601 timestamp when the dump started.
         aborted: True if the run stopped early after 3 consecutive network failures.
+        fetched: Pages fetched from the wiki this run (less than ``pages`` when
+            the run seeded unchanged pages from the previous snapshot).
+        incremental: True when only changed pages were fetched.
+        removed: Wiki paths dropped because they left ``Special:AllPages``.
+        changes_cursor: Newest ``Special:RecentChanges`` row at the start of
+            the run, stored in the manifest as the next run's watermark.
     """
 
     pages: list[DumpedPage] = field(default_factory=list)
@@ -71,6 +87,10 @@ class DumpResult:
     index_url: str = ""
     generated_at: str = ""
     aborted: bool = False
+    fetched: int = 0
+    incremental: bool = False
+    removed: list[str] = field(default_factory=list)
+    changes_cursor: str | None = None
 
     @property
     def complete(self) -> bool:
@@ -165,54 +185,70 @@ def _finalize_dump_sync(out_dir: Path, result: DumpResult, base_url: str) -> Non
     _write_manifest(out_dir, result, base_url)
 
 
-async def dump_wiki(
+async def _fetch_index(
     fetcher: AsyncWikiFetcher,
-    out_dir: str | Path,
-    *,
-    base_url: str = DEFAULT_BASE,
-    pages_filter: Iterable[str] | None = None,
-    limit: int | None = None,
-    log: Callable[[str], None] | None = None,
-) -> DumpResult:
-    """Download and convert the Ravenfall wiki into ``out_dir``.
-
-    Args:
-        fetcher: Async HTML fetcher.
-        out_dir: Destination folder for Markdown pages, ``index.md`` and ``manifest.json``.
-        base_url: Wiki origin URL.
-        pages_filter: Optional substring filters on page title or path.
-        limit: Optional maximum number of pages to dump.
-        log: Optional progress logger callback.
-
-    Returns:
-        The ``DumpResult`` describing dumped pages, errors, and abort status.
-
-    Raises:
-        RuntimeError: If ``Special:AllPages`` returned no canonical pages.
-    """
-    emit = log or logger.debug
-    base = base_url.rstrip("/")
-    target_dir = Path(out_dir)
-    await asyncio.to_thread(target_dir.mkdir, parents=True, exist_ok=True)
-
+    base_url: str,
+    emit: Callable[[str], None],
+) -> PageIndex:
+    """Fetch and parse ``Special:AllPages``, refusing an empty index."""
     emit("Reading the Ravenfall wiki page index (Special:AllPages) ...")
     index_html = await fetcher.get(ALL_PAGES)
-    index = await asyncio.to_thread(parse_page_index, index_html, base_url=base)
+    index = await asyncio.to_thread(parse_page_index, index_html, base_url=base_url)
     if not index.pages:
         raise RuntimeError("the page index came back empty; refusing to write a partial dump")
+    return index
 
-    refs = _select_pages(index, pages_filter, limit)
-    slug_by_path = _assign_slugs(refs)
 
-    resolver = LinkResolver(base, slug_by_path)
-    resolver.add_aliases(index.aliases, slug_by_path)
-    converter = MarkdownConverter(resolver)
+async def _changes_snapshot(
+    fetcher: AsyncWikiFetcher,
+    emit: Callable[[str], None],
+) -> tuple[str | None, list[RecentChange]]:
+    """Fetch ``Special:RecentChanges``; return its newest row key and all rows.
 
-    result = DumpResult(
-        index_url=base + ALL_PAGES,
-        generated_at=datetime.now(UTC).replace(microsecond=0).isoformat(),
-    )
+    Any failure returns ``(None, [])`` so callers fall back to a full dump
+    instead of guessing what changed.
+    """
+    emit("Reading the Ravenfall wiki recent changes (Special:RecentChanges) ...")
+    try:
+        html = await fetcher.get(RECENT_CHANGES)
+    except Exception as exc:
+        emit(f"    ! recent changes unavailable: {exc}")
+        return None, []
+    changes = await asyncio.to_thread(parse_recent_changes, html)
+    if not changes:
+        emit("    ! recent changes came back empty")
+        return None, []
+    return changes[0].key, changes
 
+
+def _changes_since(changes: list[RecentChange], cursor: str) -> list[RecentChange] | None:
+    """Return the rows newer than ``cursor``, or ``None`` when it isn't listed.
+
+    The list is newest first, so everything above the cursor row happened after
+    the previous sync. ``None`` means the page was trimmed past the cursor and
+    the only safe option is a full dump.
+    """
+    newer: list[RecentChange] = []
+    for change in changes:
+        if change.key == cursor:
+            return newer
+        newer.append(change)
+    return None
+
+
+async def _fetch_and_write_pages(
+    fetcher: AsyncWikiFetcher,
+    refs: list[PageRef],
+    *,
+    index: PageIndex,
+    base_url: str,
+    slug_by_path: dict[str, str],
+    converter: MarkdownConverter,
+    target_dir: Path,
+    result: DumpResult,
+    emit: Callable[[str], None],
+) -> None:
+    """Fetch and convert each ref into ``target_dir``, recording failures."""
     total = len(refs)
     consecutive_failures = 0
     for number, ref in enumerate(refs, start=1):
@@ -224,7 +260,7 @@ async def dump_wiki(
                 _convert_and_write_sync,
                 html,
                 ref.path,
-                base_url=base,
+                base_url=base_url,
                 aliases=index.aliases.get(ref.path, []),
                 slug=slug,
                 converter=converter,
@@ -246,11 +282,324 @@ async def dump_wiki(
             continue
 
         consecutive_failures = 0
+        result.fetched += 1
         result.pages.append(dumped)
+
+
+async def dump_wiki(
+    fetcher: AsyncWikiFetcher,
+    out_dir: str | Path,
+    *,
+    base_url: str = DEFAULT_BASE,
+    pages_filter: Iterable[str] | None = None,
+    limit: int | None = None,
+    log: Callable[[str], None] | None = None,
+) -> DumpResult:
+    """Download and convert every Ravenfall wiki page into ``out_dir``.
+
+    Args:
+        fetcher: Async HTML fetcher.
+        out_dir: Destination folder for Markdown pages, ``index.md`` and ``manifest.json``.
+        base_url: Wiki origin URL.
+        pages_filter: Optional substring filters on page title or path.
+        limit: Optional maximum number of pages to dump.
+        log: Optional progress logger callback.
+
+    Returns:
+        The ``DumpResult`` describing dumped pages, errors, and abort status.
+
+    Raises:
+        RuntimeError: If ``Special:AllPages`` returned no canonical pages.
+    """
+    emit = log or logger.debug
+    base = base_url.rstrip("/")
+    target_dir = Path(out_dir)
+    await asyncio.to_thread(target_dir.mkdir, parents=True, exist_ok=True)
+
+    filtered = pages_filter is not None or limit is not None
+    # Snapshot the newest change before fetching pages, so edits made while the
+    # dump runs are re-fetched by the next incremental sync rather than missed.
+    cursor, _ = (None, []) if filtered else await _changes_snapshot(fetcher, emit)
+
+    index = await _fetch_index(fetcher, base, emit)
+    refs = _select_pages(index, pages_filter, limit)
+    slug_by_path = _assign_slugs(refs)
+
+    resolver = LinkResolver(base, slug_by_path)
+    resolver.add_aliases(index.aliases, slug_by_path)
+    converter = MarkdownConverter(resolver)
+
+    result = DumpResult(
+        index_url=base + ALL_PAGES,
+        generated_at=datetime.now(UTC).replace(microsecond=0).isoformat(),
+        changes_cursor=cursor,
+    )
+
+    await _fetch_and_write_pages(
+        fetcher,
+        refs,
+        index=index,
+        base_url=base,
+        slug_by_path=slug_by_path,
+        converter=converter,
+        target_dir=target_dir,
+        result=result,
+        emit=emit,
+    )
 
     result.pages.sort(key=lambda page: page.meta.title.casefold())
     await asyncio.to_thread(_finalize_dump_sync, target_dir, result, base)
     emit(f"Wiki dump finished: {len(result.pages)} pages written, {len(result.errors)} failed.")
+    return result
+
+
+@dataclass
+class _PreviousPage:
+    """One page of an existing snapshot, reused when it did not change."""
+
+    path: str
+    slug: str
+    file: str
+    meta: PageMeta
+    description: str
+    sha256: str
+
+
+def _str_list(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [str(item) for item in value if item]
+
+
+def _load_previous_sync(
+    previous_dir: Path,
+    base_url: str,
+) -> tuple[dict[str, _PreviousPage], str | None] | None:
+    """Read an existing dump's ``manifest.json`` for incremental reuse.
+
+    Returns ``None`` when the snapshot can't be trusted (missing, incomplete,
+    or written by an unknown layout), which makes ``sync_wiki`` take the full
+    walk instead. Pages whose file vanished are simply fetched again.
+    """
+    manifest_path = previous_dir / "manifest.json"
+    try:
+        raw = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(raw, dict) or raw.get("complete") is not True:
+        return None
+    entries = raw.get("pages")
+    if not isinstance(entries, list) or not entries:
+        return None
+
+    base = base_url.rstrip("/")
+    pages: dict[str, _PreviousPage] = {}
+    for entry in entries:
+        if not isinstance(entry, dict):
+            return None
+        slug = str(entry.get("slug") or "").strip()
+        if not slug:
+            return None
+        filename = str(entry.get("file") or f"{slug}.md").strip()
+        path = str(entry.get("path") or "").strip()
+        if not path:
+            url = str(entry.get("url") or "").strip()
+            if not url.startswith(base + "/wiki/"):
+                return None
+            path = url[len(base):]
+        if not path.startswith("/wiki/"):
+            return None
+        if not (previous_dir / filename).is_file():
+            continue
+        pages[path] = _PreviousPage(
+            path=path,
+            slug=slug,
+            file=filename,
+            meta=PageMeta(
+                title=str(entry.get("title") or slug),
+                slug=slug,
+                path=path,
+                url=str(entry.get("url") or base + path),
+                categories=_str_list(entry.get("categories")),
+                aliases=_str_list(entry.get("aliases")),
+                updated=str(entry["updated"]) if entry.get("updated") else None,
+                revid=str(entry["revision"]) if entry.get("revision") else None,
+                authors=str(entry["authors"]) if entry.get("authors") else None,
+            ),
+            description=str(entry.get("description") or ""),
+            sha256=str(entry.get("sha256") or ""),
+        )
+
+    cursor = str(raw.get("changes_cursor") or "").strip()
+    return pages, (cursor or None)
+
+
+def _seed_previous_sync(
+    previous_dir: Path,
+    out_dir: Path,
+    pages: list[_PreviousPage],
+) -> list[DumpedPage]:
+    """Copy unchanged Markdown files into the staged dump and describe them."""
+    seeded: list[DumpedPage] = []
+    for page in pages:
+        data = (previous_dir / page.file).read_bytes()
+        __ = (out_dir / f"{page.slug}.md").write_bytes(data)
+        seeded.append(
+            DumpedPage(
+                meta=page.meta,
+                body="",
+                description=page.description,
+                sha256=hashlib.sha256(data).hexdigest(),
+            )
+        )
+    return seeded
+
+
+def _assign_slugs_incremental(
+    refs: list[PageRef],
+    previous: dict[str, _PreviousPage],
+) -> dict[str, str]:
+    """Reuse existing slugs and mint fresh ones only for new pages."""
+    slugs: dict[str, str] = {}
+    used: set[str] = set()
+    for ref in refs:
+        prev = previous.get(ref.path)
+        if prev is not None and prev.slug not in used:
+            slugs[ref.path] = prev.slug
+            used.add(prev.slug)
+    for ref in refs:
+        if ref.path in slugs:
+            continue
+        base = slugify(ref.path)
+        slug = base
+        counter = 2
+        while slug in used:
+            slug = f"{base}-{counter}"
+            counter += 1
+        used.add(slug)
+        slugs[ref.path] = slug
+    return slugs
+
+
+async def sync_wiki(
+    fetcher: AsyncWikiFetcher,
+    out_dir: str | Path,
+    *,
+    previous_dir: str | Path | None = None,
+    base_url: str = DEFAULT_BASE,
+    pages_filter: Iterable[str] | None = None,
+    limit: int | None = None,
+    log: Callable[[str], None] | None = None,
+) -> DumpResult:
+    """Refresh a wiki dump, fetching only the pages edited since the last sync.
+
+    The previous dump is read from ``previous_dir`` and reused for unchanged
+    pages; only ``Special:RecentChanges`` rows newer than the stored cursor are
+    fetched, plus pages that are new, whose redirect aliases changed, or whose
+    file is missing. Pages that left ``Special:AllPages`` are dropped.
+
+    Falls back to the full ``dump_wiki`` walk when there is no usable previous
+    snapshot or cursor, the recent-changes page can't be read, or it no longer
+    reaches back to the cursor (a long gap or more edits than one page lists).
+
+    Args:
+        fetcher: Async HTML fetcher.
+        out_dir: Empty destination folder for the staged Markdown dump.
+        previous_dir: Existing complete dump to diff against (usually ``<kb>/wiki``).
+        base_url: Wiki origin URL.
+        pages_filter: Optional substring filters; forces a full, filtered dump.
+        limit: Optional maximum number of pages; forces a full, limited dump.
+        log: Optional progress logger callback.
+
+    Returns:
+        The ``DumpResult`` describing the staged dump, errors, and abort status.
+
+    Raises:
+        RuntimeError: If ``Special:AllPages`` returned no canonical pages.
+    """
+    emit = log or logger.debug
+    if previous_dir is None or pages_filter is not None or limit is not None:
+        return await dump_wiki(
+            fetcher,
+            out_dir,
+            base_url=base_url,
+            pages_filter=pages_filter,
+            limit=limit,
+            log=log,
+        )
+
+    previous = await asyncio.to_thread(_load_previous_sync, Path(previous_dir), base_url)
+    if previous is None or previous[1] is None:
+        emit("No usable previous wiki snapshot and cursor; doing a full dump.")
+        return await dump_wiki(fetcher, out_dir, base_url=base_url, log=log)
+
+    previous_pages, cursor = previous
+    base = base_url.rstrip("/")
+    target_dir = Path(out_dir)
+    await asyncio.to_thread(target_dir.mkdir, parents=True, exist_ok=True)
+
+    index = await _fetch_index(fetcher, base, emit)
+    top_key, changes = await _changes_snapshot(fetcher, emit)
+    if top_key is None:
+        emit("Recent changes are unavailable; doing a full dump.")
+        return await dump_wiki(fetcher, out_dir, base_url=base_url, log=log)
+
+    newer = _changes_since(changes, cursor)
+    if newer is None:
+        emit("Recent changes no longer reach back to the last sync; doing a full dump.")
+        return await dump_wiki(fetcher, out_dir, base_url=base_url, log=log)
+
+    refs = index.pages
+    ref_paths = {ref.path for ref in refs}
+    changed = {change.path for change in newer}
+    removed = sorted(path for path in previous_pages if path not in ref_paths)
+    slug_by_path = _assign_slugs_incremental(refs, previous_pages)
+
+    def needs_fetch(ref: PageRef) -> bool:
+        prev = previous_pages.get(ref.path)
+        if prev is None or ref.path in changed:
+            return True
+        if slug_by_path[ref.path] != prev.slug:
+            return True
+        return _str_list(index.aliases.get(ref.path)) != prev.meta.aliases
+
+    fetch_paths = {ref.path for ref in refs if needs_fetch(ref)}
+    fetch_refs = [ref for ref in refs if ref.path in fetch_paths]
+    keep_pages = [previous_pages[ref.path] for ref in refs if ref.path not in fetch_paths]
+
+    resolver = LinkResolver(base, slug_by_path)
+    resolver.add_aliases(index.aliases, slug_by_path)
+    converter = MarkdownConverter(resolver)
+
+    result = DumpResult(
+        index_url=base + ALL_PAGES,
+        generated_at=datetime.now(UTC).replace(microsecond=0).isoformat(),
+        incremental=True,
+        removed=removed,
+        changes_cursor=top_key,
+    )
+    result.pages.extend(
+        await asyncio.to_thread(_seed_previous_sync, Path(previous_dir), target_dir, keep_pages)
+    )
+    emit(
+        f"Incremental wiki sync: {len(fetch_refs)} of {len(refs)} pages changed, "
+        f"{len(removed)} removed."
+    )
+    await _fetch_and_write_pages(
+        fetcher,
+        fetch_refs,
+        index=index,
+        base_url=base,
+        slug_by_path=slug_by_path,
+        converter=converter,
+        target_dir=target_dir,
+        result=result,
+        emit=emit,
+    )
+
+    result.pages.sort(key=lambda page: page.meta.title.casefold())
+    await asyncio.to_thread(_finalize_dump_sync, target_dir, result, base)
+    emit(f"Wiki sync finished: {len(result.pages)} pages, {len(result.errors)} failed.")
     return result
 
 
@@ -392,6 +741,7 @@ def _write_manifest(out_dir: Path, result: DumpResult, base_url: str) -> None:
         "source": base_url + "/wiki",
         "index": result.index_url,
         "generated_at": result.generated_at,
+        "changes_cursor": result.changes_cursor,
         "license": "CC BY-SA 3.0",
         "complete": not result.aborted and not result.errors and bool(result.pages),
         "aborted": result.aborted,
@@ -400,6 +750,7 @@ def _write_manifest(out_dir: Path, result: DumpResult, base_url: str) -> None:
             {
                 "title": page.meta.title,
                 "slug": page.meta.slug,
+                "path": page.meta.path,
                 "file": f"{page.meta.slug}.md",
                 "url": page.meta.url,
                 "categories": page.meta.categories,

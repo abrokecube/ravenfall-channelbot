@@ -5,7 +5,7 @@
 Add an AI-powered help system to `ravenfall-channelbot`, exposed to Twitch chat via a single `!ask` command. It answers questions about the **bot**, the **game (Ravenfall)**, and the **stream**, backed by:
 
 - A **Markdown knowledge base (KB)** stored in its own dedicated git repository with automated commits.
-- An optional **Ravenfall wiki mirror** (`<AI_HELP_KB_DIR>/wiki/`) scraped politely from `https://www.ravenfall.stream/wiki`, served read-only in memory via `WikiStore` as a secondary reference beneath code-verified KB notes.
+- An optional **Ravenfall wiki mirror** (`<AI_HELP_KB_DIR>/wiki/`) scraped politely from `https://www.ravenfall.stream/wiki`, refreshed incrementally and served read-only in memory via `WikiStore` as a secondary reference beneath code-verified KB notes.
 - **Live town and character data** from the game's HTTP query server (`QueryClient`) and `ravenpy` (`RavenNest`).
 - **Auto-updated game source repositories** (`Ravenfall-Legacy` pinned to the latest release tag; `RavenNest` and `RavenBot` tracking their latest upstream branches) so deeper questions — including exact chat command names and game mechanics — can be verified directly against code and persisted back into the KB.
 - **OpenCode Go** as the inference provider, using fast/cheap models for chat orchestration, data interpretation, and staleness checks, and a larger model for code exploration and KB authoring.
@@ -246,6 +246,16 @@ OpenCode Go enforces rolling **5-hour (20%)** and **weekly (50%)** allowance cap
   3. **Commit:** Writes updated frontmatter + regenerates `kb/INDEX.md` and creates a single automated git commit:
      `kb(stale): flag N notes after <repo> <old_short>..<new_short>`.
 
+### 5.5 Ravenfall Wiki Mirror (`bot/ai_help/wiki/`)
+
+- **Role:** Keeps a local Markdown mirror of the community wiki current without re-scraping every page each run.
+- **Incremental refresh (`dump.sync_wiki`):**
+  - Reads `Special:AllPages` (which pages exist and their redirect aliases) and `Special:RecentChanges`.
+  - The newest recent-change row seen at the start of a sync (`timestamp|path|diff`) is stored in `wiki/manifest.json` as `changes_cursor`; the next run fetches only the pages whose rows sit above that cursor.
+  - Unchanged Markdown files are copied from the previous snapshot, slugs are preserved, and pages that left `Special:AllPages` are dropped. New pages and pages whose redirect aliases changed are fetched too.
+  - Falls back to a full dump (`dump.dump_wiki`) when there is no previous complete snapshot or cursor, when `Special:RecentChanges` can't be read, or when its 100-row table no longer reaches back to the cursor.
+  - A failed or aborted sync leaves `<kb>/wiki/` and the in-memory `WikiStore` untouched.
+
 ---
 
 ## 6. Knowledge Base Repository Format
@@ -459,4 +469,4 @@ Using the repo's existing `unittest` runner (`uv run --no-sync python -m unittes
 - `tests/test_ai_help_subagents.py` — The four delegation tools: async/wait delegation, timeout/steer without cancelling, parallel data fan-out with reactive wakeup, steering and KV-cache-preserving resume, cancellation with document rollback, researcher admission control, interim acks and `waiting_for_children` parking, deduped multi-user wakeup, crashed-parent fallback, `!aiaudit` regression, cross-loop wakeup, and parked-session router prompts.
 - `tests/test_ai_help_session_history.py` — `SessionDigest` roundtrips and privacy redaction, the hot ring buffer with keyword/caller filters and channel isolation, lazy disk backfill (fresh and legacy transcripts, invalidation/old-day skipping), the `session_list`/`session_read` tools, the `recent_sessions` hint, and a service-level follow-up `!ask` that reads an earlier session's document.
 - `tests/test_ai_help_invalidation.py` — Temp git repo diffs verifying deterministic `sources:` invalidation + mocked Invalidation Agent flagging indirect impacts.
-- `tests/test_ai_help_wiki.py` — Offline tests for wiki HTML parsing/Markdown conversion, async dumping and KB git swap/commit semantics, `KBStore` `wiki/` isolation, `WikiStore` sectioning/aliases/outlines/search/`verified_notes`, researcher wiki+code citation rules, orchestrator tool gating, and `!aisync wiki` / `!aistatus`.
+- `tests/test_ai_help_wiki.py` — Offline tests for wiki HTML parsing/Markdown conversion, async dumping, incremental sync (recent-changes cursor, deleted/new pages, fallbacks) and KB git swap/commit semantics, `KBStore` `wiki/` isolation, `WikiStore` sectioning/aliases/outlines/search/`verified_notes`, researcher wiki+code citation rules, orchestrator tool gating, and `!aisync wiki` / `!aistatus`.

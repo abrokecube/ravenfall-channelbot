@@ -9,6 +9,7 @@ Orchestrator tool gating, config settings, and !aisync wiki / !aistatus.
 
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from contextlib import asynccontextmanager
@@ -42,6 +43,7 @@ from bot.ai_help.wiki import (
     dump_wiki,
     parse_page,
     parse_page_index,
+    parse_recent_changes,
     render_document,
     slugify,
 )
@@ -106,6 +108,57 @@ def wiki_page_html(
     )
 
 
+def recent_changes_html(*rows: tuple[str, str, str, str]) -> str:
+    """Build ``Special:RecentChanges`` HTML from (timestamp, path, title, diff) rows."""
+    body = "".join(
+        f"<tr><td>{ts}</td>"
+        f'<td><a href="{path}">{title}</a></td>'
+        "<td>Ravenfall Team</td><td>Edit</td>"
+        f'<td class="rf-wiki__links"><a href="{path}?diff={diff}">Changes</a>'
+        f'<a href="{path}?action=history">History</a></td></tr>'
+        for ts, path, title, diff in rows
+    )
+    return (
+        '<html><body><main class="rf-wiki__main">'
+        '<table class="rf-wiki__history"><thead><tr><th>When (UTC)</th><th>Page</th>'
+        "<th>Who</th><th>What</th><th></th></tr></thead>"
+        f"<tbody>{body}</tbody></table></main></body></html>"
+    )
+
+
+def allpages_html(
+    pages: list[tuple[str, str]],
+    aliases: dict[str, list[str]] | None = None,
+) -> str:
+    """Build ``Special:AllPages`` HTML from (path, title) pages and alias titles."""
+    items = [f'<li class=""><a href="{path}">{title}</a></li>' for path, title in pages]
+    for path, titles in (aliases or {}).items():
+        items.extend(f'<li class="is-old"><a href="{path}">{title}</a></li>' for title in titles)
+    return f'<html><body><ul class="rf-wiki__allpages">{"".join(items)}</ul></body></html>'
+
+
+def sample_wiki_responses(*, armor_text: str = "Bronze chest gives 14 armor.") -> dict[str, str]:
+    """Three-page wiki as the offline fetcher sees it."""
+    return {
+        "/wiki/Special:AllPages": ALLPAGES_HTML,
+        "/wiki/Armor": wiki_page_html(
+            "Armor",
+            f"<p>{armor_text}</p><h2>Bronze</h2><p>Bronze set info.</p>",
+            categories=("Equipment",),
+        ),
+        "/wiki/Weapons": wiki_page_html(
+            "Weapons",
+            '<p>See <a href="/wiki/Armour">Armour</a> for defense.</p>',
+            categories=("Equipment",),
+        ),
+        "/wiki/Dungeons": wiki_page_html(
+            "Dungeons",
+            "<p>Dungeons are gates.</p><h2>Auto join</h2><p>Costs 5 coins per combat level.</p>",
+            categories=("Ravenfall",),
+        ),
+    }
+
+
 def convert_fragment(html: str, resolver=None) -> str:
     body = BeautifulSoup(f"<article>{html}</article>", "html.parser").article
     assert body is not None
@@ -147,6 +200,18 @@ class SlugAndParseTests(unittest.TestCase):
         self.assertEqual(index.aliases["/wiki/Armor"], ["Armour"])
         self.assertEqual(index.aliases["/wiki/Weapons"], ["Swords"])
         self.assertEqual(index.aliases["/wiki/Dungeons"], ["Gates"])
+
+    def test_parse_recent_changes_rows_and_skips_special(self):
+        html = recent_changes_html(
+            ("2026-12-02 16:05", "/wiki/Skill_trees", "Skill trees", "abc-1"),
+            ("2026-12-02 16:04", "/wiki/Special:AllPages", "Recent changes", "def-2"),
+            ("2026-12-02 16:03", "/wiki/Armor", "Armor", "ghi-3"),
+        )
+        changes = parse_recent_changes(html)
+        self.assertEqual([c.path for c in changes], ["/wiki/Skill_trees", "/wiki/Armor"])
+        self.assertEqual(changes[0].key, "2026-12-02 16:05|/wiki/Skill_trees|abc-1")
+        self.assertEqual(changes[1].title, "Armor")
+        self.assertEqual(changes[1].diff, "ghi-3")
 
     def test_parse_page_extracts_metadata(self):
         html = wiki_page_html(
@@ -357,24 +422,7 @@ class WikiDumpAndKBStoreTests(unittest.IsolatedAsyncioTestCase):
         return git(self.root, "log", "--format=%s").splitlines()
 
     def sample_responses(self, *, armor_text: str = "Bronze chest gives 14 armor.") -> dict[str, str]:
-        return {
-            "/wiki/Special:AllPages": ALLPAGES_HTML,
-            "/wiki/Armor": wiki_page_html(
-                "Armor",
-                f"<p>{armor_text}</p><h2>Bronze</h2><p>Bronze set info.</p>",
-                categories=("Equipment",),
-            ),
-            "/wiki/Weapons": wiki_page_html(
-                "Weapons",
-                '<p>See <a href="/wiki/Armour">Armour</a> for defense.</p>',
-                categories=("Equipment",),
-            ),
-            "/wiki/Dungeons": wiki_page_html(
-                "Dungeons",
-                "<p>Dungeons are gates.</p><h2>Auto join</h2><p>Costs 5 coins per combat level.</p>",
-                categories=("Ravenfall",),
-            ),
-        }
+        return sample_wiki_responses(armor_text=armor_text)
 
     async def test_refresher_dumps_swaps_commits_and_skips_unchanged(self):
         store = WikiStore(self.kb.wiki_dir, kb=self.kb)
@@ -508,6 +556,194 @@ class WikiDumpAndKBStoreTests(unittest.IsolatedAsyncioTestCase):
         note = await self.kb.read_note("game/armor-formula.md")
         assert note is not None
         self.assertFalse(note.stale)
+
+
+class WikiIncrementalSyncTests(unittest.IsolatedAsyncioTestCase):
+    """Refreshes fetch only the pages edited since the last sync."""
+
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name) / "kb"
+        self.kb = KBStore(self.root)
+        await self.kb.ensure_repo()
+
+    async def asyncTearDown(self):
+        self.tmp.cleanup()
+
+    def commits(self) -> list[str]:
+        return git(self.root, "log", "--format=%s").splitlines()
+
+    def manifest(self) -> dict:
+        return json.loads((self.kb.wiki_dir / "manifest.json").read_text(encoding="utf-8"))
+
+    def base_changes(self) -> str:
+        return recent_changes_html(
+            ("2026-12-01 10:00", "/wiki/Armor", "Armor", "rev-armor-1"),
+            ("2026-11-30 10:00", "/wiki/Weapons", "Weapons", "rev-weapons-1"),
+        )
+
+    async def seed(self) -> tuple[WikiStore, WikiRefresher]:
+        store = WikiStore(self.kb.wiki_dir, kb=self.kb)
+        refresher = WikiRefresher(
+            self.kb,
+            store,
+            fetcher=FakeFetcher({
+                **sample_wiki_responses(),
+                "/wiki/Special:RecentChanges": self.base_changes(),
+            }),
+        )
+        first = await refresher.refresh()
+        self.assertTrue(first.ok)
+        self.assertFalse(first.incremental)
+        self.assertEqual(first.fetched_pages, 3)
+        return store, refresher
+
+    async def test_incremental_sync_fetches_only_changed_pages(self):
+        store, refresher = await self.seed()
+        self.assertEqual(self.manifest()["changes_cursor"], "2026-12-01 10:00|/wiki/Armor|rev-armor-1")
+        weapons_before = (self.kb.wiki_dir / "weapons.md").read_bytes()
+        commits_before = len(self.commits())
+
+        responses = {
+            **sample_wiki_responses(armor_text="Bronze chest gives 16 armor."),
+            "/wiki/Special:RecentChanges": recent_changes_html(
+                ("2026-12-02 09:00", "/wiki/Armor", "Armor", "rev-armor-2"),
+                ("2026-12-01 10:00", "/wiki/Armor", "Armor", "rev-armor-1"),
+                ("2026-11-30 10:00", "/wiki/Weapons", "Weapons", "rev-weapons-1"),
+            ),
+        }
+        fetcher = FakeFetcher(responses)
+        refresher._fetcher = fetcher
+        second = await refresher.refresh()
+        self.assertTrue(second.ok)
+        self.assertTrue(second.incremental)
+        self.assertEqual(second.fetched_pages, 1)
+        self.assertEqual(
+            fetcher.requested,
+            ["/wiki/Special:AllPages", "/wiki/Special:RecentChanges", "/wiki/Armor"],
+        )
+        self.assertEqual(second.changed_pages, 1)
+        self.assertEqual(self.commits()[0], "kb(wiki): refresh 1 pages changed")
+        self.assertEqual(len(self.commits()), commits_before + 1)
+        self.assertIn("16 armor", (self.kb.wiki_dir / "armor.md").read_text(encoding="utf-8"))
+        self.assertEqual((self.kb.wiki_dir / "weapons.md").read_bytes(), weapons_before)
+        self.assertEqual(store.page_count, 3)
+        self.assertEqual(self.manifest()["changes_cursor"], "2026-12-02 09:00|/wiki/Armor|rev-armor-2")
+
+        # A second incremental pass with no new rows fetches nothing and commits nothing.
+        idle = FakeFetcher(responses)
+        refresher._fetcher = idle
+        third = await refresher.refresh()
+        self.assertTrue(third.ok)
+        self.assertEqual(third.fetched_pages, 0)
+        self.assertEqual(third.changed_pages, 0)
+        self.assertIsNone(third.commit_sha)
+        self.assertEqual(idle.requested, ["/wiki/Special:AllPages", "/wiki/Special:RecentChanges"])
+        self.assertEqual(len(self.commits()), commits_before + 1)
+
+    async def test_falls_back_to_full_dump_when_cursor_is_not_listed(self):
+        store, refresher = await self.seed()
+        fetcher = FakeFetcher({
+            **sample_wiki_responses(armor_text="Armor rewritten."),
+            "/wiki/Special:RecentChanges": recent_changes_html(
+                ("2026-12-02 09:00", "/wiki/Dungeons", "Dungeons", "rev-dungeons-2"),
+            ),
+        })
+        refresher._fetcher = fetcher
+        res = await refresher.refresh()
+        self.assertTrue(res.ok)
+        self.assertFalse(res.incremental)
+        self.assertEqual(res.fetched_pages, 3)
+        self.assertIn("/wiki/Armor", fetcher.requested)
+        self.assertEqual(self.manifest()["changes_cursor"], "2026-12-02 09:00|/wiki/Dungeons|rev-dungeons-2")
+
+    async def test_falls_back_when_previous_manifest_has_no_cursor(self):
+        store = WikiStore(self.kb.wiki_dir, kb=self.kb)
+        # Old-format dump: no changes_cursor, so the first incremental attempt is a full walk.
+        legacy = FakeFetcher(sample_wiki_responses())
+        refresher = WikiRefresher(self.kb, store, fetcher=legacy)
+        first = await refresher.refresh()
+        self.assertTrue(first.ok)
+        self.assertFalse(first.incremental)
+        self.assertIsNone(self.manifest()["changes_cursor"])
+
+        full = FakeFetcher({
+            **sample_wiki_responses(),
+            "/wiki/Special:RecentChanges": self.base_changes(),
+        })
+        refresher._fetcher = full
+        second = await refresher.refresh()
+        self.assertTrue(second.ok)
+        self.assertFalse(second.incremental)
+        self.assertEqual(second.fetched_pages, 3)
+        self.assertEqual(self.manifest()["changes_cursor"], "2026-12-01 10:00|/wiki/Armor|rev-armor-1")
+
+    async def test_drops_pages_that_left_the_allpages_index(self):
+        store, refresher = await self.seed()
+        without_dungeons = allpages_html(
+            [("/wiki/Armor", "Armor"), ("/wiki/Weapons", "Weapons")],
+            aliases={"/wiki/Armor": ["Armour"], "/wiki/Weapons": ["Swords"]},
+        )
+        fetcher = FakeFetcher({
+            **sample_wiki_responses(),
+            "/wiki/Special:AllPages": without_dungeons,
+            "/wiki/Special:RecentChanges": self.base_changes(),
+        })
+        refresher._fetcher = fetcher
+        res = await refresher.refresh()
+        self.assertTrue(res.ok)
+        self.assertTrue(res.incremental)
+        self.assertEqual(res.fetched_pages, 0)
+        self.assertEqual(res.page_count, 2)
+        self.assertEqual(res.changed_pages, 1)
+        self.assertFalse((self.kb.wiki_dir / "dungeons.md").exists())
+        self.assertEqual(store.page_count, 2)
+        self.assertEqual(self.commits()[0], "kb(wiki): refresh 1 pages changed")
+
+    async def test_fetches_a_new_page_missing_from_recent_changes(self):
+        store, refresher = await self.seed()
+        with_boats = allpages_html(
+            [
+                ("/wiki/Armor", "Armor"),
+                ("/wiki/Boats", "Boats"),
+                ("/wiki/Weapons", "Weapons"),
+                ("/wiki/Dungeons", "Dungeons"),
+            ],
+            aliases={
+                "/wiki/Armor": ["Armour"],
+                "/wiki/Weapons": ["Swords"],
+                "/wiki/Dungeons": ["Gates"],
+            },
+        )
+        fetcher = FakeFetcher({
+            **sample_wiki_responses(),
+            "/wiki/Special:AllPages": with_boats,
+            "/wiki/Special:RecentChanges": self.base_changes(),
+            "/wiki/Boats": wiki_page_html("Boats", "<p>Boats are new.</p>", categories=("Ravenfall",)),
+        })
+        refresher._fetcher = fetcher
+        res = await refresher.refresh()
+        self.assertTrue(res.ok)
+        self.assertTrue(res.incremental)
+        self.assertEqual(res.fetched_pages, 1)
+        self.assertIn("/wiki/Boats", fetcher.requested)
+        self.assertNotIn("/wiki/Armor", fetcher.requested)
+        self.assertTrue((self.kb.wiki_dir / "boats.md").is_file())
+        self.assertEqual(res.page_count, 4)
+        self.assertEqual(store.page_count, 4)
+
+    async def test_limited_dump_records_no_sync_cursor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stage = Path(tmp)
+            fetcher = FakeFetcher({
+                **sample_wiki_responses(),
+                "/wiki/Special:RecentChanges": self.base_changes(),
+            })
+            res = await dump_wiki(fetcher, stage, limit=2)
+            self.assertEqual(res.fetched, 2)
+            self.assertNotIn("/wiki/Special:RecentChanges", fetcher.requested)
+            manifest = json.loads((stage / "manifest.json").read_text(encoding="utf-8"))
+            self.assertIsNone(manifest["changes_cursor"])
 
 
 # ---------------------------------------------------------------------------

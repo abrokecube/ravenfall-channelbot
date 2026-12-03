@@ -1,9 +1,27 @@
 """Ravenfall wiki scraper, storage refresher, and read-only in-memory store."""
 
-from bot.ai_help.wiki.dump import DumpResult, DumpedPage, LinkResolver, describe, dump_wiki, render_document
+from bot.ai_help.wiki.dump import (
+    DumpResult,
+    DumpedPage,
+    LinkResolver,
+    describe,
+    dump_wiki,
+    render_document,
+    sync_wiki,
+)
 from bot.ai_help.wiki.fetcher import AsyncWikiFetcher, DEFAULT_BASE, DEFAULT_DELAY, FetchError, WikiFetcher
 from bot.ai_help.wiki.markdown import MarkdownConverter
-from bot.ai_help.wiki.parse import LICENSE, PageIndex, PageMeta, PageRef, parse_page, parse_page_index, slugify
+from bot.ai_help.wiki.parse import (
+    LICENSE,
+    PageIndex,
+    PageMeta,
+    PageRef,
+    RecentChange,
+    parse_page,
+    parse_page_index,
+    parse_recent_changes,
+    slugify,
+)
 from bot.ai_help.wiki.refresher import WikiRefresher, WikiRefreshResult
 from bot.ai_help.wiki.store import WikiError, WikiPage, WikiSection, WikiSnapshot, WikiStore
 
@@ -20,6 +38,7 @@ __all__ = [
     "PageIndex",
     "PageMeta",
     "PageRef",
+    "RecentChange",
     "WikiError",
     "WikiFetcher",
     "WikiPage",
@@ -32,6 +51,8 @@ __all__ = [
     "dump_wiki",
     "parse_page",
     "parse_page_index",
+    "parse_recent_changes",
     "render_document",
     "slugify",
+    "sync_wiki",
 ]

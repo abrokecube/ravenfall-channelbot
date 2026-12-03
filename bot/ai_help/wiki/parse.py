@@ -11,6 +11,7 @@ from bs4 import BeautifulSoup, Tag
 
 DEFAULT_BASE = "https://www.ravenfall.stream"
 LICENSE = "CC BY-SA 3.0"
+_TIMESTAMP_RE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}")
 
 
 @dataclass
@@ -39,6 +40,28 @@ class PageIndex:
 
     pages: list[PageRef] = field(default_factory=list)
     aliases: dict[str, list[str]] = field(default_factory=dict)
+
+
+@dataclass
+class RecentChange:
+    """One edit row from ``Special:RecentChanges``.
+
+    Attributes:
+        timestamp: UTC timestamp as shown by the wiki (``YYYY-MM-DD HH:MM``).
+        path: Root-relative wiki path, e.g. ``/wiki/Armor``.
+        title: Page title as linked in the row.
+        diff: Revision diff identifier from the row's ``Changes`` link, if any.
+    """
+
+    timestamp: str
+    path: str
+    title: str
+    diff: str | None = None
+
+    @property
+    def key(self) -> str:
+        """Stable row identity, used as the incremental sync watermark."""
+        return f"{self.timestamp}|{self.path}|{self.diff or ''}"
 
 
 @dataclass
@@ -127,6 +150,55 @@ def parse_page_index(html: str, base_url: str = DEFAULT_BASE) -> PageIndex:
             index.pages.append(PageRef(path=path, title=title, url=base + path))
 
     return index
+
+
+def parse_recent_changes(html: str) -> list[RecentChange]:
+    """Parse ``Special:RecentChanges`` rows into changes, newest first.
+
+    The table is the wiki's own theme (``table.rf-wiki__history``), not vanilla
+    MediaWiki, and there is no API. Rows for non-article paths (``Special:``,
+    uploads, ...) are dropped; the ``Special:AllPages`` index decides what
+    actually exists.
+
+    Args:
+        html: Raw HTML of ``/wiki/Special:RecentChanges``.
+
+    Returns:
+        Recent changes in the order the wiki served them (newest first).
+    """
+    soup = BeautifulSoup(html, "html.parser")
+    rows = soup.select("table.rf-wiki__history tbody tr") or soup.select("table.rf-wiki__history tr")
+    changes: list[RecentChange] = []
+    for row in rows:
+        cells = row.find_all("td")
+        if len(cells) < 2:
+            continue
+        timestamp = cells[0].get_text(" ", strip=True)
+        if not _TIMESTAMP_RE.match(timestamp):
+            continue
+        link = cells[1].find("a")
+        if link is None:
+            continue
+        raw_href = link.get("href")
+        href = (raw_href if isinstance(raw_href, str) else "").strip()
+        if not href.startswith("/wiki/") or href.startswith("/wiki/Special:"):
+            continue
+        path = href.split("#", 1)[0].split("?", 1)[0]
+        diff = None
+        for anchor in row.select('a[href*="diff="]'):
+            match = re.search(r"[?&]diff=([0-9A-Za-z-]+)", str(anchor.get("href") or ""))
+            if match:
+                diff = match.group(1)
+                break
+        changes.append(
+            RecentChange(
+                timestamp=timestamp,
+                path=path,
+                title=link.get_text(" ", strip=True),
+                diff=diff,
+            )
+        )
+    return changes
 
 
 def parse_page(

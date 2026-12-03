@@ -350,6 +350,7 @@ class KBStore:
         with self._lock:
             wiki_dir = self.wiki_dir
             old_hashes: dict[str, str] = {}
+            old_cursor: Any = None
             old_intact = False
             old_manifest_path = wiki_dir / "manifest.json"
             if wiki_dir.is_dir() and old_manifest_path.is_file():
@@ -359,9 +360,11 @@ class KBStore:
                         for entry in old_manifest["pages"]:
                             if isinstance(entry, dict) and entry.get("slug"):
                                 old_hashes[str(entry["slug"])] = str(entry.get("sha256") or "")
+                        old_cursor = old_manifest.get("changes_cursor")
                         old_intact = all((wiki_dir / name).is_file() for name in expected_files)
                 except (OSError, json.JSONDecodeError):
                     old_hashes = {}
+                    old_cursor = None
                     old_intact = False
 
             changed_slugs = {
@@ -369,7 +372,11 @@ class KBStore:
                 for slug in set(old_hashes) | set(new_hashes)
                 if old_hashes.get(slug) != new_hashes.get(slug)
             }
-            if old_intact and not changed_slugs:
+            # The incremental sync cursor lives in the manifest. Persist the
+            # staged snapshot when it advanced even though page bytes did not,
+            # or the next sync would diff against a stale cursor forever.
+            cursor_advanced = old_cursor != new_manifest.get("changes_cursor")
+            if old_intact and not changed_slugs and not cursor_advanced:
                 return WikiCommitResult(
                     page_count=len(new_pages),
                     changed_pages=0,
@@ -391,7 +398,11 @@ class KBStore:
                     raise
 
             changed_count = len(changed_slugs)
-            sha = self._commit(f"kb(wiki): refresh {changed_count} pages changed")
+            if changed_slugs:
+                message = f"kb(wiki): refresh {changed_count} pages changed"
+            else:
+                message = "kb(wiki): advance wiki sync cursor"
+            sha = self._commit(message)
             return WikiCommitResult(
                 page_count=len(new_pages),
                 changed_pages=changed_count,
@@ -402,7 +413,8 @@ class KBStore:
         """Atomically swap a complete staged wiki dump into ``<kb>/wiki/`` and commit it.
 
         Holds ``self._lock`` across the swap and commit so it never interleaves
-        with note writes. Skips the swap and commit when no page contents changed.
+        with note writes. Skips the swap and commit when no page contents
+        changed and the incremental sync cursor did not advance.
 
         Args:
             staged_dir: Temporary directory containing a complete wiki dump.
