@@ -5,6 +5,7 @@ commands until then.
 """
 
 import asyncio
+from collections import deque
 from contextlib import asynccontextmanager
 import unittest
 from types import SimpleNamespace
@@ -13,6 +14,9 @@ from unittest import mock
 from bot import gameio, gifting
 from bot.gameio import GameTimeoutError, RavenfallResponse
 from bot.models import RFChannelSubEvent
+
+
+ITEM = SimpleNamespace(id="item-id", name="Rune Sword")
 
 
 def make_town(sub_event=RFChannelSubEvent.NONE):
@@ -104,6 +108,67 @@ class GetSenderStrTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(raw_sender["IsBroadcaster"])
 
 
+class PlanGiftAllocationTests(unittest.TestCase):
+    """plan_gift_allocation levels a target down across the best-stocked characters."""
+
+    @staticmethod
+    def plan(stocks, target, shuffle=None, **kwargs):
+        """Plan over `(name, stock)` pairs, with shuffling pinned for determinism."""
+        def no_shuffle(_candidates):
+            return None
+
+        with mock.patch.object(gifting.random, "shuffle", shuffle or no_shuffle):
+            return gifting.plan_gift_allocation(list(stocks), target, **kwargs)
+
+    def test_the_richest_candidate_is_picked_first(self):
+        allocated = self.plan([("A", 100), ("B", 50), ("C", 10)], 30)
+        self.assertEqual(allocated, [("A", 30)])
+
+    def test_levels_down_two_givers_without_draining_one(self):
+        allocated = self.plan([("A", 100), ("B", 80), ("C", 20)], 100)
+        self.assertEqual(allocated, [("A", 60), ("B", 40)])
+
+    def test_levels_down_three_givers_evenly(self):
+        allocated = self.plan([("A", 100), ("B", 90), ("C", 80)], 100)
+        self.assertEqual(allocated, [("A", 44), ("B", 33), ("C", 23)])
+        self.assertEqual(sum(count for _, count in allocated), 100)
+
+    def test_min_chunk_and_max_givers_limit_the_fan_out(self):
+        stocks = [(f"char{index}", 50) for index in range(10)]
+        allocated = self.plan(stocks, 15, min_chunk=5, max_givers=4)
+        self.assertEqual(allocated, [("char0", 5), ("char1", 5), ("char2", 5)])
+
+    def test_the_pool_expands_past_the_cap_to_cover_the_target(self):
+        stocks = [(name, 2) for name in "ABCDE"]
+        allocated = self.plan(stocks, 9, min_chunk=5, max_givers=2)
+        self.assertEqual(allocated, [("A", 2), ("B", 2), ("C", 2), ("D", 2), ("E", 1)])
+
+    def test_target_equal_to_total_stock_takes_everything(self):
+        allocated = self.plan([("A", 10), ("B", 5)], 15)
+        self.assertEqual(allocated, [("A", 10), ("B", 5)])
+
+    def test_never_allocates_more_than_a_candidate_holds(self):
+        allocated = self.plan([("A", 7), ("B", 3), ("C", 2)], 20)
+        self.assertEqual(allocated, [("A", 7), ("B", 3), ("C", 2)])
+        self.assertEqual(sum(count for _, count in allocated), 12)
+
+    def test_zero_stock_candidates_are_ignored(self):
+        allocated = self.plan([("A", 0), ("B", 5), ("C", 0)], 3)
+        self.assertEqual(allocated, [("B", 3)])
+
+    def test_nothing_is_planned_without_a_target_or_candidates(self):
+        self.assertEqual(self.plan([], 5), [])
+        self.assertEqual(self.plan([("A", 5)], 0), [])
+        self.assertEqual(self.plan([("A", 5)], -3), [])
+
+    def test_ties_rotate_with_the_shuffle(self):
+        def reverse(candidates):
+            candidates.reverse()
+
+        allocated = self.plan([("A", 10), ("B", 10), ("C", 10)], 15, shuffle=reverse)
+        self.assertEqual(allocated, [("C", 5), ("B", 5), ("A", 5)])
+
+
 class SendItemsDuringDungeonPreparationTests(unittest.IsolatedAsyncioTestCase):
     async def test_items_are_gifted_once_the_dungeon_is_prepared(self):
         town = make_town(RFChannelSubEvent.DUNGEON_PREPARE)
@@ -141,28 +206,140 @@ class SendItemsDuringDungeonPreparationTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(RFChannelSubEvent.DUNGEON_PREPARE, sent_during)
 
 
+class SendItemsAllocationTests(unittest.IsolatedAsyncioTestCase):
+    """send_items balances item requests and re-plans when a gift falls short."""
+
+    async def send(self, stocks, amount, replies=None):
+        """Run send_items with `(name, stock)` characters and scripted gift replies.
+
+        A reply is a `(response_id, delivered)` pair or an exception to raise. Once
+        the replies run out, each gift delivers its whole requested chunk.
+        """
+        town = make_town()
+        char_items = {"data": [
+            {
+                "user_name": name,
+                "char_index": index,
+                "items": [{"id": ITEM.id, "amount": stock, "soulbound": False, "equipped": False}],
+            }
+            for index, (name, stock) in enumerate(stocks)
+        ]}
+        reply_queue = deque(replies or [])
+        gifts = []
+        tracked = mock.AsyncMock()
+
+        async def send_ravenfall(channel, message, timeout=15, forward=True):
+            if message == "count":
+                return RavenfallResponse(response={}, response_id=None, formatted_response="")
+            _, requested = message
+            reply = reply_queue.popleft() if reply_queue else None
+            if isinstance(reply, Exception):
+                raise reply
+            if callable(reply):
+                response_id, delivered = reply(requested)
+            elif reply is None:
+                response_id, delivered = "gift", requested
+            else:
+                response_id, delivered = reply
+            return RavenfallResponse(response={"Args": [delivered]}, response_id=response_id, formatted_response="")
+
+        def gift_item(sender, recipient_user_name, item_name, item_count):
+            gifts.append((sender, item_count))
+            return (sender, item_count)
+
+        async def never_matches(*_args, **_kwargs):
+            await asyncio.Event().wait()
+
+        with (
+            mock.patch.object(gifting.ravenpy, "search_item", return_value=[(ITEM, 100)]),
+            mock.patch.object(gifting, "get_char_items", mock.AsyncMock(return_value=char_items)),
+            mock.patch.object(gifting, "get_sender_str", mock.AsyncMock(side_effect=lambda _channel, name: name)),
+            mock.patch.object(gifting, "track_item_use", tracked),
+            mock.patch.object(gifting, "send_ravenfall", send_ravenfall),
+            mock.patch.object(gifting, "wait_for_message", never_matches),
+            mock.patch.object(gifting.RavenBotTemplates, "gift_item", side_effect=gift_item),
+            mock.patch.object(gifting.RavenBotTemplates, "query_item_count", return_value="count"),
+            mock.patch.object(gifting.random, "shuffle", lambda _candidates: None),
+        ):
+            await gifting.send_items("viewer", town, ITEM.name, amount)
+        return gifts, tracked
+
+    async def test_a_request_is_balanced_across_stock_characters(self):
+        gifts, tracked = await self.send([("A", 10), ("B", 10), ("C", 10)], 15)
+        self.assertEqual(gifts, [("A", 5), ("B", 5), ("C", 5)])
+        self.assertEqual([call.args[3] for call in tracked.await_args_list], [5, 5, 5])
+
+    async def test_a_short_delivery_replans_the_untried_characters(self):
+        gifts, tracked = await self.send(
+            [("A", 10), ("B", 10), ("C", 10), ("D", 10)],
+            20,
+            replies=[("gift", 2)],
+        )
+        self.assertEqual(gifts, [("A", 5), ("B", 6), ("C", 6), ("D", 6)])
+        self.assertEqual([call.args[3] for call in tracked.await_args_list], [2, 6, 6, 6])
+
+    async def test_a_failed_gift_after_a_success_replans_the_rest(self):
+        gifts, tracked = await self.send(
+            [("A", 10), ("B", 10), ("C", 10), ("D", 10)],
+            20,
+            replies=[("gift", 5), ("gift_item_not_owned", 0)],
+        )
+        self.assertEqual(gifts, [("A", 5), ("B", 5), ("C", 8), ("D", 7)])
+        self.assertEqual([call.args[3] for call in tracked.await_args_list], [5, 8, 7])
+
+    async def test_an_exception_after_a_success_replans_the_rest(self):
+        gifts, __ = await self.send(
+            [("A", 10), ("B", 10), ("C", 10), ("D", 10)],
+            20,
+            replies=[("gift", 5), GameTimeoutError("no reply")],
+        )
+        self.assertEqual(gifts, [("A", 5), ("B", 5), ("C", 8), ("D", 7)])
+
+    async def test_at_most_four_characters_give_when_they_can_cover_the_request(self):
+        gifts, __ = await self.send([(f"char{index}", 50) for index in range(10)], 40)
+        self.assertEqual(gifts, [("char0", 10), ("char1", 10), ("char2", 10), ("char3", 10)])
+
+    async def test_sending_all_stock_expands_across_every_character(self):
+        gifts, __ = await self.send([("A", 7), ("B", 3)], -1)
+        self.assertEqual(gifts, [("A", 7), ("B", 3)])
+
+
 class SendCoinsTests(unittest.IsolatedAsyncioTestCase):
-    """send_coins gathers coins from several stock characters, one gift each."""
+    """send_coins balances coin requests across stock characters, one gift each."""
 
     async def send(self, replies, amount, coins=(10, 10, 10)):
-        """Run send_coins with stock characters holding `coins`; `replies` are the gift replies in order."""
+        """Run send_coins with `coins` per stock character and scripted replies.
+
+        A reply is a `(response_id, delivered)` pair, a callable taking the
+        requested amount, or an exception to raise. Once the replies run out, each
+        gift delivers its whole requested chunk.
+        """
         town = make_town()
         char_coins = {"data": [{"user_name": f"stock{i}", "coins": c} for i, c in enumerate(coins)]}
-        replies = list(replies)
-        gifts_from = []
+        reply_queue = deque(replies)
+        gifts = []
 
         async def send_ravenfall(channel, message, timeout=15, forward=True):
             if message == "warmup":
                 return RavenfallResponse(response={}, response_id=None, formatted_response="")
-            gifts_from.append(message)
-            response_id, args = replies.pop(0)
-            return RavenfallResponse(response={"Args": args}, response_id=response_id, formatted_response="")
+            _, requested = message
+            reply = reply_queue.popleft() if reply_queue else None
+            if isinstance(reply, Exception):
+                raise reply
+            if callable(reply):
+                response_id, delivered = reply(requested)
+            elif reply is None:
+                response_id, delivered = "gift_coins", requested
+            else:
+                response_id, delivered = reply
+            return RavenfallResponse(response={"Args": ["viewer", delivered]}, response_id=response_id, formatted_response="")
 
         def gift_item(sender, recipient_user_name, item_name, item_count):
-            return sender
+            gifts.append((sender, item_count))
+            return (sender, item_count)
 
         with (
-            mock.patch.object(gifting.random, "shuffle", lambda _list: None),
+            mock.patch.object(gifting.random, "shuffle", lambda _candidates: None),
             mock.patch.object(gifting, "get_char_coins", mock.AsyncMock(return_value=char_coins)),
             mock.patch.object(gifting, "get_sender_str", mock.AsyncMock(side_effect=lambda _ch, name: name)),
             mock.patch.object(gifting, "track_coin_use", mock.AsyncMock()),
@@ -171,30 +348,44 @@ class SendCoinsTests(unittest.IsolatedAsyncioTestCase):
             mock.patch.object(gifting.RavenBotTemplates, "gift_item", side_effect=gift_item),
         ):
             await gifting.send_coins("viewer", town, amount)
-        return gifts_from
+        return gifts
 
-    async def test_a_failed_gift_after_a_success_moves_on_to_the_next_character(self):
-        gifts_from = await self.send(
-            [("gift_coins", ["viewer", 10]), ("something_else", []), ("gift_coins", ["viewer", 5])],
+    async def test_a_failed_gift_after_a_success_replans_the_rest(self):
+        gifts = await self.send(
+            [("gift_coins", 5), ("something_else", 0)],
             amount=15,
         )
-        self.assertEqual(gifts_from, ["stock0", "stock1", "stock2"])
+        self.assertEqual(gifts, [("stock0", 8), ("stock1", 10), ("stock2", 10)])
 
     async def test_running_out_reports_what_was_sent(self):
         with self.assertRaises(gifting.PartialSendError) as caught:
-            await self.send(
-                [("gift_coins", ["viewer", 10]), ("gift_coins", ["viewer", 4]), ("something_else", [])],
-                amount=25,
-            )
-        self.assertEqual(caught.exception.items_sent, 14)
+            await self.send([None, None, ("something_else", 0)], amount=27)
+        self.assertEqual(caught.exception.items_sent, 18)
 
     async def test_recipient_leaving_reports_what_was_sent(self):
         with self.assertRaises(gifting.RecipientNotFoundError) as caught:
-            await self.send(
-                [("gift_coins", ["viewer", 10]), ("gift_player_not_found", [])],
-                amount=20,
-            )
+            await self.send([None, ("gift_player_not_found", 0)], amount=20)
         self.assertEqual(caught.exception.items_sent, 10)
+
+    async def test_coins_are_balanced_across_the_richest_characters(self):
+        gifts = await self.send([], amount=10000, coins=(5000, 5000, 5000))
+        self.assertEqual(gifts, [("stock0", 3334), ("stock1", 3333), ("stock2", 3333)])
+
+    async def test_a_short_delivery_replans_the_rest(self):
+        gifts = await self.send(
+            [("gift_coins", 1000)],
+            amount=10000,
+            coins=(3000, 3000, 3000, 3000),
+        )
+        self.assertEqual(gifts, [("stock0", 2500), ("stock1", 3000), ("stock2", 3000), ("stock3", 3000)])
+
+    async def test_coins_are_spread_over_several_characters_with_a_minimum_chunk(self):
+        gifts = await self.send([], amount=3000, coins=(5000,) * 10)
+        self.assertEqual(gifts, [("stock0", 1000), ("stock1", 1000), ("stock2", 1000)])
+
+    async def test_sending_all_coins_expands_across_every_character(self):
+        gifts = await self.send([], amount=-1, coins=(3000, 3000, 3000))
+        self.assertEqual(gifts, [("stock0", 3000), ("stock1", 3000), ("stock2", 3000)])
 
 
 class GiftLockTests(unittest.TestCase):

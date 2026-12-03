@@ -9,6 +9,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
+from collections import deque
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Dict, Tuple
 
 from ravenpy import ravenpy
@@ -45,6 +47,12 @@ VERIFY_ATTEMPTS = 3
 
 ITEM_NOT_OWNED_IDS = ("item_not_owned", "set_pet_not_owned")
 ITEM_NOT_IN_INVENTORY_IDS = ("item_not_found", "item_not_found_suggest")
+
+# Fan-out guards: a request is split across at most a few givers, with a chunk
+# big enough to be worth a gift, so a town doesn't send dozens of single units.
+DEFAULT_MAX_GIVERS = 4
+ITEM_MIN_CHUNK = 5
+COIN_MIN_CHUNK = 1000
 
 channel_item_gift_locks: Dict[str, asyncio.Lock] = {}
 
@@ -200,10 +208,90 @@ async def verify_gift(channel: RFChannel, user_name: str, item: Item, baseline: 
     return None
 
 
+def plan_gift_allocation[T](
+    candidates: Sequence[tuple[T, int]],
+    target: int,
+    *,
+    min_chunk: int = 1,
+    max_givers: int | None = None,
+) -> list[tuple[T, int]]:
+    """Split `target` across the best-stocked candidates, levelling them down together.
+
+    Candidates are shuffled, then stably sorted by stock descending: the richest
+    characters are always picked first, while tied characters rotate from request
+    to request. The working pool is capped so a request doesn't fan out into many
+    tiny gifts, then expanded minimally when the capped pool can't cover `target`.
+
+    Allocation is reverse water-filling: a horizontal line is lowered from the
+    highest stock until `min(target, pool stock)` units are used up, so givers
+    lose stock together instead of one account being drained first.
+
+    Args:
+        candidates: `(candidate, stock)` pairs. Entries with `stock <= 0` are ignored.
+        target: Total units to allocate.
+        min_chunk: Smallest chunk worth a separate gift. Caps the pool at
+            `target // min_chunk` givers, but never below one.
+        max_givers: Optional hard cap on the number of givers. The pool is still
+            expanded past it when needed to reach `target`.
+
+    Returns:
+        `(candidate, allocated)` pairs with `allocated > 0`, in working-pool order
+        (stock descending). Empty if `target <= 0` or there is no stock.
+    """
+    if target <= 0:
+        return []
+
+    pool = [(candidate, stock) for candidate, stock in candidates if stock > 0]
+    if not pool:
+        return []
+    random.shuffle(pool)
+    pool.sort(key=lambda entry: entry[1], reverse=True)
+
+    chunk_cap = max(1, target // max(1, min_chunk))
+    cap = min(len(pool), chunk_cap)
+    if max_givers is not None:
+        cap = min(cap, max(1, max_givers))
+    pool_stock = sum(stock for _, stock in pool[:cap])
+    while pool_stock < target and cap < len(pool):
+        pool_stock += pool[cap][1]
+        cap += 1
+
+    working = pool[:cap]
+    stocks = [stock for _, stock in working]
+    allocations = [0] * len(working)
+    remaining = min(target, pool_stock)
+    level = stocks[0]
+    k = 1
+    while remaining > 0:
+        next_level = stocks[k] if k < len(stocks) else 0
+        delta = level - next_level
+        band = delta * k
+        if remaining >= band:
+            for index in range(k):
+                allocations[index] += delta
+            remaining -= band
+            level = next_level
+            k += 1
+        else:
+            share, extra = divmod(remaining, k)
+            for index in range(k):
+                allocations[index] += share + (1 if index < extra else 0)
+            remaining = 0
+
+    return [
+        (candidate, allocated)
+        for (candidate, _), allocated in zip(working, allocations)
+        if allocated > 0
+    ]
+
+
 async def send_coins(target_user_name: str, channel: RFChannel, amount: int, on_busy=None):
     """Send coins to `target_user_name` by aggregating coins from other characters.
 
-    Waits out dungeon preparation before each gift, awaiting `on_busy` the first time.
+    Coins are gathered in balanced chunks from the richest characters first.
+    Waits out dungeon preparation before each gift, awaiting `on_busy` the first
+    time. A gift that delivers less than planned clears the rest of the plan, so
+    the shortfall is spread across the remaining characters.
 
     Raises:
         OutOfItemsError: If there are not enough coins.
@@ -212,13 +300,11 @@ async def send_coins(target_user_name: str, channel: RFChannel, amount: int, on_
     async with gift_lock(channel):
         char_coins = await get_char_coins(channel.channel_id)
         total_coins = 0
-        random.shuffle(char_coins["data"])
         for user in char_coins["data"]:
             if user["coins"] <= 0:
                 continue
             if user["user_name"].lower() == target_user_name.lower():
                 continue
-
             total_coins += user["coins"]
 
         if total_coins < amount:
@@ -229,17 +315,27 @@ async def send_coins(target_user_name: str, channel: RFChannel, amount: int, on_
         else:
             coins_remaining = total_coins
         to_send_total = coins_remaining
+        remaining_pool = [
+            user for user in char_coins["data"]
+            if user["coins"] > 0 and user["user_name"].lower() != target_user_name.lower()
+        ]
+        plan: deque[tuple[dict, int]] = deque()
         one_coin_successful = False
-        for user in char_coins["data"]:
-            if coins_remaining <= 0:
-                break
-            if user["coins"] <= 0:
-                continue
-            if user["user_name"].lower() == target_user_name.lower():
-                continue
-            coins_to_send = min(coins_remaining, user["coins"])
+        while coins_remaining > 0 and remaining_pool:
+            if not plan:
+                plan.extend(plan_gift_allocation(
+                    [(user, user["coins"]) for user in remaining_pool],
+                    coins_remaining,
+                    min_chunk=COIN_MIN_CHUNK,
+                    max_givers=DEFAULT_MAX_GIVERS,
+                ))
+                if not plan:
+                    break
 
-            logger.info(f"Sending {coins_to_send} coins to {target_user_name} from {user['user_name']}")
+            giver, coins_to_send = plan.popleft()
+            remaining_pool = [user for user in remaining_pool if user is not giver]
+
+            logger.info(f"Sending {coins_to_send} coins to {target_user_name} from {giver['user_name']}")
 
             if await wait_while_dungeon_prepares(channel, on_busy):
                 on_busy = None
@@ -248,7 +344,7 @@ async def send_coins(target_user_name: str, channel: RFChannel, amount: int, on_
                 try:
                     await send_ravenfall(
                         channel, RavenBotTemplates.query_resources(
-                            sender = await get_sender_str(channel, user["user_name"]),
+                            sender = await get_sender_str(channel, giver["user_name"]),
                         ),
                         timeout=2
                     )
@@ -256,44 +352,46 @@ async def send_coins(target_user_name: str, channel: RFChannel, amount: int, on_
                     logger.info(f"Warmup failed: {e}")
 
             send_exception = None
+            delivered = 0
             try:
                 response = await send_ravenfall(
                     channel, RavenBotTemplates.gift_item(
-                        sender = await get_sender_str(channel, user["user_name"]),
+                        sender = await get_sender_str(channel, giver["user_name"]),
                         recipient_user_name = target_user_name,
                         item_name = "coins",
                         item_count = coins_to_send,
                     )
                 )
             except Exception as e:
-                logger.error(f"Failed to send coins to {target_user_name} from {user['user_name']}: {e!r}", exc_info=True)
+                logger.error(f"Failed to send coins to {target_user_name} from {giver['user_name']}: {e!r}", exc_info=True)
                 response = None
                 send_exception = e
 
             if send_exception is not None:
                 if not one_coin_successful:
                     raise send_exception
-                else:
-                    continue
-
-            if response.response_id not in ("gift_coins", "gift_coins_one"):
-                logger.info(f"Failed to send coins to {target_user_name} from {user['user_name']}: {response.response_id}")
+                # Nothing was sent from this character: re-plan the rest
+            elif response.response_id not in ("gift_coins", "gift_coins_one"):
+                logger.info(f"Failed to send coins to {target_user_name} from {giver['user_name']}: {response.response_id}")
                 if response.response_id in ("gift_player_not_found", "send_player_not_found", "gift_fail_target_missing"):
                     raise RecipientNotFoundError("Recipient is not in the game", to_send_total - coins_remaining)
                 if not one_coin_successful:
                     raise CouldNotSendItemsError("Failed to send coins")
-                # Nothing was sent from this character: try the next one
-                continue
-            if response.response_id == "gift_coins_one":
-                coins_to_send = 1
+                # Nothing was sent from this character: re-plan the rest
             else:
-                coins_to_send = int(response.response["Args"][1])
-            if coins_to_send > 0:
-                try:
-                    await track_coin_use(user["user_name"], coins_to_send)
-                except Exception as e:
-                    logger.warning(f"Could not track coin use: {user['user_name']} {coins_to_send}x coin")
-            coins_remaining -= coins_to_send
+                if response.response_id == "gift_coins_one":
+                    delivered = 1
+                else:
+                    delivered = int(response.response["Args"][1])
+                if delivered > 0:
+                    try:
+                        await track_coin_use(giver["user_name"], delivered)
+                    except Exception:
+                        logger.warning(f"Could not track coin use: {giver['user_name']} {delivered}x coin")
+
+            coins_remaining -= delivered
+            if delivered < coins_to_send:
+                plan.clear()
             one_coin_successful = True
 
         if amount != -1 and coins_remaining > 0:
@@ -440,6 +538,9 @@ async def send_items(target_user_name: str, channel: RFChannel, item_name: str, 
     """Send `amount` of `item_name` to `target_user_name` from available stock in `channel`.
 
     Waits out dungeon preparation before each gift, awaiting `on_busy` the first time.
+    Items are gathered in balanced chunks from the richest characters first. A gift
+    that delivers fewer than planned clears the rest of the plan, so the shortfall is
+    spread across the remaining characters.
 
     With `verify_recipient`, the recipient's count of the item is taken before each
     gift, and a gift that gets no reply is settled by counting again instead of being
@@ -476,7 +577,6 @@ async def send_items(target_user_name: str, channel: RFChannel, item_name: str, 
                     })
                     break
 
-        random.shuffle(user_items)
         if total_items < amount:
             raise OutOfItemsError("Not enough stock")
 
@@ -485,11 +585,21 @@ async def send_items(target_user_name: str, channel: RFChannel, item_name: str, 
         else:
             items_remaining = total_items
         to_send_total = items_remaining
+        plan: deque[tuple[dict, int]] = deque()
         one_item_successful = False
-        for user_item in user_items:
-            if items_remaining <= 0:
-                break
-            items_to_send = min(items_remaining, user_item["amount"])
+        while items_remaining > 0 and user_items:
+            if not plan:
+                plan.extend(plan_gift_allocation(
+                    [(user_item, user_item["amount"]) for user_item in user_items],
+                    items_remaining,
+                    min_chunk=ITEM_MIN_CHUNK,
+                    max_givers=DEFAULT_MAX_GIVERS,
+                ))
+                if not plan:
+                    break
+
+            user_item, items_to_send = plan.popleft()
+            user_items = [candidate for candidate in user_items if candidate is not user_item]
 
             log.info(f"Sending {items_to_send}x {item.name} to {target_user_name} from {user_item['user_name']}")
 
@@ -510,6 +620,8 @@ async def send_items(target_user_name: str, channel: RFChannel, item_name: str, 
                 log=log,
             )
             items_remaining -= delivered
+            if delivered < items_to_send:
+                plan.clear()
             one_item_successful = True
 
         if amount != -1 and items_remaining > 0:
