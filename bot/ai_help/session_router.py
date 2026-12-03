@@ -32,12 +32,16 @@ sessions still running in this channel. Decide whether the new message should:
    refers back to, asks to cancel/stop, or pivots the topic of one of the active sessions.
    Examples: "I meant mining at level 900 actually", "the new headwear ones not helmets",
    "never mind cancel that", "also include crafting", "what about for fishing instead?".
+   A session with state=waiting_for_children is parked waiting on a background code check
+   (its live children are listed). Steering it wakes that session immediately, so the caller
+   can change or cancel the running check ("also check rested exp", "cancel the sailing check")
+   or add to it. Never steer a session marked [at_steer_limit].
 
 2. "new_session":
    Choose this ONLY when the new message is a genuinely separate, independent question on a
    different topic that should be answered concurrently without changing or interrupting any
-   active session.
-   Examples: active session asks about level 900 mining headwear, and the new message asks
+   active session — including parked ones waiting on background checks.
+   Examples: active session (parked checking mining headwear code) and the new message asks
    "what boost is active in this town?" or "how do dungeon auto-joins work?".
 
 Rules:
@@ -101,14 +105,20 @@ def _format_user_prompt(
     for idx, sess in enumerate(active_sessions):
         newest_tag = " [newest]" if idx == len(active_sessions) - 1 else ""
         limit_tag = " [at_steer_limit]" if not sess.can_steer else ""
+        state_tag = " [parked on background checks]" if sess.state == "waiting_for_children" else ""
         lines.append(
-            f"- session_id={sess.session_id} (age={sess.age_seconds:.1f}s){newest_tag}{limit_tag}"
+            f"- session_id={sess.session_id} (age={sess.age_seconds:.1f}s, state={sess.state})"
+            f"{newest_tag}{limit_tag}{state_tag}"
         )
         lines.append(f"  initial_question:\n{_fence_chatter(sess.initial_question)}")
         if sess.steered_messages:
             lines.append("  earlier_followups:")
             for follow in sess.steered_messages:
                 lines.append(_fence_chatter(follow))
+        if sess.active_children:
+            lines.append("  live_children:")
+            for child in sess.active_children:
+                lines.append(f"  - {_fence_chatter(child)}")
     lines.append("")
     lines.append("New !ask message from the same chatter:")
     lines.append(_fence_chatter(new_message))

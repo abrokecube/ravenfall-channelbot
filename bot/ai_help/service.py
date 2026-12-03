@@ -16,6 +16,7 @@ import time
 from collections import deque
 from concurrent.futures import Future
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Coroutine, TypeVar
 
@@ -25,11 +26,12 @@ from bot.ai_help.history import ChatHistory, should_record
 from bot.ai_help.invalidator import InvalidationResult, Invalidator
 from bot.ai_help.kb import KBStore
 from bot.ai_help.memory import MemoryStore
-from bot.ai_help.orchestrator import Orchestrator
+from bot.ai_help.orchestrator import AskResult, Orchestrator
 from bot.ai_help.researcher import CodeResearcher, ResearchQueue
 from bot.ai_help.sandbox import SourceSandbox
 from bot.ai_help.sanitize import reply_budget, sanitize, split_for_chat
 from bot.ai_help.session_router import SessionRouter
+from bot.ai_help.session_store import SessionDigest, SessionHistoryStore
 from bot.ai_help.sync import SourceRepoConfig, SourceSyncer, SyncResult
 from bot.ai_help.transcript import Transcript, cleanup_transcripts
 from bot.ai_help.types import (
@@ -57,6 +59,8 @@ SYNC_TICK_SECONDS = 60
 CLEANUP_INTERVAL_SECONDS = 6 * 3600
 MAX_STEERS_PER_SESSION = 3
 MAX_CONCURRENT_SESSIONS_PER_USER = 3
+MAX_WAITING_SESSIONS_PER_USER = 3
+PARKED_TIMEOUT_SLACK_SECONDS = 60
 STEER_LIMIT_REPLY = "Still finishing your earlier question — wait a moment before adding more."
 SESSION_LIMIT_REPLY = "You already have several questions running — wait for one to finish first."
 COOLDOWN_REPLY = "AI help is on a short break (usage limit). Try again in a few minutes."
@@ -210,18 +214,25 @@ class AiHelpService:
                 max_queue_depth=s.ai_help_max_queue_depth,
                 max_concurrency=s.ai_help_researcher_concurrency,
             )
+        self.session_history = SessionHistoryStore(
+            self.transcripts_dir,
+            lookback_days=s.ai_help_session_history_days,
+        )
         self.orchestrator = (
             Orchestrator(
                 self.client, s.ai_help_orchestrator_model, self.kb,
                 data_agent=self.data_agent,
                 research=self.submit_research if self.research_queue is not None else None,
                 audit=self.submit_audit if self.research_queue is not None else None,
+                research_queue=self.research_queue,
                 cancel_task=self.cancel_research_task if self.research_queue is not None else None,
                 list_pending_tasks=self.list_pending_research_tasks if self.research_queue is not None else None,
+                make_send=self._sender,
                 memory=self.memory,
                 wiki=self.wiki,
                 paste=self.paste,
                 preliminary_delay=s.ai_help_preliminary_delay_seconds,
+                session_history=self.session_history,
             )
             if self.client is not None and self.kb is not None and s.ai_help_orchestrator_model else None
         )
@@ -422,12 +433,27 @@ class AiHelpService:
         ctx: AskContext,
         question: str,
         parent_session_id: str,
+        *,
+        requester: Requester | None = None,
     ) -> ResearchTicket:
-        """Queues deep research for the orchestrator's tool. Safe from any loop."""
+        """Queues deep research for the orchestrator's tool. Safe from any loop.
+
+        Args:
+            topic: What to research.
+            reason: Why (for the transcript and the researcher's brief).
+            existing_note_path: A stale note to update, if any.
+            ctx: Trusted facts about the caller.
+            question: The caller's (combined) question.
+            parent_session_id: The `!ask` session that asked.
+            requester: Pre-built requester (with a fallback send), or None to build one.
+
+        Returns:
+            The admission ticket.
+        """
         if self.research_queue is None:
             return ResearchTicket("disabled")
-        requester = Requester(ctx, question, self._sender(ctx), parent_session_id)
-        return self.research_queue.submit(topic, reason, existing_note_path, requester)
+        req = requester or Requester(ctx, question, self._sender(ctx), parent_session_id)
+        return self.research_queue.submit(topic, reason, existing_note_path, req)
 
     def submit_audit(
         self,
@@ -439,16 +465,31 @@ class AiHelpService:
         parent_session_id: str,
         *,
         bypass_user_cooldown: bool = False,
+        requester: Requester | None = None,
     ) -> ResearchTicket:
-        """Queues a knowledge audit job against the source code. Safe from any loop."""
+        """Queues a knowledge audit job against the source code. Safe from any loop.
+
+        Args:
+            topic: What to audit.
+            suspected_issue: What the caller thinks is wrong, if anything.
+            existing_note_path: The note to audit, if known.
+            ctx: Trusted facts about the caller.
+            question: The caller's (combined) question.
+            parent_session_id: The `!ask` session that asked.
+            bypass_user_cooldown: `!aiaudit` skips the per-user cooldown.
+            requester: Pre-built requester (with a fallback send), or None to build one.
+
+        Returns:
+            The admission ticket.
+        """
         if self.research_queue is None:
             return ResearchTicket("disabled")
-        requester = Requester(ctx, question, self._sender(ctx), parent_session_id)
+        req = requester or Requester(ctx, question, self._sender(ctx), parent_session_id)
         return self.research_queue.submit(
             topic,
             "knowledge audit",
             existing_note_path,
-            requester,
+            req,
             mode="audit",
             suspected_issue=suspected_issue,
             bypass_user_cooldown=bypass_user_cooldown,
@@ -704,9 +745,15 @@ class AiHelpService:
                             break
 
                     # Either the router chose `new_session`, or the chosen steer target closed
-                    # while routing. Open a fresh concurrent session up to the per-user cap.
+                    # while routing. Open a fresh concurrent session up to the per-user caps:
+                    # parked (waiting_for_children) sessions don't consume the working budget,
+                    # but both groups are capped separately so background research can't pile up.
                     open_entries = [entry for entry in entries if entry[0].snapshot_summary() is not None]
-                    if len(open_entries) >= MAX_CONCURRENT_SESSIONS_PER_USER:
+                    working = [entry for entry in open_entries if entry[0].state == "working"]
+                    if (
+                        len(working) >= MAX_CONCURRENT_SESSIONS_PER_USER
+                        or len(open_entries) >= MAX_CONCURRENT_SESSIONS_PER_USER + MAX_WAITING_SESSIONS_PER_USER
+                    ):
                         self._active_sessions[key] = open_entries
                         return "session_limit_reached", None, decision
                     session = AskSession(
@@ -773,6 +820,7 @@ class AiHelpService:
         transcript = Transcript(
             self.transcripts_dir, "ask",
             channel=ctx.channel_name, caller=ctx.caller_username, caller_role=ctx.caller_role,
+            channel_id=ctx.channel_id, caller_user_id=ctx.caller_user_id,
             question=question, history_count=len(history),
             models={
                 "orchestrator": self.settings.ai_help_orchestrator_model,
@@ -811,22 +859,46 @@ class AiHelpService:
 
             prelim_callback = _prelim_callback
 
+        recent_sessions: list[dict[str, Any]] | None = None
+        if self.session_history is not None:
+            recent_sessions = self.session_history.recent_sessions(
+                ctx.channel_id, ctx.channel_name, ctx.caller_user_id,
+            )
+            if not recent_sessions:
+                recent_sessions = None
+
         soft_timeout = float(self.settings.ai_help_frontend_timeout_seconds)
         hard_timeout = float(self.settings.ai_help_deferred_timeout_seconds)
         can_defer = on_deferred is not None and soft_timeout > 0 and hard_timeout > soft_timeout
         effective_timeout = hard_timeout if can_defer else soft_timeout
         ask_done = False
         sending_defer = False
+        parked = False
         defer_task: asyncio.Task[None] | None = None
+
+        def _on_park(children: list[str]) -> None:
+            """Suspend the frontend timeouts while parked on background code checks."""
+            nonlocal parked
+            parked = True
+            logger.debug("!ask parked on background checks: %s", ", ".join(children))
+            try:
+                loop_time = asyncio.get_running_loop().time()
+                timeout_cm.reschedule(
+                    loop_time
+                    + float(self.settings.ai_help_researcher_timeout_seconds)
+                    + PARKED_TIMEOUT_SLACK_SECONDS
+                )
+            except (RuntimeError, ValueError):
+                pass
 
         async def _send_deferred() -> None:
             nonlocal sending_defer
             try:
                 await asyncio.sleep(soft_timeout)
-                if ask_done:
+                if ask_done or parked:
                     return
                 notice = sanitize(DEFERRED_REPLY, budget)
-                if not notice or ask_done:
+                if not notice or ask_done or parked:
                     return
                 sending_defer = True
                 outcome.deferred_reply = notice
@@ -844,8 +916,10 @@ class AiHelpService:
         if can_defer:
             defer_task = asyncio.create_task(_send_deferred(), name="ai-help-deferred")
 
+        timeout_cm = asyncio.timeout(effective_timeout)
+        result: AskResult | None = None
         try:
-            async with asyncio.timeout(effective_timeout):
+            async with timeout_cm:
                 result = await self.orchestrator.ask(
                     ctx,
                     question,
@@ -854,6 +928,8 @@ class AiHelpService:
                     on_preliminary=prelim_callback,
                     preliminary_delay=self.settings.ai_help_preliminary_delay_seconds,
                     session=session,
+                    on_park=_on_park,
+                    recent_sessions=recent_sessions,
                 )
             outcome.research = result.research
             outcome.paste_url = result.paste_url
@@ -901,13 +977,83 @@ class AiHelpService:
                         await defer_task
                     except asyncio.CancelledError:
                         pass
+            digest = self._build_session_digest(
+                ctx, question, session, result if result is not None else AskResult(reply=""),
+                outcome, reply, transcript,
+            )
+            transcript.event("session_digest", **digest.to_event())
             await transcript.close(reply)
+            if self.session_history is not None:
+                self.session_history.record(digest)
         if not outcome.replies and reply:
             outcome.replies = (reply,)
         outcome.reply = reply
         if reply and outcome.reason == "answered":
             self.record_bot_reply(ctx, reply)
         return outcome
+
+    def _build_session_digest(
+        self,
+        ctx: AskContext,
+        question: str,
+        session: AskSession | None,
+        result: Any,
+        outcome: AskOutcome,
+        reply: str | None,
+        transcript: Transcript,
+    ) -> SessionDigest:
+        """Summarize one finished `!ask` session for the history store and transcript.
+
+        Args:
+            ctx: Trusted facts about the caller.
+            question: The chatter's original question.
+            session: The live steering session, when there was one.
+            result: The orchestrator's `AskResult`.
+            outcome: The service-level outcome (reason, preliminary/deferred notices).
+            reply: The sanitized final reply, if any.
+            transcript: The session transcript.
+
+        Returns:
+            The recorded `SessionDigest`.
+        """
+        interim = list(result.interim_replies)
+        if result.preliminary_reply is not None:
+            interim.insert(0, result.preliminary_reply)
+        if outcome.deferred_reply is not None:
+            interim.append(outcome.deferred_reply)
+        subagents = list(result.subagents)
+        notes_written = sorted({
+            str(note)
+            for entry in subagents
+            for note in (entry.get("notes_written") or [])
+        })
+        has_private = any(
+            e.get("kind") == "tool_call" and e.get("tool") == "get_town_bot_state"
+            for e in transcript.events
+        )
+        return SessionDigest(
+            session_id=transcript.session_id,
+            trigger="ask",
+            started_at=transcript.started.isoformat(),
+            finished_at=datetime.now(UTC).isoformat(),
+            channel_name=ctx.channel_name,
+            channel_id=ctx.channel_id,
+            caller_username=ctx.caller_username,
+            caller_user_id=ctx.caller_user_id,
+            question=question,
+            steers=session.steered_texts() if session is not None else [],
+            notes_read=list(result.notes_read),
+            notes_written=notes_written,
+            wiki_read=list(result.wiki_read),
+            subagents=subagents,
+            document_title=result.document_title,
+            document_content=result.document_content,
+            paste_url=result.paste_url,
+            interim_replies=interim,
+            final_reply=reply,
+            outcome_reason=outcome.reason,
+            has_private_caller_data=has_private,
+        )
 
     # !aistatus
 

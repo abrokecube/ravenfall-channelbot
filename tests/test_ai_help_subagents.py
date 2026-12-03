@@ -1,0 +1,727 @@
+"""Tests for T3-style subagent delegation (`bot/ai_help/subagents.py`).
+
+Run with: uv run python -m unittest tests.test_ai_help_subagents
+
+Covers the four delegation tools through the Orchestrator and the manager
+directly: async/wait delegation, steering and resume, cancellation with
+document rollback, researcher admission control, interim acks and
+`waiting_for_children` parking, cross-loop wakeup from the research queue,
+deduped multi-user wakeup, crashed-parent fallback, and KV-cache stability.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from typing import Any
+from unittest import mock
+
+from bot.ai_help.client import ToolError
+from bot.ai_help.document import DraftDocument
+from bot.ai_help.kb import KBStore, dump_note
+from bot.ai_help.orchestrator import Orchestrator
+from bot.ai_help.researcher import CodeResearcher, ResearchJob, ResearchQueue, ResearchSubscriber
+from bot.ai_help.sandbox import SourceSandbox
+from bot.ai_help.subagents import (
+    MAX_FOLLOW_UPS_PER_CHILD,
+    SubagentManager,
+    SubagentRecord,
+    format_completion_notice,
+    make_subagent_tools,
+)
+from bot.ai_help.transcript import Transcript
+from bot.ai_help.types import ActiveSessionSummary, AskContext, AskSession, Requester, ResearchTicket
+from tests.ai_help_fakes import ScriptedClient, calls, text
+
+
+def _ctx(user: str = "alice", user_id: str = "1001", channel: str = "town1", cid: str = "100") -> AskContext:
+    return AskContext(
+        caller_username=user,
+        caller_user_id=user_id,
+        caller_role="user",
+        channel_name=channel,
+        channel_id=cid,
+        is_managed_town=True,
+        message_id=f"msg-{user}",
+    )
+
+
+CTX = _ctx()
+
+
+def _write_note(root: Path, rel: str, title: str, summary: str, body: str) -> None:
+    target = root / rel
+    target.parent.mkdir(parents=True, exist_ok=True)
+    __ = target.write_text(dump_note({"title": title, "summary": summary}, body), encoding="utf-8")
+
+
+class StubDataAgent:
+    """A configurable DataAgent stand-in with the new conversation API."""
+
+    def __init__(self, *, blocker: asyncio.Event | None = None, answer: str = "Mining is 82."):
+        self.blocker = blocker
+        self.answer = answer
+        self.conversations: list[list[dict[str, Any]]] = []
+        self.drained: list[list[str]] = []
+        self.cancelled = False
+
+    def build_initial_messages(self, question, ctx, *, town=None, target_user=None, document=None):
+        return [
+            {"role": "system", "content": "data system"},
+            {"role": "user", "content": question},
+        ]
+
+    async def run_conversation(self, messages, ctx, *, transcript=None, session_id=None,
+                               document=None, edit_token=None, drain_steer=None, max_steps=5):
+        self.conversations.append(list(messages))
+        try:
+            if self.blocker is not None:
+                await self.blocker.wait()
+        except asyncio.CancelledError:
+            self.cancelled = True
+            raise
+        if drain_steer is not None:
+            steers = drain_steer()
+            if steers:
+                self.drained.append(steers)
+        return self.answer
+
+
+class OrchestratorBase(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.kb_root = Path(self.tmp.name) / "kb"
+        self.kb_root.mkdir()
+        _write_note(self.kb_root, "game/dungeons.md", "Dungeon Loot", "Loot rolls", "Each boss rolls 3x.")
+        self.kb = KBStore(self.kb_root)
+        (self.kb_root / "INDEX.md").write_text(
+            KBStore.build_index(self.kb.list_notes_sync()), encoding="utf-8",
+        )
+
+    async def asyncTearDown(self) -> None:
+        self.tmp.cleanup()
+
+
+class DelegateTaskTests(OrchestratorBase):
+    async def test_delegate_data_wait_returns_summary_inline(self) -> None:
+        transcript = Transcript(None, "ask")
+        client = ScriptedClient([
+            calls(("delegate_task", {"agent": "data", "title": "My mining level",
+                                     "task": "What is my mining level?", "mode": "wait"})),
+            text("Your Mining is 82."),
+        ])
+        orch = Orchestrator(client, "small", self.kb, data_agent=StubDataAgent())
+        result = await orch.ask(CTX, "what is my mining level?", transcript)
+        self.assertEqual(result.reply, "Your Mining is 82.")
+        delegated = client.tool_results(1)[0]
+        self.assertEqual(delegated["status"], "completed")
+        self.assertEqual(delegated["summary"], "Mining is 82.")
+        self.assertEqual(delegated["task_id"], "t1")
+        # No live children remained, so the loop finished without parking.
+        self.assertNotIn("waiting_for_children", [e["kind"] for e in transcript.events])
+
+    async def test_delegate_data_wait_timeout_keeps_child_running_then_wakes(self) -> None:
+        blocker = asyncio.Event()
+        agent = StubDataAgent(blocker=blocker)
+
+        async def release_later() -> None:
+            await asyncio.sleep(0.1)
+            blocker.set()
+
+        client = ScriptedClient([
+            calls(("delegate_task", {"agent": "data", "title": "Slow lookup", "task": "slow lookup",
+                                     "mode": "wait", "timeout_s": 0.02})),
+            text("Still gathering it, hang tight."),
+            text("Your Mining is 82."),
+        ])
+        releaser = asyncio.create_task(release_later())
+        try:
+            orch = Orchestrator(client, "small", self.kb, data_agent=agent)
+            result = await orch.ask(CTX, "slow question", Transcript(None, "ask"))
+        finally:
+            await releaser
+        self.assertFalse(agent.cancelled, "timeout must not cancel the child")
+        timed_out = client.tool_results(1)[0]
+        self.assertEqual(timed_out["status"], "running")
+        self.assertEqual(timed_out["interrupted_by"], "timeout")
+        self.assertIn("NOT cancelled", timed_out["message"])
+        # The turn ended with the child live -> parked -> woken -> notice -> final answer.
+        notice = client.requests[2]["messages"][-1]["content"]
+        self.assertIn("[Subagent t1 (data", notice)
+        self.assertIn("Mining is 82.", notice)
+        self.assertEqual(result.reply, "Your Mining is 82.")
+
+    async def test_parallel_data_fanout_wakes_with_both_results(self) -> None:
+        release = asyncio.Event()
+
+        class TwoPhaseAgent(StubDataAgent):
+            def __init__(self) -> None:
+                super().__init__()
+                self.finished = 0
+
+            async def run_conversation(self, messages, ctx, **kwargs):
+                await release.wait()
+                self.finished += 1
+                return f"fact {self.finished}"
+
+        agent = TwoPhaseAgent()
+
+        async def release_soon() -> None:
+            await asyncio.sleep(0.05)
+            release.set()
+
+        client = ScriptedClient([
+            calls(
+                ("delegate_task", {"agent": "data", "title": "Mining level", "task": "my mining level"}),
+                ("delegate_task", {"agent": "data", "title": "Town boost", "task": "boost in town1",
+                                   "town": "town1"}),
+            ),
+            text("Gathering your stats and the town boost."),
+            text("Your Mining is 82 and the town has a Woodcutting boost."),
+        ])
+        releaser = asyncio.create_task(release_soon())
+        try:
+            orch = Orchestrator(client, "small", self.kb, data_agent=agent)
+            result = await orch.ask(CTX, "my mining level and the town boost?", Transcript(None, "ask"))
+        finally:
+            await releaser
+        self.assertEqual(agent.finished, 2, "both children ran concurrently")
+        notice = client.requests[2]["messages"][-1]["content"]
+        self.assertIn("fact 1", notice)
+        self.assertIn("fact 2", notice)
+        self.assertEqual(result.reply, "Your Mining is 82 and the town has a Woodcutting boost.")
+        # KV-cache stability across the delegation turns.
+        self.assertEqual(client.requests[1]["tools"], client.requests[0]["tools"])
+        self.assertEqual(client.requests[2]["tools"], client.requests[0]["tools"])
+        self.assertEqual(client.requests[0]["messages"][0], client.requests[2]["messages"][0])
+
+    async def test_delegate_researcher_denied_admission_shapes_preserved(self) -> None:
+        transcript = Transcript(None, "ask")
+
+        def research(*_args, **_kwargs):
+            return ResearchTicket("budget_exhausted", retry_after_s=3600)
+
+        client = ScriptedClient([
+            calls(("delegate_task", {"agent": "researcher", "title": "Sailing exp",
+                                     "task": "sailing exp formula"})),
+            text("I can't check the code right now, but from my notes sailing levels up by sailing."),
+        ])
+        orch = Orchestrator(client, "small", self.kb, research=research)
+        result = await orch.ask(CTX, "sailing exp?", transcript)
+        denied = client.tool_results(1)[0]
+        self.assertEqual(denied["status"], "budget_exhausted")
+        self.assertFalse(denied["queued"])
+        self.assertIn("NOT queued", denied["message"])
+        self.assertEqual(result.research.status, "budget_exhausted")
+        self.assertNotIn("waiting_for_children", [e["kind"] for e in transcript.events])
+
+    async def test_delegate_researcher_wait_mode_recommends_async(self) -> None:
+        queue = ResearchQueue(mock.AsyncMock(return_value="verified"))
+        client = ScriptedClient([
+            calls(("delegate_task", {"agent": "researcher", "title": "Sailing exp",
+                                     "task": "sailing exp formula", "mode": "wait"})),
+            text("Checking the code, I'll ping you shortly."),
+            text("Sailing exp verified."),
+        ])
+        queue.start()
+        try:
+            orch = Orchestrator(
+                client, "small", self.kb,
+                research=lambda topic, reason, existing, ctx, question, parent, requester=None: queue.submit(
+                    topic, reason, existing, requester or Requester(ctx, question, None, parent),
+                ),
+                research_queue=queue,
+            )
+            result = await orch.ask(CTX, "sailing exp?", Transcript(None, "ask"))
+        finally:
+            await queue.stop()
+        delegated = client.tool_results(1)[0]
+        self.assertEqual(delegated["status"], "queued")
+        self.assertIn("END YOUR TURN", delegated["note"])
+        self.assertEqual(result.reply, "Sailing exp verified.")
+
+    async def test_subagent_caps_are_enforced(self) -> None:
+        release = asyncio.Event()
+        agent = StubDataAgent(blocker=release)
+
+        async def release_soon() -> None:
+            await asyncio.sleep(0.05)
+            release.set()
+
+        client = ScriptedClient([
+            calls(
+                ("delegate_task", {"agent": "data", "title": "One", "task": "lookup one"}),
+                ("delegate_task", {"agent": "data", "title": "Two", "task": "lookup two"}),
+                ("delegate_task", {"agent": "data", "title": "Three", "task": "lookup three"}),
+                ("delegate_task", {"agent": "data", "title": "Four", "task": "lookup four"}),
+            ),
+            text("Kicking off the lookups."),
+            text("All three lookups came back fine."),
+        ])
+        releaser = asyncio.create_task(release_soon())
+        try:
+            orch = Orchestrator(client, "small", self.kb, data_agent=agent)
+            result = await orch.ask(CTX, "fan out everything", Transcript(None, "ask"))
+        finally:
+            await releaser
+        results = client.tool_results(1)
+        self.assertEqual([r.get("status") for r in results[:3]], ["running", "running", "running"])
+        self.assertIn("error", results[3])
+        self.assertIn("Too many concurrent data lookups", results[3]["error"])
+        self.assertEqual(result.reply, "All three lookups came back fine.")
+
+
+class ManagerLevelTests(unittest.IsolatedAsyncioTestCase):
+    """Manager-level behavior without the orchestrator loop."""
+
+    def make_manager(self, *, data_agent=None, queue=None, ctx: AskContext = CTX,
+                     send=None, session: AskSession | None = None) -> SubagentManager:
+        def submit(topic, reason, existing, c, question, parent, requester=None):
+            assert queue is not None
+            return queue.submit(topic, reason, existing, requester or Requester(c, question, send, parent))
+
+        def cancel(job_id, c, reason):
+            assert queue is not None
+            return queue.cancel(job_id, caller_user_id=c.caller_user_id,
+                                caller_username=c.caller_username, allow_any=False, reason=reason)
+
+        return SubagentManager(
+            ctx=ctx, question="the question", transcript=Transcript(None, "ask"),
+            session_id="sess-1", session=session, data_agent=data_agent,
+            submit_research=submit, submit_audit=submit, research_queue=queue,
+            cancel_research=cancel, make_send=(lambda c: send) if send is not None else None,
+        )
+
+    async def test_task_message_steers_running_child_and_resumes_completed_child(self) -> None:
+        agent = StubDataAgent()
+        manager = self.make_manager(data_agent=agent)
+        tools = {t.name: t for t in make_subagent_tools(manager)}
+        __ = await tools["delegate_task"].handler(agent="data", title="Mining", task="my mining level", mode="wait")
+        record = manager._records[0]
+        self.assertEqual(record.state, "completed")
+        self.assertEqual(len(agent.conversations), 1)
+
+        # Steering a completed child resumes its saved conversation.
+        first_messages = agent.conversations[0]
+        resumed = await tools["task_message"].handler(task_id="t1", message="What about woodcutting?", mode="wait")
+        self.assertEqual(resumed["status"], "completed")
+        self.assertEqual(resumed["summary"], "Mining is 82.")
+        self.assertEqual(record.follow_up_count, 1)
+        self.assertEqual(agent.conversations[1][0], first_messages[0], "resume keeps the KV prefix")
+        follow_up_msg = agent.conversations[1][-1]
+        self.assertEqual(follow_up_msg["role"], "user")
+        self.assertIn("What about woodcutting?", follow_up_msg["content"])
+        self.assertIn(record.task, agent.conversations[1][1]["content"])
+
+        # Two more follow-ups hit the cap.
+        __ = await tools["task_message"].handler(task_id="t1", message="and fishing?", mode="wait")
+        with self.assertRaises(ToolError):
+            __ = await tools["task_message"].handler(task_id="t1", message="and cooking?", mode="wait")
+        self.assertEqual(record.follow_up_count, MAX_FOLLOW_UPS_PER_CHILD)
+
+    async def test_task_message_running_data_child_reads_inbox_on_next_step(self) -> None:
+        blocker = asyncio.Event()
+        agent = StubDataAgent(blocker=blocker)
+        manager = self.make_manager(data_agent=agent)
+        tools = {t.name: t for t in make_subagent_tools(manager)}
+        __ = await tools["delegate_task"].handler(agent="data", title="Slow", task="slow lookup")
+        steered = await tools["task_message"].handler(task_id="t1", message="narrow it to mining")
+        self.assertEqual(steered, {
+            "task_id": "t1", "status": "steered", "note": "The data lookup will read this on its next step.",
+        })
+        blocker.set()
+        __ = await manager.wait_for_event()
+        records = manager.drain_new_completions()
+        self.assertEqual(records[0].summary, "Mining is 82.")
+        self.assertEqual(agent.drained, [["narrow it to mining"]])
+
+    async def test_task_message_on_cancelled_child_raises(self) -> None:
+        blocker = asyncio.Event()
+        manager = self.make_manager(data_agent=StubDataAgent(blocker=blocker))
+        tools = {t.name: t for t in make_subagent_tools(manager)}
+        __ = await tools["delegate_task"].handler(agent="data", title="Slow", task="slow lookup")
+        res = await tools["task_cancel"].handler(task_id="t1")
+        self.assertTrue(res["cancelled"])
+        with self.assertRaises(ToolError):
+            __ = await tools["task_message"].handler(task_id="t1", message="hello?")
+        blocker.set()
+        await asyncio.sleep(0.01)
+
+    async def test_task_cancel_sole_all_and_ambiguous(self) -> None:
+        blocker = asyncio.Event()
+        agent = StubDataAgent(blocker=blocker)
+        manager = self.make_manager(data_agent=agent)
+        tools = {t.name: t for t in make_subagent_tools(manager)}
+        __ = await tools["delegate_task"].handler(agent="data", title="One", task="one")
+        __ = await tools["delegate_task"].handler(agent="data", title="Two", task="two")
+
+        ambiguous = await tools["task_cancel"].handler()
+        self.assertEqual(ambiguous["status"], "ambiguous")
+        self.assertEqual([t["task_id"] for t in ambiguous["tasks"]], ["t1", "t2"])
+
+        sole = await tools["task_cancel"].handler(task_id="t1")
+        self.assertTrue(sole["cancelled"])
+        self.assertEqual(sole["cancelled_tasks"], ["t1"])
+
+        everything = await tools["task_cancel"].handler(all=True)
+        self.assertTrue(everything["cancelled"])
+        self.assertEqual(everything["cancelled_tasks"], ["t2"])
+        blocker.set()
+
+    async def test_task_cancel_rolls_back_partial_document_edits(self) -> None:
+        doc = DraftDocument()
+        __ = doc.write("Base content", title="Base", agent="orchestrator")
+
+        class DocWritingAgent(StubDataAgent):
+            async def run_conversation(self, messages, ctx, *, transcript=None, session_id=None,
+                                       document=None, edit_token=None, drain_steer=None, max_steps=5):
+                __ = document.append("Partial stale table", agent="data", edit_token=edit_token)
+                await asyncio.sleep(10)
+                return "never"
+
+        manager = self.make_manager(data_agent=DocWritingAgent())
+        manager._doc = doc
+        tools = {t.name: t for t in make_subagent_tools(manager)}
+        __ = await tools["delegate_task"].handler(agent="data", title="Big table", task="big table")
+        await asyncio.sleep(0.01)
+        res = await tools["task_cancel"].handler(task_id="t1")
+        self.assertTrue(res["cancelled"])
+        self.assertEqual(doc.content, "Base content", "the child's partial edit was rolled back")
+        await asyncio.sleep(0.01)
+
+    async def test_task_message_queued_research_appends_extra_instructions(self) -> None:
+        queue = ResearchQueue(mock.AsyncMock(return_value="verified"))
+        manager = self.make_manager(queue=queue)
+        tools = {t.name: t for t in make_subagent_tools(manager)}
+        __ = await tools["delegate_task"].handler(agent="researcher", title="Sailing exp",
+                                                  task="sailing exp formula")
+        steered = await tools["task_message"].handler(task_id="t1", message="check rested exp too")
+        self.assertEqual(steered["status"], "steered")
+        job = queue.get_job(manager._records[0].research_job_id)
+        assert job is not None
+        self.assertEqual(job.extra_instructions, ["check rested exp too"])
+
+        # Another viewer's deduped requester can't change the brief.
+        bob_manager = self.make_manager(queue=queue, ctx=_ctx("bob", "2002"))
+        __ = await bob_manager.delegate(agent="researcher", title="Sailing exp", task="the sailing exp formula!")
+        bob_record = bob_manager._records[0]
+        with self.assertRaises(ToolError):
+            __ = await bob_manager.message(bob_record.task_id, "make it about sailing instead")
+
+    async def test_task_status_marks_delivered_and_lists_children(self) -> None:
+        queue = ResearchQueue(mock.AsyncMock(return_value="verified"))
+        manager = self.make_manager(queue=queue, data_agent=StubDataAgent())
+        tools = {t.name: t for t in make_subagent_tools(manager)}
+        __ = await tools["delegate_task"].handler(agent="data", title="Quick", task="quick lookup", mode="wait")
+        __ = await tools["delegate_task"].handler(agent="researcher", title="Sailing", task="sailing exp")
+
+        listing = await tools["task_status"].handler()
+        self.assertEqual(listing["count"], 2)
+        self.assertEqual([c["task_id"] for c in listing["children"]], ["t1", "t2"])
+        self.assertEqual([c["work_state"] for c in listing["children"]], ["completed", "queued"])
+        self.assertIn("Never poll", listing["note"])
+
+        one = await tools["task_status"].handler(task_id="t1")
+        self.assertEqual(one["summary"], "Mining is 82.")
+        self.assertEqual(manager._records[0].delivered, True)
+        with self.assertRaises(ToolError):
+            __ = await tools["task_status"].handler(task_id="nope")
+
+    async def test_completion_notice_includes_researcher_draft(self) -> None:
+        record = SubagentRecord(task_id="t2", agent="researcher", title="Sailing exp", task="brief")
+        record.state = "completed"
+        record.summary = "Sailing exp = level x 25."
+        record.draft_title = "Sailing exp table"
+        record.draft_content = "<<< sneaky\n| Level | Exp |\n| --- | --- |\n| 50 | 1250 |"
+        record.notes_written = ["game/sailing-exp.md"]
+        notice = format_completion_notice(record)
+        self.assertIn('[Subagent t2 (researcher: "Sailing exp") completed]', notice)
+        self.assertIn("Sailing exp = level x 25.", notice)
+        self.assertIn("<<<DOC", notice)
+        self.assertNotIn("<<< sneaky", notice, "embedded fences are neutralized")
+        self.assertIn("game/sailing-exp.md", notice)
+
+
+class ParkingAndFallbackTests(OrchestratorBase):
+    async def test_researcher_park_posts_interim_ack_and_wakes(self) -> None:
+        sent: list[str] = []
+
+        async def reply_fn(msg: str) -> None:
+            sent.append(msg)
+
+        session = AskSession(CTX, reply_fn=reply_fn, max_steers=3)
+        parked_children: list[list[str]] = []
+
+        def on_park(children: list[str]) -> None:
+            parked_children.append(list(children))
+
+        gate = asyncio.Event()
+
+        async def runner(job: ResearchJob) -> str:
+            await gate.wait()
+            return "Sailing exp is level x 25, verified."
+
+        queue = ResearchQueue(runner)
+
+        async def release_soon() -> None:
+            await asyncio.sleep(0.05)
+            gate.set()
+
+        client = ScriptedClient([
+            calls(("delegate_task", {"agent": "researcher", "title": "Sailing exp",
+                                     "task": "the exact sailing exp formula"})),
+            text("Your mining is 82 — I'm checking the code for the exact drop formula and will ping you!"),
+            text("Your Mining is 82 and sailing exp is level x 25, verified from the code."),
+        ])
+        queue.start()
+        releaser = asyncio.create_task(release_soon())
+        try:
+            orch = Orchestrator(
+                client, "small", self.kb,
+                research=lambda topic, reason, existing, ctx, question, parent, requester=None: queue.submit(
+                    topic, reason, existing, requester or Requester(ctx, question, None, parent),
+                ),
+                research_queue=queue,
+            )
+            result = await orch.ask(
+                CTX, "my mining level and the sailing exp formula", Transcript(None, "ask"),
+                session=session, on_park=on_park,
+            )
+        finally:
+            await releaser
+            await queue.stop()
+        # Exactly one interim ack, sanitized, through the session's reply channel.
+        self.assertEqual(len(sent), 1)
+        self.assertIn("checking the code", sent[0])
+        self.assertEqual(result.interim_replies, [sent[0]])
+        self.assertEqual(result.reply, "Your Mining is 82 and sailing exp is level x 25, verified from the code.")
+        self.assertEqual(parked_children, [["t1 [researcher]: Sailing exp"]])
+        self.assertEqual(session.state, "working", "state restored after the wake")
+        self.assertIn("Sailing exp is level x 25", client.requests[2]["messages"][-1]["content"])
+
+    async def test_researcher_multi_user_dedup_wakes_both_parents(self) -> None:
+        gate = asyncio.Event()
+
+        async def runner(job: ResearchJob) -> str:
+            await gate.wait()
+            return "sailing exp verified"
+
+        queue = ResearchQueue(runner)
+        sent: list[str] = []
+
+        async def send(msg: str) -> None:
+            sent.append(msg)
+
+        def make(user: str, uid: str) -> SubagentManager:
+            def submit(topic, reason, existing, c, question, parent, requester=None):
+                return queue.submit(topic, reason, existing, requester or Requester(c, question, send, parent))
+
+            return SubagentManager(
+                ctx=_ctx(user, uid), question=f"{user} question", transcript=Transcript(None, "ask"),
+                session_id=f"sess-{user}", submit_research=submit, submit_audit=submit,
+                research_queue=queue, make_send=lambda c: send,
+            )
+
+        alice_mgr = make("alice", "1001")
+        bob_mgr = make("bob", "2002")
+        a = await alice_mgr.delegate(agent="researcher", title="Sailing exp", task="the sailing exp formula")
+        b = await bob_mgr.delegate(agent="researcher", title="Sailing exp", task="what is the formula for sailing exp")
+        self.assertEqual(a["status"], "queued")
+        self.assertEqual(b["status"], "queued", "dedup joins the same job")
+        self.assertEqual(b["research_job_id"], a["research_job_id"])
+        self.assertEqual(len(queue.get_job(a["research_job_id"]).subscribers), 2)
+
+        queue.start()
+
+        async def release_soon() -> None:
+            await asyncio.sleep(0.05)
+            gate.set()
+
+        releaser = asyncio.create_task(release_soon())
+        try:
+            __ = await alice_mgr.wait_for_event()
+            __ = await bob_mgr.wait_for_event()
+        finally:
+            await releaser
+            await queue.stop()
+        for mgr in (alice_mgr, bob_mgr):
+            records = mgr.drain_new_completions()
+            self.assertEqual(records[0].state, "completed")
+            self.assertEqual(records[0].summary, "sailing exp verified")
+        self.assertEqual(sent, [], "both parents were alive, so the queue never posted directly")
+
+    async def test_crashed_parent_falls_back_to_direct_posting(self) -> None:
+        sent: list[str] = []
+
+        async def send(msg: str) -> None:
+            sent.append(msg)
+
+        queue = ResearchQueue(mock.AsyncMock(return_value="sailing exp verified"))
+        manager = SubagentManager(
+            ctx=CTX, question="sailing?", transcript=Transcript(None, "ask"), session_id="sess-1",
+            submit_research=lambda topic, reason, existing, c, question, parent, requester=None: queue.submit(
+                topic, reason, existing, requester or Requester(c, question, send, parent),
+            ),
+            research_queue=queue, make_send=lambda c: send,
+        )
+        __ = await manager.delegate(agent="researcher", title="Sailing exp", task="sailing exp formula")
+        # The parent orchestrator dies while the job is still queued.
+        await manager.close()
+        queue.start()
+        try:
+            for _ in range(200):
+                if sent:
+                    break
+                await asyncio.sleep(0.01)
+        finally:
+            await queue.stop()
+        self.assertEqual(sent, ["sailing exp verified"], "the queue posted the answer directly")
+
+    async def test_standalone_audit_without_parent_posts_directly(self) -> None:
+        sent: list[str] = []
+
+        async def send(msg: str) -> None:
+            sent.append(msg)
+
+        queue = ResearchQueue(mock.AsyncMock(return_value="audit verified"))
+        ticket = queue.submit(
+            "dungeon auto-join cost", "knowledge audit", None,
+            Requester(CTX, "!aiaudit dungeon auto-join cost", send, ""),
+            mode="audit", suspected_issue="cost may have changed",
+        )
+        self.assertEqual(ticket.status, "queued")
+        queue.start()
+        try:
+            for _ in range(200):
+                if sent:
+                    break
+                await asyncio.sleep(0.01)
+        finally:
+            await queue.stop()
+        self.assertEqual(sent, ["audit verified"])
+
+    async def test_cross_loop_wakeup_from_worker_loop(self) -> None:
+        """The queue runs on its own loop/thread; the parked parent still wakes."""
+        started = threading.Event()
+
+        async def runner(job: ResearchJob) -> str:
+            await asyncio.sleep(0.05)
+            return "cross-loop sailing exp verified"
+
+        queue = ResearchQueue(runner)
+        worker_loop = asyncio.new_event_loop()
+
+        async def start_queue() -> None:
+            queue.start()
+
+        def run_worker() -> None:
+            asyncio.set_event_loop(worker_loop)
+            worker_loop.run_until_complete(start_queue())
+            started.set()
+            worker_loop.run_forever()
+
+        thread = threading.Thread(target=run_worker, name="research-worker-loop", daemon=True)
+        thread.start()
+        self.assertTrue(started.wait(timeout=2))
+        client = ScriptedClient([
+            calls(("delegate_task", {"agent": "researcher", "title": "Sailing exp",
+                                     "task": "sailing exp formula cross loop"})),
+            text("Checking the code, I'll ping you shortly."),
+            text("Sailing exp verified from the code."),
+        ])
+        try:
+            orch = Orchestrator(
+                client, "small", self.kb,
+                research=lambda topic, reason, existing, ctx, question, parent, requester=None: queue.submit(
+                    topic, reason, existing, requester or Requester(ctx, question, None, parent),
+                ),
+                research_queue=queue,
+            )
+            result = await orch.ask(CTX, "sailing exp cross loop?", Transcript(None, "ask"))
+        finally:
+            future = asyncio.run_coroutine_threadsafe(queue.stop(), worker_loop)
+            __ = future.result(timeout=5)
+            worker_loop.call_soon_threadsafe(worker_loop.stop)
+            thread.join(timeout=5)
+            worker_loop.close()
+        self.assertIn("cross-loop sailing exp verified", client.requests[2]["messages"][-1]["content"])
+        self.assertEqual(result.reply, "Sailing exp verified from the code.")
+
+
+class RouterParkingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_router_prompt_shows_parked_state_and_children(self) -> None:
+        from bot.ai_help.session_router import SessionRouter, _format_user_prompt
+
+        client = ScriptedClient([
+            calls(("route_message", {"action": "steer", "reason": "Cancels the running check."})),
+        ])
+        router = SessionRouter(client, "router")
+        active = [
+            ActiveSessionSummary(
+                "sess-a", "best headwear for mining?", age_seconds=45.0,
+                state="waiting_for_children",
+                active_children=("t2 [researcher]: Sailing exp formula (running 42s)",),
+            ),
+            ActiveSessionSummary("sess-b", "what boost is active?", age_seconds=2.0),
+        ]
+        __ = await router.decide(active, "cancel that sailing check", channel_name="town1", caller_username="alice")
+        prompt = client.requests[0]["messages"][1]["content"]
+        self.assertIn("state=waiting_for_children", prompt)
+        self.assertIn("[parked on background checks]", prompt)
+        self.assertIn("live_children:", prompt)
+        self.assertIn("t2 [researcher]: Sailing exp formula (running 42s)", prompt)
+        self.assertIn("state=working", prompt)
+
+
+class ResearcherDraftHandoffTests(unittest.IsolatedAsyncioTestCase):
+    async def test_researcher_hands_off_draft_to_live_parent_and_skips_paste(self) -> None:
+        from bot.ai_help.document import DOCUMENT_URL_PLACEHOLDER
+
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        nest = base / "RavenNest"
+        (nest / "src").mkdir(parents=True)
+        (nest / "src" / "Sailing.cs").write_text("int Exp(int level) => level * 25;\n", encoding="utf-8")
+        sandbox = SourceSandbox.from_paths(ravennest=nest)
+        kb = KBStore(base / "kb")
+        await kb.ensure_repo()
+        paste = mock.AsyncMock(return_value="https://bin.example/never")
+
+        client = ScriptedClient([
+            calls(("src_read", {"repo": "ravennest", "path": "src/Sailing.cs"})),
+            calls(("document", {"action": "write", "title": "Sailing exp table",
+                                 "content": "# Sailing\n\n| Level | Exp |\n| --- | --- |\n| 50 | 1250 |"})),
+            calls(("kb_write_note", {
+                "path": "game/sailing-exp.md", "title": "Sailing Exp", "summary": "Exp formula.",
+                "body": "Exp = level x 25.", "sources": ["ravennest:src/Sailing.cs"],
+                "commit_message": "kb: sailing exp",
+            })),
+            text(f"Sailing exp is level x 25. Full table: {DOCUMENT_URL_PLACEHOLDER}"),
+        ])
+        researcher = CodeResearcher(client, "big", kb, sandbox, paste=paste)
+        requester = Requester(CTX, "sailing?", None, "sess-1")
+        job = ResearchJob(
+            id="job-draft", topic="sailing exp formula", reason="kb miss", existing_note_path=None,
+            requesters=[requester], key="sailing", created=0.0,
+        )
+        job.subscribers.append(ResearchSubscriber(
+            loop=asyncio.get_running_loop(),
+            notify=lambda _job: None,
+            is_alive=lambda: True,
+            adopt_requesters=[requester],
+        ))
+        answer = await researcher.run(job)
+        self.assertEqual(job.draft_title, "Sailing exp table")
+        self.assertIn("| 50 | 1250 |", job.draft_content)
+        self.assertNotIn(DOCUMENT_URL_PLACEHOLDER, answer)
+        self.assertIn("Sailing exp is level x 25.", answer)
+        paste.assert_not_awaited()
+        self.assertEqual(job.notes_written, ["game/sailing-exp.md"])
+        self.tmp.cleanup()
+
+
+if __name__ == "__main__":
+    unittest.main()

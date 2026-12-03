@@ -79,10 +79,11 @@ Kept separate from `!ask` so longest-first command matching never collides with 
 - **Fast path (KB hit and/or live data):** Orchestrator replies directly to the message in <= 450 characters (leaving headroom under Twitch's 500-char limit and `@user ` mention).
 - **Long-form Markdown documents (deferred paste publishing):** When an answer genuinely cannot fit cleanly into a single Twitch message (e.g., a list of items, full skill/drop table, or multi-step guide), agents (`Orchestrator`, `DataAgent`, and `CodeResearcher`) draft and freely edit an in-memory Markdown document via the `document` tool (targeting BorkedBin's Python-Markdown flavor: `fenced_code` + pipe `tables`, 80-char title limit, blank lines before lists/tables, no raw HTML). Nothing is uploaded until the final reply is ready to send, at which point the draft is published once via `upload_to_bin(..., markdown=True)` (`utils/utils.py`) and its URL replaces `{{document_url}}` (or is appended cleanly). Cancelled, timed-out, errored, or cleared drafts never upload a paste.
 - **Deep research path (KB miss, stale note, or user requested deep lookup):**
-  1. Orchestrator enqueues a research job and immediately replies in chat, e.g.:
+  1. The Orchestrator delegates a `researcher` (or `audit`) subagent and immediately replies in chat, e.g.:
      `I don't have up-to-date notes on that — checking the game code, I'll ping you shortly.`
-  2. When the Code Researcher finishes, it updates the KB, commits, and posts a concise reply mentioning `@<caller_username>` in the originating channel.
-  3. If a deep research job is already running, the new request either joins a small bounded queue (default max depth 3) or replies that the researcher is busy.
+     That interim ack is posted at once (the "still working" preliminary/deferred notices are suppressed), the session parks in `waiting_for_children` with zero CPU/token usage, and its frontend timeout is suspended in favor of the researcher's own timeout.
+  2. When the Code Researcher finishes, it updates the KB, commits, and wakes the parked Orchestrator, which combines live data, the verified code findings, and the shared draft document into one final reply (the queue posts the researcher's raw answer directly only when the parent session died or nobody is parked on it, e.g. standalone `!aiaudit`).
+  3. If a deep research job is already running, the new request either joins the small bounded queue (default max depth 3) or replies that the researcher is busy.
 - **Output sanitization (anti-bot-trigger & anti-ping):**
   Uses the repo's existing invisible character `\U000e0000` (as in `utils/utils.py:unping` and `bot/ravenfallloc.py:unping`):
   1. Collapse newlines to spaces and strip leading `/` and `.` (defense-in-depth against Twitch slash commands).
@@ -127,21 +128,28 @@ OpenCode Go enforces rolling **5-hour (20%)** and **weekly (50%)** allowance cap
 
 ### 5.1 Chat Orchestrator (`bot/ai_help/orchestrator.py`)
 
-- **Role:** User-facing coordinator. Never reads raw game source code or raw `QueryClient` JSON directly.
-- **System prompt context:** Short persona + Twitch formatting rules (<= 450 chars, plain text, no markdown tables/headers, no leading `/` or `.`) + injected `kb/INDEX.md`.
+- **Role:** User-facing coordinator. Never reads raw game source code or raw `QueryClient` JSON directly. Delegates specialist work to session subagents (depth = 1: only the Orchestrator spawns subagents, never a child) and reads earlier sessions in the same channel.
+- **System prompt context:** Short persona + Twitch formatting rules (<= 450 chars, plain text, no markdown tables/headers, no leading `/` or `.`) + injected `kb/INDEX.md`. The system prompt (`messages[0]`) stays byte-identical across turns so the KV prompt cache prefix is preserved; per-request facts (caller metadata, `pending_tasks`, `recent_sessions`) live in the trusted metadata message (`messages[1]`).
+- **Reactive turn loop:** Each turn lets the model call tools until it writes a text-only reply. If subagents are still live when a turn ends, the Orchestrator parks in `waiting_for_children` (zero polling, zero tokens — an `asyncio.Event` wait combined with the steer wait): silently for fast `data` children, or after posting one sanitized interim ack to chat when a long-running `researcher`/`audit` child is pending (the frontend/deferred timeouts are suspended in favor of the child's own `AI_HELP_RESEARCHER_TIMEOUT_SECONDS + 60s` while parked). A child completion injects a `[Subagent tN ... completed]: <summary>` notice (with any handed-off document draft) and grants +3 synthesis steps up to `MAX_TOTAL_STEPS = 16`; a caller steer wakes the parked session so it can `task_message`/`task_cancel` the affected child. The `SessionRouter` sees the parked state and live children, so "cancel that sailing check" steers the parked session while "what boost is active?" opens a new one.
 - **Tools:**
   - `kb_read(paths: list[str]) -> dict[str, NoteContent]`
     Reads 1–3 Markdown notes from the KB, returning their body and frontmatter (`stale`, `stale_reason`, `game_version`).
   - `kb_search(query: str, limit: int = 5) -> list[SearchHit]`
     Lightweight local keyword search across `kb/` in case `INDEX.md` isn't specific enough.
   - `wiki_search(query: str, limit: int = 5)` & `wiki_read(page: str, section: str | None = None)` *(only exposed when `AI_HELP_WIKI_ENABLED=true` and `AI_HELP_KB_DIR` is set)*
-    Searches or reads the in-memory Ravenfall wiki snapshot (resolving slugs, titles, aliases, and `page.md#anchor` links; large pages return an outline until a section is passed). Every result includes `verified_notes` listing code-verified KB notes that cite `wiki:<slug>.md`. Trust order is **code-verified KB notes > wiki**; when answering from the wiki without a code-verified note, the reply attributes it ("the wiki says..."), and exact formulas or disputed claims still go to code research/audit.
-  - `query_live_data(question: str, town: str | None = None, target_user: str | None = None) -> str`
-    Delegates to the **Data Agent** with trusted caller/channel metadata attached. Can be called in parallel with `kb_read`.
+    Searches or reads the in-memory Ravenfall wiki snapshot (resolving slugs, titles, aliases, and `page.md#anchor` links; large pages return an outline until a section is passed). Every result includes `verified_notes` listing code-verified KB notes that cite `wiki:<slug>.md`. Trust order is **code-verified KB notes > wiki**; when answering from the wiki without a code-verified note, the reply attributes it ("the wiki says..."), and exact formulas or disputed claims still go to a researcher/audit subagent.
+  - `delegate_task(agent: "data" | "researcher" | "audit", title: str, task: str, mode: "async" | "wait" = "async", timeout_s?: number, town?: str, target_user?: str, existing_note_path?: str, suspected_issue?: str)` *(when any delegation backend is configured; backed by `bot/ai_help/subagents.py`)*
+    Starts a specialist child with a self-contained brief (children never see the parent's chat). `data` children are `DataAgent` conversations run as `asyncio` tasks on the Orchestrator's loop (up to 3 concurrently, 6 subagents per session); `mode='wait'` blocks up to `min(timeout_s, 45)` seconds for a quick result without cancelling the child on timeout or steer. `researcher`/`audit` children go through the existing `ResearchQueue` admission control (dedup, per-user cooldown, hourly/daily budget, queue depth; max 2 per session) and return `{status, queued, position?, retry_after_s?, message?}` — a denial keeps every "NOT queued" guardrail. A live parent subscribes to the job, so the queue wakes it cross-loop (`loop.call_soon_threadsafe`) when the job finishes; if the parent session died first, the queue falls back to posting the researcher's answer directly to chat.
+  - `task_status(task_id?: str)`
+    Inspects one child by `task_id`, or lists all session children plus other pending background tasks. Reading a completed child's summary marks it delivered. The prompt forbids polling running tasks in a loop.
+  - `task_message(task_id: str, message: str, mode: "async" | "wait" = "async", timeout_s?: number)`
+    Steers a running child (its steer inbox is drained on its next step, +2 data steps / +4 researcher steps); a queued background check appends the clarification to its brief (sole requester or moderator only); a completed `data` child resumes its saved conversation — preserving the KV cache prefix and earlier tool results — with at most 2 follow-ups per child.
+  - `task_cancel(task_id?: str, all?: bool, reason?: str)`
+    Stops one child, the sole live child, all live children, or a cross-session background job id from `other_pending_tasks`. Cancels the child's `asyncio` task or calls `ResearchQueue.cancel()` (owner/moderator permissions apply) and rolls back any partial `DraftDocument` edits of cancelled `data` children via `doc.restore_if_token(...)`.
+  - `session_list(query?: str, caller?: str, limit: int = 8)` & `session_read(session_id: str, include_document: bool = True, doc_start_line?: int, doc_end_line?: int)` *(when a session history store is attached; `bot/ai_help/session_store.py`)*
+    List and read earlier `!ask` sessions in the same channel — full question, follow-ups, subagent summaries, notes/wiki consulted, final reply, and the session's Markdown document (paginated, capped at 10,000 chars per read). Sessions from other Twitch channels are invisible, and free-text replies of a session that read the caller's private data (e.g. `get_town_bot_state` credit lookups, flagged on the digest) are omitted when a different viewer reads it. The trusted metadata also carries a compact `recent_sessions` hint (3 newest sessions in this channel within 2 hours, the caller's own first) so "add crafting costs to that table" can jump straight to `session_read`.
   - `document(action: "write" | "append" | "edit" | "read" | "clear", ...)` *(when paste upload is configured)*
-    Manages the session's mutable in-memory Markdown draft (capped at 64 KB, 80-char title, BorkedBin Python-Markdown flavor with non-blocking lint hints). Shared with the **Data Agent** (with rollback on steer-cancel). Only uploaded once via `upload_to_bin(..., markdown=True)` when the final reply is ready to send (`{{document_url}}` substitution or auto-append).
-  - `request_deep_research(topic: str, reason: str, existing_note_path: str | None = None) -> ResearchTicket`
-    Checks cooldowns/quotas/dedup; if allowed, enqueues a **Code Researcher** job and returns `{status: "queued" | "already_in_progress" | "cooldown" | "budget_exhausted", position?: int, retry_after_s?: int}`.
+    Manages the session's mutable in-memory Markdown draft (capped at 64 KB, 80-char title, BorkedBin Python-Markdown flavor with non-blocking lint hints). Shared with the **Data Agent** (with rollback on cancel) and with **researcher/audit children** (which hand their draft back to the parent instead of uploading a separate paste when a live parent is subscribed). Only uploaded once via `upload_to_bin(..., markdown=True)` when the final reply is ready to send (`{{document_url}}` substitution or auto-append).
 
 ### 5.2 Data Agent (`bot/ai_help/data_agent.py`)
 
@@ -177,15 +185,17 @@ OpenCode Go enforces rolling **5-hour (20%)** and **weekly (50%)** allowance cap
   - `get_highscore(skill: str | None = None, page: int = 1, per_page: int = 25) -> dict`
     Returns a paged global RavenNest highscore leaderboard (overall or per skill, capped at 25 per page).
   - `document(action: "write" | "append" | "edit" | "read" | "clear", ...)` *(when delegated from an Orchestrator session with paste upload configured)*
-    Shares the Orchestrator's in-memory Markdown draft so large tables/lists can be written directly without hitting the 12 KB tool-result truncation cap (rolled back automatically if cancelled by a user steer).
+    Shares the Orchestrator's in-memory Markdown draft so large tables/lists can be written directly without hitting the 12 KB tool-result truncation cap (rolled back automatically if the child is cancelled).
   - `get_current_time()` & `leave_feedback(...)` *(when `kb` is configured)*.
+- **Conversation API:** `build_initial_messages(...)` plus `run_conversation(messages, ctx, ..., drain_steer=...)` let the `SubagentManager` start a `data` child, steer it mid-run (its steer inbox is drained on the next step, granting extra tool steps), and resume its saved conversation after completion with the KV cache prefix intact.
 - **Data source coverage:** Pure read-only access across PipeSQL query-server tables (`session`, `village`, `multiplier`, `dungeon`, `raid`, `ferry`, `players`, `islands`, `redeemables`; `observed` and `settings` excluded), RavenNest/`ravenpy` public & auth-token endpoints, and read-only MultiChat/channelbot state. Direct in-game command execution is intentionally excluded from the Data Agent.
 - **Output:** Compact factual summary (plain text or small structured block) returned to the Orchestrator; never posts directly to chat.
 
 ### 5.3 Code Researcher (`bot/ai_help/researcher.py`)
 
 - **Role:** Larger model running asynchronously in a background worker (`asyncio.Queue`, concurrency = 1). Explores the game source and bot docs, writes or updates Markdown KB notes, and returns a concise chat answer.
-- **Deduplication:** If an equivalent topic is already queued or running, attach the new requester to the existing job so both get pinged (or coalesce) instead of running twice.
+- **Deduplication:** If an equivalent topic is already queued or running, attach the new requester to the existing job so both get pinged (or coalesce) instead of running twice. A live parent-Orchestrator subscriber is woken cross-loop on completion; each requester is delivered either by its parent (unified reply) or, if that parent session died, by the queue's direct chat post.
+- **Steering:** `ResearchJob.steer_inbox` lets a parent Orchestrator steer a running job mid-research (`task_message`), and `extra_instructions` clarifications are folded into the brief before a queued job starts. Both are blocked politely for non-moderators when other viewers are deduplicated onto the same job.
 - **Read-only Source Tools (strictly sandboxed):**
   - Allowed roots (configured in `Settings`):
     - `ravenfall_legacy` — local clone pinned to latest release tag.
@@ -209,7 +219,7 @@ OpenCode Go enforces rolling **5-hour (20%)** and **weekly (50%)** allowance cap
     - Automatically stamps `game_version`, `ravennest_sha`, `ravenbot_sha`, `updated_at`, and clears `stale: false` / `stale_reason: null`.
     - Regenerates `kb/INDEX.md` and creates an automated git commit under the KB write lock.
   - `kb_delete_note(path: str, reason: str)` (respects `locked: true`, commits deletion).
-- **Completion:** Posts the final <= 450-char answer to the originating Twitch channel mentioning `@<caller_username>`.
+- **Completion:** When a live parent-Orchestrator is subscribed, the job's answer (and any drafted Markdown document, handed off via `draft_title`/`draft_content` instead of a separate paste upload) is returned to that parent, which combines it with live data and the shared draft into one unified chat reply. When running standalone (`!aiaudit`) or when the parent died while waiting, the queue posts the final <= 450-char answer to the originating Twitch channel mentioning `@<caller_username>`.
 
 ### 5.4 Source Sync & Invalidation Worker (`bot/ai_help/sync.py` + `bot/ai_help/invalidator.py`)
 
@@ -289,11 +299,12 @@ logs/ai_help/
 
 ### What Each Transcript Captures
 
-- **Header:** `session_id`, timestamp, trigger type (`ask` | `research` | `invalidation`), channel, caller username/role, raw question, and models used.
+- **Header:** `session_id`, timestamp, trigger type (`ask` | `research` | `invalidation`), channel (name + id), caller username/role (+ Twitch user id), raw question, and models used.
 - **Action timeline:** Every agent turn in chronological order:
   - Tool calls with tool name, arguments, duration, and summarized/truncated result.
-  - Sub-agent delegations (Data Agent / Code Researcher) linked by `session_id`.
+  - Sub-agent events: `subagent_spawn`, `subagent_complete`, `subagent_message`, `subagent_cancel`, and `waiting_for_children` parking snapshots (with live children).
   - Side effects highlighted clearly: **paste URLs created**, **KB notes written/updated/deleted** (with git commit SHA), and **notes marked stale**.
+- **Session digest:** A single `session_digest` record written before the footer, capturing the question, steers, notes/wiki consulted, compact subagent entries, document title/content, interim replies, final reply, and outcome — the same `SessionDigest` the session-history tools read back (`AI_HELP_SESSION_HISTORY_DAYS`, default 7, bounds the disk backfill; legacy transcripts without a digest record are reconstructed from their header/events/footer).
 - **Footer:** Total duration, step counts, token usage (prompt / completion / cached), final sanitized chat reply, and any errors or cooldown hits.
 - **Retention:** Automatic cleanup of transcript folders older than `AI_HELP_TRANSCRIPT_RETENTION_DAYS` (default `30`).
 
@@ -342,6 +353,8 @@ AI_HELP_RAVENNEST_DIR=
 AI_HELP_RAVENBOT_DIR=
 AI_HELP_TRANSCRIPTS_DIR=logs/ai_help
 AI_HELP_TRANSCRIPT_RETENTION_DAYS=30
+# How many days of earlier !ask transcripts the session-history tools read back
+AI_HELP_SESSION_HISTORY_DAYS=7
 
 # Upstream git URLs for auto-sync
 AI_HELP_RAVENFALL_LEGACY_REPO=https://github.com/zerratar/Ravenfall-Legacy.git
@@ -381,7 +394,10 @@ bot/
     ├── transcript.py         # Structured JSONL + Markdown session transcript writer & retention
     ├── kb.py                 # KBStore: frontmatter parsing, INDEX.md gen, search, git lock & commits
     ├── sandbox.py            # Path validation, safe glob/grep/read, AST math evaluator
-    ├── orchestrator.py       # Chat Orchestrator loop & prompt
+    ├── orchestrator.py       # Chat Orchestrator reactive turn loop & prompt
+    ├── subagents.py          # T3-style SubagentManager: delegate_task/task_status/task_message/task_cancel
+    ├── session_store.py      # SessionHistoryStore: hot ring buffer + disk backfill, session_list/session_read
+    ├── session_router.py     # Fast router deciding steer-vs-new-session for overlapping !asks
     ├── data_agent.py         # Data Agent loop & QueryClient/ravenpy read-only tool wrappers
     ├── researcher.py         # Async ResearchQueue + Code Researcher agent loop
     ├── sync.py               # Git release/branch updater for Ravenfall-Legacy, RavenNest & RavenBot
@@ -400,7 +416,7 @@ bot/
    - Deliverable: `!ask` answers questions from a real git-backed KB repo with kill switch, user bans, cooldowns, transcripts, and output sanitization.
 2. **Phase 2 — Data Agent**
    - Build `data_agent.py` with read-only wrappers for `QueryClient`, `RFChannel`, `ravenpy`, and item values.
-   - Wire `query_live_data` into the Orchestrator (supporting parallel calls with `kb_read`).
+   - Wire `data` subagent delegation into the Orchestrator (`delegate_task`, runnable in parallel with `kb_read`).
    - Deliverable: `!ask` answers live town, boost, event, stream quest, character, and item questions.
 3. **Phase 3 — Code Researcher**
    - Build `sandbox.py` and `researcher.py` with bounded concurrency, dedup, cooldowns/budgets, citation validation, and async `@user` follow-up replies.
@@ -409,6 +425,10 @@ bot/
    - Build `sync.py` (release-tag pinning for `Ravenfall-Legacy`, branch tracking for `RavenNest` & `RavenBot`) and `invalidator.py` (deterministic `sources:` diff + Invalidation Agent).
    - Hook into `AiHelpService` background loop and wire up the `!aisync [repo]` command.
    - Deliverable: Patches automatically update source clones and flag stale KB notes for lazy refresh.
+5. **Phase 5 — T3-Style Subagent Delegation & Previous-Session Reading**
+   - Build `subagents.py` (`SubagentManager` with the four delegation tools, reactive wakeup, steering/resume, cancellation with document rollback) and `session_store.py` (`SessionHistoryStore` with hot ring buffer + lazy disk backfill, `session_list`/`session_read`, channel scoping and private-data redaction).
+   - Replace the orchestrator's bespoke delegation tools with the unified tool surface, add the reactive `working` ↔ `waiting_for_children` turn loop with interim acks, write `session_digest` records into transcripts, and inject the `recent_sessions` metadata hint.
+   - Deliverable: one `!ask` can fan out live lookups and background code checks and combine them into a single unified reply (or fall back to direct chat delivery if the session dies), and follow-ups can read earlier sessions — including their published documents — in the same channel.
 
 ---
 
@@ -419,8 +439,10 @@ Using the repo's existing `unittest` runner (`uv run --no-sync python -m unittes
 - `tests/test_ai_help_kb.py` — Temp git repo tests for frontmatter round-tripping, `INDEX.md` generation, `locked: true` enforcement, concurrent write serialization, and automated git commits.
 - `tests/test_ai_help_sandbox.py` — Path traversal (`..`), symlink escape, file size caps, and allowlist enforcement.
 - `tests/test_ai_help_agents.py` — Mocked OpenCode Go client testing:
-  - Orchestrator KB hit, KB miss → research enqueue, and cooldown/budget fallback.
+  - Orchestrator KB hit, KB miss → researcher delegation, and cooldown/budget fallback.
   - Data Agent with fake `QueryClient` / `RavenNest` responses and trusted caller metadata injection.
   - Researcher tool loop, citation requirement, deduplication, and Twitch output sanitization (leading symbols wrapped + random `\U000e0000` insertions, `@` words unpinged, length cap respected post-sanitization).
+- `tests/test_ai_help_subagents.py` — The four delegation tools: async/wait delegation, timeout/steer without cancelling, parallel data fan-out with reactive wakeup, steering and KV-cache-preserving resume, cancellation with document rollback, researcher admission control, interim acks and `waiting_for_children` parking, deduped multi-user wakeup, crashed-parent fallback, `!aiaudit` regression, cross-loop wakeup, and parked-session router prompts.
+- `tests/test_ai_help_session_history.py` — `SessionDigest` roundtrips and privacy redaction, the hot ring buffer with keyword/caller filters and channel isolation, lazy disk backfill (fresh and legacy transcripts, invalidation/old-day skipping), the `session_list`/`session_read` tools, the `recent_sessions` hint, and a service-level follow-up `!ask` that reads an earlier session's document.
 - `tests/test_ai_help_invalidation.py` — Temp git repo diffs verifying deterministic `sources:` invalidation + mocked Invalidation Agent flagging indirect impacts.
 - `tests/test_ai_help_wiki.py` — Offline tests for wiki HTML parsing/Markdown conversion, async dumping and KB git swap/commit semantics, `KBStore` `wiki/` isolation, `WikiStore` sectioning/aliases/outlines/search/`verified_notes`, researcher wiki+code citation rules, orchestrator tool gating, and `!aisync wiki` / `!aistatus`.

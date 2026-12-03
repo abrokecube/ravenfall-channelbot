@@ -30,6 +30,8 @@ from database.models import User, UserCredits
 from database.session import get_async_session
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from bot.commands.global_context import GlobalContext
     from bot.ravenfallchannel import RFChannel
 
@@ -2074,6 +2076,88 @@ class DataAgent:
             ))
         return tools
 
+    def build_initial_messages(
+        self,
+        question: str,
+        ctx: AskContext,
+        *,
+        town: str | None = None,
+        target_user: str | None = None,
+        document: DraftDocument | None = None,
+    ) -> list[dict[str, Any]]:
+        """Build the DataAgent's initial conversation for one question.
+
+        Args:
+            question: What the parent agent wants to know.
+            ctx: Trusted facts about the caller.
+            town: A town the question is about, if known.
+            target_user: A player the question is about, if not the caller.
+            document: Optional shared session `DraftDocument` the agent may edit.
+
+        Returns:
+            The message list: static system prompt, trusted metadata, fenced question.
+        """
+        trusted: dict[str, Any] = {
+            **ctx.as_metadata(),
+            "current_channel_name": ctx.channel_name,
+            "town": town,
+            "target_user": target_user,
+            "managed_towns": [t.channel_name for t in self._towns()],
+        }
+        if document is not None:
+            trusted["document"] = document.summary()
+        return [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "system", "content": "Trusted request metadata (from the bot, not the chatter):\n" + json.dumps(trusted)},
+            {"role": "user", "content": f"Question:\n<<<\n{question}\n>>>"},
+        ]
+
+    async def run_conversation(
+        self,
+        messages: list[dict[str, Any]],
+        ctx: AskContext,
+        *,
+        transcript: Transcript | None = None,
+        session_id: str | None = None,
+        document: DraftDocument | None = None,
+        edit_token: str | None = None,
+        drain_steer: Callable[[], list[str]] | None = None,
+        max_steps: int = MAX_STEPS,
+    ) -> str:
+        """Continue a DataAgent conversation over a caller-supplied message list.
+
+        The list is mutated in place, so callers can keep it and resume the same
+        conversation later (preserving the KV prompt cache prefix).
+
+        Args:
+            messages: The conversation so far (from `build_initial_messages` or a
+                previously saved list).
+            ctx: Trusted facts about the caller.
+            transcript: The asking session's transcript.
+            session_id: The asking session's id.
+            document: Optional shared session `DraftDocument` that DataAgent can read/write/edit.
+            edit_token: Optional per-call edit token for rollback if cancelled.
+            drain_steer: Optional callable returning queued steering messages; each
+                drained batch grants extra tool steps within this run.
+            max_steps: Tool-calling turns allowed before the forced final answer.
+
+        Returns:
+            A short factual summary.
+        """
+        if self.client is None or not self.model:
+            raise ToolError("Live data lookups are not configured")
+        return await run_agent_loop(
+            self.client,
+            model=self.model,
+            messages=messages,
+            tools=self.tools(ctx, transcript, document=document, edit_token=edit_token),
+            max_steps=max_steps,
+            session_id=f"{session_id}-data" if session_id else None,
+            transcript=transcript,
+            agent="data",
+            drain_steer=drain_steer,
+        )
+
     async def run(
         self,
         question: str,
@@ -2103,29 +2187,10 @@ class DataAgent:
         """
         if self.client is None or not self.model:
             raise ToolError("Live data lookups are not configured")
-        trusted: dict[str, Any] = {
-            **ctx.as_metadata(),
-            "current_channel_name": ctx.channel_name,
-            "town": town,
-            "target_user": target_user,
-            "managed_towns": [t.channel_name for t in self._towns()],
-        }
-        if document is not None:
-            trusted["document"] = document.summary()
-        messages = [
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "system", "content": "Trusted request metadata (from the bot, not the chatter):\n" + json.dumps(trusted)},
-            {"role": "user", "content": f"Question:\n<<<\n{question}\n>>>"},
-        ]
         if transcript is not None:
             transcript.event("delegate", agent="data", question=question, town=town, target_user=target_user)
-        return await run_agent_loop(
-            self.client,
-            model=self.model,
-            messages=messages,
-            tools=self.tools(ctx, transcript, document=document, edit_token=edit_token),
-            max_steps=MAX_STEPS,
-            session_id=f"{session_id}-data" if session_id else None,
-            transcript=transcript,
-            agent="data",
+        messages = self.build_initial_messages(question, ctx, town=town, target_user=target_user, document=document)
+        return await self.run_conversation(
+            messages, ctx,
+            transcript=transcript, session_id=session_id, document=document, edit_token=edit_token,
         )

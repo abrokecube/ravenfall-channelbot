@@ -18,7 +18,8 @@ import threading
 import time
 import uuid
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import Any, Awaitable, Callable, Literal
 
 from rapidfuzz import fuzz
@@ -29,11 +30,14 @@ from bot.ai_help.document import (
     DraftDocument,
     finalize_document_reply,
     make_document_tool,
+    normalize_title,
+    strip_document_placeholder,
 )
 from bot.ai_help.kb import KBStore, make_feedback_tool
 from bot.ai_help.memory import MemoryStore, format_always_for_researcher
 from bot.ai_help.sandbox import REPO_NAMES, SourceSandbox, SourceSession, safe_eval
 from bot.ai_help.sanitize import reply_budget, sanitize, split_for_chat, with_mention
+from bot.ai_help.session_store import SessionDigest
 from bot.ai_help.transcript import Transcript
 from bot.ai_help.types import Requester, ResearchTicket, Tool, make_time_tool
 from bot.ai_help.wiki.store import WikiStore
@@ -43,6 +47,7 @@ logger = logging.getLogger(__name__)
 CODE_SOURCE_PREFIXES = tuple(f"{name}:" for name in REPO_NAMES)
 
 DEDUP_SIMILARITY = 88
+RESEARCHER_STEPS_PER_STEER = 4
 FAILED_REPLY = "Sorry, I couldn't finish looking into that. Try asking again later."
 _STOPWORDS = frozenset("a an the of to in on for how what is are does do i my me and or with check game code exact".split())
 
@@ -103,6 +108,26 @@ def topic_key(topic: str) -> str:
 
 
 @dataclass
+class ResearchSubscriber:
+    """A live parent orchestrator waiting on a research job.
+
+    Args:
+        loop: The parent's event loop (a twitchAPI loop, not the queue's main loop).
+        notify: Called with the finished `ResearchJob` on the parent's loop.
+        is_alive: Returns False once the parent session has ended, so the queue
+            falls back to posting the answer directly to chat.
+        adopt_requesters: Requesters whose chat replies this parent will deliver.
+        owner: The parent's `SubagentManager`, for removing its own subscription.
+    """
+
+    loop: asyncio.AbstractEventLoop
+    notify: Callable[["ResearchJob"], None]
+    is_alive: Callable[[], bool]
+    adopt_requesters: list["Requester"] = field(default_factory=list)
+    owner: Any = None
+
+
+@dataclass
 class ResearchJob:
     """A research or audit topic and everyone waiting on it."""
 
@@ -118,6 +143,48 @@ class ResearchJob:
     status: str = "queued"
     answer: str | None = None
     error: str | None = None
+    steer_inbox: deque[str] = field(default_factory=deque)
+    extra_instructions: list[str] = field(default_factory=list)
+    subscribers: list[ResearchSubscriber] = field(default_factory=list)
+    notes_written: list[str] = field(default_factory=list)
+    draft_title: str | None = None
+    draft_content: str | None = None
+
+    def drain_steers(self) -> list[str]:
+        """Drain and return any steering messages queued by a parent orchestrator."""
+        out: list[str] = []
+        while self.steer_inbox:
+            out.append(self.steer_inbox.popleft())
+        return out
+
+    def live_subscribers(self) -> list[ResearchSubscriber]:
+        """Subscribers whose parent session is still alive."""
+        return [sub for sub in self.subscribers if sub.is_alive()]
+
+
+def post_research_answer(requester: Requester, text: str) -> Awaitable[None]:
+    """Post one sanitized research answer part to a requester's chat.
+
+    Args:
+        requester: Who asked and how to reach them.
+        text: The job's answer text (already unsanitized model output).
+
+    Returns:
+        A coroutine that sends the reply (at most two Twitch messages).
+    """
+    return _post_research_answer(requester, text)
+
+
+async def _post_research_answer(requester: Requester, text: str) -> None:
+    username = requester.context.caller_username
+    budget = reply_budget(username)
+    parts = split_for_chat(text, budget, max_parts=2)
+    if parts is None:
+        parts = [sanitize(text, budget)]
+    for i, part in enumerate(parts):
+        if i == 0 and not requester.context.message_id:
+            part = with_mention(username, text) if len(parts) == 1 else f"@{username} {part}".rstrip()
+        await requester.send(part)
 
 
 class ResearchQueue:
@@ -310,6 +377,24 @@ class ResearchQueue:
                     "requesters": [r.context.caller_username for r in job.requesters],
                 })
         return out
+
+    def get_job(self, job_id: str | None) -> ResearchJob | None:
+        """Return the live (queued or running) job with this id, or None.
+
+        Args:
+            job_id: The job id from a `ResearchTicket`.
+
+        Returns:
+            The `ResearchJob`, or None if no such job is queued or running.
+        """
+        clean = str(job_id or "").strip()
+        if not clean:
+            return None
+        with self._lock:
+            for job in (*self._active.values(), *self._queue):
+                if job.id == clean and job.status != "cancelled":
+                    return job
+        return None
 
     def cancel(
         self,
@@ -524,7 +609,7 @@ class ResearchQueue:
             await self._wake.wait()
 
     async def run_job(self, job: ResearchJob) -> None:
-        """Runs one job and posts its answer to every requester."""
+        """Runs one job, notifies live parent orchestrators, and posts to the rest."""
         task: asyncio.Task[str] | None = None
         cancelled_explicitly = False
         try:
@@ -563,23 +648,38 @@ class ResearchQueue:
                 requesters = list(job.requesters)
             self.history.append(job)
         if cancelled_explicitly:
+            self._notify_subscribers(job)
             return
+        self._notify_subscribers(job)
         text = job.answer if job.status == "done" and job.answer and job.answer.strip() else FAILED_REPLY
         for requester in requesters:
             if requester.send is None:
                 continue
+            adopted_by_live_parent = any(
+                requester is adopted and sub.is_alive()
+                for sub in job.subscribers
+                for adopted in sub.adopt_requesters
+            )
+            if adopted_by_live_parent:
+                continue
             try:
-                username = requester.context.caller_username
-                budget = reply_budget(username)
-                parts = split_for_chat(text, budget, max_parts=2)
-                if parts is None:
-                    parts = [sanitize(text, budget)]
-                for i, part in enumerate(parts):
-                    if i == 0 and not requester.context.message_id:
-                        part = with_mention(username, text) if len(parts) == 1 else f"@{username} {part}".rstrip()
-                    await requester.send(part)
+                await post_research_answer(requester, text)
             except Exception:
                 logger.warning("Couldn't post research answer to %s", requester.context.channel_name, exc_info=True)
+
+    @staticmethod
+    def _notify_subscribers(job: ResearchJob) -> None:
+        """Wake every live parent orchestrator waiting on this job, cross-loop."""
+        for sub in job.subscribers:
+            if not sub.is_alive():
+                continue
+            loop = sub.loop
+            if loop.is_closed():
+                continue
+            try:
+                __ = loop.call_soon_threadsafe(sub.notify, job)
+            except RuntimeError:
+                continue
 
 
 class CodeResearcher:
@@ -761,13 +861,20 @@ class CodeResearcher:
         return tools
 
     async def run(self, job: ResearchJob) -> str:
-        """Researches or audits the job's topic. Returns the chat answer (unsanitized)."""
+        """Researches or audits the job's topic. Returns the chat answer (unsanitized).
+
+        When the job has a live parent-orchestrator subscriber, any drafted Markdown
+        document is handed back through `job.draft_title`/`job.draft_content` instead
+        of being uploaded, and the queue lets the parent deliver the final reply.
+        """
         first = job.requesters[0] if job.requesters else None
         transcript = Transcript(
             self.transcripts_dir,
             "audit" if job.mode == "audit" else "research",
             channel=first.context.channel_name if first else None,
             caller=first.context.caller_username if first else None,
+            channel_id=first.context.channel_id if first else None,
+            caller_user_id=first.context.caller_user_id if first else None,
             question=job.topic,
             parent_session_id=first.parent_session_id if first else None,
             models={"researcher": self.model},
@@ -794,6 +901,8 @@ class CodeResearcher:
             user_parts = [f"Research topic:\n<<<\n{job.topic}\n>>>", f"Why: {job.reason}"]
             if job.existing_note_path:
                 user_parts.append(f"Existing (stale or incomplete) note to update: {job.existing_note_path}")
+        for extra in job.extra_instructions:
+            user_parts.append(f"Clarification added before the check started (from the parent assistant):\n<<<\n{extra}\n>>>")
         if first is not None:
             user_parts.append(f"Original chat question:\n<<<\n{first.question}\n>>>")
         system_content = SYSTEM_PROMPT.format(repos=", ".join(self.sandbox.available()) or "none")
@@ -836,6 +945,8 @@ class CodeResearcher:
                     session_id=f"research-{job.id}",
                     transcript=transcript,
                     agent="researcher",
+                    drain_steer=job.drain_steers,
+                    steps_per_steer=RESEARCHER_STEPS_PER_STEER,
                 )
                 has_code_read = any(f.startswith(CODE_SOURCE_PREFIXES) for f in session.read_files)
                 if answer and not state["notes_written"] and has_code_read:
@@ -868,22 +979,33 @@ class CodeResearcher:
                     except Exception:
                         logger.warning("Researcher wrap-up kb_write_note failed for job %s", job.id, exc_info=True)
                 first_budget = reply_budget(first.context.caller_username) if first else 450
-                answer, paste_url = await finalize_document_reply(
-                    doc=doc,
-                    reply=answer,
-                    paste=self.paste,
-                    fallback_title=f"Research: {job.topic}",
-                    budget=first_budget,
-                    client=self.client,
-                    model=self.model,
-                    messages=messages,
-                    tools=tools,
-                    session_id=f"research-{job.id}",
-                    transcript=transcript,
-                    agent="researcher",
-                )
-                if paste_url:
-                    state["pastes"] += 1
+                if doc is not None and not doc.is_empty() and job.live_subscribers():
+                    job.draft_title = normalize_title(doc.title) or normalize_title(job.topic) or "Document"
+                    job.draft_content = doc.content
+                    answer = strip_document_placeholder(answer)
+                    transcript.event(
+                        "document_handoff",
+                        title=job.draft_title,
+                        bytes=doc.byte_size(),
+                        to_subscribers=len(job.live_subscribers()),
+                    )
+                else:
+                    answer, paste_url = await finalize_document_reply(
+                        doc=doc,
+                        reply=answer,
+                        paste=self.paste,
+                        fallback_title=f"Research: {job.topic}",
+                        budget=first_budget,
+                        client=self.client,
+                        model=self.model,
+                        messages=messages,
+                        tools=tools,
+                        session_id=f"research-{job.id}",
+                        transcript=transcript,
+                        agent="researcher",
+                    )
+                    if paste_url:
+                        state["pastes"] += 1
         except TimeoutError:
             transcript.error("research timed out")
             raise
@@ -891,6 +1013,37 @@ class CodeResearcher:
             transcript.error(repr(e))
             raise
         finally:
+            job.notes_written = list(state["notes_written"])
             transcript.event("files_read", files=sorted(session.read_files), notes_written=state["notes_written"])
+            self._record_session_digest(job, transcript, answer)
             await transcript.close(answer)
         return answer
+
+    @staticmethod
+    def _record_session_digest(job: ResearchJob, transcript: Transcript, answer: str) -> None:
+        """Write a compact `session_digest` event so earlier sessions stay readable.
+
+        Args:
+            job: The finished research or audit job.
+            transcript: The job's transcript.
+            answer: The final chat answer, if any.
+        """
+        first = job.requesters[0] if job.requesters else None
+        digest = SessionDigest(
+            session_id=transcript.session_id,
+            trigger=job.mode,
+            started_at=transcript.started.isoformat(),
+            finished_at=datetime.now(UTC).isoformat(),
+            channel_name=first.context.channel_name if first else "",
+            channel_id=first.context.channel_id if first else "",
+            caller_username=first.context.caller_username if first else "",
+            caller_user_id=first.context.caller_user_id if first else None,
+            question=job.topic,
+            steers=list(job.extra_instructions),
+            notes_written=list(job.notes_written),
+            document_title=job.draft_title,
+            document_content=job.draft_content,
+            final_reply=answer or None,
+            outcome_reason=job.status,
+        )
+        transcript.event("session_digest", **digest.to_event())

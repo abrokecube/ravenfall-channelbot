@@ -95,6 +95,7 @@ class Settings:
     ai_help_ravenbot_dir: str = ""
     ai_help_transcripts_dir: str = "logs/ai_help"
     ai_help_transcript_retention_days: int = 30
+    ai_help_session_history_days: int = 7
     ai_help_ravenfall_legacy_repo: str = "https://github.com/zerratar/Ravenfall-Legacy.git"
     ai_help_ravennest_repo: str = "https://github.com/zerratar/RavenNest.git"
     ai_help_ravenbot_repo: str = "https://github.com/zerratar/RavenBot.git"
@@ -198,6 +199,7 @@ _AI_HELP_STR_FIELDS = (
 
 _AI_HELP_INT_FIELDS = (
     ("ai_help_transcript_retention_days", "AI_HELP_TRANSCRIPT_RETENTION_DAYS"),
+    ("ai_help_session_history_days", "AI_HELP_SESSION_HISTORY_DAYS"),
     ("ai_help_wiki_sync_interval_minutes", "AI_HELP_WIKI_SYNC_INTERVAL_MINUTES"),
     ("ai_help_legacy_sync_interval_minutes", "AI_HELP_LEGACY_SYNC_INTERVAL_MINUTES"),
     ("ai_help_ravennest_sync_interval_minutes", "AI_HELP_RAVENNEST_SYNC_INTERVAL_MINUTES"),

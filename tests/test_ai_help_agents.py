@@ -448,35 +448,58 @@ class OrchestratorTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("3 times", note["body"])
 
     async def test_kb_miss_queues_research(self):
-        queue = ResearchQueue(mock.AsyncMock(return_value="x"))
+        queue = ResearchQueue(mock.AsyncMock(return_value="verified: sailing exp is level x 25"))
         submitted = []
 
-        def research(topic, reason, existing, ctx, question, parent):
-            ticket = queue.submit(topic, reason, existing, Requester(ctx, question, None, parent))
+        def research(topic, reason, existing, ctx, question, parent, requester=None):
+            ticket = queue.submit(topic, reason, existing, requester or Requester(ctx, question, None, parent))
             submitted.append((topic, existing, parent))
             return ticket
 
         client = ScriptedClient([
             calls(("kb_read", {"paths": ["game/sailing.md"]})),
-            calls(("request_deep_research", {"topic": "sailing exp formula", "reason": "note is stale",
-                                             "existing_note_path": "game/sailing.md"})),
+            calls(("delegate_task", {
+                "agent": "researcher",
+                "title": "Sailing exp formula",
+                "task": "Find the exact sailing exp formula in the game code.",
+                "existing_note_path": "game/sailing.md",
+            })),
             text("Checking the game code, I'll ping you shortly."),
+            text("Sailing exp is level x 25, verified from the code."),
         ])
-        orch = Orchestrator(client, "small", self.kb, research=research)
-        result = await orch.ask(CTX, "what is the sailing exp formula?", self.transcript)
+        queue.start()
+        try:
+            orch = Orchestrator(client, "small", self.kb, research=research, research_queue=queue)
+            result = await orch.ask(CTX, "what is the sailing exp formula?", self.transcript)
+        finally:
+            await queue.stop()
         self.assertEqual(result.research.status, "queued")
-        self.assertEqual(submitted, [("sailing exp formula", "game/sailing.md", self.transcript.session_id)])
+        self.assertEqual(submitted, [(
+            "Find the exact sailing exp formula in the game code.",
+            "game/sailing.md",
+            self.transcript.session_id,
+        )])
         self.assertTrue(client.tool_results(1)[0]["game/sailing.md"]["stale"])
-        self.assertEqual(client.tool_results(2)[0], {"status": "queued", "queued": True, "position": 1})
-        self.assertIn("request_deep_research", client.requests[0]["tools"])
+        delegated = client.tool_results(2)[0]
+        self.assertEqual(delegated["status"], "queued")
+        self.assertEqual(delegated["agent"], "researcher")
+        self.assertEqual(delegated["research_job_id"], result.research.job_id)
+        self.assertIn("delegate_task", client.requests[0]["tools"])
+        # The parked orchestrator was woken by the finished job and used its summary.
+        final_req = client.requests[3]
+        self.assertIn("[Subagent t1 (researcher", final_req["messages"][-1]["content"])
+        self.assertIn("verified: sailing exp is level x 25", final_req["messages"][-1]["content"])
+        self.assertEqual(result.reply, "Sailing exp is level x 25, verified from the code.")
+        self.assertTrue(any(e["kind"] == "waiting_for_children" for e in self.transcript.events))
 
     async def test_research_cooldown_falls_back_to_kb_answer(self):
-        def research(*_args):
+        def research(*_args, **_kwargs):
             from bot.ai_help.types import ResearchTicket
             return ResearchTicket("cooldown", retry_after_s=120)
 
         client = ScriptedClient([
-            calls(("request_deep_research", {"topic": "dungeon loot", "reason": "user asked to check code"})),
+            calls(("delegate_task", {"agent": "researcher", "title": "Dungeon loot",
+                                     "task": "check the code for dungeon loot"})),
             calls(("kb_read", {"paths": ["game/dungeons.md"]})),
             text("Can't check the code right now, but from my notes: each boss rolls loot 3 times."),
         ])
@@ -606,12 +629,17 @@ class OrchestratorTests(unittest.IsolatedAsyncioTestCase):
             release_tool.set()
 
         class SlowDataAgent:
-            async def run(self, *_args, **_kwargs) -> str:
+            def build_initial_messages(self, question, ctx, *, town=None, target_user=None, document=None):
+                return [{"role": "system", "content": "data"}, {"role": "user", "content": question}]
+
+            async def run_conversation(self, messages, ctx, *, transcript=None, session_id=None,
+                                       document=None, edit_token=None, drain_steer=None, max_steps=5):
                 await release_tool.wait()
                 return "woodcutting 77"
 
         client = ScriptedClient([
-            calls(("query_live_data", {"question": "my woodcutting"})),
+            calls(("delegate_task", {"agent": "data", "title": "My woodcutting",
+                                     "task": "What is my woodcutting level?", "mode": "wait"})),
             text("Looking up your character stats now, hang tight!"),
             text("Your woodcutting level is 77."),
         ])
@@ -628,11 +656,13 @@ class OrchestratorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(json.loads(prelim_req["messages"][-2]["content"]), {"status": "in_progress"})
         self.assertEqual(prelim_req["messages"][-1], {"role": "user", "content": PRELIMINARY_REPLY_PROMPT})
 
-        # Ensure the live conversation sent on step 2 was never mutated by the branch.
-        step2_req = client.requests[2]
-        self.assertEqual(step2_req["messages"][-1]["role"], "tool")
-        self.assertEqual(step2_req["messages"][-1]["content"], "woodcutting 77")
-        self.assertFalse(any(PRELIMINARY_REPLY_PROMPT in str(m.get("content", "")) for m in step2_req["messages"]))
+        # The wait-mode delegate returned the child's summary once it finished.
+        step3_req = client.requests[2]
+        delegate_result = json.loads(step3_req["messages"][-1]["content"])
+        self.assertEqual(delegate_result["status"], "completed")
+        self.assertEqual(delegate_result["summary"], "woodcutting 77")
+        # The live conversation sent on step 3 was never mutated by the branch.
+        self.assertFalse(any(PRELIMINARY_REPLY_PROMPT in str(m.get("content", "")) for m in step3_req["messages"]))
 
     async def test_preliminary_reply_cancelled_if_main_finishes_while_prelim_in_flight(self):
         sent: list[str] = []
@@ -685,10 +715,16 @@ class OrchestratorTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_preliminary_reply_skipped_when_research_already_queued(self):
         sent: list[str] = []
-        queue = ResearchQueue(mock.AsyncMock(return_value="x"))
+        release_research = asyncio.Event()
 
-        def research(topic, reason, existing, ctx, question, parent):
-            return queue.submit(topic, reason, existing, Requester(ctx, question, None, parent))
+        async def runner(job: ResearchJob) -> str:
+            await release_research.wait()
+            return "sailing exp verified"
+
+        queue = ResearchQueue(runner)
+
+        def research(topic, reason, existing, ctx, question, parent, requester=None):
+            return queue.submit(topic, reason, existing, requester or Requester(ctx, question, None, parent))
 
         async def on_prelim(msg: str) -> None:
             sent.append(msg)
@@ -697,17 +733,29 @@ class OrchestratorTests(unittest.IsolatedAsyncioTestCase):
             await asyncio.sleep(0.06)
             return text("Checking the code, I'll ping you shortly.")
 
-        client = ScriptedClient([
-            calls(("request_deep_research", {"topic": "sailing exp", "reason": "miss"})),
-            slow_final,
-        ])
-        orch = Orchestrator(client, "small", self.kb, research=research, preliminary_delay=0.02)
-        result = await orch.ask(CTX, "sailing exp?", self.transcript, on_preliminary=on_prelim)
-        self.assertEqual(sent, [])
-        self.assertEqual(len(client.requests), 2)
-        self.assertEqual(result.research.status, "queued")
+        async def release_after_prelim_window() -> None:
+            await asyncio.sleep(0.15)
+            release_research.set()
 
-    async def test_send_chat_update_allowed_once_per_steer_and_data_agent_cancels_on_steer(self):
+        client = ScriptedClient([
+            calls(("delegate_task", {"agent": "researcher", "title": "Sailing exp",
+                                     "task": "sailing exp formula in the game code"})),
+            slow_final,
+            text("Sailing exp is level x 25, verified."),
+        ])
+        queue.start()
+        releaser = asyncio.create_task(release_after_prelim_window())
+        try:
+            orch = Orchestrator(client, "small", self.kb, research=research, research_queue=queue, preliminary_delay=0.02)
+            result = await orch.ask(CTX, "sailing exp?", self.transcript, on_preliminary=on_prelim)
+        finally:
+            await releaser
+            await queue.stop()
+        self.assertEqual(sent, [], "the preliminary reply must be skipped while a research child is live")
+        self.assertEqual(result.research.status, "queued")
+        self.assertEqual(result.reply, "Sailing exp is level x 25, verified.")
+
+    async def test_send_chat_update_once_per_steer_and_steer_interrupts_wait_without_cancelling(self):
         from bot.ai_help.types import AskSession
 
         sent_updates: list[str] = []
@@ -720,60 +768,92 @@ class OrchestratorTests(unittest.IsolatedAsyncioTestCase):
 
         session = AskSession(CTX, reply_fn=reply_1, max_steers=3)
         data_started = asyncio.Event()
+        release_data = asyncio.Event()
+        data_finished = asyncio.Event()
         data_cancelled = asyncio.Event()
+        drained_steers: list[list[str]] = []
 
-        class CancellableDataAgent:
-            async def run(self, question: str, *_args, **_kwargs) -> str:
-                if "gathering" in question:
-                    data_started.set()
-                    try:
-                        await asyncio.sleep(10)
-                    except asyncio.CancelledError:
-                        data_cancelled.set()
-                        raise
+        class SteerableDataAgent:
+            def build_initial_messages(self, question, ctx, *, town=None, target_user=None, document=None):
+                return [{"role": "system", "content": "data"}, {"role": "user", "content": question}]
+
+            async def run_conversation(self, messages, ctx, *, transcript=None, session_id=None,
+                                       document=None, edit_token=None, drain_steer=None, max_steps=5):
+                data_started.set()
+                try:
+                    await release_data.wait()
+                except asyncio.CancelledError:
+                    data_cancelled.set()
+                    raise
+                if drain_steer is not None:
+                    drained_steers.append(drain_steer())
+                data_finished.set()
                 return "Mining 900: no mining headwear bonus."
 
         async def trigger_steer_when_data_starts() -> None:
             await data_started.wait()
             __ = session.steer("I meant mining at level 900 actually", message_id="msg-2", reply_fn=reply_2)
 
+        async def release_and_finish(_messages: list[dict]) -> object:
+            release_data.set()
+            await data_finished.wait()
+            return text("Waiting for the lookup to land.")
+
         client = ScriptedClient([
-            # Attempt update before any steer -> must fail; also start gathering data lookup
+            # Attempt update before any steer -> must fail; also start the data child in wait mode
             calls(
                 ("send_chat_update", {"message": "too early"}),
-                ("query_live_data", {"question": "best gathering headwear"}),
+                ("delegate_task", {"agent": "data", "title": "Gathering headwear",
+                                   "task": "best gathering headwear", "mode": "wait"}),
             ),
-            # After steer interrupts data lookup: send 1 update (allowed) + attempt 2nd update (blocked) + new lookup
+            # The steer interrupted the wait (child NOT cancelled): acknowledge, steer the child,
+            # and try a second (blocked) update.
             calls(
                 ("send_chat_update", {"message": "Got it, checking Mining 900 headwear instead!"}),
                 ("send_chat_update", {"message": "second update should be blocked"}),
-                ("query_live_data", {"question": "best mining 900 headwear"}),
+                ("task_message", {"task_id": "t1", "message": "Switch to mining headwear at level 900."}),
             ),
+            # Let the steered child finish, then end the turn with filler text.
+            release_and_finish,
+            # Woken with the child's result: write the final answer.
             text("No headwear has a built-in Mining bonus."),
         ])
-        orch = Orchestrator(client, "small", self.kb, data_agent=CancellableDataAgent())  # type: ignore[arg-type]
+        orch = Orchestrator(client, "small", self.kb, data_agent=SteerableDataAgent())  # type: ignore[arg-type]
         steerer = asyncio.create_task(trigger_steer_when_data_starts())
         try:
             result = await orch.ask(CTX, "best gathering headwear?", self.transcript, session=session)
         finally:
             await steerer
 
-        self.assertTrue(data_cancelled.is_set(), "in-flight DataAgent lookup should cancel when steered")
+        self.assertFalse(data_cancelled.is_set(), "the steered data child must keep running, not cancel")
+        self.assertEqual(drained_steers, [["Switch to mining headwear at level 900."]])
         self.assertEqual(result.reply, "No headwear has a built-in Mining bonus.")
         self.assertEqual(sent_updates, ["m2:Got it, checking Mining 900 headwear instead!"])
         step1_results = client.tool_results(1)
         self.assertIn("only allowed once after", step1_results[0]["error"])
-        self.assertEqual(step1_results[1]["status"], "cancelled_by_steer")
+        self.assertEqual(step1_results[1]["status"], "running")
+        self.assertEqual(step1_results[1]["interrupted_by"], "steer")
         step2_results = client.tool_results(2)
         self.assertTrue(step2_results[0]["sent"])
         self.assertIn("only allowed once after", step2_results[1]["error"])
-        self.assertIn("Mining 900", step2_results[2])
+        self.assertEqual(step2_results[2], {"task_id": "t1", "status": "steered",
+                                            "note": "The data lookup will read this on its next step."})
+        # The completed child's summary was injected as a wakeup notice before the final answer.
+        final_req = client.requests[3]
+        self.assertIn("[Subagent t1 (data", final_req["messages"][-1]["content"])
+        self.assertIn("Mining 900", final_req["messages"][-1]["content"])
 
     async def test_orchestrator_cancel_pending_task_allows_requeue_in_same_session(self):
-        queue = ResearchQueue(mock.AsyncMock(return_value="done"))
+        gate = asyncio.Event()
 
-        def research(topic, reason, existing, ctx, question, parent):
-            return queue.submit(topic, reason, existing, Requester(ctx, question, None, parent))
+        async def gated_runner(job: ResearchJob) -> str:
+            await gate.wait()
+            return f"done: {job.topic}"
+
+        queue = ResearchQueue(gated_runner)
+
+        def research(topic, reason, existing, ctx, question, parent, requester=None):
+            return queue.submit(topic, reason, existing, requester or Requester(ctx, question, None, parent))
 
         def cancel_task(job_id, ctx, reason):
             return queue.cancel(
@@ -792,15 +872,29 @@ class OrchestratorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(old_ticket.status, "queued")
 
         client = ScriptedClient([
-            calls(("cancel_pending_task", {"job_id": old_ticket.job_id, "reason": "user switched to mining"})),
-            calls(("request_deep_research", {"topic": "mining headwear", "reason": "user corrected topic"})),
+            calls(("task_cancel", {"task_id": old_ticket.job_id, "reason": "user switched to mining"})),
+            calls(("delegate_task", {"agent": "researcher", "title": "Mining headwear",
+                                     "task": "check mining headwear in the game code"})),
             text("Cancelled the gathering check and queued a Mining headwear code check instead."),
+            text("Mining headwear verified: no built-in Mining bonus."),
         ])
-        orch = Orchestrator(
-            client, "small", self.kb,
-            research=research, cancel_task=cancel_task, list_pending_tasks=list_pending,
-        )
-        result = await orch.ask(CTX, "cancel that and check mining headwear instead", self.transcript)
+        queue.start()
+
+        async def release_jobs_soon() -> None:
+            await asyncio.sleep(0.05)
+            gate.set()
+
+        releaser = asyncio.create_task(release_jobs_soon())
+        try:
+            orch = Orchestrator(
+                client, "small", self.kb,
+                research=research, research_queue=queue,
+                cancel_task=cancel_task, list_pending_tasks=list_pending,
+            )
+            result = await orch.ask(CTX, "cancel that and check mining headwear instead", self.transcript)
+        finally:
+            await releaser
+            await queue.stop()
         meta = json.loads(client.requests[0]["messages"][1]["content"].split("\n", 1)[1])
         self.assertEqual(meta["pending_tasks"][0]["job_id"], old_ticket.job_id)
         self.assertTrue(client.tool_results(1)[0]["cancelled"])
@@ -808,8 +902,8 @@ class OrchestratorTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(result.research)
         assert result.research is not None
         self.assertEqual(result.research.status, "queued")
-        self.assertEqual(len(queue._queue), 1)
-        self.assertEqual(queue._queue[0].topic, "mining headwear")
+        self.assertNotEqual(result.research.job_id, old_ticket.job_id)
+        self.assertEqual(result.reply, "Mining headwear verified: no built-in Mining bonus.")
 
     async def test_orchestrator_delegates_phase2_live_data_and_preserves_kv_cache_tool_schemas(self):
         from datetime import UTC, datetime, timedelta
@@ -854,9 +948,13 @@ class OrchestratorTests(unittest.IsolatedAsyncioTestCase):
 
         client = ScriptedClient({
             "small": [
-                calls(("query_live_data", {"question": "Who is #1 in Mining and what redeemables/islands does town1 have?", "town": "town1"})),
+                calls(("delegate_task", {"agent": "data", "title": "Mining top & town state",
+                                         "task": "Who is #1 in Mining and what redeemables/islands does town1 have?",
+                                         "town": "town1", "mode": "wait"})),
                 text("TopMiner is #1 in Mining (999), Heim needs skill 150, and Santa Hat costs 25 Christmas Tokens."),
-                calls(("query_live_data", {"question": "What is the latest game version and top hero run?"})),
+                calls(("delegate_task", {"agent": "data", "title": "Game version & hero run",
+                                         "task": "What is the latest game version and top hero run?",
+                                         "mode": "wait"})),
                 text("Latest game version is 0.9.8.1a and abrokecube leads Hero Mode with 50 waves."),
             ],
             "data": [
@@ -889,6 +987,12 @@ class OrchestratorTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(req["tools"], orch_reqs[0]["tools"])
         for req in data_reqs[1:]:
             self.assertEqual(req["tools"], data_reqs[0]["tools"])
+        self.assertIn("delegate_task", orch_reqs[0]["tools"])
+        self.assertIn("task_status", orch_reqs[0]["tools"])
+        self.assertIn("task_message", orch_reqs[0]["tools"])
+        self.assertIn("task_cancel", orch_reqs[0]["tools"])
+        # The system prompt (messages[0]) is byte-identical across both asks.
+        self.assertEqual(orch_reqs[0]["messages"][0], orch_reqs[2]["messages"][0])
 
 
 # Chat history
@@ -1903,8 +2007,10 @@ class CogTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_kb_miss_researches_and_pings_caller(self):
         self.client.script["small"] += [
-            calls(("request_deep_research", {"topic": "dungeon loot rolls", "reason": "kb miss"})),
+            calls(("delegate_task", {"agent": "researcher", "title": "Dungeon loot rolls",
+                                     "task": "How many loot rolls do dungeon bosses get?"})),
             text("I don't have notes on that yet, checking the game code. I'll ping you."),
+            text("Bosses roll loot 3 times."),
         ]
         self.client.script["big"] += [
             calls(("src_read", {"repo": "ravennest", "path": "src/Loot.cs"})),
@@ -1915,14 +2021,10 @@ class CogTests(unittest.IsolatedAsyncioTestCase):
             text("Bosses roll loot 3 times."),
         ]
         replies = await self.dispatch("!ask how many loot rolls do bosses get?")
-        self.assertIn("checking the game code", replies[0])
-        for _ in range(500):
-            if self.gctx.twitch_chat.send_message.await_count:
-                break
-            await asyncio.sleep(0.02)
-        self.gctx.twitch_chat.send_message.assert_awaited_once_with(
-            "town1", "Bosses roll loot 3 times.", reply_id="msg-1",
-        )
+        self.assertIn("checking the game code", replies[0], "the interim ack is posted while parked")
+        self.assertEqual(replies[-1], "Bosses roll loot 3 times.")
+        # The live parent handled delivery, so the queue never posted directly.
+        self.assertEqual(self.gctx.twitch_chat.send_message.await_count, 0)
         note = await self.service.kb.read_note("game/loot.md")
         self.assertEqual(note.sources, ["ravennest:src/Loot.cs"])
 
@@ -2067,15 +2169,12 @@ class CogTests(unittest.IsolatedAsyncioTestCase):
             await release_data.wait()
             return text("No headwear has a built-in Mining bonus.")
 
-        async def second_data_step(_messages: list[dict]) -> object:
-            return text("Confirmed: class hats only give combat stats.")
-
         self.client.script["small"] += [
-            calls(("query_live_data", {"question": "mining headwear?"})),
-            calls(("query_live_data", {"question": "class hats stats?"})),
+            calls(("delegate_task", {"agent": "data", "title": "Mining headwear",
+                                     "task": "which headwear gives a mining bonus?", "mode": "wait"})),
             text("None of the new headwear has a built-in Mining bonus."),
         ]
-        self.client.script["data"] += [slow_data_step, second_data_step]
+        self.client.script["data"] += [slow_data_step]
 
         async def release_after_defer() -> None:
             await asyncio.sleep(0.08)

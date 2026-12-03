@@ -369,7 +369,9 @@ class AgentDocumentIntegrationTests(unittest.IsolatedAsyncioTestCase):
         client = ScriptedClient({
             "small": [
                 calls(("document", {"action": "write", "title": "Gear Report", "content": "# Gear Report\n\nIntro."})),
-                calls(("query_live_data", {"question": "add mining gear table to the document"})),
+                calls(("delegate_task", {"agent": "data", "title": "Mining gear table",
+                                         "task": "Add the mining gear table to the document.",
+                                         "mode": "wait"})),
                 calls(("document", {"action": "read"})),
                 calls(("document", {"action": "edit", "old_text": "Intro.", "new_text": "Verified live gear:"})),
                 text(f"Check the full mining gear table: {DOCUMENT_URL_PLACEHOLDER}"),
@@ -394,10 +396,10 @@ class AgentDocumentIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(data_meta["document"]["exists"])
         self.assertEqual(data_meta["document"]["title"], "Gear Report")
 
-        # Orchestrator saw the update annotation from query_live_data.
+        # Orchestrator saw the document_updated flag from the wait-mode delegate.
         orch_reqs = [r for r in client.requests if r["model"] == "small"]
-        tool_msg = orch_reqs[2]["messages"][-1]["content"]
-        self.assertIn("Draft document updated", tool_msg)
+        delegate_result = json.loads(orch_reqs[2]["messages"][-1]["content"])
+        self.assertTrue(delegate_result["document_updated"])
 
         # Single final upload combines Orchestrator + DataAgent edits.
         paste.assert_awaited_once()
@@ -409,7 +411,7 @@ class AgentDocumentIntegrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.paste_url, "https://bin.example/shared")
         self.assertEqual(result.reply, "Check the full mining gear table: https://bin.example/shared")
 
-    async def test_data_agent_steer_cancel_rolls_back_partial_document_edit(self) -> None:
+    async def test_data_agent_cancel_rolls_back_partial_document_edit(self) -> None:
         paste = mock.AsyncMock(return_value="https://bin.example/steered")
         data_wrote = asyncio.Event()
         release_data = asyncio.Event()
@@ -422,7 +424,9 @@ class AgentDocumentIntegrationTests(unittest.IsolatedAsyncioTestCase):
         client = ScriptedClient({
             "small": [
                 calls(("document", {"action": "write", "title": "Base", "content": "Base content"})),
-                calls(("query_live_data", {"question": "fetch huge table"})),
+                calls(("delegate_task", {"agent": "data", "title": "Huge table",
+                                         "task": "fetch the huge mining table", "mode": "wait"})),
+                calls(("task_cancel", {"task_id": "t1", "reason": "caller changed their mind"})),
                 calls(("document", {"action": "read"})),
                 calls(("document", {"action": "clear"})),
                 text("Got it, skipping the table — Mining is Lv 50."),
@@ -444,9 +448,15 @@ class AgentDocumentIntegrationTests(unittest.IsolatedAsyncioTestCase):
         result = await orch.ask(CTX, "fetch huge table", Transcript(None, "ask"), session=session)
         await steer_task
 
-        # Verify read after steer-cancel saw the rolled-back base content without DataAgent's partial edit.
-        orch_reqs = [r for r in client.requests if r["model"] == "small"]
-        read_tool_msg = json.loads(orch_reqs[3]["messages"][-1]["content"])
+        # The steer interrupted the wait, the model cancelled the child, and the
+        # data child's partial document edit was rolled back before the read.
+        delegate_result = client.tool_results(4)[0]
+        self.assertEqual(delegate_result["status"], "running")
+        self.assertEqual(delegate_result["interrupted_by"], "steer")
+        cancel_result = client.tool_results(5)[0]
+        self.assertTrue(cancel_result["cancelled"])
+        self.assertEqual(cancel_result["cancelled_tasks"], ["t1"])
+        read_tool_msg = client.tool_results(6)[0]
         self.assertEqual(read_tool_msg["content"], "Base content")
         self.assertNotIn("Partial stale table", read_tool_msg["content"])
 

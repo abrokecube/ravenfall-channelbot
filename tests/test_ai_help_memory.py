@@ -410,25 +410,36 @@ class TestOrchestratorMemoryAndAudit(_MemoryDBMixin, unittest.IsolatedAsyncioTes
 
     async def test_orchestrator_requests_knowledge_audit(self) -> None:
         recorded: list[tuple[str, str, str | None]] = []
+        queue = ResearchQueue(mock.AsyncMock(return_value="verified: auto-join cost unchanged"))
 
-        def fake_audit(topic, issue, path, ctx, q, sid):
+        def fake_audit(topic, issue, path, ctx, q, sid, requester=None):
             recorded.append((topic, issue, path))
-            return ResearchTicket("queued", "aud1", 1)
+            return queue.submit(
+                topic, "knowledge audit", path, requester or Requester(ctx, q, None, sid),
+                mode="audit", suspected_issue=issue,
+            )
 
         client = ScriptedClient([
-            calls(("request_knowledge_audit", {
-                "topic": "dungeon auto-join cost",
+            calls(("delegate_task", {
+                "agent": "audit",
+                "title": "Audit dungeon auto-join cost",
+                "task": "dungeon auto-join cost",
                 "suspected_issue": "User says auto-join cost might not be 5000 coins",
                 "existing_note_path": "game/dungeons.md",
             })),
             text("I'm double-checking the game code on dungeon auto-join and will report back."),
+            text("The auto-join cost is still 5000 coins, verified against the code."),
         ])
-        orch = Orchestrator(client, "small", self.kb, audit=fake_audit)
-        res = await orch.ask(
-            self._ctx(is_trusted=False),
-            "audit your knowledge on dungeons, I think auto-join cost changed",
-            Transcript(None, "ask"),
-        )
+        queue.start()
+        try:
+            orch = Orchestrator(client, "small", self.kb, audit=fake_audit, research_queue=queue)
+            res = await orch.ask(
+                self._ctx(is_trusted=False),
+                "audit your knowledge on dungeons, I think auto-join cost changed",
+                Transcript(None, "ask"),
+            )
+        finally:
+            await queue.stop()
         self.assertIsNotNone(res.research)
         self.assertEqual(res.research.status, "queued")
         self.assertEqual(recorded, [

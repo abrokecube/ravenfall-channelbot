@@ -1,0 +1,1144 @@
+"""T3-style subagent delegation for one `!ask` orchestrator session.
+
+The `SubagentManager` gives the Chat Orchestrator four tools — `delegate_task`,
+`task_status`, `task_message`, and `task_cancel` — that replace the older bespoke
+`query_live_data`, `request_deep_research`, `request_knowledge_audit`, and
+`cancel_pending_task` tools, matching T3's subagent workflow:
+
+- `data` children are `DataAgent` conversations run as `asyncio` tasks on the
+  orchestrator's own loop. They can be steered mid-run and resumed after they
+  finish (their saved conversation keeps the KV prompt cache prefix), and their
+  partial `DraftDocument` edits roll back if they are cancelled.
+- `researcher` and `audit` children go through the existing `ResearchQueue`
+  (dedup, per-user cooldown, hourly/daily budget, queue depth). A live parent
+  subscribes to the job: when it finishes, the queue wakes the parent cross-loop
+  so it can combine live data, verified code findings, and the shared draft
+  document into one reply. If the parent session dies first, the queue falls
+  back to posting the researcher's answer directly to chat.
+
+Delegation depth is 1: only the orchestrator spawns subagents, never a child.
+Wakeup is reactive (an `asyncio.Event`), so a parked orchestrator uses no CPU
+and no tokens until a child finishes or the caller steers.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+import threading
+import time
+import uuid
+from collections import deque
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Literal
+
+from bot.ai_help.client import ToolError
+from bot.ai_help.document import DocumentSnapshot, DraftDocument
+from bot.ai_help.researcher import ResearchJob, ResearchQueue, ResearchSubscriber, post_research_answer
+from bot.ai_help.transcript import Transcript
+from bot.ai_help.types import (
+    MODERATOR_ROLES,
+    AskContext,
+    AskSession,
+    Requester,
+    ResearchTicket,
+    Tool,
+)
+
+if TYPE_CHECKING:
+    from bot.ai_help.data_agent import DataAgent
+
+logger = logging.getLogger(__name__)
+
+SubagentType = Literal["data", "researcher", "audit"]
+SubagentWorkState = Literal["queued", "running", "completed", "failed", "cancelled"]
+
+MAX_SUBAGENTS_PER_SESSION = 6
+MAX_CONCURRENT_DATA_SUBAGENTS = 3
+MAX_RESEARCH_SUBAGENTS_PER_SESSION = 2
+MAX_FOLLOW_UPS_PER_CHILD = 2
+MAX_WAIT_MODE_SECONDS = 45.0
+DEFAULT_WAIT_MODE_SECONDS = 30.0
+NOTICE_DRAFT_CHARS = 8_000
+SUMMARY_PREVIEW_CHARS = 4_000
+
+_FENCE_RE = re.compile(r"<{3,}|>{3,}")
+
+ResearchSubmit = Callable[..., ResearchTicket]
+
+
+def _clean_fence(text: str) -> str:
+    """Neutralize `<<<`/`>>>` fences inside untrusted injected content."""
+    return _FENCE_RE.sub(lambda m: m.group(0)[:2], text)
+
+
+def _compact(text: str | None, limit: int = 80) -> str:
+    return " ".join(str(text or "").split())[:limit]
+
+
+@dataclass
+class SubagentRecord:
+    """One delegated child task within a single orchestrator session.
+
+    Attributes:
+        task_id: Short session-local id (`"t1"`, `"t2"`, ...) for the model.
+        agent: Which specialist this is (`data`, `researcher`, or `audit`).
+        title: Short human-readable label for status lines and transcripts.
+        task: The self-contained brief handed to the child.
+        state: `queued`, `running`, `completed`, `failed`, or `cancelled`.
+        summary: The child's answer summary once it finished.
+        error: Why the child failed, when it did.
+        delivered: Whether the parent model has already seen the summary.
+        draft_title: A researcher/audit child's drafted document title.
+        draft_content: That draft's full Markdown content.
+        notes_written: KB note paths a researcher/audit child wrote.
+        messages: The saved DataAgent conversation, for `task_message` resumes.
+        follow_up_count: Resumes run on this child so far.
+        steer_inbox: Steering messages waiting for the child's next step.
+        doc_snapshot: Document state before a data child's edits (rollback).
+        edit_token: The data child's document edit token (rollback).
+        research_job_id: The linked `ResearchQueue` job id, if any.
+        asyncio_task: The running `asyncio` task for data children.
+        town: Optional target town for data children.
+        target_user: Optional target player for data children.
+        created_at: Monotonic creation time.
+        started_at: Monotonic start time, when it started.
+        finished_at: Monotonic finish time, when it finished.
+    """
+
+    task_id: str
+    agent: SubagentType
+    title: str
+    task: str
+    state: SubagentWorkState = "queued"
+    summary: str | None = None
+    error: str | None = None
+    delivered: bool = False
+    draft_title: str | None = None
+    draft_content: str | None = None
+    notes_written: list[str] = field(default_factory=list)
+    messages: list[dict[str, Any]] | None = None
+    follow_up_count: int = 0
+    steer_inbox: deque[str] = field(default_factory=deque)
+    doc_snapshot: DocumentSnapshot | None = None
+    edit_token: str | None = None
+    research_job_id: str | None = None
+    asyncio_task: asyncio.Task[str] | None = None
+    town: str | None = None
+    target_user: str | None = None
+    created_at: float = field(default_factory=time.monotonic)
+    started_at: float | None = None
+    finished_at: float | None = None
+
+    def drain_steer(self) -> list[str]:
+        """Drain and return steering messages queued for this child."""
+        out: list[str] = []
+        while self.steer_inbox:
+            out.append(self.steer_inbox.popleft())
+        return out
+
+    def work_state(self, queue: ResearchQueue | None) -> str:
+        """The live work state, consulting the queue for research children."""
+        if self.research_job_id and queue is not None and self.state in ("queued", "running"):
+            job = queue.get_job(self.research_job_id)
+            if job is not None:
+                return job.status if job.status in ("queued", "running") else self.state
+        return self.state
+
+    def elapsed_s(self, now: float | None = None) -> float:
+        """Seconds since the child started (or was created), rounded to 1 decimal."""
+        current = time.monotonic() if now is None else now
+        return round(max(0.0, current - (self.started_at or self.created_at)), 1)
+
+
+def format_completion_notice(record: SubagentRecord) -> str:
+    """Format one finished child as a wakeup message for the parent model.
+
+    Args:
+        record: The finished (completed, failed, or cancelled) subagent record.
+
+    Returns:
+        The notice text to inject as a user message.
+    """
+    head = f'[Subagent {record.task_id} ({record.agent}: "{record.title}") {record.state}]'
+    if record.state == "completed":
+        body = _compact(record.summary, SUMMARY_PREVIEW_CHARS) or "(no summary returned)"
+        if record.draft_content:
+            draft = _clean_fence(record.draft_content[:NOTICE_DRAFT_CHARS])
+            if len(record.draft_content) > NOTICE_DRAFT_CHARS:
+                draft += "\n… (draft truncated; read the rest with task_status)"
+            body += (
+                f"\nThe subagent drafted a Markdown document titled {record.draft_title!r}. "
+                "Its content is between the DOC fences below — merge it into the shared document "
+                "tool (or adapt it) when writing your final reply.\n"
+                f"<<<DOC\n{draft}\nDOC>>>"
+            )
+        elif record.draft_title:
+            body += f"\nThe subagent drafted a document titled {record.draft_title!r}."
+        if record.notes_written:
+            body += f"\nKB notes written: {', '.join(record.notes_written)}"
+        return f"{head}\n{body}"
+    if record.state == "failed":
+        return (
+            f"{head}\nIt failed: {record.error or 'unknown error'}. "
+            "Answer from what you already have, or say plainly you couldn't verify it."
+        )
+    return f"{head}\nIt was stopped before finishing."
+
+
+class SubagentManager:
+    """Session-scoped registry and reactive wakeup engine for subagents.
+
+    Args:
+        ctx: Trusted facts about the caller.
+        question: The caller's (combined) question, for research briefs.
+        transcript: The session transcript for delegation events.
+        session_id: The orchestrator session id.
+        session: The live steering session, when there is one.
+        doc: The shared session draft document, when drafts are enabled.
+        data_agent: The DataAgent backing `data` children, or None.
+        submit_research: `(topic, reason, path, ctx, question, parent_id, requester=...) -> ticket`.
+        submit_audit: Same shape as `submit_research` for audit jobs.
+        research_queue: The queue, for job lookup and subscribe/cancel.
+        cancel_research: `(job_id, ctx, reason) -> result dict`.
+        list_pending_tasks: `(ctx) -> pending job dicts` for `task_status`.
+        make_send: `(ctx) -> send(text)` fallback chat sender for research requesters.
+    """
+
+    def __init__(
+        self,
+        *,
+        ctx: AskContext,
+        question: str,
+        transcript: Transcript,
+        session_id: str,
+        session: AskSession | None = None,
+        doc: DraftDocument | None = None,
+        data_agent: DataAgent | None = None,
+        submit_research: ResearchSubmit | None = None,
+        submit_audit: ResearchSubmit | None = None,
+        research_queue: ResearchQueue | None = None,
+        cancel_research: Callable[[str | None, AskContext, str | None], dict[str, Any]] | None = None,
+        list_pending_tasks: Callable[[AskContext], list[dict[str, Any]]] | None = None,
+        make_send: Callable[[AskContext], Callable[[str], Awaitable[None]]] | None = None,
+    ):
+        self._ctx = ctx
+        self._question = question
+        self._transcript = transcript
+        self._session_id = session_id
+        self._session = session
+        self._doc = doc
+        self._data_agent = data_agent
+        self._submit_research = submit_research
+        self._submit_audit = submit_audit
+        self._queue = research_queue
+        self._cancel_research = cancel_research
+        self._list_pending_tasks = list_pending_tasks
+        self._make_send = make_send
+        self._lock = threading.Lock()
+        self._records: list[SubagentRecord] = []
+        self._next_id = 1
+        self._closed = False
+        self._wake_event: asyncio.Event | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._job_requesters: dict[str, list[Requester]] = {}
+        self.first_ticket: ResearchTicket | None = None
+        try:
+            self._loop = asyncio.get_running_loop()
+            self._wake_event = asyncio.Event()
+        except RuntimeError:
+            pass
+
+    # Helpers
+
+    def _effective_ctx(self) -> AskContext:
+        return self._session.latest_context() if self._session is not None else self._ctx
+
+    def _combined_question(self) -> str:
+        if self._session is not None:
+            return self._session.combined_question(self._question)
+        return self._question
+
+    def _is_moderator(self) -> bool:
+        return self._effective_ctx().caller_role in MODERATOR_ROLES
+
+    def _record(self, task_id: str | None) -> SubagentRecord | None:
+        clean = str(task_id or "").strip()
+        if not clean:
+            return None
+        with self._lock:
+            return next((r for r in self._records if r.task_id == clean), None)
+
+    def _wake(self) -> None:
+        if self._wake_event is not None:
+            self._wake_event.set()
+
+    def _new_record(self, agent: SubagentType, title: str, task: str) -> SubagentRecord:
+        with self._lock:
+            record = SubagentRecord(task_id=f"t{self._next_id}", agent=agent, title=title, task=task)
+            self._next_id += 1
+            self._records.append(record)
+        self._transcript.event(
+            "subagent_spawn", task_id=record.task_id, agent=agent, title=title, brief=_compact(task, 300),
+        )
+        return record
+
+    def _check_caps(self, agent: SubagentType) -> None:
+        with self._lock:
+            if len(self._records) >= MAX_SUBAGENTS_PER_SESSION:
+                raise ToolError(
+                    f"Subagent limit for this question reached ({MAX_SUBAGENTS_PER_SESSION}); "
+                    "work with the results you already have."
+                )
+            if agent == "data":
+                live_data = sum(1 for r in self._records if r.agent == "data" and r.state in ("queued", "running"))
+                if live_data >= MAX_CONCURRENT_DATA_SUBAGENTS:
+                    raise ToolError(
+                        f"Too many concurrent data lookups ({MAX_CONCURRENT_DATA_SUBAGENTS}); "
+                        "wait for one to finish or cancel one with task_cancel."
+                    )
+            else:
+                research = sum(1 for r in self._records if r.agent in ("researcher", "audit"))
+                if research >= MAX_RESEARCH_SUBAGENTS_PER_SESSION:
+                    raise ToolError(
+                        f"Only {MAX_RESEARCH_SUBAGENTS_PER_SESSION} background code checks fit one question; "
+                        "cancel one with task_cancel or answer from what you have."
+                    )
+
+    # delegate_task
+
+    async def delegate(
+        self,
+        *,
+        agent: str,
+        title: str,
+        task: str,
+        mode: str = "async",
+        timeout_s: float | None = None,
+        town: str | None = None,
+        target_user: str | None = None,
+        existing_note_path: str | None = None,
+        suspected_issue: str | None = None,
+    ) -> dict[str, Any]:
+        """Start one specialist child with a self-contained brief.
+
+        Args:
+            agent: `"data"`, `"researcher"`, or `"audit"`.
+            title: Short 3-8 word label for status lines.
+            task: Self-contained instructions for the child.
+            mode: `"async"` (default) returns immediately; `"wait"` blocks for
+                quick `data` results up to `timeout_s` (max 45s) without
+                cancelling the child on timeout or steer.
+            timeout_s: Wait-mode timeout (default 30, capped at 45).
+            town: Optional target town name for data children.
+            target_user: Optional target player login for data children.
+            existing_note_path: Optional KB note path for researcher/audit children.
+            suspected_issue: Optional reported inaccuracy hint for audit children.
+
+        Returns:
+            The delegation result for the model.
+        """
+        agent_norm = str(agent or "").strip().lower()
+        if agent_norm not in ("data", "researcher", "audit"):
+            raise ToolError("agent must be one of: data, researcher, audit")
+        brief = " ".join(str(task or "").split())
+        if not brief:
+            raise ToolError("Pass a self-contained task brief for the child agent")
+        clean_title = _compact(title, 80) or _compact(brief, 80)
+        mode_norm = str(mode or "async").strip().lower()
+        if mode_norm not in ("async", "wait"):
+            raise ToolError("mode must be 'async' or 'wait'")
+        self._check_caps(agent_norm)  # type: ignore[arg-type]
+
+        if agent_norm == "data":
+            if self._data_agent is None:
+                raise ToolError("Live data isn't available")
+            record = self._new_record("data", clean_title, brief)
+            record.town = _compact(town, 100) or None
+            record.target_user = _compact(target_user, 50) or None
+            self._start_data_child(record)
+            if mode_norm == "wait":
+                return await self._await_child(record, timeout_s)
+            return self._async_result(record)
+
+        return await self._delegate_research(
+            agent_norm, clean_title, brief,  # type: ignore[arg-type]
+            existing_note_path=existing_note_path, suspected_issue=suspected_issue, mode=mode_norm,
+        )
+
+    def _async_result(self, record: SubagentRecord) -> dict[str, Any]:
+        """The standard background-started result for one child."""
+        if record.agent == "data":
+            note = (
+                "Data lookup running in the background. Keep working, or end your turn to be woken "
+                "with its result. Manage it with task_status/task_message/task_cancel."
+            )
+        else:
+            note = (
+                "Background code check accepted. Write a short chat ack and END YOUR TURN — you "
+                "will be woken with the verified result when it finishes."
+            )
+        out: dict[str, Any] = {
+            "task_id": record.task_id,
+            "agent": record.agent,
+            "title": record.title,
+            "status": "running" if record.state == "running" else "queued",
+            "note": note,
+        }
+        if record.research_job_id:
+            out["research_job_id"] = record.research_job_id
+        return out
+
+    def _start_data_child(self, record: SubagentRecord) -> None:
+        """Launch (or resume) a data child's DataAgent conversation as a task."""
+        assert self._data_agent is not None
+        record.edit_token = uuid.uuid4().hex[:8] if self._doc is not None else None
+        record.doc_snapshot = self._doc.snapshot() if self._doc is not None else None
+        record.state = "running"
+        record.started_at = time.monotonic()
+        record.finished_at = None
+
+        async def _run() -> str:
+            if record.messages is None:
+                record.messages = self._data_agent.build_initial_messages(
+                    record.task, self._effective_ctx(),
+                    town=record.town, target_user=record.target_user, document=self._doc,
+                )
+                self._transcript.event(
+                    "delegate", agent="data", question=_compact(record.task, 300),
+                    town=record.town, target_user=record.target_user, task_id=record.task_id,
+                )
+            return await self._data_agent.run_conversation(
+                record.messages, self._effective_ctx(),
+                transcript=self._transcript, session_id=self._session_id,
+                document=self._doc, edit_token=record.edit_token,
+                drain_steer=record.drain_steer,
+            )
+
+        record.asyncio_task = asyncio.create_task(
+            _run(), name=f"ai-help-subagent-{record.task_id}",
+        )
+        record.asyncio_task.add_done_callback(lambda task, r=record: self._on_data_done(r, task))
+
+    def _on_data_done(self, record: SubagentRecord, task: asyncio.Task[str]) -> None:
+        """Record one data child's completion (or failure) and wake the parent."""
+        try:
+            if task.cancelled():
+                return
+            exc = task.exception()
+            with self._lock:
+                if exc is not None:
+                    record.state = "failed"
+                    record.error = repr(exc)
+                else:
+                    record.state = "completed"
+                    record.summary = task.result()
+                    record.delivered = False
+                record.finished_at = time.monotonic()
+                state = record.state
+                summary_text = record.summary or record.error
+            self._transcript.event(
+                "subagent_complete", task_id=record.task_id, agent=record.agent,
+                state=state, summary=_compact(summary_text, 300),
+            )
+        except Exception:
+            logger.warning("Subagent completion bookkeeping failed for %s", record.task_id, exc_info=True)
+        self._wake()
+
+    async def _await_child(self, record: SubagentRecord, timeout_s: float | None) -> dict[str, Any]:
+        """Wait-mode: await one running child up to the cap, without cancelling it."""
+        wait_s = MAX_WAIT_MODE_SECONDS
+        if timeout_s is not None:
+            try:
+                wait_s = min(max(0.01, float(timeout_s)), MAX_WAIT_MODE_SECONDS)
+            except (TypeError, ValueError):
+                wait_s = DEFAULT_WAIT_MODE_SECONDS
+        child_task = record.asyncio_task
+        assert child_task is not None
+        steer_task = (
+            asyncio.create_task(self._session.wait_for_steer(), name=f"ai-help-sub-wait-{record.task_id}")
+            if self._session is not None else None
+        )
+        try:
+            pending = {child_task, steer_task} if steer_task is not None else {child_task}
+            done, _pending = await asyncio.wait(pending, timeout=wait_s, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for task in (steer_task,):
+                if task is not None and not task.done():
+                    __ = task.cancel()
+            if steer_task is not None:
+                __ = await asyncio.gather(steer_task, return_exceptions=True)
+        if child_task in done:
+            return self._child_result(record)
+        reason = "steer" if steer_task is not None and steer_task in done else "timeout"
+        return {
+            "task_id": record.task_id,
+            "agent": record.agent,
+            "title": record.title,
+            "status": "running",
+            "interrupted_by": reason,
+            "message": (
+                "The child is still running; it was NOT cancelled. Read the caller's new message, then "
+                "task_message it to steer, task_cancel it, or end your turn to wait for its result."
+            ),
+        }
+
+    def _child_result(self, record: SubagentRecord) -> dict[str, Any]:
+        """The completed/failed payload for one child, marking it delivered."""
+        out: dict[str, Any] = {
+            "task_id": record.task_id,
+            "agent": record.agent,
+            "title": record.title,
+            "status": record.state,
+        }
+        if record.state == "completed":
+            record.delivered = True
+            out["summary"] = _compact(record.summary, SUMMARY_PREVIEW_CHARS)
+            if self._doc is not None and record.doc_snapshot is not None:
+                if self._doc.version != record.doc_snapshot.version:
+                    out["document_updated"] = True
+        elif record.state == "failed":
+            out["error"] = record.error
+        return out
+
+    async def _delegate_research(
+        self,
+        agent: SubagentType,
+        title: str,
+        brief: str,
+        *,
+        existing_note_path: str | None,
+        suspected_issue: str | None,
+        mode: str,
+    ) -> dict[str, Any]:
+        """Queue a researcher/audit child through the ResearchQueue and subscribe."""
+        submit = self._submit_research if agent == "researcher" else self._submit_audit
+        if submit is None:
+            return {
+                "status": "disabled",
+                "queued": False,
+                "message": (
+                    "NOT queued (deep code lookups are disabled). Do NOT tell the user you are "
+                    "looking into it; answer from your notes if you can, or say so plainly."
+                ),
+            }
+        eff_ctx = self._effective_ctx()
+        question = self._combined_question()
+        send = self._make_send(eff_ctx) if self._make_send is not None else None
+        requester = Requester(eff_ctx, question, send, self._session_id)
+        reason = f"!ask: {self._question[:200]}"
+        if agent == "researcher":
+            ticket = submit(brief, reason, existing_note_path, eff_ctx, question, self._session_id, requester=requester)
+        else:
+            ticket = submit(brief, suspected_issue, existing_note_path, eff_ctx, question, self._session_id, requester=requester)
+        if self.first_ticket is None:
+            self.first_ticket = ticket
+        if ticket.status not in ("queued", "already_in_progress"):
+            return ticket.as_dict()
+        record = self._new_record(agent, title, brief)
+        record.research_job_id = ticket.job_id
+        record.state = "queued"
+        if self.first_ticket is None:
+            self.first_ticket = ticket
+        job = self._queue.get_job(ticket.job_id) if self._queue is not None else None
+        if job is not None:
+            self._subscribe(job, requester)
+            if job.status == "running":
+                record.state = "running"
+                record.started_at = record.started_at or time.monotonic()
+        out = self._async_result(record)
+        if ticket.position is not None:
+            out["position"] = ticket.position
+        if mode == "wait":
+            out["note"] = (
+                "Background code checks take minutes, so waiting here is capped. Write a short chat "
+                "ack and END YOUR TURN instead — you will be woken with the verified result."
+            )
+        return out
+
+    def _subscribe(self, job: ResearchJob, requester: Requester) -> None:
+        """Register this manager as a live parent subscriber on a research job."""
+        if self._loop is None:
+            self._loop = asyncio.get_running_loop()
+        if self._wake_event is None:
+            self._wake_event = asyncio.Event()
+        subscriber = ResearchSubscriber(
+            loop=self._loop,
+            notify=self.on_research_done,
+            is_alive=lambda: not self._closed,
+            adopt_requesters=[requester],
+            owner=self,
+        )
+        job.subscribers.append(subscriber)
+        self._job_requesters.setdefault(job.id, []).append(requester)
+
+    def on_research_done(self, job: ResearchJob) -> None:
+        """Cross-loop completion callback from the ResearchQueue (on this loop)."""
+        if self._closed:
+            self._fallback_post(job)
+            return
+        with self._lock:
+            record = next((r for r in self._records if r.research_job_id == job.id), None)
+            if record is None or record.state in ("completed", "failed", "cancelled"):
+                return
+            if job.status == "done":
+                record.state = "completed"
+                record.summary = job.answer
+            elif job.status == "failed":
+                record.state = "failed"
+                record.error = job.error or "research failed"
+            elif job.status == "cancelled":
+                record.state = "cancelled"
+            else:
+                return
+            record.draft_title = job.draft_title
+            record.draft_content = job.draft_content
+            record.notes_written = list(job.notes_written)
+            record.delivered = False
+            record.finished_at = time.monotonic()
+            task_id = record.task_id
+            agent = record.agent
+            state = record.state
+            summary_text = record.summary or record.error
+        self._transcript.event(
+            "subagent_complete", task_id=task_id, agent=agent,
+            state=state, summary=_compact(summary_text, 300),
+            research_job_id=job.id,
+        )
+        self._wake()
+
+    def _fallback_post(self, job: ResearchJob) -> None:
+        """The parent died before delivery: post the answer directly to chat."""
+        requesters = self._job_requesters.get(job.id, [])
+        text = job.answer if job.status == "done" and job.answer and job.answer.strip() else None
+        if not text:
+            return
+
+        async def _post() -> None:
+            for requester in requesters:
+                if requester.send is None:
+                    continue
+                try:
+                    await post_research_answer(requester, text)
+                except Exception:
+                    logger.warning(
+                        "Fallback research post failed for %s", requester.context.channel_name, exc_info=True,
+                    )
+
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        __ = loop.create_task(_post(), name="ai-help-research-fallback")
+
+    # task_status
+
+    async def status(self, task_id: str | None = None) -> dict[str, Any]:
+        """Inspect one child by task_id, or list every child in this session.
+
+        Args:
+            task_id: One child's id, or None to list them all.
+
+        Returns:
+            One child's status view, or the session's child list.
+
+        Raises:
+            ToolError: No child with this task_id.
+        """
+        now = time.monotonic()
+        if task_id is not None and str(task_id).strip():
+            record = self._record(task_id)
+            if record is None:
+                raise ToolError(f"No subagent with task_id {task_id!r} in this session.")
+            out: dict[str, Any] = {
+                "task_id": record.task_id,
+                "agent": record.agent,
+                "title": record.title,
+                "work_state": record.work_state(self._queue),
+                "elapsed_s": record.elapsed_s(now),
+                "follow_ups_left": max(0, MAX_FOLLOW_UPS_PER_CHILD - record.follow_up_count),
+            }
+            if record.state == "completed":
+                record.delivered = True
+                out["summary"] = _compact(record.summary, SUMMARY_PREVIEW_CHARS)
+            elif record.state == "failed":
+                out["error"] = record.error
+            elif record.state == "cancelled":
+                out["note"] = "Cancelled; start a new one with delegate_task if you still need it."
+            if record.draft_title:
+                out["document_updated"] = True
+                out["draft_title"] = record.draft_title
+            if record.research_job_id:
+                out["research_job_id"] = record.research_job_id
+            return out
+        with self._lock:
+            records = list(self._records)
+        children = [
+            {
+                "task_id": r.task_id,
+                "agent": r.agent,
+                "title": r.title,
+                "work_state": r.work_state(self._queue),
+                "elapsed_s": r.elapsed_s(now),
+                "summary": _compact(r.summary, 300) if r.state == "completed" and not r.delivered else None,
+            }
+            for r in records
+        ]
+        out = {"children": children, "count": len(children)}
+        if self._list_pending_tasks is not None:
+            pending = self._list_pending_tasks(self._effective_ctx())
+            if pending:
+                out["other_pending_tasks"] = pending
+        if children:
+            out["note"] = (
+                "Never poll running tasks with task_status in a loop — continue other work or end "
+                "your turn to wait for the completion wakeup."
+            )
+        return out
+
+    # task_message
+
+    async def message(
+        self,
+        task_id: str,
+        message: str,
+        *,
+        mode: str = "async",
+        timeout_s: float | None = None,
+    ) -> dict[str, Any]:
+        """Steer a running child or resume a completed data child with a follow-up.
+
+        Args:
+            task_id: The child to message.
+            message: The follow-up or steering instruction.
+            mode: `"async"` returns immediately; `"wait"` waits briefly for data children.
+            timeout_s: Wait-mode timeout (default 30, capped at 45).
+
+        Returns:
+            The steering/resume result for the model.
+
+        Raises:
+            ToolError: No such child, empty message, child finished badly, or limits hit.
+        """
+        record = self._record(task_id)
+        if record is None:
+            raise ToolError(f"No subagent with task_id {task_id!r} in this session.")
+        msg = " ".join(str(message or "").split())
+        if not msg:
+            raise ToolError("Pass a non-empty message for the child.")
+        self._transcript.event(
+            "subagent_message", task_id=record.task_id, agent=record.agent, text=_compact(msg, 300),
+        )
+        if record.state in ("cancelled", "failed"):
+            raise ToolError(
+                f"Subagent {record.task_id} already {record.state}; start a fresh one with delegate_task."
+            )
+        if record.agent == "data":
+            return await self._message_data(record, msg, mode=mode, timeout_s=timeout_s)
+        return self._message_research(record, msg)
+
+    async def _message_data(self, record: SubagentRecord, msg: str, *, mode: str, timeout_s: float | None) -> dict[str, Any]:
+        """Steer a running data child, or resume a completed one with its saved chat."""
+        if record.state == "running":
+            record.steer_inbox.append(msg)
+            return {
+                "task_id": record.task_id,
+                "status": "steered",
+                "note": "The data lookup will read this on its next step.",
+            }
+        if record.state != "completed":
+            raise ToolError(f"Subagent {record.task_id} is {record.state}; start a new one with delegate_task.")
+        if record.follow_up_count >= MAX_FOLLOW_UPS_PER_CHILD:
+            raise ToolError(
+                f"task_message limit reached for {record.task_id} "
+                f"({MAX_FOLLOW_UPS_PER_CHILD} follow-ups per child); start a new one with delegate_task."
+            )
+        if record.messages is None:
+            raise ToolError(f"Subagent {record.task_id} can't be resumed; start a new one with delegate_task.")
+        record.follow_up_count += 1
+        record.messages.append({
+            "role": "user",
+            "content": (
+                "Follow-up from the parent assistant (trusted):\n"
+                f"<<<\n{msg}\n>>>\nAnswer this follow-up using the data tools."
+            ),
+        })
+        self._start_data_child(record)
+        if str(mode or "async").strip().lower() == "wait":
+            return await self._await_child(record, timeout_s)
+        return {
+            "task_id": record.task_id,
+            "status": "running",
+            "note": "The data child resumed with its earlier context and is running in the background.",
+        }
+
+    def _message_research(self, record: SubagentRecord, msg: str) -> dict[str, Any]:
+        """Steer a queued or running researcher/audit child through its job."""
+        if self._queue is None or record.research_job_id is None:
+            raise ToolError("This background check is no longer manageable.")
+        job = self._queue.get_job(record.research_job_id)
+        if job is None:
+            raise ToolError(
+                f"The background check behind {record.task_id} already finished; "
+                "check its result with task_status or start a new one with delegate_task."
+            )
+        if job.status == "queued":
+            if len(job.requesters) > 1 and not self._is_moderator():
+                raise ToolError(
+                    "Other viewers also asked for this same check, so its brief can't be changed now; "
+                    "wait for it to finish and ask a follow-up then."
+                )
+            job.extra_instructions.append(msg)
+            return {
+                "task_id": record.task_id,
+                "status": "steered",
+                "note": "Clarification queued; it will be included when the check starts.",
+            }
+        if len(job.requesters) > 1 and not self._is_moderator():
+            raise ToolError(
+                "Other viewers are deduplicated onto this same running check, so it can't be steered "
+                "mid-run; wait for its result and ask a follow-up then."
+            )
+        job.steer_inbox.append(msg)
+        return {
+            "task_id": record.task_id,
+            "status": "steered",
+            "note": "The running check will read this on its next step.",
+        }
+
+    # task_cancel
+
+    async def cancel(
+        self,
+        task_id: str | None = None,
+        *,
+        all: bool = False,
+        reason: str | None = None,
+    ) -> dict[str, Any]:
+        """Stop one child, the sole live child, all live children, or a queue job id.
+
+        Args:
+            task_id: A child's task_id, or a cross-session `ResearchQueue` job id.
+            all: When True, cancel every live child in this session.
+            reason: Optional cancellation reason.
+
+        Returns:
+            The cancellation result for the model.
+        """
+        with self._lock:
+            records = list(self._records)
+        if all:
+            targets = [r for r in records if r.state in ("queued", "running")]
+            if not targets:
+                return {"status": "not_found", "cancelled": False, "message": "No live subagents to cancel."}
+        elif task_id is not None and str(task_id).strip():
+            clean = str(task_id).strip()
+            record = next((r for r in records if r.task_id == clean), None)
+            if record is None:
+                return await self._cancel_research_by_job_id(clean, reason)
+            if record.state not in ("queued", "running"):
+                return {
+                    "status": "already_finished",
+                    "cancelled": False,
+                    "task_id": record.task_id,
+                    "state": record.state,
+                    "message": f"Subagent {record.task_id} already {record.state}.",
+                }
+            targets = [record]
+        else:
+            live = [r for r in records if r.state in ("queued", "running")]
+            if not live:
+                return {"status": "not_found", "cancelled": False, "message": "No live subagents to cancel."}
+            if len(live) > 1:
+                return {
+                    "status": "ambiguous",
+                    "cancelled": False,
+                    "message": "Multiple live subagents; pass task_id or all=true.",
+                    "tasks": [{"task_id": r.task_id, "agent": r.agent, "title": r.title} for r in live],
+                }
+            targets = [live[0]]
+        cancelled_ids: list[str] = []
+        for record in targets:
+            if record.agent == "data":
+                self._cancel_data_child(record)
+                cancelled_ids.append(record.task_id)
+            else:
+                res = self._cancel_research_child(record, reason)
+                if res:
+                    cancelled_ids.append(record.task_id)
+        if not cancelled_ids:
+            return {
+                "status": "forbidden",
+                "cancelled": False,
+                "message": "The background check could not be cancelled (check its status with task_status).",
+            }
+        return {
+            "status": "cancelled",
+            "cancelled": True,
+            "count": len(cancelled_ids),
+            "cancelled_tasks": cancelled_ids,
+            "message": f"Cancelled {', '.join(cancelled_ids)}.",
+        }
+
+    async def _cancel_research_by_job_id(self, job_id: str, reason: str | None) -> dict[str, Any]:
+        """Cancel a cross-session ResearchQueue job by its id (permissions apply)."""
+        if self._cancel_research is None:
+            return {"status": "disabled", "cancelled": False, "message": "Background tasks are disabled."}
+        res = self._cancel_research(job_id, self._effective_ctx(), reason)
+        return res
+
+    def _cancel_data_child(self, record: SubagentRecord) -> None:
+        """Cancel a data child's task and roll back its partial document edits."""
+        task = record.asyncio_task
+        if task is not None and not task.done():
+            __ = task.cancel()
+        record.state = "cancelled"
+        record.finished_at = time.monotonic()
+        if self._doc is not None and record.doc_snapshot is not None and record.edit_token is not None:
+            __ = self._doc.restore_if_token(record.doc_snapshot, record.edit_token)
+        self._transcript.event("subagent_cancel", task_id=record.task_id, agent="data")
+        self._wake()
+
+    def _cancel_research_child(self, record: SubagentRecord, reason: str | None) -> bool:
+        """Cancel (or unsubscribe from) a researcher/audit child's queue job."""
+        if self._cancel_research is None or record.research_job_id is None:
+            return False
+        res = self._cancel_research(record.research_job_id, self._effective_ctx(), reason)
+        if not res.get("cancelled"):
+            return False
+        record.state = "cancelled"
+        record.finished_at = time.monotonic()
+        self._drop_subscription(record.research_job_id)
+        self._transcript.event(
+            "subagent_cancel", task_id=record.task_id, agent=record.agent,
+            research_job_id=record.research_job_id, result=res,
+        )
+        self._wake()
+        return True
+
+    def _drop_subscription(self, job_id: str | None) -> None:
+        """Remove this manager's subscriber entries from a job it no longer waits on."""
+        if job_id is None or self._queue is None:
+            return
+        job = self._queue.get_job(job_id)
+        if job is not None:
+            job.subscribers[:] = [s for s in job.subscribers if not self._owns_subscriber(s)]
+        __ = self._job_requesters.pop(job_id, None)
+
+    def _owns_subscriber(self, subscriber: ResearchSubscriber) -> bool:
+        """Whether one of this manager's subscriptions is the given subscriber."""
+        return getattr(subscriber, "owner", None) is self
+
+    # Reactive wakeup
+
+    def live_records(self) -> list[SubagentRecord]:
+        """The session's live (queued or running) children."""
+        with self._lock:
+            return [r for r in self._records if r.state in ("queued", "running")]
+
+    def has_live_research_children(self) -> bool:
+        """Whether a long-running researcher/audit child is still pending."""
+        with self._lock:
+            return any(r.agent in ("researcher", "audit") and r.state in ("queued", "running") for r in self._records)
+
+    def drain_new_completions(self) -> list[SubagentRecord]:
+        """Return finished children the model hasn't seen, marking them delivered."""
+        with self._lock:
+            fresh = [
+                r for r in self._records
+                if r.state in ("completed", "failed", "cancelled") and not r.delivered
+            ]
+            for record in fresh:
+                record.delivered = True
+            return fresh
+
+    async def wait_for_event(self) -> Literal["wake", "steer"]:
+        """Suspend until a child finishes or the caller steers. Zero polling.
+
+        Returns:
+            `"wake"` when a child finished (or the wake event fired), `"steer"`
+            when the caller sent a new follow-up. Children keep running either way.
+        """
+        if self._wake_event is None:
+            self._wake_event = asyncio.Event()
+        wake_task = asyncio.create_task(self._wake_event.wait(), name="ai-help-sub-wake")
+        steer_task = (
+            asyncio.create_task(self._session.wait_for_steer(), name="ai-help-sub-steer")
+            if self._session is not None else None
+        )
+        try:
+            pending = {wake_task, steer_task} if steer_task is not None else {wake_task}
+            done, _pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for task in (wake_task, steer_task):
+                if task is not None and not task.done():
+                    __ = task.cancel()
+            __ = await asyncio.gather(*(t for t in (wake_task, steer_task) if t is not None), return_exceptions=True)
+        if self._wake_event.is_set():
+            self._wake_event.clear()
+            return "wake"
+        return "steer"
+
+    def children_summary(self) -> tuple[str, ...]:
+        """Compact live-children lines for the session router."""
+        now = time.monotonic()
+        with self._lock:
+            out: list[str] = []
+            for record in self._records:
+                if record.state not in ("queued", "running"):
+                    continue
+                state_word = record.work_state(self._queue)
+                if state_word not in ("queued", "running"):
+                    state_word = record.state
+                out.append(f"{record.task_id} [{record.agent}]: {record.title} ({state_word} {record.elapsed_s(now):.0f}s)")
+            return tuple(out)
+
+    def digest_entries(self) -> list[dict[str, Any]]:
+        """Compact subagent entries for the session digest."""
+        with self._lock:
+            return [
+                {
+                    "task_id": r.task_id,
+                    "agent": r.agent,
+                    "title": r.title,
+                    "state": r.state,
+                    "summary": _compact(r.summary, 300),
+                    "notes_written": list(r.notes_written),
+                }
+                for r in self._records
+            ]
+
+    def primary_research_ticket(self) -> ResearchTicket | None:
+        """The first researcher/audit ticket queued in this session, if any."""
+        return self.first_ticket
+
+    async def close(self) -> None:
+        """End the session: stop data children; let research children fall back.
+
+        Data children are session-scoped, so they are cancelled (with document
+        rollback). Researcher/audit children keep running in the queue; since this
+        manager is no longer alive, the queue posts their answers directly to
+        chat when they finish.
+        """
+        with self._lock:
+            self._closed = True
+            records = list(self._records)
+        tasks: list[asyncio.Task[str]] = []
+        for record in records:
+            if record.agent != "data":
+                continue
+            if record.state == "running":
+                self._cancel_data_child(record)
+            task = record.asyncio_task
+            if task is not None and not task.done():
+                tasks.append(task)
+        if tasks:
+            __ = await asyncio.gather(*tasks, return_exceptions=True)
+
+
+def make_subagent_tools(manager: SubagentManager) -> list[Tool]:
+    """Build the `delegate_task`, `task_status`, `task_message`, `task_cancel` tools.
+
+    Args:
+        manager: The session-scoped subagent manager.
+
+    Returns:
+        The four delegation tools with fixed, KV-cache-stable schemas.
+    """
+    string = {"type": "string"}
+
+    async def delegate_task(
+        agent: str,
+        title: str,
+        task: str,
+        mode: str = "async",
+        timeout_s: float | None = None,
+        town: str | None = None,
+        target_user: str | None = None,
+        existing_note_path: str | None = None,
+        suspected_issue: str | None = None,
+    ) -> Any:
+        return await manager.delegate(
+            agent=agent, title=title, task=task, mode=mode, timeout_s=timeout_s,
+            town=town, target_user=target_user,
+            existing_note_path=existing_note_path, suspected_issue=suspected_issue,
+        )
+
+    async def task_status(task_id: str | None = None) -> Any:
+        return await manager.status(task_id)
+
+    async def task_message(task_id: str, message: str, mode: str = "async", timeout_s: float | None = None) -> Any:
+        return await manager.message(task_id, message, mode=mode, timeout_s=timeout_s)
+
+    async def task_cancel(task_id: str | None = None, all: bool = False, reason: str | None = None) -> Any:
+        return await manager.cancel(task_id, all=all, reason=reason)
+
+    return [
+        Tool(
+            "delegate_task",
+            "Start a specialist subagent with a self-contained task brief. agent='data': fast live "
+            "lookups (towns, boosts, players, characters, items, marketplace, highscores, credits; "
+            "pass town/target_user when the question names them; it can edit the shared document). "
+            "agent='researcher': background code verification of a game/bot mechanic (use on KB miss, "
+            "stale note, or 'check the code'). agent='audit': fact-check an existing note when someone "
+            "reports it wrong (pass suspected_issue and existing_note_path). mode='async' (default) "
+            "returns at once — keep working or end your turn and you'll be woken with the result; "
+            "mode='wait' (data only) blocks up to timeout_s (max 45s) without cancelling on timeout.",
+            {"type": "object", "properties": {
+                "agent": {"type": "string", "enum": ["data", "researcher", "audit"]},
+                "title": {"type": "string", "description": "Short 3-8 word label for this task."},
+                "task": {"type": "string", "description": "Self-contained instructions for the child agent."},
+                "mode": {
+                    "type": "string",
+                    "enum": ["async", "wait"],
+                    "description": "Default 'async'. Use 'wait' only when this turn immediately needs a quick 'data' result.",
+                },
+                "timeout_s": {"type": "number", "description": "Mode 'wait' only, max 45s. Timeout does not cancel the child."},
+                "town": {"type": "string", "description": "Optional target town name (for 'data')."},
+                "target_user": {"type": "string", "description": "Optional target player login (for 'data')."},
+                "existing_note_path": {"type": "string", "description": "Optional KB note path to update/audit (for 'researcher'/'audit')."},
+                "suspected_issue": {"type": "string", "description": "Optional reported inaccuracy hint (for 'audit')."},
+            }, "required": ["agent", "title", "task"]},
+            delegate_task,
+        ),
+        Tool(
+            "task_status",
+            "Inspect one subagent by task_id, or omit task_id to list this session's subagents (plus "
+            "other pending background tasks). Reading a completed child's summary marks it delivered. "
+            "Never poll running tasks in a loop — continue other work or end your turn to wait for the "
+            "completion wakeup.",
+            {"type": "object", "properties": {"task_id": string}},
+            task_status,
+        ),
+        Tool(
+            "task_message",
+            "Send a follow-up or steering update to a subagent: running children read it on their next "
+            "step; completed 'data' children resume their saved conversation (max 2 follow-ups each); "
+            "queued background checks append it to their brief. mode='wait' (data only) blocks for the "
+            "resumed answer up to timeout_s (max 45s).",
+            {"type": "object", "properties": {
+                "task_id": string,
+                "message": string,
+                "mode": {
+                    "type": "string",
+                    "enum": ["async", "wait"],
+                    "description": "Default 'async'. 'wait' blocks briefly for a resumed 'data' answer.",
+                },
+                "timeout_s": {"type": "number", "description": "Mode 'wait' only, max 45s."},
+            }, "required": ["task_id", "message"]},
+            task_message,
+        ),
+        Tool(
+            "task_cancel",
+            "Stop a subagent: pass its task_id, omit task_id to cancel the sole live one, pass "
+            "all=true for every live one, or pass a background job id from other_pending_tasks. "
+            "You can cancel your own tasks; moderators can cancel any.",
+            {"type": "object", "properties": {
+                "task_id": string,
+                "all": {"type": "boolean", "description": "Cancel every live subagent in this session."},
+                "reason": string,
+            }},
+            task_cancel,
+        ),
+    ]

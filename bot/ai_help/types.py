@@ -235,6 +235,8 @@ class ActiveSessionSummary:
         steered_messages: Earlier follow-ups already steered into this session, oldest first.
         age_seconds: Seconds elapsed since the session started.
         can_steer: Whether this session can still accept another steer message.
+        state: `"working"` or `"waiting_for_children"` (parked waiting on subagents).
+        active_children: Compact descriptions of this session's live subagents.
     """
 
     session_id: str
@@ -242,6 +244,8 @@ class ActiveSessionSummary:
     steered_messages: tuple[str, ...] = ()
     age_seconds: float = 0.0
     can_steer: bool = True
+    state: str = "working"
+    active_children: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -298,18 +302,28 @@ class AskSession:
         self.latest_reply_fn: Callable[[str], Awaitable[None]] | None = reply_fn
         self._loop: asyncio.AbstractEventLoop | None = None
         self._steer_event: asyncio.Event | None = None
+        self.state: Literal["working", "waiting_for_children"] = "working"
+        self.children_provider: Callable[[], tuple[str, ...]] | None = None
 
     def snapshot_summary(self) -> ActiveSessionSummary | None:
         """Return a snapshot for session routing, or None if the session is closing."""
         with self._lock:
             if self._closing:
                 return None
+            children: tuple[str, ...] = ()
+            if self.children_provider is not None:
+                try:
+                    children = tuple(self.children_provider())
+                except Exception:
+                    children = ()
             return ActiveSessionSummary(
                 session_id=self.session_id,
                 initial_question=self.initial_question,
                 steered_messages=tuple(self._steered_texts),
                 age_seconds=max(0.0, time.monotonic() - self.started_at),
                 can_steer=self.steer_count < self.max_steers,
+                state=self.state,
+                active_children=children,
             )
 
     def bind_loop(self) -> None:
@@ -422,6 +436,11 @@ class AskSession:
         """Return the reply callable for the caller's newest message."""
         with self._lock:
             return self.latest_reply_fn
+
+    def steered_texts(self) -> list[str]:
+        """Return a copy of every follow-up steered into this session, oldest first."""
+        with self._lock:
+            return list(self._steered_texts)
 
     def combined_question(self, initial_question: str) -> str:
         """Combine the initial question with any steered follow-ups for background research."""
