@@ -29,9 +29,19 @@ from bot.ai_help.orchestrator import Orchestrator
 from bot.ai_help.researcher import CodeResearcher, ResearchQueue
 from bot.ai_help.sandbox import SourceSandbox
 from bot.ai_help.sanitize import reply_budget, sanitize, split_for_chat
+from bot.ai_help.session_router import SessionRouter
 from bot.ai_help.sync import SourceRepoConfig, SourceSyncer, SyncResult
 from bot.ai_help.transcript import Transcript, cleanup_transcripts
-from bot.ai_help.types import AskContext, Requester, ResearchTicket
+from bot.ai_help.types import (
+    MODERATOR_ROLES,
+    ActiveSessionSummary,
+    AskContext,
+    AskSession,
+    Requester,
+    ResearchTicket,
+    RouteDecision,
+    SessionRouteStatus,
+)
 from bot.ai_help.wiki import AsyncWikiFetcher, WikiRefresher, WikiRefreshResult, WikiStore
 from bot.config import Settings
 from utils.utils import upload_to_bin
@@ -45,6 +55,10 @@ T = TypeVar("T")
 
 SYNC_TICK_SECONDS = 60
 CLEANUP_INTERVAL_SECONDS = 6 * 3600
+MAX_STEERS_PER_SESSION = 3
+MAX_CONCURRENT_SESSIONS_PER_USER = 3
+STEER_LIMIT_REPLY = "Still finishing your earlier question — wait a moment before adding more."
+SESSION_LIMIT_REPLY = "You already have several questions running — wait for one to finish first."
 COOLDOWN_REPLY = "AI help is on a short break (usage limit). Try again in a few minutes."
 ERROR_REPLY = "Sorry, I couldn't answer that right now."
 TIMEOUT_REPLY = "Sorry, that took too long. Try a simpler question."
@@ -124,6 +138,9 @@ class AiHelpService:
         self.breaker = CircuitBreaker()
         self._tasks: list[asyncio.Task] = []
         self._sync_lock: asyncio.Lock | None = None
+        self._sessions_lock = threading.Lock()
+        self._active_sessions: dict[tuple[str, str], list[tuple[AskSession, Transcript | None]]] = {}
+        self._route_locks: dict[tuple[int, tuple[str, str]], tuple[asyncio.Lock, int]] = {}
         self.last_sync_report: list[str] = []
 
         s = settings
@@ -171,6 +188,11 @@ class AiHelpService:
                       item_values_path=s.item_values_path, kb=self.kb)
             if self.client is not None else None
         )
+        router_model = s.ai_help_router_model or s.ai_help_data_model or s.ai_help_orchestrator_model
+        self.session_router: SessionRouter | None = (
+            SessionRouter(self.client, router_model)
+            if self.client is not None and router_model else None
+        )
         self.researcher: CodeResearcher | None = None
         self.research_queue: ResearchQueue | None = None
         if self.client is not None and self.kb is not None and s.ai_help_researcher_model:
@@ -194,6 +216,8 @@ class AiHelpService:
                 data_agent=self.data_agent,
                 research=self.submit_research if self.research_queue is not None else None,
                 audit=self.submit_audit if self.research_queue is not None else None,
+                cancel_task=self.cancel_research_task if self.research_queue is not None else None,
+                list_pending_tasks=self.list_pending_research_tasks if self.research_queue is not None else None,
                 memory=self.memory,
                 wiki=self.wiki,
                 paste=self.paste,
@@ -430,6 +454,35 @@ class AiHelpService:
             bypass_user_cooldown=bypass_user_cooldown,
         )
 
+    def list_pending_research_tasks(self, ctx: AskContext) -> list[dict[str, Any]]:
+        """List queued or running research/audit jobs visible to `ctx`. Safe from any loop."""
+        if self.research_queue is None:
+            return []
+        is_mod = ctx.caller_role in MODERATOR_ROLES
+        return self.research_queue.pending_jobs(
+            caller_user_id=ctx.caller_user_id,
+            caller_username=ctx.caller_username,
+            include_all=is_mod,
+        )
+
+    def cancel_research_task(
+        self,
+        job_id: str | None,
+        ctx: AskContext,
+        reason: str | None = None,
+    ) -> dict[str, Any]:
+        """Cancel a queued or running research/audit job for `ctx`. Safe from any loop."""
+        if self.research_queue is None:
+            return {"status": "disabled", "cancelled": False, "message": "Deep research is disabled."}
+        is_mod = ctx.caller_role in MODERATOR_ROLES
+        return self.research_queue.cancel(
+            job_id,
+            caller_user_id=ctx.caller_user_id,
+            caller_username=ctx.caller_username,
+            allow_any=is_mod,
+            reason=reason,
+        )
+
     # Chat history
 
     def record_chat_message(
@@ -479,6 +532,210 @@ class AiHelpService:
             return "channel", wait
         return None
 
+    @staticmethod
+    def _session_key(ctx: AskContext) -> tuple[str, str]:
+        return (
+            str(ctx.channel_id or ctx.channel_name),
+            str(ctx.caller_user_id or ctx.caller_username.lower()),
+        )
+
+    def _acquire_route_lock(self, key: tuple[str, str]) -> tuple[tuple[int, tuple[str, str]], asyncio.Lock]:
+        """Get or create a loop-local async lock for serializing session routing per caller."""
+        lock_key = (id(asyncio.get_running_loop()), key)
+        with self._sessions_lock:
+            lock, refs = self._route_locks.get(lock_key, (None, 0))
+            if lock is None:
+                lock = asyncio.Lock()
+            self._route_locks[lock_key] = (lock, refs + 1)
+            return lock_key, lock
+
+    def _release_route_lock(self, lock_key: tuple[int, tuple[str, str]]) -> None:
+        """Decrement refcount and drop an unused routing lock."""
+        with self._sessions_lock:
+            entry = self._route_locks.get(lock_key)
+            if entry is None:
+                return
+            lock, refs = entry
+            if refs <= 1:
+                __ = self._route_locks.pop(lock_key, None)
+            else:
+                self._route_locks[lock_key] = (lock, refs - 1)
+
+    def try_open_if_idle(
+        self,
+        ctx: AskContext,
+        question: str,
+        *,
+        reply_fn: Callable[[str], Awaitable[None]] | None = None,
+    ) -> AskSession | None:
+        """Atomically open a new `!ask` session if this caller has no active sessions.
+
+        Args:
+            ctx: Trusted facts about who asked and where.
+            question: The chatter's question text.
+            reply_fn: Reply coroutine targeting the caller's message.
+
+        Returns:
+            The new `AskSession` if the caller was idle, or `None` if at least one
+            active session exists and the session router should decide.
+        """
+        key = self._session_key(ctx)
+        with self._sessions_lock:
+            entries = self._active_sessions.get(key)
+            if entries:
+                open_entries = [entry for entry in entries if entry[0].snapshot_summary() is not None]
+                if open_entries:
+                    self._active_sessions[key] = open_entries
+                    return None
+                __ = self._active_sessions.pop(key, None)
+            session = AskSession(
+                ctx,
+                initial_question=question,
+                reply_fn=reply_fn,
+                max_steers=MAX_STEERS_PER_SESSION,
+            )
+            self._active_sessions[key] = [(session, None)]
+            return session
+
+    async def route_or_begin(
+        self,
+        ctx: AskContext,
+        question: str,
+        *,
+        reply_fn: Callable[[str], Awaitable[None]] | None = None,
+    ) -> tuple[SessionRouteStatus, AskSession | None, RouteDecision | None]:
+        """Route an incoming `!ask` using the session router, or open a new session.
+
+        When the caller has no open sessions, opens a new session immediately without
+        calling the router model. When one or more sessions are open, asks
+        `self.session_router` whether to steer a specific active session or launch an
+        independent concurrent session.
+
+        Args:
+            ctx: Trusted facts about who asked and where.
+            question: The chatter's question or follow-up text.
+            reply_fn: Reply coroutine targeting the caller's newest message.
+
+        Returns:
+            `(status, session, decision)` where status is `"new"`, `"steered"`,
+            `"limit_reached"`, or `"session_limit_reached"`.
+        """
+        key = self._session_key(ctx)
+        lock_key, route_lock = self._acquire_route_lock(key)
+        try:
+            async with route_lock:
+                with self._sessions_lock:
+                    entries = self._active_sessions.get(key, [])
+                    snapshots: list[ActiveSessionSummary] = []
+                    open_entries: list[tuple[AskSession, Transcript | None]] = []
+                    for active_session, active_transcript in entries:
+                        summary = active_session.snapshot_summary()
+                        if summary is not None:
+                            open_entries.append((active_session, active_transcript))
+                            snapshots.append(summary)
+                    if open_entries:
+                        self._active_sessions[key] = open_entries
+                    else:
+                        __ = self._active_sessions.pop(key, None)
+                        session = AskSession(
+                            ctx,
+                            initial_question=question,
+                            reply_fn=reply_fn,
+                            max_steers=MAX_STEERS_PER_SESSION,
+                        )
+                        self._active_sessions[key] = [(session, None)]
+                        return "new", session, None
+
+                if self.session_router is not None:
+                    decision = await self.session_router.decide(
+                        snapshots,
+                        question,
+                        channel_name=ctx.channel_name,
+                        caller_username=ctx.caller_username,
+                    )
+                else:
+                    decision = RouteDecision(
+                        action="steer",
+                        target_session_id=snapshots[-1].session_id,
+                        reason="session router unavailable; defaulted to steering newest session",
+                        fallback=True,
+                    )
+
+                router_model = self.session_router.model if self.session_router is not None else None
+                with self._sessions_lock:
+                    entries = self._active_sessions.get(key, [])
+                    if decision.action == "steer":
+                        for active_session, active_transcript in entries:
+                            if active_session.session_id != decision.target_session_id:
+                                continue
+                            steer_status = active_session.steer(
+                                question,
+                                message_id=ctx.message_id,
+                                reply_fn=reply_fn,
+                            )
+                            if steer_status == "steered":
+                                if active_transcript is not None:
+                                    active_transcript.event(
+                                        "session_router",
+                                        action="steer",
+                                        target_session_id=active_session.session_id,
+                                        reason=decision.reason,
+                                        fallback=decision.fallback,
+                                        model=router_model,
+                                        text=question,
+                                        message_id=ctx.message_id,
+                                    )
+                                    active_transcript.event("steer", text=question, message_id=ctx.message_id)
+                                return "steered", active_session, decision
+                            if steer_status == "limit_reached":
+                                if active_transcript is not None:
+                                    active_transcript.event(
+                                        "session_router",
+                                        action="steer",
+                                        target_session_id=active_session.session_id,
+                                        reason=decision.reason,
+                                        fallback=decision.fallback,
+                                        model=router_model,
+                                        result="limit_reached",
+                                        text=question,
+                                        message_id=ctx.message_id,
+                                    )
+                                return "limit_reached", active_session, decision
+                            break
+
+                    # Either the router chose `new_session`, or the chosen steer target closed
+                    # while routing. Open a fresh concurrent session up to the per-user cap.
+                    open_entries = [entry for entry in entries if entry[0].snapshot_summary() is not None]
+                    if len(open_entries) >= MAX_CONCURRENT_SESSIONS_PER_USER:
+                        self._active_sessions[key] = open_entries
+                        return "session_limit_reached", None, decision
+                    session = AskSession(
+                        ctx,
+                        initial_question=question,
+                        reply_fn=reply_fn,
+                        max_steers=MAX_STEERS_PER_SESSION,
+                    )
+                    open_entries.append((session, None))
+                    self._active_sessions[key] = open_entries
+                    return "new", session, decision
+        finally:
+            self._release_route_lock(lock_key)
+
+    def release_session(self, ctx: AskContext, session: AskSession | None) -> None:
+        """Close and unregister an active `!ask` session. Safe to call more than once."""
+        if session is None:
+            return
+        key = self._session_key(ctx)
+        with self._sessions_lock:
+            session.close()
+            entries = self._active_sessions.get(key)
+            if entries is not None:
+                remaining = [entry for entry in entries if entry[0] is not session]
+                if remaining:
+                    self._active_sessions[key] = remaining
+                else:
+                    __ = self._active_sessions.pop(key, None)
+
     async def ask(
         self,
         ctx: AskContext,
@@ -486,6 +743,8 @@ class AiHelpService:
         *,
         on_preliminary: Callable[[str], Awaitable[None]] | None = None,
         on_deferred: Callable[[str], Awaitable[None]] | None = None,
+        session: AskSession | None = None,
+        route_decision: RouteDecision | None = None,
     ) -> AskOutcome:
         """Answers one `!ask`. Rate limits and bans are checked by the caller first.
 
@@ -497,23 +756,49 @@ class AiHelpService:
             on_deferred: Optional callback invoked with a sanitized defer notice if
                 the orchestrator is still working past `ai_help_frontend_timeout_seconds`,
                 allowing the ask to continue up to `ai_help_deferred_timeout_seconds`.
+            session: Optional `AskSession` registered via `try_open_if_idle()` or `route_or_begin()`.
+            route_decision: Optional `RouteDecision` recorded on the new session's transcript.
 
         Returns:
             The sanitized reply (or None to stay quiet) and what happened.
         """
         if self.orchestrator is None:
+            self.release_session(ctx, session)
             return AskOutcome(None, "not_configured")
         budget = reply_budget(ctx.caller_username)
         if self.breaker.retry_after() > 0:
+            self.release_session(ctx, session)
             return AskOutcome(sanitize(COOLDOWN_REPLY, budget), "circuit_open")
         history = self.history.snapshot(ctx.channel_id, exclude_message_id=ctx.message_id)
         transcript = Transcript(
             self.transcripts_dir, "ask",
             channel=ctx.channel_name, caller=ctx.caller_username, caller_role=ctx.caller_role,
             question=question, history_count=len(history),
-            models={"orchestrator": self.settings.ai_help_orchestrator_model,
-                    "data": self.settings.ai_help_data_model or self.settings.ai_help_orchestrator_model},
+            models={
+                "orchestrator": self.settings.ai_help_orchestrator_model,
+                "data": self.settings.ai_help_data_model or self.settings.ai_help_orchestrator_model,
+                "router": self.session_router.model if self.session_router is not None else None,
+            },
         )
+        if route_decision is not None:
+            transcript.event(
+                "session_router",
+                action=route_decision.action,
+                target_session_id=route_decision.target_session_id,
+                reason=route_decision.reason,
+                fallback=route_decision.fallback,
+                model=self.session_router.model if self.session_router is not None else None,
+            )
+        if session is not None:
+            key = self._session_key(ctx)
+            with self._sessions_lock:
+                entries = self._active_sessions.get(key)
+                if entries is not None:
+                    for idx, (active_session, _existing_transcript) in enumerate(entries):
+                        if active_session is session:
+                            entries[idx] = (session, transcript)
+                            break
+
         reply: str | None = None
         outcome = AskOutcome(None, "answered", session_id=transcript.session_id)
 
@@ -521,7 +806,8 @@ class AiHelpService:
         if on_preliminary is not None:
             async def _prelim_callback(text: str) -> None:
                 outcome.preliminary_reply = text
-                await on_preliminary(text)
+                reply_fn = (session.latest_reply() if session is not None else None) or on_preliminary
+                await reply_fn(text)
 
             prelim_callback = _prelim_callback
 
@@ -546,8 +832,9 @@ class AiHelpService:
                 outcome.deferred_reply = notice
                 transcript.event("deferred", after_s=soft_timeout, text=notice)
                 await transcript.flush()
-                assert on_deferred is not None
-                await on_deferred(notice)
+                reply_fn = (session.latest_reply() if session is not None else None) or on_deferred
+                assert reply_fn is not None
+                await reply_fn(notice)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -566,6 +853,7 @@ class AiHelpService:
                     history=history,
                     on_preliminary=prelim_callback,
                     preliminary_delay=self.settings.ai_help_preliminary_delay_seconds,
+                    session=session,
                 )
             outcome.research = result.research
             outcome.paste_url = result.paste_url
@@ -600,6 +888,7 @@ class AiHelpService:
             reply = sanitize(ERROR_REPLY, budget)
         finally:
             ask_done = True
+            self.release_session(ctx, session)
             if defer_task is not None and not defer_task.done():
                 if sending_defer:
                     try:

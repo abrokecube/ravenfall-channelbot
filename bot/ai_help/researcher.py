@@ -141,11 +141,13 @@ class ResearchQueue:
         self._lock = threading.Lock()
         self._queue: deque[ResearchJob] = deque()
         self._active: dict[str, ResearchJob] = {}
+        self._active_tasks: dict[str, asyncio.Task[str]] = {}
         self._accepted: deque[float] = deque()
         self._last_by_user: dict[str, float] = {}
         self._loop: asyncio.AbstractEventLoop | None = None
         self._wake: asyncio.Event | None = None
         self._tasks: list[asyncio.Task] = []
+        self._stopping = False
         self.history: deque[ResearchJob] = deque(maxlen=20)
 
     # Admission
@@ -244,11 +246,201 @@ class ResearchQueue:
         self._notify()
         return ResearchTicket("queued", job.id, position)
 
+    @staticmethod
+    def _requester_matches(
+        requester: Requester,
+        caller_user_id: str | None,
+        caller_username: str | None,
+    ) -> bool:
+        if caller_user_id and requester.context.caller_user_id:
+            if str(requester.context.caller_user_id) == str(caller_user_id):
+                return True
+        if caller_username and requester.context.caller_username.lower() == caller_username.lower():
+            return True
+        return False
+
+    def pending_jobs(
+        self,
+        *,
+        caller_user_id: str | None = None,
+        caller_username: str | None = None,
+        include_all: bool = False,
+    ) -> list[dict[str, Any]]:
+        """List queued or running research/audit jobs visible to a caller.
+
+        Args:
+            caller_user_id: Caller's Twitch user id.
+            caller_username: Caller's Twitch login.
+            include_all: When True (e.g. moderator/admin), include all pending jobs.
+
+        Returns:
+            A list of compact job descriptors (`job_id`, `topic`, `mode`, `status`, `position`, `requesters`).
+        """
+        out: list[dict[str, Any]] = []
+        with self._lock:
+            entries: list[tuple[ResearchJob, int]] = [
+                *((job, 0) for job in self._active.values()),
+                *((job, idx) for idx, job in enumerate(self._queue, start=1)),
+            ]
+            for job, pos in entries:
+                if job.status == "cancelled":
+                    continue
+                if not include_all and not any(
+                    self._requester_matches(r, caller_user_id, caller_username) for r in job.requesters
+                ):
+                    continue
+                out.append({
+                    "job_id": job.id,
+                    "topic": job.topic,
+                    "mode": job.mode,
+                    "status": job.status,
+                    "position": pos,
+                    "requesters": [r.context.caller_username for r in job.requesters],
+                })
+        return out
+
+    def cancel(
+        self,
+        job_id: str | None = None,
+        *,
+        caller_user_id: str | None = None,
+        caller_username: str | None = None,
+        allow_any: bool = False,
+        reason: str | None = None,
+    ) -> dict[str, Any]:
+        """Cancel a queued or running research/audit job (or unsubscribe from a shared job).
+
+        Args:
+            job_id: Specific job id to cancel, or None to target the sole matching job.
+            caller_user_id: Caller's Twitch user id.
+            caller_username: Caller's Twitch login.
+            allow_any: When True (moderator/admin), allow cancelling any job regardless of requester.
+            reason: Optional cancellation reason recorded on the job.
+
+        Returns:
+            A status dictionary describing whether the task was cancelled, unsubscribed, or not found.
+        """
+        task_to_cancel: asyncio.Task[str] | None = None
+        loop_to_cancel: asyncio.AbstractEventLoop | None = None
+        caller_key = str(caller_user_id or caller_username or "")
+
+        with self._lock:
+            active_list = [j for j in self._active.values() if j.status != "cancelled"]
+            queued_list = [j for j in self._queue if j.status != "cancelled"]
+            all_live = [*queued_list, *active_list]
+
+            target: ResearchJob | None = None
+            if job_id:
+                clean_id = str(job_id).strip()
+                target = next((j for j in all_live if j.id == clean_id), None)
+                if target is None:
+                    return {
+                        "status": "not_found",
+                        "cancelled": False,
+                        "message": f"No pending or running task with id {clean_id!r}.",
+                    }
+                is_mine = any(self._requester_matches(r, caller_user_id, caller_username) for r in target.requesters)
+                if not is_mine and not allow_any:
+                    return {
+                        "status": "forbidden",
+                        "cancelled": False,
+                        "message": "You can only cancel background tasks that you requested.",
+                    }
+            else:
+                mine = [
+                    j for j in all_live
+                    if any(self._requester_matches(r, caller_user_id, caller_username) for r in j.requesters)
+                ]
+                candidates = mine if mine else (all_live if allow_any else [])
+                if not candidates:
+                    return {
+                        "status": "not_found",
+                        "cancelled": False,
+                        "message": "No pending or running background tasks to cancel.",
+                    }
+                if len(candidates) > 1:
+                    return {
+                        "status": "ambiguous",
+                        "cancelled": False,
+                        "message": "Multiple pending tasks exist; specify job_id to pick one.",
+                        "jobs": [
+                            {"job_id": j.id, "topic": j.topic, "mode": j.mode, "status": j.status}
+                            for j in candidates
+                        ],
+                    }
+                target = candidates[0]
+
+            is_mine = any(self._requester_matches(r, caller_user_id, caller_username) for r in target.requesters)
+            other_requesters = [
+                r for r in target.requesters
+                if not self._requester_matches(r, caller_user_id, caller_username)
+            ]
+            if is_mine and other_requesters and not allow_any:
+                target.requesters = other_requesters
+                if caller_key and self._last_by_user.get(caller_key) == target.created:
+                    __ = self._last_by_user.pop(caller_key, None)
+                return {
+                    "status": "unsubscribed",
+                    "cancelled": True,
+                    "job_id": target.id,
+                    "topic": target.topic,
+                    "message": (
+                        f"Removed you from the pending {target.mode} task '{target.topic}' "
+                        "(it stays running for other viewers who also requested it)."
+                    ),
+                }
+
+            was_running = target.id in self._active
+            target.status = "cancelled"
+            target.error = reason or "cancelled"
+            if not was_running:
+                try:
+                    self._queue.remove(target)
+                except ValueError:
+                    pass
+                try:
+                    self._accepted.remove(target.created)
+                except ValueError:
+                    pass
+                self.history.append(target)
+            else:
+                task_to_cancel = self._active_tasks.get(target.id)
+                loop_to_cancel = self._loop
+
+            for req in target.requesters:
+                ukey = req.context.caller_user_id or req.context.caller_username
+                if ukey and self._last_by_user.get(ukey) == target.created:
+                    __ = self._last_by_user.pop(ukey, None)
+            if caller_key and self._last_by_user.get(caller_key) == target.created:
+                __ = self._last_by_user.pop(caller_key, None)
+
+        if task_to_cancel is not None and not task_to_cancel.done():
+            if loop_to_cancel is not None and not loop_to_cancel.is_closed():
+                try:
+                    if asyncio.get_running_loop() is loop_to_cancel:
+                        __ = task_to_cancel.cancel()
+                    else:
+                        __ = loop_to_cancel.call_soon_threadsafe(task_to_cancel.cancel)
+                except RuntimeError:
+                    __ = loop_to_cancel.call_soon_threadsafe(task_to_cancel.cancel)
+            else:
+                __ = task_to_cancel.cancel()
+
+        state_word = "running" if was_running else "queued"
+        return {
+            "status": "cancelled",
+            "cancelled": True,
+            "was_running": was_running,
+            "job_id": target.id,
+            "topic": target.topic,
+            "message": f"Cancelled {state_word} {target.mode} task '{target.topic}'.",
+        }
+
     def snapshot(self) -> dict[str, Any]:
         """The running jobs, the waiting ones and the budget, for `!aistatus`."""
         with self._lock:
-            active_jobs = [job.topic for job in self._active.values()]
-            queued = [job.topic for job in self._queue]
+            active_jobs = [job.topic for job in self._active.values() if job.status != "cancelled"]
+            queued = [job.topic for job in self._queue if job.status != "cancelled"]
         return {
             "active": active_jobs[0] if active_jobs else None,
             "active_jobs": active_jobs,
@@ -273,6 +465,7 @@ class ResearchQueue:
 
     def start(self) -> None:
         """Starts `max_concurrency` worker tasks on the running loop."""
+        self._stopping = False
         self._loop = asyncio.get_running_loop()
         self._wake = asyncio.Event()
         self._tasks = [
@@ -283,6 +476,7 @@ class ResearchQueue:
             self._wake.set()
 
     async def stop(self) -> None:
+        self._stopping = True
         for task in self._tasks:
             __ = task.cancel()
         for task in self._tasks:
@@ -298,12 +492,14 @@ class ResearchQueue:
 
     def _next(self) -> ResearchJob | None:
         with self._lock:
-            if not self._queue:
-                return None
-            job = self._queue.popleft()
-            job.status = "running"
-            self._active[job.id] = job
-            return job
+            while self._queue:
+                job = self._queue.popleft()
+                if job.status == "cancelled":
+                    continue
+                job.status = "running"
+                self._active[job.id] = job
+                return job
+            return None
 
     async def _worker(self) -> None:
         assert self._wake is not None
@@ -317,18 +513,45 @@ class ResearchQueue:
 
     async def run_job(self, job: ResearchJob) -> None:
         """Runs one job and posts its answer to every requester."""
+        task: asyncio.Task[str] | None = None
+        cancelled_explicitly = False
         try:
-            job.answer = await self.runner(job)
-            job.status = "done"
+            with self._lock:
+                if job.status == "cancelled":
+                    cancelled_explicitly = True
+                else:
+                    task = asyncio.create_task(self.runner(job), name=f"ai-help-job-{job.id}")
+                    self._active_tasks[job.id] = task
+            if not cancelled_explicitly and task is not None:
+                job.answer = await task
+                with self._lock:
+                    if job.status == "cancelled":
+                        cancelled_explicitly = True
+                    else:
+                        job.status = "done"
+        except asyncio.CancelledError:
+            with self._lock:
+                cancelled_explicitly = job.status == "cancelled" and not self._stopping
+            if not cancelled_explicitly:
+                if task is not None and not task.done():
+                    __ = task.cancel()
+                raise
         except Exception as e:
-            logger.error("AI help research job %s failed", job.id, exc_info=True)
-            job.status = "failed"
-            job.error = repr(e)
+            with self._lock:
+                if job.status == "cancelled":
+                    cancelled_explicitly = True
+                else:
+                    logger.error("AI help research job %s failed", job.id, exc_info=True)
+                    job.status = "failed"
+                    job.error = repr(e)
         finally:
             with self._lock:
                 __ = self._active.pop(job.id, None)
+                __ = self._active_tasks.pop(job.id, None)
                 requesters = list(job.requesters)
             self.history.append(job)
+        if cancelled_explicitly:
+            return
         text = job.answer if job.status == "done" and job.answer and job.answer.strip() else FAILED_REPLY
         for requester in requesters:
             if requester.send is None:

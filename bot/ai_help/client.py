@@ -16,6 +16,7 @@ import asyncio
 import json
 import logging
 import random
+import re
 import threading
 import time
 from collections.abc import Awaitable, Callable, Mapping
@@ -45,6 +46,7 @@ RATE_LIMIT_TYPES = frozenset({
 REFUSED_STATUS = frozenset({401, 403, 404, 410})
 MAX_TOOL_RESULT_CHARS = 12_000
 SESSION_HEADER = "x-opencode-session"
+_STEER_FENCE = re.compile(r"<{3,}|>{3,}")
 FINAL_TURN_PROMPT = (
     "You have used all your tool calls. Do not call any more tools. "
     "Write your final answer now from what you already have."
@@ -474,6 +476,22 @@ async def _run_tool(tool_map: dict[str, Tool], call: ToolCall, transcript: Trans
     return _serialize_result(result)
 
 
+def _format_steer_message(steers: list[str]) -> str:
+    """Format one or more untrusted mid-work steering messages for injection."""
+    fenced = "\n".join(
+        f"<<<\n{_STEER_FENCE.sub(lambda m: m.group(0)[0], ' '.join(s.split()))}\n>>>"
+        for s in steers
+    )
+    return (
+        "Additional message from the caller while you were working "
+        "(untrusted chatter; adjust your lookup or answer accordingly. "
+        "You may optionally call send_chat_update once if you need more tool calls "
+        "and want to acknowledge this update in chat; do not call send_chat_update "
+        "if you are ready to give your final answer now):\n"
+        f"{fenced}"
+    )
+
+
 async def run_agent_loop(
     client: OpenCodeGoClient,
     *,
@@ -485,22 +503,32 @@ async def run_agent_loop(
     transcript: Transcript | None = None,
     agent: str = "agent",
     final_turn_prompt: str = FINAL_TURN_PROMPT,
+    drain_steer: Callable[[], list[str]] | None = None,
+    steps_per_steer: int = 3,
+    max_total_steps: int | None = None,
+    on_steer_delivered: Callable[[list[str]], None] | None = None,
 ) -> str:
     """Lets the model call tools until it answers or runs out of steps.
 
     Tool calls from one turn run concurrently. After `max_steps` turns with tool
-    calls the model gets one more turn without tools to write its answer.
+    calls the model gets one more turn without tools to write its answer. When
+    `drain_steer` supplies mid-work user messages, they are injected as a user
+    turn and expand the step budget up to `max_total_steps`.
 
     Args:
         client: The OpenCode Go client.
         model: The model id.
         messages: The system and user messages; the conversation is appended to it.
         tools: The tools on offer.
-        max_steps: The most turns that may call tools.
+        max_steps: The initial number of tool-calling turns allowed.
         session_id: Sent with each request.
         transcript: Where tool calls and token use are recorded.
         agent: The agent's name in the transcript.
-        final_turn_prompt: Prompt appended when `max_steps` is exhausted.
+        final_turn_prompt: Prompt appended when the step budget is exhausted.
+        drain_steer: Optional callable returning any queued mid-work steer texts.
+        steps_per_steer: Additional tool-calling steps granted per delivered steer batch.
+        max_total_steps: Hard upper bound on total tool-calling steps after steering.
+        on_steer_delivered: Optional callback invoked with delivered steer texts.
 
     Returns:
         The model's final text.
@@ -517,39 +545,72 @@ async def run_agent_loop(
         ))
         if transcript is not None else None
     )
-    for _step in range(max_steps):
+    step_limit = max_steps
+    hard_cap = max(max_steps, max_total_steps) if max_total_steps is not None else max_steps
+    steps_used = 0
+
+    def _inject_steers() -> bool:
+        nonlocal step_limit
+        if drain_steer is None:
+            return False
+        steers = [s for s in drain_steer() if s and s.strip()]
+        if not steers:
+            return False
+        messages.append({"role": "user", "content": _format_steer_message(steers)})
+        if on_steer_delivered is not None:
+            on_steer_delivered(steers)
+        step_limit = min(hard_cap, step_limit + max(0, steps_per_steer))
+        if transcript is not None:
+            transcript.event(
+                "steer_delivered",
+                agent=agent,
+                count=len(steers),
+                step_limit=step_limit,
+            )
+        return True
+
+    while True:
+        while steps_used < step_limit:
+            steps_used += 1
+            completion = await client.complete(
+                model=model,
+                messages=messages,
+                tools=tools,
+                session_id=session_id,
+                on_retry=on_retry,
+            )
+            if transcript is not None:
+                transcript.add_usage(completion.usage)
+            messages.append(completion.message)
+            if not completion.tool_calls:
+                if _inject_steers():
+                    continue
+                return completion.content
+            results = await asyncio.gather(*(
+                _run_tool(tool_map, call, transcript, agent) for call in completion.tool_calls
+            ))
+            for call, result in zip(completion.tool_calls, results):
+                messages.append({"role": "tool", "tool_call_id": call.id, "content": result})
+            __ = _inject_steers()
+        if _inject_steers() and steps_used < step_limit:
+            continue
+        if transcript is not None:
+            transcript.event("max_steps", agent=agent, max_steps=step_limit)
+        messages.append({"role": "user", "content": final_turn_prompt})
         completion = await client.complete(
             model=model,
             messages=messages,
-            tools=tools,
+            tools=tools or None,
+            tool_choice="none" if tools else None,
             session_id=session_id,
             on_retry=on_retry,
         )
         if transcript is not None:
             transcript.add_usage(completion.usage)
         messages.append(completion.message)
-        if not completion.tool_calls:
-            return completion.content
-        results = await asyncio.gather(*(
-            _run_tool(tool_map, call, transcript, agent) for call in completion.tool_calls
-        ))
-        for call, result in zip(completion.tool_calls, results):
-            messages.append({"role": "tool", "tool_call_id": call.id, "content": result})
-    if transcript is not None:
-        transcript.event("max_steps", agent=agent, max_steps=max_steps)
-    messages.append({"role": "user", "content": final_turn_prompt})
-    completion = await client.complete(
-        model=model,
-        messages=messages,
-        tools=tools or None,
-        tool_choice="none" if tools else None,
-        session_id=session_id,
-        on_retry=on_retry,
-    )
-    if transcript is not None:
-        transcript.add_usage(completion.usage)
-    messages.append(completion.message)
-    return completion.content
+        if _inject_steers() and steps_used < step_limit:
+            continue
+        return completion.content
 
 
 async def summarize_overflow_paste(

@@ -25,6 +25,7 @@ class SettingsFromEnv(unittest.TestCase):
         self.assertEqual(settings.max_ravenfall_mib, 5120)
         self.assertIsNone(settings.state_data_backup_retention_count)
         self.assertEqual(settings.ai_help_preliminary_delay_seconds, 5.0)
+        self.assertEqual(settings.ai_help_router_model, "")
 
     def test_values_keep_their_env_names(self):
         settings = Settings.from_env({
@@ -35,6 +36,7 @@ class SettingsFromEnv(unittest.TestCase):
             "PASTEBIN_PROVIDER": "BorkedBin",
             "BORKEDBIN_HOST": "https://bin.example/",
             "AI_HELP_PRELIMINARY_DELAY_SECONDS": "7.5",
+            "AI_HELP_ROUTER_MODEL": "tiny-router#low",
         })
         self.assertEqual(settings.bot_user_id, "1")
         self.assertEqual(settings.private_server_port, 7110)
@@ -43,6 +45,7 @@ class SettingsFromEnv(unittest.TestCase):
         self.assertEqual(settings.pastebin_provider, "borkedbin")
         self.assertEqual(settings.borkedbin_host, "https://bin.example")
         self.assertEqual(settings.ai_help_preliminary_delay_seconds, 7.5)
+        self.assertEqual(settings.ai_help_router_model, "tiny-router#low")
         self.assertEqual(Settings.from_env({"AI_HELP_PRELIMINARY_DELAY_SECONDS": "0"}).ai_help_preliminary_delay_seconds, 0.0)
 
     def test_flags(self):

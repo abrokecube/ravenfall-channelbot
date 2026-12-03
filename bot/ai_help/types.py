@@ -2,12 +2,20 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+import asyncio
+import threading
+import time
+import uuid
+from collections import deque
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, Awaitable, Callable, Literal
 
 ResearchStatus = Literal["queued", "already_in_progress", "cooldown", "budget_exhausted", "busy", "disabled"]
 SourceRepoName = Literal["ravenfall_legacy", "ravennest", "ravenbot", "channelbot_docs"]
+SteerStatus = Literal["steered", "closing", "limit_reached"]
+SessionRouteStatus = Literal["new", "steered", "limit_reached", "session_limit_reached"]
+MODERATOR_ROLES = frozenset({"moderator", "admin", "bot_admin"})
 
 
 @dataclass(frozen=True)
@@ -206,6 +214,227 @@ class Requester:
     question: str
     send: Callable[[str], Awaitable[None]] | None = None
     parent_session_id: str | None = None
+
+
+@dataclass(frozen=True)
+class SteerMessage:
+    """One follow-up or clarification steered into an active `!ask` session."""
+
+    text: str
+    message_id: str | None = None
+    received_at: float = 0.0
+
+
+@dataclass(frozen=True)
+class ActiveSessionSummary:
+    """Read-only snapshot of an active `!ask` session for the session router.
+
+    Attributes:
+        session_id: Short unique identifier for the session.
+        initial_question: The chatter's original question that opened the session.
+        steered_messages: Earlier follow-ups already steered into this session, oldest first.
+        age_seconds: Seconds elapsed since the session started.
+        can_steer: Whether this session can still accept another steer message.
+    """
+
+    session_id: str
+    initial_question: str
+    steered_messages: tuple[str, ...] = ()
+    age_seconds: float = 0.0
+    can_steer: bool = True
+
+
+@dataclass(frozen=True)
+class RouteDecision:
+    """Decision returned by the session router for an incoming `!ask`.
+
+    Attributes:
+        action: Either `"steer"` (inject into an active session) or `"new_session"`
+            (open an independent concurrent session).
+        target_session_id: Active `session_id` to steer when `action == "steer"`.
+        reason: Brief explanation from the router or fallback path.
+        fallback: True if the decision came from a fallback rather than a parsed model reply.
+    """
+
+    action: Literal["steer", "new_session"]
+    target_session_id: str | None = None
+    reason: str = ""
+    fallback: bool = False
+
+
+class AskSession:
+    """Thread-safe steering and mid-work update state for one active `!ask` session.
+
+    Args:
+        ctx: Initial trusted context for the caller.
+        initial_question: The original question that opened this session.
+        session_id: Optional short unique session identifier (auto-generated if omitted).
+        reply_fn: Coroutine that replies to the caller's latest message, if available.
+        max_steers: Maximum number of steering messages accepted in one session.
+    """
+
+    def __init__(
+        self,
+        ctx: AskContext,
+        *,
+        initial_question: str = "",
+        session_id: str | None = None,
+        reply_fn: Callable[[str], Awaitable[None]] | None = None,
+        max_steers: int = 3,
+    ):
+        self.initial_ctx = ctx
+        self.initial_question = initial_question
+        self.session_id = session_id or uuid.uuid4().hex[:8]
+        self.started_at = time.monotonic()
+        self.max_steers = max(0, int(max_steers))
+        self._lock = threading.Lock()
+        self._inbox: deque[SteerMessage] = deque()
+        self._steered_texts: list[str] = []
+        self._closing = False
+        self._update_budget = 0
+        self.steer_count = 0
+        self.update_sent = False
+        self.latest_message_id: str | None = ctx.message_id
+        self.latest_reply_fn: Callable[[str], Awaitable[None]] | None = reply_fn
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._steer_event: asyncio.Event | None = None
+
+    def snapshot_summary(self) -> ActiveSessionSummary | None:
+        """Return a snapshot for session routing, or None if the session is closing."""
+        with self._lock:
+            if self._closing:
+                return None
+            return ActiveSessionSummary(
+                session_id=self.session_id,
+                initial_question=self.initial_question,
+                steered_messages=tuple(self._steered_texts),
+                age_seconds=max(0.0, time.monotonic() - self.started_at),
+                can_steer=self.steer_count < self.max_steers,
+            )
+
+    def bind_loop(self) -> None:
+        """Bind the steering event to the currently running event loop."""
+        loop = asyncio.get_running_loop()
+        with self._lock:
+            self._loop = loop
+            self._steer_event = asyncio.Event()
+            if self._inbox:
+                self._steer_event.set()
+
+    def steer(
+        self,
+        text: str,
+        *,
+        message_id: str | None = None,
+        reply_fn: Callable[[str], Awaitable[None]] | None = None,
+    ) -> SteerStatus:
+        """Queue a steering message into this session if it is still open.
+
+        Args:
+            text: The caller's new follow-up/clarification text.
+            message_id: Twitch message id of the new `!ask`, if any.
+            reply_fn: Reply coroutine for the new message, if any.
+
+        Returns:
+            `"steered"`, `"closing"`, or `"limit_reached"`.
+        """
+        with self._lock:
+            if self._closing:
+                return "closing"
+            if self.steer_count >= self.max_steers:
+                return "limit_reached"
+            self._inbox.append(SteerMessage(text=text, message_id=message_id, received_at=time.monotonic()))
+            self._steered_texts.append(text)
+            self.steer_count += 1
+            if message_id is not None:
+                self.latest_message_id = message_id
+            if reply_fn is not None:
+                self.latest_reply_fn = reply_fn
+            loop = self._loop
+            event = self._steer_event
+        if loop is not None and event is not None and not loop.is_closed():
+            try:
+                if asyncio.get_running_loop() is loop:
+                    event.set()
+                else:
+                    __ = loop.call_soon_threadsafe(event.set)
+            except RuntimeError:
+                __ = loop.call_soon_threadsafe(event.set)
+        return "steered"
+
+    def has_pending_steer(self) -> bool:
+        """Return True if at least one undelivered steer message is waiting."""
+        with self._lock:
+            return bool(self._inbox)
+
+    def drain_steers(self) -> list[SteerMessage]:
+        """Drain and return all waiting steer messages."""
+        with self._lock:
+            items = list(self._inbox)
+            self._inbox.clear()
+            event = self._steer_event
+            if event is not None:
+                event.clear()
+            return items
+
+    async def wait_for_steer(self) -> None:
+        """Suspend until a steering message arrives."""
+        with self._lock:
+            event = self._steer_event
+            if self._inbox:
+                return
+        if event is None:
+            self.bind_loop()
+            with self._lock:
+                event = self._steer_event
+                if self._inbox:
+                    return
+        assert event is not None
+        __ = await event.wait()
+
+    def grant_update_budget(self) -> None:
+        """Allow the orchestrator to send at most one mid-work update for the latest steer."""
+        with self._lock:
+            self._update_budget = 1
+
+    def consume_update_budget(self) -> bool:
+        """Consume one mid-work update slot, returning False if none is available."""
+        with self._lock:
+            if self._update_budget <= 0:
+                return False
+            self._update_budget -= 1
+            return True
+
+    def mark_update_sent(self) -> None:
+        """Record that a mid-work chat update was sent."""
+        with self._lock:
+            self.update_sent = True
+
+    def latest_context(self) -> AskContext:
+        """Return the caller context updated with the newest message id."""
+        with self._lock:
+            msg_id = self.latest_message_id
+        if msg_id == self.initial_ctx.message_id:
+            return self.initial_ctx
+        return replace(self.initial_ctx, message_id=msg_id)
+
+    def latest_reply(self) -> Callable[[str], Awaitable[None]] | None:
+        """Return the reply callable for the caller's newest message."""
+        with self._lock:
+            return self.latest_reply_fn
+
+    def combined_question(self, initial_question: str) -> str:
+        """Combine the initial question with any steered follow-ups for background research."""
+        with self._lock:
+            steers = list(self._steered_texts)
+        if not steers:
+            return initial_question
+        return f"{initial_question} | Follow-up: {'; '.join(steers)}"
+
+    def close(self) -> None:
+        """Mark the session closing so future `!ask` messages start a new session."""
+        with self._lock:
+            self._closing = True
 
 
 def make_time_tool(clock: Callable[[], datetime] | None = None) -> Tool:

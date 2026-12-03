@@ -82,6 +82,7 @@ class Settings:
     ai_help_user_agent: str = "ravenfall-channelbot/1.0"
     ai_help_orchestrator_model: str = ""
     ai_help_data_model: str = ""
+    ai_help_router_model: str = ""
     ai_help_researcher_model: str = ""
     ai_help_invalidator_model: str = ""
     ai_help_kb_dir: str = ""
@@ -181,6 +182,7 @@ _AI_HELP_STR_FIELDS = (
     ("ai_help_user_agent", "AI_HELP_USER_AGENT"),
     ("ai_help_orchestrator_model", "AI_HELP_ORCHESTRATOR_MODEL"),
     ("ai_help_data_model", "AI_HELP_DATA_MODEL"),
+    ("ai_help_router_model", "AI_HELP_ROUTER_MODEL"),
     ("ai_help_researcher_model", "AI_HELP_RESEARCHER_MODEL"),
     ("ai_help_invalidator_model", "AI_HELP_INVALIDATOR_MODEL"),
     ("ai_help_kb_dir", "AI_HELP_KB_DIR"),

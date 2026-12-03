@@ -17,8 +17,8 @@ from typing import Optional
 from twitchAPI.helper import first
 
 from bot.ai_help.memory import GLOBAL_SCOPE, MemoryError
-from bot.ai_help.service import AiHelpService
-from bot.ai_help.types import AskContext
+from bot.ai_help.service import SESSION_LIMIT_REPLY, STEER_LIMIT_REPLY, AiHelpService
+from bot.ai_help.types import AskContext, AskSession, RouteDecision
 from bot.commands.checks import MinPermissionLevel
 from bot.commands.cog import Cog
 from bot.commands.converters import RFChannelConverter
@@ -197,21 +197,58 @@ class AiHelpCog(Cog):
             is_trusted=self.is_trusted(msg.author_login, msg.author_id, msg.author_roles),
         )
 
-    async def _answer(self, ctx: CommandEvent, ask_ctx: AskContext, question: str) -> None:
+    async def _answer(
+        self,
+        ctx: CommandEvent,
+        ask_ctx: AskContext,
+        question: str,
+        session: AskSession,
+        *,
+        route_decision: RouteDecision | None = None,
+    ) -> None:
         try:
             outcome = await self.service.ask(
                 ask_ctx,
                 question,
                 on_preliminary=ctx.message.reply,
                 on_deferred=ctx.message.reply,
+                session=session,
+                route_decision=route_decision,
             )
+            reply_fn = session.latest_reply() or ctx.message.reply
             for i, part in enumerate(outcome.messages()):
                 if i == 0:
-                    await ctx.message.reply(part)
+                    await reply_fn(part)
                 else:
                     await ctx.message.send(part)
         except Exception:
             logger.error("!ask background task failed", exc_info=True)
+        finally:
+            self.service.release_session(ask_ctx, session)
+
+    async def _route_and_answer(
+        self,
+        ctx: CommandEvent,
+        ask_ctx: AskContext,
+        question: str,
+    ) -> None:
+        try:
+            status, session, decision = await self.service.route_or_begin(
+                ask_ctx,
+                question,
+                reply_fn=ctx.message.reply,
+            )
+            if status == "steered":
+                return
+            if status == "limit_reached":
+                await ctx.message.reply(STEER_LIMIT_REPLY)
+                return
+            if status == "session_limit_reached" or session is None:
+                await ctx.message.reply(SESSION_LIMIT_REPLY)
+                return
+            await self._answer(ctx, ask_ctx, question, session, route_decision=decision)
+        except Exception:
+            logger.error("!ask session routing failed", exc_info=True)
 
     async def wait_idle(self) -> None:
         """Waits for running `!ask` answers (tests)."""
@@ -258,7 +295,12 @@ class AiHelpCog(Cog):
                 self._rate_notified[key] = loop_time + wait
                 await msg.reply(f"You're asking too fast. Try again in {max(1, int(wait))}s.")
             return
-        task = asyncio.create_task(self._answer(ctx, ask_ctx, question[:MAX_QUESTION_CHARS]))
+        clean_q = question[:MAX_QUESTION_CHARS]
+        session = self.service.try_open_if_idle(ask_ctx, clean_q, reply_fn=msg.reply)
+        if session is not None:
+            task = asyncio.create_task(self._answer(ctx, ask_ctx, clean_q, session))
+        else:
+            task = asyncio.create_task(self._route_and_answer(ctx, ask_ctx, clean_q))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
