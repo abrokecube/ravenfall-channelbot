@@ -42,6 +42,7 @@ from bot.ai_help.memory import (
     make_memory_read_tools,
     make_memory_write_tools,
 )
+from bot.ai_help.sandbox import make_eval_math_tool
 from bot.ai_help.sanitize import reply_budget, sanitize
 from bot.ai_help.session_store import SessionHistoryStore, make_session_history_tools
 from bot.ai_help.subagents import (
@@ -178,6 +179,8 @@ How to answer:
     lore. When a memory is temporary (e.g. "stream down for 5 hours starting at 18:00 UTC"), call
     get_current_time if needed to compute expires_at or pass expires_in_minutes so it auto-deletes when
     no longer relevant.
+- Use eval_math for any arithmetic (totals, averages, exp or level math, percentages, time
+  differences) instead of doing it in your head.
 - Don't guess game mechanics or numbers that aren't in your notes, live data, or subagent results.
 - Long-form Markdown document (`document` tool): use only when the answer truly can't fit in chat
   (long lists, tables, multi-step guides). You (and your subagents) share one mutable draft
@@ -536,6 +539,7 @@ class Orchestrator:
                 send_chat_update,
             ))
         tools.append(make_time_tool())
+        tools.append(make_eval_math_tool())
         tools.append(make_feedback_tool(
             self.kb,
             agent="orchestrator",

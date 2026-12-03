@@ -578,7 +578,7 @@ def safe_eval(expression: str) -> Any:
 
 
 def make_eval_math_tool() -> Tool:
-    """Build the `eval_math` tool shared by the researcher and data agents.
+    """Build the `eval_math` tool shared by the orchestrator, researcher and data agents.
 
     It is the closest thing to a script tool any agent gets, and it still runs no
     Python: `safe_eval()` interprets the AST itself.

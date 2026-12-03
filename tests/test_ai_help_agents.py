@@ -443,7 +443,7 @@ class OrchestratorTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('"caller_username": "alice"', first["messages"][1]["content"])
         self.assertEqual(first["messages"][2]["role"], "user")
         self.assertIn("how does dungeon loot work?", first["messages"][2]["content"])
-        self.assertEqual(first["tools"], ["kb_read", "kb_search", "get_current_time", "leave_feedback"])
+        self.assertEqual(first["tools"], ["kb_read", "kb_search", "get_current_time", "eval_math", "leave_feedback"])
         note = client.tool_results(1)[0]["game/dungeons.md"]
         self.assertFalse(note["stale"])
         self.assertIn("3 times", note["body"])
