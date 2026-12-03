@@ -62,6 +62,7 @@ class AiHelpCog(Cog):
     **What You Can Ask**
 
     - **Knowledge base & live data:** Answers draw from a maintained Markdown knowledge base as well as live town, global, and character data — active boosts, islands, events, stream quests, scroll queue, shared stock, restart countdown, your own credit balance, global highscores, hero leaderboards, live game version, marketplace listings/valuations, player stats, character profiles, and item info/redeemables/prices.
+    - **Bot command helptext:** The helper reads this bot's own live command help — exact syntax, arguments, flags, aliases, cooldowns, and who may run each command — straight from the registered commands, plus per-feature guides, so answers about the bot's commands are always current.
     - **Specialist delegation:** For anything complex, the helper splits the work across specialist lookups — fast live-data queries and slower background code checks — runs several at once, and can steer, re-ask, or cancel them mid-question if you change your mind (just send another !ask follow-up).
     - **Automatic deep code lookups & audits:** If a game or bot mechanic isn't in the knowledge base yet (or the note is flagged outdated after a patch), the bot searches the game, RavenNest, and RavenBot source code in the background, saves a new note, and pings you in chat when it's ready. If the bot said something wrong, ask it to audit its knowledge (or use `!aiaudit`) to verify and fix the note against the source code. While a code check runs for minutes, the bot replies right away that it's checking and follows up with the verified answer.
     - **Earlier sessions:** The helper remembers earlier !ask exchanges in the same channel, including full documents it published — so follow-ups like "add crafting costs to that table" work on your previous answer. Other viewers' credit balances from those exchanges stay private.
@@ -86,7 +87,7 @@ class AiHelpCog(Cog):
 
     def __init__(self, event_manager, *, service: AiHelpService | None = None):
         super().__init__(event_manager)
-        self.service = service or AiHelpService(get_settings(), self.global_context)
+        self.service = service or AiHelpService(get_settings(), self.global_context, event_manager=event_manager)
         self._global_enabled = True
         self._town_enabled: dict[str, bool] = {}
         self._banned: dict[str, str | None] = {}

@@ -36,7 +36,7 @@ COG_CATEGORY_NAMES: dict[str | None, str] = {
 }
 
 
-def _category_display_name(cog_name: str | None) -> str:
+def category_display_name(cog_name: str | None) -> str:
     """Return a readable category label for a cog class name."""
     if cog_name in COG_CATEGORY_NAMES:
         return COG_CATEGORY_NAMES[cog_name]
@@ -44,6 +44,10 @@ def _category_display_name(cog_name: str | None) -> str:
         return "Other"
     stripped = cog_name.removesuffix("Cog")
     return stripped or cog_name
+
+
+# Aliases for the old private names, kept so existing imports keep working.
+_category_display_name = category_display_name
 
 
 def _format_parameter_line(param: Parameter) -> str:
@@ -71,7 +75,7 @@ def _format_parameter_line(param: Parameter) -> str:
     return f"- `{display}`{suffix}"
 
 
-def _format_command_block(prefix: str, cmd: CommandListener) -> str:
+def format_command_block(prefix: str, cmd: CommandListener) -> str:
     """Format a single command's full help entry in Markdown for the help paste."""
     blocks: list[str] = [f"### `{cmd.get_usage_text(prefix)}`"]
 
@@ -113,6 +117,10 @@ def _format_command_block(prefix: str, cmd: CommandListener) -> str:
         blocks.append("**Args:**\n\n" + "\n".join(param_lines))
 
     return "\n\n".join(blocks)
+
+
+# Alias for the old private name, kept so existing imports keep working.
+_format_command_block = format_command_block
 
 
 class HelpCog(Cog):
@@ -211,7 +219,7 @@ class HelpCog(Cog):
 
             if visible_cmds:
                 visible_cmds.sort(key=lambda cmd: cmd.name)
-                categories.append((_category_display_name(cog_name), cog_instances.get(cog_name), visible_cmds))
+                categories.append((category_display_name(cog_name), cog_instances.get(cog_name), visible_cmds))
 
         return categories
 
@@ -277,7 +285,7 @@ class HelpCog(Cog):
                 if cleaned_doc:
                     sections.append(cleaned_doc)
             for cmd in cmds:
-                sections.append(_format_command_block(prefix, cmd))
+                sections.append(format_command_block(prefix, cmd))
 
         return "\n\n".join(sections).rstrip() + "\n"
 

@@ -30,6 +30,7 @@ from bot.ai_help.document import (
     finalize_document_reply,
     make_document_tool,
 )
+from bot.ai_help.help_store import BotHelpStore
 from bot.ai_help.history import ChatEntry, format_history
 from bot.ai_help.kb import KBStore, make_feedback_tool
 from bot.ai_help.memory import (
@@ -195,6 +196,17 @@ WIKI_PROMPT_SECTION = """Ravenfall wiki (community-edited reference, below the k
 - For long item tables or gear lists, share the wiki page URL directly instead of copying them into a
   document."""
 
+BOT_HELP_PROMPT_SECTION = """Bot commands helptext (live, authoritative reference for this channelbot's own commands):
+- The bot commands index below lists every visible chat command grouped by category; [has guide]
+  marks categories with a detailed feature guide you can read with bot_help_read.
+- For any question about the bot's own commands — what a command does, its exact syntax, arguments,
+  flags, aliases, cooldowns, or who may run it — use bot_help_read (1-5 exact command names or
+  aliases, with or without the ! prefix, or a category name) or bot_help_search first.
+- This helptext is generated live from the commands registered right now, so it is always more
+  current and more authoritative than KB notes or the wiki for this bot's own commands. Only fall
+  back to kb_search or a researcher when the helptext itself is missing something, and never guess
+  a command's syntax or arguments."""
+
 
 @dataclass
 class AskResult:
@@ -300,6 +312,7 @@ class Orchestrator:
         paste: Uploads a paste and returns its URL.
         preliminary_delay: Seconds before branching a preliminary reply (0 disables).
         session_history: Previous-session history store, or None if disabled.
+        help_store: Live bot command helptext store, or None if not wired.
     """
 
     def __init__(
@@ -320,6 +333,7 @@ class Orchestrator:
         paste: Callable[[str, str, bool], Awaitable[str | None]] | None = None,
         preliminary_delay: float = 0.0,
         session_history: SessionHistoryStore | None = None,
+        help_store: BotHelpStore | None = None,
     ):
         self.client = client
         self.model = model
@@ -336,6 +350,7 @@ class Orchestrator:
         self.paste = paste
         self.preliminary_delay = preliminary_delay
         self.session_history = session_history
+        self.help_store = help_store
 
     def tools(
         self,
@@ -419,6 +434,43 @@ class Orchestrator:
                     wiki_read,
                 ),
             ])
+        if self.help_store is not None:
+            async def bot_help_read(
+                commands: list[str] | None = None,
+                category: str | None = None,
+                include_commands: bool = False,
+            ) -> Any:
+                return self.help_store.read(
+                    commands=commands, category=category, include_commands=include_commands,
+                )
+
+            async def bot_help_search(query: str, limit: int = 8) -> Any:
+                return self.help_store.search(query, limit)
+
+            tools.extend([
+                Tool(
+                    "bot_help_read",
+                    "Read this bot's own live command helptext: pass 'commands' (1-5 exact names or aliases, "
+                    "with or without the ! prefix) for full usage/argument/permission blocks, or 'category' "
+                    "for a feature guide and its command summaries (include_commands=true returns full blocks).",
+                    {
+                        "type": "object",
+                        "properties": {
+                            "commands": {"type": "array", "items": string},
+                            "category": string,
+                            "include_commands": {"type": "boolean"},
+                        },
+                    },
+                    bot_help_read,
+                ),
+                Tool(
+                    "bot_help_search",
+                    "Keyword search over this bot's own commands and feature guides: names, aliases, "
+                    "descriptions, and arguments. Returns ranked commands and matching categories.",
+                    {"type": "object", "properties": {"query": string, "limit": {"type": "integer"}}, "required": ["query"]},
+                    bot_help_search,
+                ),
+            ])
         if self.memory is not None:
             tools.extend(make_memory_read_tools(self.memory, ctx.channel_id))
             if ctx.is_trusted:
@@ -494,6 +546,9 @@ class Orchestrator:
         system_parts.append("KB index:\n" + index)
         if self.wiki is not None:
             system_parts.append("Ravenfall wiki index:\n" + self.wiki.index_text())
+        if self.help_store is not None:
+            system_parts.append(BOT_HELP_PROMPT_SECTION)
+            system_parts.append("Bot commands index:\n" + self.help_store.index_text())
         if self.memory is not None:
             try:
                 memories = await self.memory.list_for_channel(ctx.channel_id)

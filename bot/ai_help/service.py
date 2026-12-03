@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable, Coroutine, TypeVar
 
 from bot.ai_help.client import AiClientError, AiUnavailableError, CircuitBreaker, OpenCodeGoClient, QuotaExceededError
 from bot.ai_help.data_agent import DataAgent
+from bot.ai_help.help_store import BotHelpStore
 from bot.ai_help.history import ChatHistory, should_record
 from bot.ai_help.invalidator import InvalidationResult, Invalidator
 from bot.ai_help.kb import KBStore
@@ -49,6 +50,7 @@ from bot.config import Settings
 from utils.utils import upload_to_bin
 
 if TYPE_CHECKING:
+    from bot.commands.event_manager import EventManager
     from bot.commands.global_context import GlobalContext
 
 logger = logging.getLogger(__name__)
@@ -123,6 +125,8 @@ class AiHelpService:
         channelbot_root: This repo's folder, for the allowlisted docs.
         client: Overrides the OpenCode Go client (tests).
         syncer: Overrides the source syncer (tests).
+        event_manager: The bot's event manager, for live bot command helptext.
+        help_store: Overrides the bot helptext store (tests).
     """
 
     def __init__(
@@ -135,6 +139,8 @@ class AiHelpService:
         syncer: SourceSyncer | None = None,
         memory: MemoryStore | None = None,
         wiki_fetcher: AsyncWikiFetcher | None = None,
+        event_manager: EventManager | None = None,
+        help_store: BotHelpStore | None = None,
     ):
         self.settings = settings
         self.global_context = global_context
@@ -186,6 +192,9 @@ class AiHelpService:
         self.channel_limiter = SlidingWindowLimiter(s.ai_help_channel_rate_limit, s.ai_help_channel_rate_window_seconds)
         self.history = ChatHistory(s.ai_help_history_max_messages, s.ai_help_history_max_age_seconds)
         self.memory = memory if memory is not None else MemoryStore()
+        self.help_store = help_store or (
+            BotHelpStore(event_manager, prefix=s.bot_command_prefix) if event_manager is not None else None
+        )
 
         self.data_agent = (
             DataAgent(self.client, s.ai_help_data_model or s.ai_help_orchestrator_model, global_context,
@@ -233,6 +242,7 @@ class AiHelpService:
                 paste=self.paste,
                 preliminary_delay=s.ai_help_preliminary_delay_seconds,
                 session_history=self.session_history,
+                help_store=self.help_store,
             )
             if self.client is not None and self.kb is not None and s.ai_help_orchestrator_model else None
         )
