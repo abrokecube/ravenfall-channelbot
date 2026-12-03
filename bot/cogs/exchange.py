@@ -879,7 +879,7 @@ class ExchangeCog(Cog):
 
     **Before Starting**
 
-    - Check an item's recipe, current stock on both sides, and fee with `!exchange <item>`.
+    - Check whether an item can be exchanged here (plus its ingredients, current town stock on both sides, and credit fee) with `!exchange <item>`.
     - Soulbound items and recipes containing soulbound ingredients cannot be exchanged.
     - **Fee:** 10 item credits per exchange command. Checked up front and deducted only once your side has been delivered or saved.
 
@@ -1395,7 +1395,7 @@ class ExchangeCog(Cog):
     @parameter("item", regex=ITEM_REGEX, converter=RFItemConverter)
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
     async def exchange_info(self, ctx: CommandEvent, item: Item, *, channel: RFChannel = 'this'):
-        """Check an item's exchange recipe, stock levels, and fee.
+        """Check an item's stock-exchange eligibility, ingredients, stock levels, and credit fee.
 
         Args:
             item: Crafted item to inspect.

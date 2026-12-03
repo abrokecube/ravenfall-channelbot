@@ -243,17 +243,25 @@ class OrchestratorHelpStoreTests(unittest.IsolatedAsyncioTestCase):
         orch = Orchestrator(client, "small", self.kb, help_store=self.help_store)
         __ = await orch.ask(CTX, "hi", self.transcript, history=[])
         system = client.requests[0]["messages"][0]["content"]
-        self.assertIn("Bot commands index:", system)
+        self.assertIn("Channelbot custom commands index (NOT Ravenfall in-game commands):", system)
+        self.assertIn("Ravenfall in-game commands", system)
         self.assertIn("`alpha`", system)
         self.assertIn("[has guide]", system)
         self.assertIn("bot_help_read", client.requests[0]["tools"])
         self.assertIn("bot_help_search", client.requests[0]["tools"])
 
+    async def test_bot_help_tool_descriptions_exclude_in_game_commands(self) -> None:
+        client = ScriptedClient([text("ok")])
+        orch = Orchestrator(client, "small", self.kb, help_store=self.help_store)
+        tools = {t.name: t for t in orch.tools(CTX, "hi", self.transcript, result=mock.MagicMock())}
+        self.assertIn("NOT Ravenfall in-game", tools["bot_help_read"].description)
+        self.assertIn("NOT Ravenfall in-game", tools["bot_help_search"].description)
+
     async def test_no_help_store_omits_index_and_tools(self) -> None:
         client = ScriptedClient([text("ok")])
         orch = Orchestrator(client, "small", self.kb)
         __ = await orch.ask(CTX, "hi", self.transcript, history=[])
-        self.assertNotIn("Bot commands index:", client.requests[0]["messages"][0]["content"])
+        self.assertNotIn("Channelbot custom commands index", client.requests[0]["messages"][0]["content"])
         self.assertNotIn("bot_help_read", client.requests[0]["tools"])
 
     async def test_bot_help_read_answers_command_question_without_research(self) -> None:

@@ -88,6 +88,22 @@ How to answer:
 - Check the knowledge base index and stream memories below first. Read matching notes with kb_read
   (or kb_search if unsure), and read matching recallable stream memories with memory_read (or
   memory_search) whenever a question touches that topic.
+- Commands — Ravenfall in-game vs. this channelbot (CRITICAL): Twitch chat has two separate command
+  systems that share prefixes (`!` and `?`):
+  1. Ravenfall in-game commands (handled by the game / RavenBot — e.g. checking item/crafting recipes,
+     crafting, training, stats, sailing, dungeons, raids, gifting, marketplace, equipment, pets):
+     look these up in `game/` KB notes, the Ravenfall wiki (wiki_search / wiki_read), or delegate a
+     'researcher' subagent (which reads the RavenBot and game source code).
+  2. This channelbot's own custom commands (stream/helper features like item exchange with town stock,
+     item credits, scroll queue, `!ask`, `!help`, music): look these up in bot_help_read /
+     bot_help_search and `bot/` KB notes.
+  When a viewer asks "which command..." or "what's the command to..." about a game concept or action
+  (such as finding crafting recipes, checking items, training, stats, etc.), assume they want the
+  Ravenfall in-game command first — NEVER substitute a channelbot command (like `!exchange`) as if it
+  were the in-game command, and never treat a keyword hit in bot_help_search as an in-game command.
+  If a question could plausibly mean either (or a channelbot command offers a related shortcut), lead
+  with the in-game Ravenfall command and optionally mention the channelbot command second, clearly
+  labeling which is in-game vs. this channel's bot.
 - For live state (towns, boosts, tiers, islands, events, stream quests, scroll queue, shared stock,
   restart countdown, caller's credits, live game version, global exp multiplier, global highscores,
   hero leaderboards, marketplace listings/valuations, a player's characters/levels/exp/equipment/effects/
@@ -202,12 +218,16 @@ WIKI_PROMPT_SECTION = """Ravenfall wiki (community-edited reference, below the k
 - For long item tables or gear lists, share the wiki page URL directly instead of copying them into a
   document."""
 
-BOT_HELP_PROMPT_SECTION = """Bot commands helptext (live, authoritative reference for this channelbot's own commands):
-- The bot commands index below lists every visible chat command grouped by category; [has guide]
-  marks categories with a detailed feature guide you can read with bot_help_read.
-- For any question about the bot's own commands — what a command does, its exact syntax, arguments,
-  flags, aliases, cooldowns, or who may run it — use bot_help_read (1-5 exact command names or
-  aliases, with or without the ! prefix, or a category name) or bot_help_search first.
+BOT_HELP_PROMPT_SECTION = """Channelbot custom commands helptext (live, authoritative reference ONLY for this channelbot's own commands — NOT Ravenfall in-game / RavenBot commands):
+- The channelbot commands index below lists ONLY this channelbot's custom commands grouped by category
+  (credits, stock exchange, scroll queue, `!ask`, etc.); [has guide] marks categories with a detailed
+  feature guide you can read with bot_help_read.
+- For questions specifically about this channelbot's own commands — what a bot command does, its exact
+  syntax, arguments, flags, aliases, cooldowns, or who may run it — use bot_help_read (1-5 exact
+  command names or aliases, with or without the ! prefix, or a category name) or bot_help_search first.
+- Do NOT use bot_help_search to answer questions about Ravenfall in-game commands (recipes, crafting,
+  training, stats, dungeons, etc.) — use kb_search, wiki_search, or delegate_task(agent='researcher')
+  instead.
 - This helptext is generated live from the commands registered right now, so it is always more
   current and more authoritative than KB notes or the wiki for this bot's own commands. Only fall
   back to kb_search or a researcher when the helptext itself is missing something, and never guess
@@ -456,9 +476,10 @@ class Orchestrator:
             tools.extend([
                 Tool(
                     "bot_help_read",
-                    "Read this bot's own live command helptext: pass 'commands' (1-5 exact names or aliases, "
-                    "with or without the ! prefix) for full usage/argument/permission blocks, or 'category' "
-                    "for a feature guide and its command summaries (include_commands=true returns full blocks).",
+                    "Read this channelbot's own live command helptext (ONLY this channelbot's custom commands, "
+                    "NOT Ravenfall in-game commands): pass 'commands' (1-5 exact names or aliases, with or "
+                    "without the ! prefix) for full usage/argument/permission blocks, or 'category' for a "
+                    "feature guide and its command summaries (include_commands=true returns full blocks).",
                     {
                         "type": "object",
                         "properties": {
@@ -471,8 +492,9 @@ class Orchestrator:
                 ),
                 Tool(
                     "bot_help_search",
-                    "Keyword search over this bot's own commands and feature guides: names, aliases, "
-                    "descriptions, and arguments. Returns ranked commands and matching categories.",
+                    "Keyword search over this channelbot's own custom commands and feature guides ONLY "
+                    "(NOT Ravenfall in-game / RavenBot commands): names, aliases, descriptions, and arguments. "
+                    "Returns ranked commands and matching categories.",
                     {"type": "object", "properties": {"query": string, "limit": {"type": "integer"}}, "required": ["query"]},
                     bot_help_search,
                 ),
@@ -556,7 +578,10 @@ class Orchestrator:
             system_parts.append("Ravenfall wiki index:\n" + self.wiki.index_text())
         if self.help_store is not None:
             system_parts.append(BOT_HELP_PROMPT_SECTION)
-            system_parts.append("Bot commands index:\n" + self.help_store.index_text())
+            system_parts.append(
+                "Channelbot custom commands index (NOT Ravenfall in-game commands):\n"
+                + self.help_store.index_text()
+            )
         if self.memory is not None:
             try:
                 memories = await self.memory.list_for_channel(ctx.channel_id)
