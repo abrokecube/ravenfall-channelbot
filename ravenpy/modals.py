@@ -23,6 +23,14 @@ class ItemEffectJson(TypedDict):
     min_amount: int
 
 
+class RedeemableItemJson(TypedDict):
+    id: str
+    currency_item_id: str
+    cost: int
+    amount: int
+    available_date_range: str | None
+
+
 class RFRecipeIngredientJson(TypedDict):
     itemId: str
     amount: int
@@ -79,6 +87,7 @@ class InternalItemData(TypedDict):
     raid_max_drop: float
     raid_drop_tier: int
     drop_slayer_requirement: int
+    redeemables: NotRequired[list[RedeemableItemJson]]
 
 
 class RFItemJson(TypedDict):
@@ -130,6 +139,47 @@ class RFItemRedeemableJson(TypedDict):
     cost: int
     amount: int
     availableDateRange: str | None
+
+
+class RFHighScoreItemJson(TypedDict):
+    characterIndex: int
+    characterId: str
+    playerName: str
+    rank: int
+    skill: str | None
+    experience: float
+    level: int
+    dateReached: str | None
+    orderAchieved: int
+
+
+class RFHighScoreCollectionJson(TypedDict):
+    players: list[RFHighScoreItemJson] | None
+    skill: str | None
+    offset: int
+    total: int
+
+
+class RFHeroRunRecordJson(TypedDict):
+    streamer: str
+    waves: int
+    kills: int
+    seconds: int
+    reached: str | None
+
+
+class RFHeroLeaderboardJson(TypedDict):
+    day: int
+    twists: list[str] | None
+    entries: list[RFHeroRunRecordJson] | None
+
+
+class RFItemValueResultJson(TypedDict):
+    minPrice: float
+    maxPrice: float
+    avgPrice: float
+    availableAmount: int
+    costForAmount: float
 
 
 class FuzzResult(NamedTuple):

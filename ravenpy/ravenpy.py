@@ -4,10 +4,12 @@ import asyncio
 import base64
 import logging
 import math
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypedDict, cast, override
+from urllib.parse import quote
 
 import aiohttp
 import thefuzz  # pyright: ignore[reportMissingTypeStubs]
@@ -39,9 +41,13 @@ if TYPE_CHECKING:
         CraftIngredientJson,
         FuzzResult,
         InternalItemData,
+        RedeemableItemJson,
+        RFHeroLeaderboardJson,
+        RFHighScoreCollectionJson,
         RFItemDropJson,
         RFItemJson,
         RFItemRedeemableJson,
+        RFItemValueResultJson,
         RFRecipeJson,
     )
 
@@ -142,7 +148,7 @@ class Buh(TypedDict):
     item: RFItemJson
     recipe: RFRecipeJson | None
     drop: RFItemDropJson | None
-    redeemable: RFItemRedeemableJson | None
+    redeemables: list[RFItemRedeemableJson]
 
 
 class GameCodeOfConduct(Struct, rename="camel"):
@@ -188,14 +194,15 @@ async def _fetch_raw_item_data(rf: RavenNest):
             "item": item,
             "recipe": None,
             "drop": None,
-            "redeemable": None,
+            "redeemables": [],
         }
     for recipe in recipes:
         items_grouped[recipe["itemId"]]["recipe"] = recipe
     for drop in drops:
         items_grouped[drop["itemId"]]["drop"] = drop
     for redeemable in redeemables:
-        items_grouped[redeemable["itemId"]]["redeemable"] = redeemable
+        if redeemable["itemId"] in items_grouped:
+            items_grouped[redeemable["itemId"]]["redeemables"].append(redeemable)
 
     items_out: dict[str, InternalItemData] = {}
     for item_id in items_grouped.keys():
@@ -203,7 +210,7 @@ async def _fetch_raw_item_data(rf: RavenNest):
         item = item_data["item"]
         recipe = item_data["recipe"]
         drop = item_data["drop"]
-        redeemable = item_data["redeemable"]
+        item_redeemables = item_data["redeemables"]
         item_a: InternalItemData = {
             "id": item["id"],
             "name": item["name"],
@@ -240,6 +247,16 @@ async def _fetch_raw_item_data(rf: RavenNest):
             "raid_max_drop": 0,
             "raid_drop_tier": 0,
             "drop_slayer_requirement": 0,
+            "redeemables": [
+                {
+                    "id": r["id"],
+                    "currency_item_id": r["currencyItemId"],
+                    "cost": r["cost"],
+                    "amount": r["amount"],
+                    "available_date_range": r.get("availableDateRange"),
+                }
+                for r in item_redeemables
+            ],
         }
         if item_a["category"] in [0, 1, 11, 2, 3]:
             item_a["enchantments"] = max(
@@ -379,6 +396,44 @@ class Ingredient:
         return f"Ingredient({self.item.name}, {self.amount})"
 
 
+@dataclass
+class ItemRedeemable:
+    """Redemption offer for an item in the RavenNest redeemable shop.
+
+    Attributes:
+        id: Unique identifier of the redeemable entry.
+        item_id: UUID of the item granted when redeeming.
+        currency_item_id: UUID of the currency item spent to redeem.
+        cost: Amount of the currency item required.
+        amount: Quantity of the target item granted per redemption.
+        available_date_range: Optional availability window string.
+        item: Resolved target ``Item`` instance, if loaded.
+        currency_item: Resolved currency ``Item`` instance, if loaded.
+    """
+
+    id: str
+    item_id: str
+    currency_item_id: str
+    cost: int
+    amount: int
+    available_date_range: str | None = None
+    item: Item | None = None
+    currency_item: Item | None = None
+
+    @override
+    def __repr__(self):
+        item_label = self.item.name if self.item is not None else self.item_id
+        currency_label = (
+            self.currency_item.name
+            if self.currency_item is not None
+            else self.currency_item_id
+        )
+        return (
+            f"ItemRedeemable({item_label} x{self.amount}, "
+            f"cost={self.cost} {currency_label})"
+        )
+
+
 class Item:
     """An item in the game, with all its data and relations to other items."""
 
@@ -423,11 +478,13 @@ class Item:
             "craft_ingredients", []
         )
         self._used_in: list[str] = data.get("used_in", [])
+        self._redeemables: list[RedeemableItemJson] = data.get("redeemables", [])
         self._modified: str | None = data["modified"]
 
         self.craft_fail_item: Item | None = None
         self.craft_ingredients: list[Ingredient] = []
         self.used_in: list[Item] = []
+        self.redeemables: list[ItemRedeemable] = []
 
         self.effects: list[ItemEffect] = []
         effects: list[dict[str, int | float]] = cast(
@@ -456,6 +513,11 @@ class Item:
         stats: list[dict[str, int]] = cast("list[dict[str, int]]", data.get("stats", []))
         for stat in stats:
             self.stats.append(ItemStat(stat=Stat(stat["stat"]), level=stat["level"]))
+
+    @property
+    def redeemable(self) -> ItemRedeemable | None:
+        """Return the first redeemable offer for this item, if any."""
+        return self.redeemables[0] if self.redeemables else None
 
     @override
     def __eq__(self, value: object):
@@ -754,6 +816,16 @@ def _parse_time(iso_str: str):
     else:
         s = iso_str + "+00:00"
     return datetime.fromisoformat(s)
+
+
+def _parse_optional_time(iso_str: str | None) -> datetime | None:
+    """Parse an optional ISO-8601 timestamp from RavenNest into a UTC datetime."""
+    if not iso_str:
+        return None
+    parsed = datetime.fromisoformat(iso_str)
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
 
 
 def _class_or_none[T](_obj: dict[str, Any] | None, _class: Callable[..., T]) -> T | None:  # pyright: ignore [reportExplicitAny]
@@ -1192,6 +1264,109 @@ class MarketplaceItem:
         )
 
 
+@dataclass
+class MarketplaceItemValue:
+    """Marketplace valuation summary for an item.
+
+    Attributes:
+        item_id: UUID of the queried item.
+        amount: Quantity requested for ``cost_for_amount``.
+        min_price: Cheapest active listing price per item.
+        max_price: Most expensive active listing price per item.
+        avg_price: Mean listing price per item across active listings.
+        available_amount: Total quantity currently listed on the marketplace.
+        cost_for_amount: Total coin cost to buy ``amount`` units from cheapest listings.
+        item: Resolved ``Item`` instance, if loaded in the local item table.
+    """
+
+    item_id: str
+    amount: int
+    min_price: float
+    max_price: float
+    avg_price: float
+    available_amount: int
+    cost_for_amount: float
+    item: Item | None = None
+
+
+@dataclass
+class HighScoreEntry:
+    """A single player entry on a RavenNest highscore leaderboard.
+
+    Attributes:
+        character_id: UUID of the character.
+        character_index: 0-based character index from RavenNest.
+        player_name: Display or player name.
+        rank: 1-based rank within the returned page.
+        skill: Skill name (or ``"all"`` for overall).
+        experience: Total experience value.
+        level: Skill level (or combined total level for overall).
+        date_reached: UTC timestamp when the level was reached, if present.
+        order_achieved: Achievement order for max-level records.
+    """
+
+    character_id: str
+    character_index: int
+    player_name: str
+    rank: int
+    skill: str
+    experience: float
+    level: int
+    date_reached: datetime | None = None
+    order_achieved: int = 0
+
+
+@dataclass
+class HighScoreBoard:
+    """A page of RavenNest highscore leaderboard results.
+
+    Attributes:
+        players: Leaderboard entries for this page.
+        skill: Skill name (``"All"`` for overall).
+        offset: 0-based number of entries skipped.
+        total: Total number of ranked characters on the leaderboard.
+    """
+
+    players: list[HighScoreEntry]
+    skill: str
+    offset: int
+    total: int
+
+
+@dataclass
+class HeroRunRecord:
+    """A streamer's recorded hero-mode wave run.
+
+    Attributes:
+        streamer: Streamer display or user name.
+        waves: Number of waves completed.
+        kills: Total enemies killed during the run.
+        seconds: Duration of the run in seconds.
+        reached: UTC timestamp when the run was recorded, if present.
+    """
+
+    streamer: str
+    waves: int
+    kills: int
+    seconds: int
+    reached: datetime | None = None
+
+
+@dataclass
+class HeroLeaderboard:
+    """Hero-mode leaderboard returned by RavenNest.
+
+    Attributes:
+        day: UTC date as ``yyyyMMdd`` for daily challenges, or ``0`` for all-time.
+        twists: Active daily challenge twists (empty for all-time or unplayed days).
+        entries: Best runs ordered from best to worst.
+    """
+
+    day: int
+    twists: list[str]
+    entries: list[HeroRunRecord]
+
+
 class UnexpectedStatusCodeError(Exception):
     """Raised when the RavenNest API returns an unexpected status code."""
 
@@ -1346,6 +1521,36 @@ class RavenNest:
             await self._get(f"/Marketplace/{offset}/{size}"),
         )
 
+    async def _get_item_value(
+        self, item_id: str, amount: int = 1
+    ) -> RFItemValueResultJson:
+        return cast(
+            "RFItemValueResultJson",
+            await self._get(f"/Marketplace/v2/value/{quote(item_id, safe='')}/{amount}"),
+        )
+
+    async def _get_highscore(
+        self,
+        skill: str | None = None,
+        offset: int = 0,
+        limit: int = 100,
+    ) -> RFHighScoreCollectionJson:
+        # HighScoreController defines paged/{offset}/{skip} and paged/{skill}/{offset}/{skip},
+        # passing (offset, skip) positionally to HighScoreManager(skip, take).
+        if skill and skill.lower() != "all":
+            path = f"/HighScore/paged/{quote(skill, safe='')}/{offset}/{limit}"
+        else:
+            path = f"/HighScore/paged/{offset}/{limit}"
+        return cast("RFHighScoreCollectionJson", await self._get(path))
+
+    async def _get_hero_leaderboard(
+        self, *, daily: bool = False
+    ) -> RFHeroLeaderboardJson:
+        path = (
+            "/Quests/hero/daily/leaderboard" if daily else "/Quests/hero/leaderboard"
+        )
+        return cast("RFHeroLeaderboardJson", await self._get(path))
+
     async def get_character(self, twitch_uid: str, character_id: int | str = 1):
         """Get a character by Twitch UID and character index (1-based)."""
         result = await self._get_players_twitch(twitch_uid, character_id)
@@ -1372,7 +1577,158 @@ class RavenNest:
         market_items.sort(key=lambda x: x.created, reverse=True)
         return tuple(market_items)
 
-    async def get_latest_game_version(self):
+    async def get_redeemables(self) -> list[ItemRedeemable]:
+        """Get all redeemable item offers from the RavenNest API.
+
+        Returns:
+            List of redeemable offers with resolved ``item`` and ``currency_item``
+            references when present in the local item table.
+        """
+        result = await self._redeemables()
+        if not result:
+            return []
+        return [
+            ItemRedeemable(
+                id=entry["id"],
+                item_id=entry["itemId"],
+                currency_item_id=entry["currencyItemId"],
+                cost=entry["cost"],
+                amount=entry["amount"],
+                available_date_range=entry.get("availableDateRange"),
+                item=_items_id_data.get(entry["itemId"]),
+                currency_item=_items_id_data.get(entry["currencyItemId"]),
+            )
+            for entry in result
+        ]
+
+    async def get_highscore(
+        self,
+        skill: Skills | str | None = None,
+        offset: int = 0,
+        limit: int = 100,
+    ) -> HighScoreBoard:
+        """Get a page of the global overall or per-skill highscore leaderboard.
+
+        Args:
+            skill: Skill enum or skill name (for example ``"Mining"`` or
+                ``Skills.Mining``). Pass ``None`` or ``"All"`` for the overall
+                leaderboard.
+            offset: 0-based number of ranked characters to skip.
+            limit: Maximum number of ranked characters to return.
+
+        Returns:
+            Parsed ``HighScoreBoard`` for the requested page.
+        """
+        skill_name = skill.name if isinstance(skill, Skills) else skill
+        safe_offset = max(0, offset)
+        safe_limit = max(1, limit)
+        result = await self._get_highscore(
+            skill=skill_name, offset=safe_offset, limit=safe_limit
+        )
+        default_skill = (
+            skill_name if skill_name and skill_name.lower() != "all" else "All"
+        )
+        if not result:
+            return HighScoreBoard(
+                players=[],
+                skill=default_skill,
+                offset=safe_offset,
+                total=0,
+            )
+        raw_players = result.get("players") or []
+        players = [
+            HighScoreEntry(
+                character_id=entry["characterId"],
+                character_index=entry["characterIndex"],
+                player_name=entry["playerName"],
+                rank=entry["rank"],
+                skill=entry.get("skill") or default_skill,
+                experience=float(entry["experience"]),
+                level=entry["level"],
+                date_reached=_parse_optional_time(entry.get("dateReached")),
+                order_achieved=entry.get("orderAchieved", 0),
+            )
+            for entry in raw_players
+        ]
+        return HighScoreBoard(
+            players=players,
+            skill=result.get("skill") or default_skill,
+            offset=result.get("offset", safe_offset),
+            total=result.get("total", len(players)),
+        )
+
+    async def get_hero_leaderboard(self, daily: bool = False) -> HeroLeaderboard:
+        """Get the hero-mode leaderboard.
+
+        Args:
+            daily: When ``True``, fetch today's daily challenge leaderboard
+                (``/Quests/hero/daily/leaderboard``). When ``False``, fetch the
+                all-time leaderboard (``/Quests/hero/leaderboard``).
+
+        Returns:
+            Parsed ``HeroLeaderboard`` with entries ordered best-first.
+        """
+        result = await self._get_hero_leaderboard(daily=daily)
+        if not result:
+            return HeroLeaderboard(day=0, twists=[], entries=[])
+        raw_entries = result.get("entries") or []
+        entries = [
+            HeroRunRecord(
+                streamer=entry["streamer"],
+                waves=entry["waves"],
+                kills=entry["kills"],
+                seconds=entry["seconds"],
+                reached=_parse_optional_time(entry.get("reached")),
+            )
+            for entry in raw_entries
+        ]
+        return HeroLeaderboard(
+            day=result.get("day", 0),
+            twists=list(result.get("twists") or []),
+            entries=entries,
+        )
+
+    async def get_item_value(
+        self, item_id: str | Item, amount: int = 1
+    ) -> MarketplaceItemValue:
+        """Get current marketplace valuation statistics for an item.
+
+        Args:
+            item_id: Item UUID string or ``Item`` instance.
+            amount: Quantity to price for ``cost_for_amount``.
+
+        Returns:
+            Parsed ``MarketplaceItemValue`` summary.
+        """
+        resolved_id = item_id.id if isinstance(item_id, Item) else item_id
+        safe_amount = max(0, amount)
+        result = await self._get_item_value(resolved_id, safe_amount)
+        resolved_item = (
+            item_id if isinstance(item_id, Item) else _items_id_data.get(resolved_id)
+        )
+        if not result:
+            return MarketplaceItemValue(
+                item_id=resolved_id,
+                amount=safe_amount,
+                min_price=0.0,
+                max_price=0.0,
+                avg_price=0.0,
+                available_amount=0,
+                cost_for_amount=0.0,
+                item=resolved_item,
+            )
+        return MarketplaceItemValue(
+            item_id=resolved_id,
+            amount=safe_amount,
+            min_price=float(result.get("minPrice", 0.0)),
+            max_price=float(result.get("maxPrice", 0.0)),
+            avg_price=float(result.get("avgPrice", 0.0)),
+            available_amount=int(result.get("availableAmount", 0)),
+            cost_for_amount=float(result.get("costForAmount", 0.0)),
+            item=resolved_item,
+        )
+
+    async def get_latest_game_version(self) -> GameUpdateCheckResult:
         """Get the latest game version info."""
         result = await self._get_raw("/version/check")
         if not result:
@@ -1403,6 +1759,8 @@ _items_list: list[Item] = []
 def _load_item_data(item_list: list[InternalItemData]):
     global _items  # noqa: PLW0603
 
+    _items_name_data.clear()
+    _items_id_data.clear()
     _items_names.clear()
     _items_list.clear()
 
@@ -1422,6 +1780,19 @@ def _load_item_data(item_list: list[InternalItemData]):
             )
         for uitem in item._used_in:
             item.used_in.append(_items_id_data[uitem])
+        for red in item._redeemables:
+            item.redeemables.append(
+                ItemRedeemable(
+                    id=red["id"],
+                    item_id=item.id,
+                    currency_item_id=red["currency_item_id"],
+                    cost=red["cost"],
+                    amount=red["amount"],
+                    available_date_range=red.get("available_date_range"),
+                    item=item,
+                    currency_item=_items_id_data.get(red["currency_item_id"]),
+                )
+            )
 
 
 def load_local_item_data():
