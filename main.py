@@ -142,6 +142,9 @@ settings = get_settings()
 log_level = settings.log_level
 default_console_logging_level = logging_level_strs.get(log_level.lower(), "info")
 setup_logging(level=default_console_logging_level, loggers_config=logger_config)
+# Per-session AI help .log files, and a [session_id] prefix on ai_help.log lines.
+from bot.ai_help.transcript import install_session_logging
+install_session_logging()
 
 logger = logging.getLogger(__name__)
 if not log_level.lower() in logging_level_strs:

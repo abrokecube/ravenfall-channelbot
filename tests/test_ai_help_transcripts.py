@@ -7,14 +7,26 @@ the `[session_id]` prefix, one line per action, and the links between an
 
 from __future__ import annotations
 
+import asyncio
+import io
 import json
+import logging
 import tempfile
 import unittest
 from datetime import UTC, datetime
 from pathlib import Path
 
 from bot.ai_help.session_store import SessionHistoryStore
-from bot.ai_help.transcript import Transcript, drain_writes
+from bot.ai_help.transcript import (
+    AI_HELP_LOG_FORMAT,
+    CURRENT_TRANSCRIPT,
+    SessionIdFilter,
+    SessionLogHandler,
+    Transcript,
+    drain_writes,
+    install_session_logging,
+    use_transcript,
+)
 from bot.ai_help.types import AskContext
 
 CTX = AskContext(
@@ -96,6 +108,79 @@ class LiveTranscriptTests(unittest.IsolatedAsyncioTestCase):
         out = await store.read_session(finished.session_id, CTX)
         self.assertEqual(out["final_reply"], "answer")
         await running.close("later")
+
+
+class SessionLogTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.logs = Path(self.tmp.name) / "logs"
+        install_session_logging()
+        self.log = logging.getLogger("bot.ai_help.test_session")
+        self.parent_logger = logging.getLogger("bot.ai_help")
+        self.old_level = self.parent_logger.level
+        self.parent_logger.setLevel(logging.DEBUG)
+
+    async def asyncTearDown(self) -> None:
+        self.parent_logger.setLevel(self.old_level)
+        drain_writes()
+        self.tmp.cleanup()
+
+    def test_install_is_idempotent(self) -> None:
+        install_session_logging()
+        handlers = [h for h in self.parent_logger.handlers if isinstance(h, SessionLogHandler)]
+        self.assertEqual(len(handlers), 1)
+
+    async def test_records_land_in_the_current_sessions_log(self) -> None:
+        first = Transcript(self.logs, "ask", channel="town1", caller="alice")
+        second = Transcript(self.logs, "research", parent_session_id=first.session_id)
+
+        async def child() -> None:
+            self.log.info("from a child task")
+
+        async def other_session() -> None:
+            with use_transcript(second):
+                self.log.warning("research says hi")
+                await asyncio.to_thread(self.log.info, "research thread")
+
+        with use_transcript(first):
+            self.log.info("ask started")
+            await asyncio.to_thread(self.log.info, "from a worker thread")
+            await asyncio.create_task(child())
+            await other_session()
+        self.log.info("outside any session")
+        await first.close("ok", outcome="answered")
+        await second.close("done")
+
+        first_log = first.log_path.read_text(encoding="utf-8")
+        second_log = second.log_path.read_text(encoding="utf-8")
+        for line in ("ask started", "from a worker thread", "from a child task"):
+            self.assertIn(line, first_log)
+        self.assertIn("session start: ask " + first.session_id, first_log)
+        self.assertIn("session end: ask " + first.session_id, first_log)
+        self.assertIn("outcome=answered", first_log)
+        self.assertNotIn("research says hi", first_log)
+        self.assertIn("research says hi", second_log)
+        self.assertIn("research thread", second_log)
+        self.assertIn(f"parent={first.session_id}", second_log)
+        self.assertNotIn("outside any session", first_log + second_log)
+        self.assertIsNone(CURRENT_TRANSCRIPT.get())
+
+    def test_ai_help_log_lines_carry_the_session_id(self) -> None:
+        stream = io.StringIO()
+        handler = logging.StreamHandler(stream)
+        handler.addFilter(SessionIdFilter())
+        handler.setFormatter(logging.Formatter(AI_HELP_LOG_FORMAT, style="{"))
+        self.log.addHandler(handler)
+        try:
+            transcript = Transcript(None, "ask")
+            with use_transcript(transcript):
+                self.log.warning("OpenCode Go request failed (attempt 1)")
+            self.log.warning("no session")
+        finally:
+            self.log.removeHandler(handler)
+        lines = stream.getvalue().splitlines()
+        self.assertIn(f"[{transcript.session_id}] bot.ai_help.test_session: OpenCode Go request failed", lines[0])
+        self.assertIn("[-] bot.ai_help.test_session: no session", lines[1])
 
 
 if __name__ == "__main__":

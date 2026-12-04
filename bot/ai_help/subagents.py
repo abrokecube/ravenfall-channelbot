@@ -40,7 +40,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable, Literal
 from bot.ai_help.client import ToolError
 from bot.ai_help.document import DocumentSnapshot, DraftDocument
 from bot.ai_help.researcher import ResearchJob, ResearchQueue, ResearchSubscriber, post_research_answer
-from bot.ai_help.transcript import Transcript
+from bot.ai_help.transcript import Transcript, use_transcript
 from bot.ai_help.types import (
     MODERATOR_ROLES,
     AskContext,
@@ -614,6 +614,11 @@ class SubagentManager:
 
     def on_research_done(self, job: ResearchJob) -> None:
         """Cross-loop completion callback from the ResearchQueue (on this loop)."""
+        # Scheduled from the research job's context: log under this session instead.
+        with use_transcript(self._transcript):
+            self._on_research_done(job)
+
+    def _on_research_done(self, job: ResearchJob) -> None:
         if self._closed:
             self._fallback_post(job)
             return

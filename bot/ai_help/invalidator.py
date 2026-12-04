@@ -17,7 +17,7 @@ from typing import Any
 from bot.ai_help.client import AiClientError, OpenCodeGoClient, ToolError, run_agent_loop
 from bot.ai_help.kb import KBStore
 from bot.ai_help.sync import SourceSyncer, SyncResult
-from bot.ai_help.transcript import Transcript
+from bot.ai_help.transcript import CURRENT_TRANSCRIPT, Transcript
 from bot.ai_help.types import Tool, make_time_tool
 
 logger = logging.getLogger(__name__)
@@ -161,6 +161,7 @@ class Invalidator:
         range_text = f"{old[:7]}..{new[:7]}"
         transcript = Transcript(self.transcripts_dir, "invalidation", repo=result.repo, question=range_text,
                                 models={"invalidator": self.model or None})
+        session_token = CURRENT_TRANSCRIPT.set(transcript)
         try:
             changed = await asyncio.to_thread(self.syncer.changed_files, result.repo, old, new)
             transcript.event("diff", files=len(changed), sample=changed[:50])
@@ -179,5 +180,6 @@ class Invalidator:
             out.error = repr(e)
             transcript.error(repr(e))
         finally:
-            await transcript.close(f"flagged {len(out.flagged)}")
+            await transcript.close(f"flagged {len(out.flagged)}", outcome="error" if out.error else "done")
+            CURRENT_TRANSCRIPT.reset(session_token)
         return out

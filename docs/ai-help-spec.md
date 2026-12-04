@@ -313,8 +313,11 @@ Every `!ask` session (including any delegated Data Agent calls, async Code Resea
 logs/ai_help/
 └── 2026-12-01/
     ├── 183012_ask_<session_id>.jsonl   # Full structured event log (machine-readable)
-    └── 183012_ask_<session_id>.md      # Compact human-readable action timeline
+    ├── 183012_ask_<session_id>.md      # Compact human-readable action timeline
+    └── 183012_ask_<session_id>.log     # Python log records emitted during the session
 ```
+
+The `.log` file gets the `bot.ai_help` and `bot.cogs.ai_help` log records emitted while the session ran: the session is tracked by the `CURRENT_TRANSCRIPT` context variable, which asyncio child tasks and `asyncio.to_thread` inherit, and cross-loop callbacks (research completion, fallback posts, research delivery) set explicitly. The same variable prefixes each `ai_help.log` line with `[session_id]` (`-` outside a session), and every session logs an INFO `session start` and `session end` line there (id, trigger, channel, caller, outcome, duration, tokens, parent id for child sessions).
 
 Transcripts are written live by one background writer thread: the header when the session opens, each event as it happens, and the footer when it closes, so a running session can be followed with `tail -f`. Events recorded after the session closed (for example where a research answer went after its parent gave up) are appended after the footer with `"late": true`, and in the Markdown under `## After close`. Slow tools (`compute`, `task_wait`) also get a `tool_start` line.
 

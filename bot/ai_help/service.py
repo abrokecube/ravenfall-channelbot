@@ -56,7 +56,7 @@ from bot.ai_help.sanitize import INVISIBLE, reply_budget, sanitize, split_for_ch
 from bot.ai_help.session_router import SessionRouter
 from bot.ai_help.session_store import SessionDigest, SessionHistoryStore
 from bot.ai_help.sync import SourceRepoConfig, SourceSyncer, SyncResult
-from bot.ai_help.transcript import Transcript, cleanup_transcripts, drain_writes_async
+from bot.ai_help.transcript import CURRENT_TRANSCRIPT, Transcript, cleanup_transcripts, drain_writes_async
 from bot.ai_help.types import (
     MODERATOR_ROLES,
     ActiveSessionSummary,
@@ -1004,6 +1004,7 @@ class AiHelpService:
                 "router": self.session_router.model if self.session_router is not None else None,
             },
         )
+        session_token = CURRENT_TRANSCRIPT.set(transcript)
         if route_decision is not None:
             transcript.event(
                 "session_router",
@@ -1170,7 +1171,8 @@ class AiHelpService:
                 outcome, reply, transcript,
             )
             transcript.event("session_digest", **digest.to_event())
-            await transcript.close(reply)
+            await transcript.close(reply, outcome=outcome.reason)
+            CURRENT_TRANSCRIPT.reset(session_token)
             if self.session_history is not None:
                 self.session_history.record(digest)
         if not outcome.replies and reply:

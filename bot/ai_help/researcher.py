@@ -43,7 +43,7 @@ from bot.ai_help.memory import MemoryStore, format_always_for_researcher
 from bot.ai_help.sandbox import REPO_NAMES, SourceSandbox, SourceSession, make_compute_tool
 from bot.ai_help.sanitize import reply_budget, sanitize, split_for_chat, with_mention
 from bot.ai_help.session_store import SessionDigest
-from bot.ai_help.transcript import Transcript
+from bot.ai_help.transcript import CURRENT_TRANSCRIPT, Transcript, use_transcript
 from bot.ai_help.types import AskContext, Requester, ResearchTicket, Tool, make_time_tool
 from bot.ai_help.wiki.store import WikiStore
 
@@ -191,6 +191,7 @@ class ResearchJob:
     notes_written: list[str] = field(default_factory=list)
     draft_title: str | None = None
     draft_content: str | None = None
+    transcript: Any = field(default=None, repr=False, compare=False)
 
     def drain_steers(self) -> list[str]:
         """Drain and return any steering messages queued by a parent orchestrator."""
@@ -759,6 +760,11 @@ class ResearchQueue:
                 __ = self._active_tasks.pop(job.id, None)
                 requesters = list(job.requesters)
             self.history.append(job)
+        with use_transcript(job.transcript):
+            await self._deliver(job, requesters, cancelled_explicitly)
+
+    async def _deliver(self, job: ResearchJob, requesters: list[Requester], cancelled_explicitly: bool) -> None:
+        """Wakes live parents and posts the answer to the requesters nobody else will answer."""
         if cancelled_explicitly:
             self._notify_subscribers(job)
             return
@@ -1008,6 +1014,9 @@ class CodeResearcher:
             parent_session_id=first.parent_session_id if first else None,
             models={"researcher": self.model},
         )
+        job.transcript = transcript
+        # The runner has its own task, so this lasts exactly as long as the job.
+        __ = CURRENT_TRANSCRIPT.set(transcript)
         session = SourceSession(self.sandbox)
         state: dict[str, Any] = {"notes_written": [], "pastes": 0}
         if job.mode == "audit":
@@ -1085,6 +1094,7 @@ class CodeResearcher:
             ctx=first.context if first else None,
         )
         answer = ""
+        outcome = "answered"
         try:
             async with asyncio.timeout(self.timeout):
                 answer = await run_agent_loop(
@@ -1158,16 +1168,22 @@ class CodeResearcher:
                     if paste_url:
                         state["pastes"] += 1
         except TimeoutError:
+            outcome = "timeout"
             transcript.error("research timed out")
             raise
+        except asyncio.CancelledError:
+            outcome = "cancelled"
+            raise
         except Exception as e:
+            outcome = "error"
             transcript.error(repr(e))
             raise
         finally:
             job.notes_written = list(state["notes_written"])
             transcript.event("files_read", files=sorted(session.read_files), notes_written=state["notes_written"])
             self._record_session_digest(job, transcript, answer)
-            await transcript.close(answer)
+            transcript.finish(answer, outcome=outcome)
+            await transcript.flush()
         return answer
 
     def _managed_town_names(self) -> list[str]:

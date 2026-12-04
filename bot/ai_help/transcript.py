@@ -10,7 +10,16 @@ Events recorded after `close()` (a research answer delivered after its parent
 gave up, say) are still appended: in the JSONL after the footer with
 `"late": true`, and in the Markdown under an `## After close` heading.
 
-Layout: `<dir>/<YYYY-MM-DD>/<HHMMSS>_<trigger>_<session_id>.jsonl` and `.md`.
+Each session also gets a `.log` file with the ordinary Python log records
+(`bot.ai_help` and `bot.cogs.ai_help`) emitted while it ran. The session is found
+through the `CURRENT_TRANSCRIPT` context variable, which the `!ask` service, the
+researcher and the subagent manager set when a session starts; asyncio child
+tasks and `asyncio.to_thread` inherit it. Callbacks that cross from one session
+or loop to another set it explicitly with `use_transcript()`. The same variable
+gives every `ai_help.log` line a `[session_id]` prefix (`-` outside a session),
+and each session logs one INFO line there when it starts and one when it ends.
+
+Layout: `<dir>/<YYYY-MM-DD>/<HHMMSS>_<trigger>_<session_id>.jsonl`, `.md` and `.log`.
 """
 
 from __future__ import annotations
@@ -23,6 +32,9 @@ import shutil
 import threading
 import time
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -128,6 +140,76 @@ async def drain_writes_async(timeout: float | None = 10.0) -> bool:
     return await asyncio.to_thread(_writer.drain, timeout)
 
 
+# The session whose code is running now: its `.log` file gets this context's log records and
+# `ai_help.log` lines get its id. Set by whoever starts a session; tasks and threads inherit it.
+CURRENT_TRANSCRIPT: ContextVar["Transcript | None"] = ContextVar("ai_help_current_transcript", default=None)
+
+
+@contextmanager
+def use_transcript(transcript: "Transcript | None") -> Iterator[None]:
+    """Makes `transcript` the current session for the code inside the block."""
+    token = CURRENT_TRANSCRIPT.set(transcript)
+    try:
+        yield
+    finally:
+        CURRENT_TRANSCRIPT.reset(token)
+
+
+def _record_transcript(record: logging.LogRecord) -> "Transcript | None":
+    explicit = getattr(record, "ai_transcript", None)
+    return explicit if isinstance(explicit, Transcript) else CURRENT_TRANSCRIPT.get()
+
+
+SESSION_LOG_FORMAT = "[{asctime}.{msecs:03.0f}] [{levelname:<8}] {name}: {message}"
+AI_HELP_LOG_FORMAT = "[{asctime}.{msecs:03.0f}] [{levelname:<8}] [{ai_session}] {name}: {message}"
+SESSION_LOGGERS = ("bot.ai_help", "bot.cogs.ai_help")
+
+
+class SessionLogHandler(logging.Handler):
+    """Appends each record to the current session's `.log` file, if there is one."""
+
+    def __init__(self, level: int = logging.DEBUG):
+        super().__init__(level)
+        self.setFormatter(logging.Formatter(SESSION_LOG_FORMAT, datefmt="%Y-%m-%d %H:%M:%S", style="{"))
+
+    def emit(self, record: logging.LogRecord) -> None:
+        transcript = _record_transcript(record)
+        if transcript is None or transcript.directory is None:
+            return
+        try:
+            transcript.append_log(self.format(record) + "\n")
+        except Exception:
+            self.handleError(record)
+
+
+class SessionIdFilter(logging.Filter):
+    """Sets `record.ai_session` to the current session's id, or `-` outside a session."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if not hasattr(record, "ai_session"):
+            transcript = _record_transcript(record)
+            record.ai_session = transcript.session_id if transcript is not None else "-"
+        return True
+
+
+def install_session_logging(logger_names: tuple[str, ...] = SESSION_LOGGERS) -> None:
+    """Routes AI help log records to per-session `.log` files and prefixes `ai_help.log`.
+
+    Adds a `SessionLogHandler` to each logger, and gives the file handlers already on
+    them a `SessionIdFilter` and a format with `[session_id]`. Safe to call again.
+    """
+    for name in logger_names:
+        target = logging.getLogger(name)
+        if not any(isinstance(h, SessionLogHandler) for h in target.handlers):
+            target.addHandler(SessionLogHandler())
+        for handler in target.handlers:
+            if not isinstance(handler, logging.FileHandler):
+                continue
+            if not any(isinstance(f, SessionIdFilter) for f in handler.filters):
+                handler.addFilter(SessionIdFilter())
+                handler.setFormatter(logging.Formatter(AI_HELP_LOG_FORMAT, datefmt="%Y-%m-%d %H:%M:%S", style="{"))
+
+
 class Transcript:
     """One session's log.
 
@@ -160,6 +242,13 @@ class Transcript:
         self._closed = False
         self._late_heading_written = False
         self._open_files()
+        parent = header.get("parent_session_id")
+        logger.info(
+            "session start: %s %s channel=%s caller=%s%s",
+            trigger, self.session_id, header.get("channel"), header.get("caller"),
+            f" parent={parent}" if parent else "",
+            extra={"ai_transcript": self},
+        )
 
     # Paths
 
@@ -188,6 +277,17 @@ class Transcript:
     def md_path(self) -> Path | None:
         paths = self._paths()
         return paths[1] if paths else None
+
+    @property
+    def log_path(self) -> Path | None:
+        day = self._day_dir()
+        return day / f"{self.stem}.log" if day is not None else None
+
+    def append_log(self, text: str) -> None:
+        """Appends already formatted log lines to this session's `.log` file."""
+        path = self.log_path
+        if path is not None:
+            _writer.append(path, text)
 
     @property
     def closed(self) -> bool:
@@ -339,6 +439,16 @@ class Transcript:
                 jsonl, md = paths
                 _writer.append(jsonl, _json_line({"kind": "footer", **footer}))
                 _writer.append(md, self._markdown_result(footer))
+        usage = footer["usage"]
+        parent = self.header.get("parent_session_id")
+        logger.info(
+            "session end: %s %s channel=%s caller=%s outcome=%s duration=%.1fs tokens=%s/%s (cached %s)%s",
+            self.trigger, self.session_id, self.header.get("channel"), self.header.get("caller"),
+            outcome or ("error" if self.errors else "done"), footer["duration_s"],
+            usage["prompt"], usage["completion"], usage["cached"],
+            f" parent={parent}" if parent else "",
+            extra={"ai_transcript": self},
+        )
         return footer
 
     async def flush(self) -> None:
