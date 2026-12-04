@@ -7,6 +7,7 @@ channel-scoped `chat_log` tool.
 from __future__ import annotations
 
 import asyncio
+import time
 import unittest
 from contextlib import asynccontextmanager
 from datetime import UTC, date, datetime, timedelta
@@ -24,6 +25,7 @@ from bot.ai_help.chatlog import (
     ChatLogUnavailable,
     ChatMirror,
     make_chat_log_tool,
+    normalize_timestamp,
     parse_log_lines,
 )
 from bot.ai_help.client import ToolError
@@ -62,6 +64,15 @@ class BufferTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ParserTests(unittest.TestCase):
+    def test_normalizes_seconds_and_milliseconds(self):
+        self.assertEqual(normalize_timestamp(1796342437), 1796342437.0)
+        self.assertEqual(normalize_timestamp(1796342437000), 1796342437.0)
+        self.assertEqual(normalize_timestamp(1796342437000000), 1796342437.0)
+        self.assertEqual(normalize_timestamp(None, default=1.5), 1.5)
+        self.assertEqual(normalize_timestamp(float("nan"), default=1.5), 1.5)
+        self.assertEqual(normalize_timestamp(0, default=1.5), 1.5)
+        self.assertEqual(normalize_timestamp(10**30, default=1.5), 1.5)
+
     def test_parses_valid_lines_and_drops_the_rest(self):
         entries = parse_log_lines(SAMPLE, "town1")
         self.assertEqual([e.author for e in entries], ["alice", "cubedravenbot", "bob"])
@@ -355,3 +366,15 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
         rows = await self.store.query("100", 0, at(2030, 1, 1))
         self.assertEqual([entry.text for entry in rows], ["Raids start every 30 minutes."])
         self.assertEqual(rows[0].kind, "self")
+
+    async def test_twitch_millisecond_timestamps_are_normalized(self):
+        expected = time.time() - 30
+        self.service.record_chat_message(
+            "100", "town1", "alice", "alice-id", "hello", "m-ms",
+            timestamp=expected * 1000,
+        )
+        entries = self.service.history.snapshot("100")
+        self.assertAlmostEqual(entries[-1].timestamp, expected, places=3)
+        await self.service._flush_chat_log()
+        rows = await self.store.query("100", 0, at(2030, 1, 1))
+        self.assertAlmostEqual(rows[0].timestamp, expected, places=3)

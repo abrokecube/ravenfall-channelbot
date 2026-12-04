@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import re
 import threading
 import time
@@ -49,6 +50,8 @@ NEGATIVE_CACHE_SECONDS = 60.0
 WRITER_TICK_SECONDS = 2.0
 PRUNE_INTERVAL_SECONDS = 60 * 60
 MAX_BUFFER_ENTRIES = 20_000
+MIN_TIMESTAMP = 946_684_800.0      # 2000-01-01
+MAX_TIMESTAMP = 4_102_444_800.0    # 2100-01-01
 
 _LINE_RE = re.compile(
     r"^\[(?P<ts>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\] "
@@ -110,6 +113,27 @@ class ChatLogBuffer:
             return len(self._entries)
 
 
+def normalize_timestamp(value: Any, default: float | None = None) -> float | None:
+    """Converts seconds/milliseconds/microseconds to a sane Unix timestamp.
+
+    Twitch's `tmi-sent-ts` is in milliseconds, while Python and the mirrors use
+    seconds. Values outside 2000-2100 after scaling are treated as invalid.
+    """
+    try:
+        stamp = float(value)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(stamp) or stamp <= 0:
+        return default
+    for _ in range(3):
+        if stamp <= MAX_TIMESTAMP:
+            break
+        stamp /= 1000.0
+    if not MIN_TIMESTAMP <= stamp <= MAX_TIMESTAMP:
+        return default
+    return stamp
+
+
 def _naive_utc(timestamp: float) -> datetime:
     return datetime.fromtimestamp(timestamp, UTC).replace(tzinfo=None)
 
@@ -166,6 +190,7 @@ class ChatLogStore:
             for entry in unique:
                 if entry.message_id and entry.message_id in existing:
                     continue
+                timestamp = normalize_timestamp(entry.timestamp, default=time.time())
                 rows.append({
                     "room_id": entry.channel_id,
                     "room_name": entry.channel_name,
@@ -174,7 +199,7 @@ class ChatLogStore:
                     "author_name": entry.author_name,
                     "author_kind": entry.kind,
                     "content": entry.text,
-                    "timestamp": _naive_utc(entry.timestamp),
+                    "timestamp": _naive_utc(timestamp),
                     "message_id": entry.message_id,
                     "reply_to_message_id": entry.reply_to_message_id,
                 })

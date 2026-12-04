@@ -34,6 +34,7 @@ from bot.ai_help.chatlog import (
     ChatMirror,
     PRUNE_INTERVAL_SECONDS,
     WRITER_TICK_SECONDS,
+    normalize_timestamp,
 )
 from bot.ai_help.data_agent import DataAgent
 from bot.ai_help.help_store import BotHelpStore
@@ -662,7 +663,7 @@ class AiHelpService:
         Every message is kept: commands, game output, RavenBot and the bot's own
         lines included.
         """
-        now = time.time() if timestamp is None else float(timestamp)
+        now = normalize_timestamp(timestamp, default=time.time())
         kind = self._author_kind(author_id)
         if kind == "self" and self._is_bot_reply_echo(channel_id, text, now):
             return False
