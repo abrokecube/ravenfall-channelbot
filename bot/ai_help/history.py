@@ -128,7 +128,7 @@ class ChatHistory:
             text: What was said; cleaned and capped here.
             reply_to: For bot replies, who it answered.
             message_id: The Twitch message id.
-            is_bot: Whether it's the AI helper's own reply.
+            is_bot: Whether the bot posted it (an `!ask` reply or any other line from its account).
             timestamp: When; now if None.
 
         Returns:

@@ -675,8 +675,12 @@ class AiHelpService:
         kind = self._author_kind(author_id)
         if kind == "self" and self._is_bot_reply_echo(channel_id, text, now):
             return False
+        # The bot's other lines (command replies, notices) are the helper's
+        # own too, so they show as "bot" rather than under its Twitch login.
+        is_self = kind == "self"
         added = self.history.add(
-            channel_id, author, text, message_id=message_id, timestamp=now,
+            channel_id, "bot" if is_self else author, text,
+            message_id=message_id, is_bot=is_self, timestamp=now,
         ) is not None
         if self.chat_log_buffer is not None:
             self.chat_log_buffer.append(ChatLogEntry(

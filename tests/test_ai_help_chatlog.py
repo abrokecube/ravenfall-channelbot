@@ -368,6 +368,12 @@ class ServiceTests(AsyncTestCase):
         self.assertEqual([entry.text for entry in rows], ["Raids start every 30 minutes."])
         self.assertEqual(rows[0].kind, "self")
 
+    def test_own_lines_are_marked_as_the_bot(self):
+        own = ChatLogEntry("100", "town1", "ownbot", "Swapped 3 items.", 0, kind="self")
+        other = ChatLogEntry("100", "town1", "alice", "!exchange", 0)
+        self.assertIn(" ownbot (you): Swapped 3 items.", ChatLogReader._format(own))
+        self.assertIn(" alice: !exchange", ChatLogReader._format(other))
+
     async def test_twitch_millisecond_timestamps_are_normalized(self):
         expected = time.time() - 30
         self.service.record_chat_message(

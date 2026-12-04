@@ -2554,10 +2554,11 @@ class CogTests(AsyncTestCase):
         for line in (
             "bob: when do raids start?",
             "ravenfallofficial: bob joined the raid",
-            "ownbot: resent game line",
+            "bot: resent game line",
             "carol: !join",
         ):
             self.assertIn(line, first)
+        self.assertNotIn("ownbot", first, "the bot's own lines show as bot, not its login")
         self.assertEqual(first.count("!ask when do raids start?"), 0, "the current !ask isn't in the history")
         self.assertTrue(first.endswith("Current question:\n<<<\nwhen do raids start?\n>>>"))
 
