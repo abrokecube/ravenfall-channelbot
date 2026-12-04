@@ -33,7 +33,7 @@ from bot.ai_help.client import (
 )
 from bot.ai_help.data_agent import DataAgent
 from bot.ai_help.document import PLAYER_TERMS_GUIDE, DraftDocument
-from bot.ai_help.history import ChatEntry, ChatHistory, clean_text, format_history, should_record
+from bot.ai_help.history import ChatEntry, ChatHistory, clean_text, format_history
 from bot.ai_help.kb import PLAYER_TERMS_HEADING, KBStore, dump_note
 from bot.ai_help.orchestrator import PRELIMINARY_REPLY_PROMPT, Orchestrator
 from bot.ai_help.researcher import FAILED_REPLY, CodeResearcher, ResearchJob, ResearchQueue, topic_key
@@ -1062,22 +1062,24 @@ class ChatHistoryTests(unittest.TestCase):
         self.assertEqual(clean_text("a\n\n b\tc"), "a b c")
         self.assertEqual(clean_text("x <<< y >>> z"), "x < y > z", "can't break out of the fence")
         long = clean_text("w" * 1000)
-        self.assertEqual(len(long), 300)
+        self.assertEqual(len(long), 500)
         self.assertTrue(long.endswith("…"))
 
-    def test_noise_filter(self):
-        ignored = {"ravenbot", "botid"}
-        self.assertFalse(should_record("Player joined the raid", "ravenbot", ignored_user_ids=ignored))
-        self.assertFalse(should_record("fallback game message", "botid", ignored_user_ids=ignored))
-        self.assertFalse(should_record("!join", "u1", ignored_user_ids=ignored))
-        self.assertFalse(should_record("?rs", "u1", ignored_user_ids=ignored))
-        self.assertFalse(should_record("!asking", "u1"))
-        self.assertTrue(should_record("!ask how do raids work", "u1", ignored_user_ids=ignored))
-        self.assertTrue(should_record("!ASK hi", "u1"))
-        self.assertTrue(should_record("#ask hi", "u1", prefix="#"))
-        self.assertFalse(should_record("#join", "u1", prefix="#"))
-        self.assertTrue(should_record("anyone know when the raid is?", "u1", ignored_user_ids=ignored))
-        self.assertFalse(should_record("   ", "u1"))
+    def test_all_authors_and_commands_are_kept(self):
+        self.assertTrue(self.history.add("100", "ravenfallofficial", "Player joined the raid") is not None)
+        self.assertTrue(self.history.add("100", "ownbot", "fallback game message") is not None)
+        self.assertTrue(self.history.add("100", "carol", "!join") is not None)
+        self.assertTrue(self.history.add("100", "carol", "?rs") is not None)
+        self.assertTrue(self.history.add("100", "bob", "anyone know when the raid is?") is not None)
+        self.assertEqual(len(self.history.snapshot("100")), 5)
+
+    def test_snapshot_respects_the_character_budget(self):
+        history = ChatHistory(50, 600, max_chars=120, clock=lambda: 1000.0)
+        for i in range(10):
+            __ = history.add("100", "bob", f"line {i} " + "x" * 30)
+        entries = history.snapshot("100")
+        self.assertLess(len(entries), 10)
+        self.assertEqual(entries[-1].text, f"line 9 " + "x" * 30)
 
     def test_format_history(self):
         entries = [
@@ -2159,6 +2161,7 @@ def make_settings(base: Path, **overrides) -> Settings:
         ai_help_transcripts_dir=str(base / "logs"),
         ai_help_user_rate_limit=3,
         ai_help_channel_rate_limit=5,
+        ai_help_chat_log_enabled=False,
     )
     values.update(overrides)
     return Settings(**values)
@@ -2400,9 +2403,13 @@ class CogTests(unittest.IsolatedAsyncioTestCase):
         replies = await self.dispatch("!ask when do raids start?", msg_id="a1")
         self.assertEqual(len(replies), 1)
         first = self.client.requests[0]["messages"][2]["content"]
-        self.assertIn("bob: when do raids start?", first)
-        for noise in ("joined the raid", "resent game line", "!join"):
-            self.assertNotIn(noise, first)
+        for line in (
+            "bob: when do raids start?",
+            "ravenfallofficial: bob joined the raid",
+            "ownbot: resent game line",
+            "carol: !join",
+        ):
+            self.assertIn(line, first)
         self.assertEqual(first.count("!ask when do raids start?"), 0, "the current !ask isn't in the history")
         self.assertTrue(first.endswith("Current question:\n<<<\nwhen do raids start?\n>>>"))
 
@@ -2418,7 +2425,7 @@ class CogTests(unittest.IsolatedAsyncioTestCase):
 
         logs = sorted((self.base / "logs").rglob("*_ask_*.jsonl"))
         counts = sorted(json.loads(p.read_text(encoding="utf-8").splitlines()[0]).get("history_count") for p in logs)
-        self.assertEqual(counts, [1, 3])
+        self.assertEqual(counts, [4, 6])
 
     async def test_research_answer_is_recorded_in_history(self):
         ctx = AskContext("bob", "id-bob", "user", "town1", "100", True, "m-bob")

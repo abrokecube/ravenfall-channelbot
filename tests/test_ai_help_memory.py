@@ -585,6 +585,7 @@ class TestAiHelpCogGlobalMemories(_MemoryDBMixin, unittest.IsolatedAsyncioTestCa
             ai_help_orchestrator_model="small",
             ai_help_kb_dir=str(Path(self.tmp.name) / "kb"),
             ai_help_wiki_enabled=False,
+            ai_help_chat_log_enabled=False,
         )
         self.gctx = GlobalContext()
         self.service = AiHelpService(settings, self.gctx, client=ScriptedClient([]), memory=self.store)

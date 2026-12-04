@@ -27,6 +27,12 @@ class SettingsFromEnv(unittest.TestCase):
         self.assertEqual(settings.ai_help_preliminary_delay_seconds, 5.0)
         self.assertEqual(settings.ai_help_router_model, "")
         self.assertEqual(settings.ai_help_session_history_days, 7)
+        self.assertEqual(settings.ai_help_history_max_messages, 200)
+        self.assertEqual(settings.ai_help_history_max_age_seconds, 1800)
+        self.assertEqual(settings.ai_help_history_max_chars, 12000)
+        self.assertTrue(settings.ai_help_chat_log_enabled)
+        self.assertEqual(settings.ai_help_chat_log_retention_hours, 24)
+        self.assertIn("logs.twitchmetrics.xyz", settings.ai_help_chat_log_sources)
         self.assertEqual(settings.ai_help_orchestrator_max_steps, 5)
         self.assertEqual(settings.ai_help_orchestrator_steps_per_wake, 3)
         self.assertEqual(settings.ai_help_orchestrator_steps_per_steer, 3)
@@ -47,6 +53,10 @@ class SettingsFromEnv(unittest.TestCase):
             "AI_HELP_PRELIMINARY_DELAY_SECONDS": "7.5",
             "AI_HELP_ROUTER_MODEL": "tiny-router#low",
             "AI_HELP_SESSION_HISTORY_DAYS": "14",
+            "AI_HELP_HISTORY_MAX_MESSAGES": "80",
+            "AI_HELP_CHAT_LOG_ENABLED": "0",
+            "AI_HELP_CHAT_LOG_RETENTION_HOURS": "12",
+            "AI_HELP_CHAT_LOG_SOURCES": "https://one.example,https://two.example",
             "AI_HELP_ORCHESTRATOR_MAX_STEPS": "7",
             "AI_HELP_ORCHESTRATOR_STEPS_PER_WAKE": "4",
             "AI_HELP_ORCHESTRATOR_STEPS_PER_STEER": "5",
@@ -65,6 +75,10 @@ class SettingsFromEnv(unittest.TestCase):
         self.assertEqual(settings.ai_help_preliminary_delay_seconds, 7.5)
         self.assertEqual(settings.ai_help_router_model, "tiny-router#low")
         self.assertEqual(settings.ai_help_session_history_days, 14)
+        self.assertEqual(settings.ai_help_history_max_messages, 80)
+        self.assertFalse(settings.ai_help_chat_log_enabled)
+        self.assertEqual(settings.ai_help_chat_log_retention_hours, 12)
+        self.assertEqual(settings.ai_help_chat_log_sources, "https://one.example,https://two.example")
         self.assertEqual(settings.ai_help_orchestrator_max_steps, 7)
         self.assertEqual(settings.ai_help_orchestrator_steps_per_wake, 4)
         self.assertEqual(settings.ai_help_orchestrator_steps_per_steer, 5)

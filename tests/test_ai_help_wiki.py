@@ -1048,6 +1048,7 @@ class WikiWiringTests(unittest.IsolatedAsyncioTestCase):
             ai_help_wiki_base_url="https://www.ravenfall.stream",
             ai_help_wiki_sync_interval_minutes=1440,
             ai_help_transcripts_dir=str(self.base / "logs"),
+            ai_help_chat_log_enabled=False,
         )
         self.service = AiHelpService(
             settings,
@@ -1110,7 +1111,7 @@ class WikiWiringTests(unittest.IsolatedAsyncioTestCase):
 
         # Wiki requires KB to be configured
         no_kb_svc = AiHelpService(
-            Settings(ai_help_enabled=True, ai_help_wiki_enabled=True, ai_help_kb_dir=""),
+            Settings(ai_help_enabled=True, ai_help_wiki_enabled=True, ai_help_kb_dir="", ai_help_chat_log_enabled=False),
             self.gctx,
             syncer=SourceSyncer([]),
         )

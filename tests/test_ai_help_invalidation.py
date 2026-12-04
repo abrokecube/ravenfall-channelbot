@@ -196,6 +196,7 @@ class ServiceSyncTests(unittest.IsolatedAsyncioTestCase):
             settings = Settings(
                 ai_help_enabled=True, opencode_go_api_key="k", ai_help_orchestrator_model="small",
                 ai_help_kb_dir=str(base / "kb"), ai_help_transcripts_dir=str(base / "logs"),
+                ai_help_chat_log_enabled=False,
             )
             service = AiHelpService(settings, GlobalContext(), channelbot_root=base,
                                     client=ScriptedClient([]), syncer=syncer)
@@ -244,6 +245,7 @@ class ServiceSyncTests(unittest.IsolatedAsyncioTestCase):
             settings = Settings(
                 ai_help_enabled=True, opencode_go_api_key="k", ai_help_orchestrator_model="small",
                 ai_help_kb_dir=str(base / "kb"), ai_help_transcripts_dir=str(base / "logs"),
+                ai_help_chat_log_enabled=False,
             )
             service = AiHelpService(settings, ctx, channelbot_root=base,
                                     client=ScriptedClient([]), syncer=syncer)

@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 from bot.ai_help.client import OpenCodeGoClient, ToolError, run_agent_loop
+from bot.ai_help.chatlog import CHAT_LOG_PROMPT_SECTION, ChatLogReader, make_chat_log_tool
 from bot.ai_help.data_agent import DataAgent
 from bot.ai_help.document import (
     BORKEDBIN_MARKDOWN_GUIDE,
@@ -384,6 +385,7 @@ class Orchestrator:
         max_total_steps: int = MAX_TOTAL_STEPS,
         session_history: SessionHistoryStore | None = None,
         help_store: BotHelpStore | None = None,
+        chat_log: ChatLogReader | None = None,
     ):
         self.client = client
         self.model = model
@@ -405,6 +407,7 @@ class Orchestrator:
         self.max_total_steps = max_total_steps
         self.session_history = session_history
         self.help_store = help_store
+        self.chat_log = chat_log
 
     def tools(
         self,
@@ -533,6 +536,8 @@ class Orchestrator:
                 tools.extend(make_memory_write_tools(self.memory, ctx, transcript))
         if self.session_history is not None:
             tools.extend(make_session_history_tools(self.session_history, ctx))
+        if self.chat_log is not None:
+            tools.append(make_chat_log_tool(self.chat_log, ctx))
         if session is not None and session.latest_reply() is not None:
             tools.append(Tool(
                 "send_chat_update",
@@ -600,6 +605,8 @@ class Orchestrator:
         result = AskResult(reply="")
         index = await self.kb.index_text()
         system_parts = [SYSTEM_PROMPT]
+        if self.chat_log is not None:
+            system_parts.append(CHAT_LOG_PROMPT_SECTION)
         if self.wiki is not None:
             system_parts.append(WIKI_PROMPT_SECTION)
         system_parts.append("KB index:\n" + index)

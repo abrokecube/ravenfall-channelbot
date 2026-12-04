@@ -123,8 +123,20 @@ class Settings:
     ai_help_invalidator_max_steps: int = 3
     ai_help_researcher_concurrency: int = 2
     ai_help_max_queue_depth: int = 3
-    ai_help_history_max_messages: int = 30
-    ai_help_history_max_age_seconds: int = 600
+    ai_help_history_max_messages: int = 200
+    ai_help_history_max_age_seconds: int = 1800
+    ai_help_history_max_chars: int = 12000
+    ai_help_chat_log_enabled: bool = True
+    ai_help_chat_log_retention_hours: int = 24
+    ai_help_chat_log_sources: str = (
+        "https://logs.twitchmetrics.xyz,https://logs.zonian.dev,https://bestlogs.lurkology.com"
+    )
+    ai_help_chat_log_api_timeout_seconds: int = 10
+    ai_help_chat_log_api_max_bytes: int = 10_485_760
+    ai_help_chat_log_cache_seconds: int = 600
+    ai_help_chat_log_max_days_per_query: int = 3
+    ai_help_chat_log_tool_max_lines: int = 200
+    ai_help_chat_log_tool_max_chars: int = 20000
 
 
     @classmethod
@@ -199,6 +211,7 @@ _AI_HELP_STR_FIELDS = (
     ("ai_help_ravennest_dir", "AI_HELP_RAVENNEST_DIR"),
     ("ai_help_ravenbot_dir", "AI_HELP_RAVENBOT_DIR"),
     ("ai_help_transcripts_dir", "AI_HELP_TRANSCRIPTS_DIR"),
+    ("ai_help_chat_log_sources", "AI_HELP_CHAT_LOG_SOURCES"),
     ("ai_help_ravenfall_legacy_repo", "AI_HELP_RAVENFALL_LEGACY_REPO"),
     ("ai_help_ravennest_repo", "AI_HELP_RAVENNEST_REPO"),
     ("ai_help_ravenbot_repo", "AI_HELP_RAVENBOT_REPO"),
@@ -233,6 +246,14 @@ _AI_HELP_INT_FIELDS = (
     ("ai_help_max_queue_depth", "AI_HELP_MAX_QUEUE_DEPTH"),
     ("ai_help_history_max_messages", "AI_HELP_HISTORY_MAX_MESSAGES"),
     ("ai_help_history_max_age_seconds", "AI_HELP_HISTORY_MAX_AGE_SECONDS"),
+    ("ai_help_history_max_chars", "AI_HELP_HISTORY_MAX_CHARS"),
+    ("ai_help_chat_log_retention_hours", "AI_HELP_CHAT_LOG_RETENTION_HOURS"),
+    ("ai_help_chat_log_api_timeout_seconds", "AI_HELP_CHAT_LOG_API_TIMEOUT_SECONDS"),
+    ("ai_help_chat_log_api_max_bytes", "AI_HELP_CHAT_LOG_API_MAX_BYTES"),
+    ("ai_help_chat_log_cache_seconds", "AI_HELP_CHAT_LOG_CACHE_SECONDS"),
+    ("ai_help_chat_log_max_days_per_query", "AI_HELP_CHAT_LOG_MAX_DAYS_PER_QUERY"),
+    ("ai_help_chat_log_tool_max_lines", "AI_HELP_CHAT_LOG_TOOL_MAX_LINES"),
+    ("ai_help_chat_log_tool_max_chars", "AI_HELP_CHAT_LOG_TOOL_MAX_CHARS"),
 )
 
 
@@ -247,6 +268,7 @@ def _ai_help_from_env(env: Mapping[str, str], defaults: Settings) -> dict[str, A
         "ai_help_enabled": _flag(env, "AI_HELP_ENABLED", defaults.ai_help_enabled),
         "ai_help_kb_auto_push": _flag(env, "AI_HELP_KB_AUTO_PUSH", defaults.ai_help_kb_auto_push),
         "ai_help_wiki_enabled": _flag(env, "AI_HELP_WIKI_ENABLED", defaults.ai_help_wiki_enabled),
+        "ai_help_chat_log_enabled": _flag(env, "AI_HELP_CHAT_LOG_ENABLED", defaults.ai_help_chat_log_enabled),
     }
     for field, name in _AI_HELP_STR_FIELDS:
         value = (env.get(name) or "").strip()

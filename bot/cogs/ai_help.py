@@ -209,14 +209,21 @@ class AiHelpCog(Cog):
 
     @on_message(lambda e: True)
     async def record_chat(self, ctx: MessageEvent, _result: bool):
-        """Feeds each chat message to the short-term history `!ask` uses for follow-ups."""
+        """Feeds each chat message to the short-term history and the local chat log."""
         service = self.service
-        if not service.settings.ai_help_enabled or not service.history.enabled:
+        if not service.settings.ai_help_enabled:
             return
         try:
+            data = getattr(ctx, "data", None)
+            sent = getattr(data, "sent_timestamp", None)
+            reply_to = getattr(data, "reply_parent_msg_id", None)
             __ = service.record_chat_message(
-                str(ctx.room_id), ctx.author_login, str(ctx.author_id) if ctx.author_id else None,
-                ctx.text or "", ctx.id, bot_user_id=str(ctx.bot_user_id) if ctx.bot_user_id else None,
+                str(ctx.room_id), ctx.room_name, ctx.author_login,
+                str(ctx.author_id) if ctx.author_id else None,
+                ctx.text or "", ctx.id,
+                author_name=ctx.author_name,
+                reply_to_message_id=reply_to if isinstance(reply_to, str) else None,
+                timestamp=float(sent) if isinstance(sent, (int, float)) and sent > 0 else None,
             )
         except Exception:
             logger.warning("Couldn't record a chat line for !ask", exc_info=True)

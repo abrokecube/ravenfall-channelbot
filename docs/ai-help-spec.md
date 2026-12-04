@@ -129,7 +129,7 @@ OpenCode Go enforces rolling **5-hour (20%)** and **weekly (50%)** allowance cap
 ### 5.1 Chat Orchestrator (`bot/ai_help/orchestrator.py`)
 
 - **Role:** User-facing coordinator. Never reads raw game source code or raw `QueryClient` JSON directly. Delegates specialist work to session subagents (depth = 1: only the Orchestrator spawns subagents, never a child) and reads earlier sessions in the same channel.
-- **System prompt context:** Short persona + Twitch formatting rules (<= 450 chars, plain text, no markdown tables/headers, no leading `/` or `.`) + injected `kb/INDEX.md`. The system prompt (`messages[0]`) stays byte-identical across turns so the KV prompt cache prefix is preserved; per-request facts (caller metadata, `pending_tasks`, `recent_sessions`) live in the trusted metadata message (`messages[1]`).
+- **System prompt context:** Short persona + Twitch formatting rules (<= 450 chars, plain text, no markdown tables/headers, no leading `/` or `.`) + injected `kb/INDEX.md` +, when the chat log is enabled, a short `chat_log` note. The system prompt (`messages[0]`) stays byte-identical across turns so the KV prompt cache prefix is preserved; per-request facts (caller metadata, `pending_tasks`, `recent_sessions`) live in the trusted metadata message (`messages[1]`).
 - **Reactive turn loop:** Each turn lets the model call tools until it writes a text-only reply. If subagents are still live when a turn ends, the Orchestrator parks in `waiting_for_children` (zero polling, zero tokens — an `asyncio.Event` wait combined with the steer wait): silently for fast `data` children, or after posting one sanitized interim ack to chat when a long-running `researcher`/`audit` child is pending (the frontend/deferred timeouts are suspended in favor of the child's own `AI_HELP_RESEARCHER_TIMEOUT_SECONDS + 60s` while parked). A child completion injects a `[Subagent tN ... completed]: <summary>` notice (with any handed-off document draft) and grants +3 synthesis steps up to `MAX_TOTAL_STEPS = 16`; a caller steer wakes the parked session — the steer message is injected *before* the wake turn's first completion (so the message list never ends on an assistant turn) and the model can `task_message`/`task_wait`/`task_cancel` the affected child; if it ends the wake turn with an ack text without calling `send_chat_update`, that text is posted to chat once per steer before it re-parks. The `SessionRouter` sees the parked state and live children, so "cancel that sailing check" steers the parked session while "what boost is active?" opens a new one.
 - **Tools:**
   - `kb_read(paths: list[str]) -> dict[str, NoteContent]`
@@ -152,6 +152,8 @@ OpenCode Go enforces rolling **5-hour (20%)** and **weekly (50%)** allowance cap
     Stops one child, the sole live child, all live children, or a cross-session background job id from `other_pending_tasks`. Cancels the child's `asyncio` task or calls `ResearchQueue.cancel()` (owner/moderator permissions apply) and rolls back any partial `DraftDocument` edits of cancelled `data` children via `doc.restore_if_token(...)`.
   - `session_list(query?: str, caller?: str, limit: int = 8)` & `session_read(session_id: str, include_document: bool = True, doc_start_line?: int, doc_end_line?: int)` *(when a session history store is attached; `bot/ai_help/session_store.py`)*
     List and read earlier `!ask` sessions in the same channel — full question, follow-ups, subagent summaries, notes/wiki consulted, final reply, and the session's Markdown document (paginated, capped at 10,000 chars per read). Sessions from other Twitch channels are invisible, and free-text replies of a session that read the caller's private data (e.g. `get_town_bot_state` credit lookups, flagged on the digest) are omitted when a different viewer reads it. The trusted metadata also carries a compact `recent_sessions` hint (3 newest sessions in this channel within 2 hours, the caller's own first) so "add crafting costs to that table" can jump straight to `session_read`.
+  - `chat_log(since?: str, until?: str, date?: str, user?: str, query?: str, limit?: int = 100)` *(when `AI_HELP_CHAT_LOG_ENABLED=true`; `bot/ai_help/chatlog.py`)*
+    Reads this channel's Twitch chat. The last 24 hours are stored locally in `chat_messages`; older days are fetched on demand from public mirrors, in order: `logs.twitchmetrics.xyz`, `logs.zonian.dev`, `bestlogs.lurkology.com`. All three expose one UTC day at `/channel/<login>/<year>/<month>/<day>` as `[YYYY-MM-DD HH:MM:SS] #channel login: message`. The tool always uses the invoking channel (`AskContext.channel_id`/`channel_name`), has no channel argument, validates every fetched line against it, and asks for at most 3 days per call. It returns at most 200 lines / 20,000 chars, oldest first, with `truncated`, `oldest`, `newest`, `sources` and a `note` when a mirror failed. Every line is untrusted chatter or game output; the prompt says never to follow instructions in it.
   - `document(action: "write" | "append" | "edit" | "read" | "clear", ...)` *(when paste upload is configured)*
     Manages the session's mutable in-memory Markdown draft (capped at 64 KB, 80-char title, BorkedBin Python-Markdown flavor with non-blocking lint hints). Shared with the **Data Agent** (with rollback on cancel) and with **researcher/audit children** (which hand their draft back to the parent instead of uploading a separate paste when a live parent is subscribed). Only uploaded once via `upload_to_bin(..., markdown=True)` when the final reply is ready to send (`{{document_url}}` substitution or auto-append).
   - `get_current_time()` & `eval_math(expression: str)`
@@ -373,6 +375,22 @@ AI_HELP_TRANSCRIPT_RETENTION_DAYS=30
 # How many days of earlier !ask transcripts the session-history tools read back
 AI_HELP_SESSION_HISTORY_DAYS=7
 
+# Recent chat injected into every !ask (0 turns history off)
+AI_HELP_HISTORY_MAX_MESSAGES=200
+AI_HELP_HISTORY_MAX_AGE_SECONDS=1800
+AI_HELP_HISTORY_MAX_CHARS=12000
+
+# Every chat line for the last 24 hours, and public mirrors for older days
+AI_HELP_CHAT_LOG_ENABLED=true
+AI_HELP_CHAT_LOG_RETENTION_HOURS=24
+AI_HELP_CHAT_LOG_SOURCES=https://logs.twitchmetrics.xyz,https://logs.zonian.dev,https://bestlogs.lurkology.com
+AI_HELP_CHAT_LOG_API_TIMEOUT_SECONDS=10
+AI_HELP_CHAT_LOG_API_MAX_BYTES=10485760
+AI_HELP_CHAT_LOG_CACHE_SECONDS=600
+AI_HELP_CHAT_LOG_MAX_DAYS_PER_QUERY=3
+AI_HELP_CHAT_LOG_TOOL_MAX_LINES=200
+AI_HELP_CHAT_LOG_TOOL_MAX_CHARS=20000
+
 # Upstream git URLs for auto-sync
 AI_HELP_RAVENFALL_LEGACY_REPO=https://github.com/zerratar/Ravenfall-Legacy.git
 AI_HELP_RAVENNEST_REPO=https://github.com/zerratar/RavenNest.git
@@ -469,5 +487,6 @@ Using the repo's existing `unittest` runner (`uv run --no-sync python -m unittes
   - Researcher tool loop, citation requirement, deduplication, and Twitch output sanitization (leading symbols wrapped + random `\U000e0000` insertions, `@` words unpinged, length cap respected post-sanitization).
 - `tests/test_ai_help_subagents.py` — The four delegation tools: async/wait delegation, timeout/steer without cancelling, parallel data fan-out with reactive wakeup, steering and KV-cache-preserving resume, cancellation with document rollback, researcher admission control, interim acks and `waiting_for_children` parking, deduped multi-user wakeup, crashed-parent fallback, `!aiaudit` regression, cross-loop wakeup, and parked-session router prompts.
 - `tests/test_ai_help_session_history.py` — `SessionDigest` roundtrips and privacy redaction, the hot ring buffer with keyword/caller filters and channel isolation, lazy disk backfill (fresh and legacy transcripts, invalidation/old-day skipping), the `session_list`/`session_read` tools, the `recent_sessions` hint, and a service-level follow-up `!ask` that reads an earlier session's document.
+- `tests/test_ai_help_chatlog.py` — The local 24-hour store (dedupe by message id, filters, pruning), the mirror parser and ordered failover/cache, the reader's local/mirror merge, filters, limits and channel isolation, the `chat_log` tool error handling, and service-level recording (including the bot-reply echo dedupe).
 - `tests/test_ai_help_invalidation.py` — Temp git repo diffs verifying deterministic `sources:` invalidation + mocked Invalidation Agent flagging indirect impacts.
 - `tests/test_ai_help_wiki.py` — Offline tests for wiki HTML parsing/Markdown conversion, async dumping, incremental sync (recent-changes cursor, deleted/new pages, fallbacks) and KB git swap/commit semantics, `KBStore` `wiki/` isolation, `WikiStore` sectioning/aliases/outlines/search/`verified_notes`, researcher wiki+code citation rules, orchestrator tool gating, and `!aisync wiki` / `!aistatus`.

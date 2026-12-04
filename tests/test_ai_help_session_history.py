@@ -381,6 +381,7 @@ class ServiceHistoryIntegrationTests(unittest.IsolatedAsyncioTestCase):
             ai_help_data_model="tiny",
             ai_help_kb_dir=str(self.kb_root),
             ai_help_transcripts_dir=str(self.base / "logs"),
+            ai_help_chat_log_enabled=False,
             ai_help_frontend_timeout_seconds=10,
             ai_help_deferred_timeout_seconds=20,
             ai_help_preliminary_delay_seconds=0.0,

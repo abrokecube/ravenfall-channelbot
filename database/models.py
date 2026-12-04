@@ -2,7 +2,7 @@ from database import enums
 from database.db import engine
 
 from sqlalchemy import (
-    Column, String, Integer, ForeignKey, Table, Enum, Boolean, DateTime, Float, JSON
+    Column, String, Integer, ForeignKey, Table, Enum, Boolean, DateTime, Float, JSON, Index
 )
 from sqlalchemy.orm import relationship, declarative_base
 from sqlalchemy.ext.asyncio import AsyncAttrs
@@ -117,8 +117,13 @@ class UserCreditTransaction(Base):
     timestamp = Column(DateTime)
     
 class ChatMessage(Base):
+    """One Twitch chat line. Only the last 24 hours are kept by AI help."""
     __tablename__ = 'chat_messages'
-    
+    __table_args__ = (
+        Index('ix_chat_messages_room_time', 'room_id', 'timestamp'),
+        Index('ix_chat_messages_message_id', 'message_id', unique=True),
+    )
+
     id = Column(Integer, primary_key=True, autoincrement=True)
     room_name = Column(String, nullable=False)
     user_name = Column(String, nullable=False)
@@ -126,10 +131,14 @@ class ChatMessage(Base):
     timestamp = Column(DateTime, nullable=False)
     reply_to_id = Column(Integer, ForeignKey('chat_messages.id'), nullable=True)
     user_id = Column(String, nullable=True)
-    
-    
+    room_id = Column(String, nullable=True)
+    message_id = Column(String, nullable=True)
+    author_name = Column(String, nullable=True)
+    author_kind = Column(String, nullable=True)
+    reply_to_message_id = Column(String, nullable=True)
+
     reply_to = relationship("ChatMessage", remote_side=[id], backref="replies")
-    
+
 
 class ExchangeSession(Base):
     """One !exchange request, from the command to its last delivery. Purged after 60 days."""
@@ -400,3 +409,13 @@ async def update_schema():
                     except Exception as e:
                         logger.error(f"Error adding column {column_name} to table {table_name}: {e}")
                         logger.error(f"SQL: {alter_stmt}")
+
+        # Indexes on tables that already existed before the model gained them.
+        for statement in (
+            "CREATE INDEX IF NOT EXISTS ix_chat_messages_room_time ON chat_messages (room_id, timestamp)",
+            "CREATE UNIQUE INDEX IF NOT EXISTS ix_chat_messages_message_id ON chat_messages (message_id)",
+        ):
+            try:
+                await conn.execute(text(statement))
+            except Exception as e:
+                logger.error(f"Could not create chat message index: {e}")

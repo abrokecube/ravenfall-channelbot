@@ -1,7 +1,8 @@
 """Short-term chat history per channel, so `!ask` can follow up on what was just said.
 
-Kept in memory only: a few dozen recent lines per channel, dropped after a few
-minutes. Only the Chat Orchestrator sees it, fenced as untrusted context.
+Kept in memory only: a few hundred recent lines per channel, dropped after a
+while. Every Twitch message is kept, including commands, game output and the
+bot's own lines. Only the Chat Orchestrator sees it, fenced as untrusted context.
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ from typing import Callable
 
 from bot.ai_help.sanitize import INVISIBLE
 
-MAX_TEXT_CHARS = 300
+MAX_TEXT_CHARS = 500
 
 _FENCE = re.compile(r"<{3,}|>{3,}")
 
@@ -25,7 +26,7 @@ class ChatEntry:
     """One remembered chat line.
 
     Attributes:
-        author: The sender's Twitch login, or the bot's name for its own replies.
+        author: The sender's Twitch login, or "bot" for the helper's own replies.
         text: The cleaned message text.
         timestamp: Wall-clock seconds (`time.time()`) when it was seen.
         reply_to: For bot replies, the login it answered.
@@ -58,64 +59,28 @@ def clean_text(text: str, max_chars: int = MAX_TEXT_CHARS) -> str:
     return text
 
 
-def is_ask_command(text: str, prefix: str = "!") -> bool:
-    """Whether `text` is an `!ask` (or `<prefix>ask`) command."""
-    prefixes = {"!", prefix} if prefix else {"!"}
-    pattern = "|".join(re.escape(p) for p in prefixes)
-    return re.match(rf"^(?:{pattern})ask(?:\s|$)", text.strip(), re.IGNORECASE) is not None
-
-
-def should_record(
-    text: str,
-    author_id: str | None,
-    *,
-    prefix: str = "!",
-    ignored_user_ids: set[str] | frozenset[str] = frozenset(),
-) -> bool:
-    """Whether an incoming chat message is worth remembering.
-
-    Skips RavenBot and the bot's own account (game spam and fallback posts) and
-    routine `!`/`?` commands, but keeps `!ask` questions and normal chat.
-
-    Args:
-        text: The message text.
-        author_id: The sender's Twitch user id.
-        prefix: The bot's command prefix.
-        ignored_user_ids: User ids never recorded.
-
-    Returns:
-        True to record the message.
-    """
-    if author_id is not None and str(author_id) in ignored_user_ids:
-        return False
-    stripped = text.strip()
-    if not stripped:
-        return False
-    if is_ask_command(stripped, prefix):
-        return True
-    starts = {"!", "?"}
-    if prefix:
-        starts.add(prefix[0])
-    return stripped[0] not in starts
-
-
 class ChatHistory:
-    """Recent chat lines per channel, bounded by count and age. Safe across threads.
+    """Recent chat lines per channel, bounded by count, age and characters.
+
+    Safe across threads.
 
     Args:
         max_messages: Lines kept per channel. 0 turns history off.
         max_age_seconds: Lines older than this are dropped.
+        max_chars: Approximate character budget for a snapshot (0 disables it).
         clock: Wall-clock time source, replaceable in tests.
     """
 
     def __init__(
         self,
-        max_messages: int = 30,
-        max_age_seconds: float = 600,
+        max_messages: int = 200,
+        max_age_seconds: float = 1800,
+        max_chars: int = 12000,
         clock: Callable[[], float] = time.time,
     ):
         self.max_messages = max(0, max_messages)
         self.max_age_seconds = max_age_seconds
+        self.max_chars = max(0, max_chars)
         self.clock = clock
         self._channels: dict[str, deque[ChatEntry]] = {}
         self._lock = threading.Lock()
@@ -128,6 +93,21 @@ class ChatHistory:
     def _prune(self, entries: deque[ChatEntry], now: float) -> None:
         while entries and now - entries[0].timestamp > self.max_age_seconds:
             __ = entries.popleft()
+
+    def _fit(self, entries: list[ChatEntry]) -> list[ChatEntry]:
+        """The newest entries that fit in the character budget, oldest first."""
+        if self.max_chars <= 0:
+            return entries
+        kept: list[ChatEntry] = []
+        used = 0
+        for entry in reversed(entries):
+            cost = len(entry.author) + len(entry.text) + 24
+            if kept and used + cost > self.max_chars:
+                break
+            kept.append(entry)
+            used += cost
+        kept.reverse()
+        return kept
 
     def add(
         self,
@@ -175,7 +155,7 @@ class ChatHistory:
             exclude_message_id: A message to leave out, e.g. the `!ask` being answered.
 
         Returns:
-            The entries within the age limit.
+            The entries within the age and character limits.
         """
         if not self.enabled:
             return []
@@ -184,7 +164,8 @@ class ChatHistory:
             if not entries:
                 return []
             self._prune(entries, self.clock())
-            return [e for e in entries if exclude_message_id is None or e.message_id != exclude_message_id]
+            selected = [e for e in entries if exclude_message_id is None or e.message_id != exclude_message_id]
+        return self._fit(selected)
 
 
 def _age(seconds: float) -> str:

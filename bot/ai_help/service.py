@@ -21,16 +21,30 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Coroutine, TypeVar
 
 from bot.ai_help.client import AiClientError, AiUnavailableError, CircuitBreaker, OpenCodeGoClient, QuotaExceededError
+from bot.ai_help.chatlog import (
+    DEFAULT_MAX_CHARS,
+    DEFAULT_MAX_DAYS,
+    DEFAULT_MAX_LINES,
+    DEFAULT_RETENTION_HOURS,
+    DEFAULT_SOURCES,
+    ChatLogBuffer,
+    ChatLogEntry,
+    ChatLogReader,
+    ChatLogStore,
+    ChatMirror,
+    PRUNE_INTERVAL_SECONDS,
+    WRITER_TICK_SECONDS,
+)
 from bot.ai_help.data_agent import DataAgent
 from bot.ai_help.help_store import BotHelpStore
-from bot.ai_help.history import ChatHistory, should_record
+from bot.ai_help.history import ChatHistory
 from bot.ai_help.invalidator import InvalidationResult, Invalidator
 from bot.ai_help.kb import KBStore
 from bot.ai_help.memory import MemoryStore
 from bot.ai_help.orchestrator import AskResult, Orchestrator
 from bot.ai_help.researcher import CodeResearcher, ResearchQueue
 from bot.ai_help.sandbox import SourceSandbox
-from bot.ai_help.sanitize import reply_budget, sanitize, split_for_chat
+from bot.ai_help.sanitize import INVISIBLE, reply_budget, sanitize, split_for_chat
 from bot.ai_help.session_router import SessionRouter
 from bot.ai_help.session_store import SessionDigest, SessionHistoryStore
 from bot.ai_help.sync import SourceRepoConfig, SourceSyncer, SyncResult
@@ -190,7 +204,35 @@ class AiHelpService:
         ])
         self.user_limiter = SlidingWindowLimiter(s.ai_help_user_rate_limit, s.ai_help_user_rate_window_seconds)
         self.channel_limiter = SlidingWindowLimiter(s.ai_help_channel_rate_limit, s.ai_help_channel_rate_window_seconds)
-        self.history = ChatHistory(s.ai_help_history_max_messages, s.ai_help_history_max_age_seconds)
+        self.history = ChatHistory(
+            s.ai_help_history_max_messages,
+            s.ai_help_history_max_age_seconds,
+            max_chars=s.ai_help_history_max_chars,
+        )
+        self.chat_log_buffer: ChatLogBuffer | None = None
+        self.chat_log_store: ChatLogStore | None = None
+        self.chat_mirror: ChatMirror | None = None
+        self.chat_log: ChatLogReader | None = None
+        if s.ai_help_chat_log_enabled:
+            sources = tuple(part.strip() for part in s.ai_help_chat_log_sources.split(",") if part.strip())
+            self.chat_log_buffer = ChatLogBuffer()
+            self.chat_log_store = ChatLogStore()
+            self.chat_mirror = ChatMirror(
+                sources or DEFAULT_SOURCES,
+                timeout=float(s.ai_help_chat_log_api_timeout_seconds),
+                max_bytes=s.ai_help_chat_log_api_max_bytes,
+                cache_seconds=float(s.ai_help_chat_log_cache_seconds),
+            )
+            self.chat_log = ChatLogReader(
+                self.chat_log_store,
+                self.chat_mirror,
+                retention_hours=s.ai_help_chat_log_retention_hours or DEFAULT_RETENTION_HOURS,
+                max_days=s.ai_help_chat_log_max_days_per_query or DEFAULT_MAX_DAYS,
+                max_lines=s.ai_help_chat_log_tool_max_lines or DEFAULT_MAX_LINES,
+                max_chars=s.ai_help_chat_log_tool_max_chars or DEFAULT_MAX_CHARS,
+            )
+        self._bot_reply_lock = threading.Lock()
+        self._bot_reply_dedupe: deque[tuple[str, str, float]] = deque(maxlen=100)
         self.memory = memory if memory is not None else MemoryStore()
         self.help_store = help_store or (
             BotHelpStore(event_manager, prefix=s.bot_command_prefix) if event_manager is not None else None
@@ -251,6 +293,7 @@ class AiHelpService:
                 max_total_steps=s.ai_help_orchestrator_max_total_steps,
                 session_history=self.session_history,
                 help_store=self.help_store,
+                chat_log=self.chat_log,
             )
             if self.client is not None and self.kb is not None and s.ai_help_orchestrator_model else None
         )
@@ -303,6 +346,8 @@ class AiHelpService:
         if self.research_queue is not None:
             self.research_queue.start()
         self._tasks.append(asyncio.create_task(self._background(), name="ai-help-background"))
+        if self.chat_log_buffer is not None:
+            self._tasks.append(asyncio.create_task(self._chat_log_writer(), name="ai-help-chat-log-writer"))
         updater = getattr(self.global_context.ravenfall_manager, "game_updater", None)
         if updater is not None and hasattr(updater, "add_on_updated"):
             updater.add_on_updated(self._on_game_updated)
@@ -321,6 +366,7 @@ class AiHelpService:
         self._tasks.clear()
         if self.research_queue is not None:
             await self.research_queue.stop()
+        await self._flush_chat_log()
 
     def _on_game_updated(self, version: str) -> None:
         """Schedule a source sync for game repos after `RFGameUpdater` installs a release.
@@ -360,6 +406,7 @@ class AiHelpService:
 
     async def _background(self) -> None:
         last_cleanup = 0.0
+        last_chat_prune = 0.0
         while True:
             try:
                 if self.transcripts_dir and time.monotonic() - last_cleanup >= CLEANUP_INTERVAL_SECONDS:
@@ -367,6 +414,16 @@ class AiHelpService:
                     __ = await asyncio.to_thread(
                         cleanup_transcripts, self.transcripts_dir, self.settings.ai_help_transcript_retention_days,
                     )
+                if (
+                    self.chat_log_store is not None
+                    and self.chat_log is not None
+                    and time.monotonic() - last_chat_prune >= PRUNE_INTERVAL_SECONDS
+                ):
+                    last_chat_prune = time.monotonic()
+                    try:
+                        __ = await self.chat_log_store.prune(self.chat_log.retention_hours)
+                    except Exception:
+                        logger.warning("Couldn't prune the AI help chat log", exc_info=True)
                 try:
                     __ = await self.memory.prune_expired()
                 except Exception:
@@ -557,40 +614,119 @@ class AiHelpService:
 
     # Chat history
 
+    def _author_kind(self, author_id: str | None) -> str:
+        """Classifies a chat author as user, ravenbot or self."""
+        if not author_id:
+            return "user"
+        value = str(author_id)
+        settings = self.settings
+        if settings.ravenbot_user_id and value == str(settings.ravenbot_user_id):
+            return "ravenbot"
+        if settings.bot_user_id and value == str(settings.bot_user_id):
+            return "self"
+        return "user"
+
+    def _remember_bot_reply(self, channel_id: str, text: str, timestamp: float) -> None:
+        cleaned = " ".join(text.replace(INVISIBLE, "").split())
+        with self._bot_reply_lock:
+            self._bot_reply_dedupe.append((str(channel_id), cleaned, timestamp))
+
+    def _is_bot_reply_echo(self, channel_id: str, text: str, timestamp: float) -> bool:
+        """Whether this self-authored line is the IRC echo of a reply we already recorded."""
+        cleaned = " ".join(text.replace(INVISIBLE, "").split())
+        cutoff = timestamp - 15.0
+        with self._bot_reply_lock:
+            while self._bot_reply_dedupe and self._bot_reply_dedupe[0][2] < cutoff:
+                self._bot_reply_dedupe.popleft()
+            for index, (chan, value, _) in enumerate(self._bot_reply_dedupe):
+                if chan == str(channel_id) and value == cleaned:
+                    del self._bot_reply_dedupe[index]
+                    return True
+        return False
+
     def record_chat_message(
         self,
         channel_id: str,
+        channel_name: str,
         author: str,
         author_id: str | None,
         text: str,
         message_id: str | None = None,
         *,
-        bot_user_id: str | None = None,
+        author_name: str | None = None,
+        reply_to_message_id: str | None = None,
+        timestamp: float | None = None,
     ) -> bool:
-        """Remembers an incoming chat message for `!ask` follow-ups, unless it's noise.
+        """Remembers one incoming chat line for !ask and the local chat log.
 
-        Args:
-            channel_id: The channel it was said in.
-            author: The sender's login.
-            author_id: The sender's user id.
-            text: The message text.
-            message_id: The Twitch message id.
-            bot_user_id: The receiving bot account's id, also skipped.
-
-        Returns:
-            True if it was recorded.
+        Every message is kept: commands, game output, RavenBot and the bot's own
+        lines included.
         """
-        if not self.history.enabled:
+        now = time.time() if timestamp is None else float(timestamp)
+        kind = self._author_kind(author_id)
+        if kind == "self" and self._is_bot_reply_echo(channel_id, text, now):
             return False
-        s = self.settings
-        ignored = {str(i) for i in (s.ravenbot_user_id, s.bot_user_id, bot_user_id) if i}
-        if not should_record(text, author_id, prefix=s.bot_command_prefix, ignored_user_ids=ignored):
-            return False
-        return self.history.add(channel_id, author, text, message_id=message_id) is not None
+        added = self.history.add(
+            channel_id, author, text, message_id=message_id, timestamp=now,
+        ) is not None
+        if self.chat_log_buffer is not None:
+            self.chat_log_buffer.append(ChatLogEntry(
+                channel_id=str(channel_id),
+                channel_name=channel_name,
+                author=author,
+                text=text,
+                timestamp=now,
+                author_id=author_id,
+                author_name=author_name or author,
+                kind=kind,
+                message_id=message_id,
+                reply_to_message_id=reply_to_message_id,
+            ))
+            added = True
+        return added
 
     def record_bot_reply(self, ctx: AskContext, text: str) -> None:
         """Remembers one of the helper's own replies to `ctx.caller_username`."""
-        __ = self.history.add(ctx.channel_id, "bot", text, reply_to=ctx.caller_username, is_bot=True)
+        now = time.time()
+        __ = self.history.add(
+            ctx.channel_id, "bot", text, reply_to=ctx.caller_username, is_bot=True, timestamp=now,
+        )
+        if self.chat_log_buffer is not None:
+            self.chat_log_buffer.append(ChatLogEntry(
+                channel_id=str(ctx.channel_id),
+                channel_name=ctx.channel_name,
+                author="bot",
+                text=text,
+                timestamp=now,
+                author_name="bot",
+                kind="self",
+            ))
+            self._remember_bot_reply(ctx.channel_id, text, now)
+
+    async def _flush_chat_log(self) -> None:
+        """Writes staged chat lines to SQLite, putting them back if the write fails."""
+        store = self.chat_log_store
+        buffer = self.chat_log_buffer
+        if store is None or buffer is None:
+            return
+        batch = buffer.drain(1000)
+        if not batch:
+            return
+        try:
+            await store.add_many(batch)
+        except Exception:
+            logger.warning("Couldn't write chat log lines to the database", exc_info=True)
+            buffer.requeue(batch)
+
+    async def _chat_log_writer(self) -> None:
+        while True:
+            await asyncio.sleep(WRITER_TICK_SECONDS)
+            try:
+                await self._flush_chat_log()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.warning("Chat log writer pass failed", exc_info=True)
 
     # !ask
 
