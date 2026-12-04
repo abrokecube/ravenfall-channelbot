@@ -56,7 +56,7 @@ from bot.ai_help.sanitize import INVISIBLE, reply_budget, sanitize, split_for_ch
 from bot.ai_help.session_router import SessionRouter
 from bot.ai_help.session_store import SessionDigest, SessionHistoryStore
 from bot.ai_help.sync import SourceRepoConfig, SourceSyncer, SyncResult
-from bot.ai_help.transcript import Transcript, cleanup_transcripts
+from bot.ai_help.transcript import Transcript, cleanup_transcripts, drain_writes_async
 from bot.ai_help.types import (
     MODERATOR_ROLES,
     ActiveSessionSummary,
@@ -375,6 +375,7 @@ class AiHelpService:
         if self.research_queue is not None:
             await self.research_queue.stop()
         await self._flush_chat_log()
+        __ = await drain_writes_async()
 
     def _on_game_updated(self, version: str) -> None:
         """Schedule a source sync for game repos after `RFGameUpdater` installs a release.

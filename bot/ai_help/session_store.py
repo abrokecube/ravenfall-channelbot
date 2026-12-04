@@ -565,6 +565,10 @@ class SessionHistoryStore:
                 if not digest.trigger or digest.trigger == "ask":
                     digest.trigger = trigger or "ask"
                 return digest
+        if not any(record.get("kind") == "footer" for record in records):
+            # Transcripts are written live: no digest and no footer yet means the
+            # session is still running (or the bot stopped mid-session).
+            return None
         return self._legacy_digest(records, path, trigger or "ask", session_id)
 
     @staticmethod

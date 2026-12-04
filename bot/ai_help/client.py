@@ -464,6 +464,9 @@ UNNAMED_TOOLS = frozenset({
     "delegate_task", "task_status", "task_message", "task_wait", "task_cancel",
     "memory_save", "memory_update", "memory_delete",
 })
+# Tools that can run for a while: the transcript also gets a `tool_start` line for them, so
+# a live transcript shows what a session is waiting on.
+SLOW_TOOLS = frozenset({"compute", "eval_math", "task_wait"})
 # The compute tool's old name; calls to it still work.
 TOOL_ALIASES = {"eval_math": "compute"}
 
@@ -488,6 +491,8 @@ async def _run_tool(
     started = time.monotonic()
     error: str | None = None
     tool = tool_map.get(call.name)
+    if transcript is not None and tool is not None and call.name in SLOW_TOOLS:
+        transcript.event("tool_start", agent=agent, tool=call.name, arguments=call.arguments)
     if tool is None:
         result: Any = {"error": f"Unknown tool {call.name!r}"}
         error = "unknown tool"

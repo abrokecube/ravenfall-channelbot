@@ -316,6 +316,8 @@ logs/ai_help/
     └── 183012_ask_<session_id>.md      # Compact human-readable action timeline
 ```
 
+Transcripts are written live by one background writer thread: the header when the session opens, each event as it happens, and the footer when it closes, so a running session can be followed with `tail -f`. Events recorded after the session closed (for example where a research answer went after its parent gave up) are appended after the footer with `"late": true`, and in the Markdown under `## After close`. Slow tools (`compute`, `task_wait`) also get a `tool_start` line.
+
 ### What Each Transcript Captures
 
 - **Header:** `session_id`, timestamp, trigger type (`ask` | `research` | `invalidation`), channel (name + id), caller username/role (+ Twitch user id), raw question, and models used.
