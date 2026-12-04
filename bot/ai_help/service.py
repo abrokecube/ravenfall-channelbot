@@ -20,7 +20,14 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Coroutine, TypeVar
 
-from bot.ai_help.client import AiClientError, AiUnavailableError, CircuitBreaker, OpenCodeGoClient, QuotaExceededError
+from bot.ai_help.client import (
+    EXTEND_DEADLINE,
+    AiClientError,
+    AiUnavailableError,
+    CircuitBreaker,
+    OpenCodeGoClient,
+    QuotaExceededError,
+)
 from bot.ai_help.chatlog import (
     DEFAULT_MAX_CHARS,
     DEFAULT_MAX_DAYS,
@@ -1084,8 +1091,19 @@ class AiHelpService:
         if can_defer:
             defer_task = asyncio.create_task(_send_deferred(), name="ai-help-deferred")
 
+        def _extend_deadline(seconds: float) -> None:
+            """Let a long compute script finish: push the deadline to at least `seconds` from now."""
+            try:
+                target = asyncio.get_running_loop().time() + seconds
+                when = timeout_cm.when()
+                if when is not None and when < target:
+                    timeout_cm.reschedule(target)
+            except (RuntimeError, ValueError):
+                pass
+
         timeout_cm = asyncio.timeout(effective_timeout)
         result: AskResult | None = None
+        deadline_token = EXTEND_DEADLINE.set(_extend_deadline)
         try:
             async with timeout_cm:
                 result = await self.orchestrator.ask(
@@ -1131,6 +1149,7 @@ class AiHelpService:
             outcome.reason = "error"
             reply = sanitize(ERROR_REPLY, budget)
         finally:
+            EXTEND_DEADLINE.reset(deadline_token)
             ask_done = True
             self.release_session(ctx, session)
             if defer_task is not None and not defer_task.done():

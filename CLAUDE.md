@@ -40,7 +40,7 @@ Use `-s tests` without `-t .`: `tests` is not a package. In a worktree with no
 | `bot/streamquests.py` | Reads stream quest offers and picks the one a town is most likely to finish |
 | `bot/commands/` | Command framework: events, dispatchers, listeners, decorators, checks, converters |
 | `bot/cogs/` | Commands and redeems. `redeem_rf.py` holds credits and the scroll commands, `exchange.py` the `!exchange` item exchange, `control.py` the `!control` command and kill switch, `game.py` the admin commands, `ai_help.py` the `!ask` and AI help mod commands |
-| `bot/ai_help/` | `!ask` AI help system: `service.py`, `orchestrator.py`, `data_agent.py`, `researcher.py`, `kb.py`, `sandbox.py`, `sync.py`, `invalidator.py`, `memory.py`, `history.py`, `chatlog.py`, `client.py`, `sanitize.py`, `transcript.py`, and `wiki/` (Ravenfall wiki dumper, refresher, and read-only `WikiStore`) |
+| `bot/ai_help/` | `!ask` AI help system: `service.py`, `orchestrator.py`, `data_agent.py`, `researcher.py`, `kb.py`, `sandbox.py`, `sync.py`, `invalidator.py`, `memory.py`, `history.py`, `chatlog.py`, `client.py`, `sanitize.py`, `transcript.py`, `wiki/` (Ravenfall wiki dumper, refresher, and read-only `WikiStore`), and `scripting/` (the `compute` tool's script interpreter and its worker processes) |
 | `bot/ravenbotfallback.py` | Posts the game messages RavenBot drops at its chat limit: pending messages from `handle_processor_message`, cleared by RavenBot's chat (`RAVENBOT_USER_ID`) |
 | `bot/exchange_log.py` | `bot.exchange` logger: session IDs, saving lines to the database, the 60-day purge |
 | `database/` | Tables in `models.py`, helpers in `utils.py`, session in `session.py` |

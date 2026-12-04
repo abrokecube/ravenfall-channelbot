@@ -1,24 +1,33 @@
 """Run with: python -m unittest tests.test_ai_help_sandbox
 
 The Code Researcher's read-only source sandbox (path traversal, symlink escapes,
-size caps, the channelbot_docs allowlist) and the safe math evaluator.
+size caps, the channelbot_docs allowlist), the compute script language, and its worker pool.
 """
 
 from __future__ import annotations
 
+import asyncio
+import json
 import os
 import tempfile
+import textwrap
 import time
+import time as _time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from bot.ai_help.client import EXTEND_DEADLINE, TOOL_RESULTS
+from bot.ai_help.scripting import lang
+from bot.ai_help.scripting.pool import ComputeError, ComputePool, game_data
 from bot.ai_help.sandbox import (
+    MAX_OUTPUT_CHARS,
     MAX_READ_LINES,
     MathError,
     SandboxError,
     SourceSandbox,
     SourceSession,
+    make_compute_tool,
     safe_eval,
     trim_wildcards,
 )
@@ -192,22 +201,65 @@ class SafeEvalTests(unittest.TestCase):
         self.assertEqual(safe_eval("[[a, b] for a in range(2) for b in range(2)][3]"), [1, 1])
         self.assertEqual(safe_eval("round(1 - (1 - 0.01) ** 100, 4)"), 0.634)
 
+    def test_statements_and_strings(self):
+        self.assertEqual(safe_eval("a = 3; b = a * 2; a + b"), 9)
+        self.assertEqual(safe_eval("a = 3\nb = a * 2"), {"a": 3, "b": 6})
+        self.assertEqual(safe_eval("import random; xs = ['a', 'b']; xs[1]"), "b")
+        self.assertEqual(safe_eval("sorted(['b', 'a'])"), ["a", "b"])
+        self.assertEqual(safe_eval("str(3) == '3'"), True)
+
+    def test_random(self):
+        names = ["ana", "bob", "cy"]
+        self.assertIn(safe_eval("random.choice(['ana', 'bob', 'cy'])"), names)
+        self.assertTrue(1 <= safe_eval("random.randint(1, 6)") <= 6)
+        self.assertTrue(0 <= safe_eval("random.random()") < 1)
+        self.assertTrue(2 <= safe_eval("random.uniform(2, 3)") <= 3)
+        self.assertIn(safe_eval("random.randrange(0, 10, 5)"), (0, 5))
+        self.assertEqual(sorted(safe_eval("random.sample(['ana', 'bob', 'cy'], 3)")), names)
+        self.assertEqual(sorted(safe_eval("random.sample(range(5), k=5)")), list(range(5)))
+        self.assertEqual(sorted(safe_eval("random.shuffle([3, 1, 2])")), [1, 2, 3])
+        self.assertEqual(safe_eval("random.choices(['a', 'b'], [0, 1], k=3)"), ["b"] * 3)
+        self.assertEqual(safe_eval("random.choices(['a', 'b'], weights=[1, 0])"), ["a"])
+        self.assertEqual(safe_eval("xs = ['ana']; random.choice(xs)"), "ana")
+
+    def test_random_misuse_is_refused(self):
+        for expr in (
+            "random.choice([])",
+            "random.sample([1, 2], 3)",
+            "random.seed(1)",
+            "random.choice('abc')",
+            "random.randint(1, 6, k=2)",
+            "random.choices([1], k=10 ** 9)",
+            "random._inst",
+        ):
+            with self.subTest(expr=expr):
+                with self.assertRaises(MathError):
+                    safe_eval(expr)
+
     def test_dangerous_things_are_refused(self):
         for expr in (
             "__import__('os').system('echo hi')",
             "().__class__.__bases__[0].__subclasses__()",
             "open('x')",
             "eval('1')",
-            "'abc' * 3",
-            "lambda: 1",
             "math.__dict__",
             "x",
             "(y := 3)",
             "[1] * 10",
-            "print(1)",
             "sum(range(3), start=1)",
-            "{1: 2}",
-            "f'{1}'",
+            "import os",
+            "import random as r",
+            "from math import *",
+            "math = 1",
+            "_x = 1",
+            "a.b = 1",
+            "class A: pass",
+            "with open('x') as f: pass",
+            "global x",
+            "def f():\n    yield 1\nlist(f())",
+            "async def f(): pass",
+            "'a' * 20000",
+            "str(list(range(5000)))",
         ):
             with self.subTest(expr=expr):
                 with self.assertRaises(MathError):
@@ -227,6 +279,753 @@ class SafeEvalTests(unittest.TestCase):
             with self.subTest(expr=expr[:40]):
                 with self.assertRaises(MathError):
                     safe_eval(expr)
+
+
+PLAYERS = {"players": [
+    {"name": "ana", "level": 40, "skills": {"mining": 3}},
+    {"name": "Bob", "level": 90, "skills": {"mining": 7}},
+    {"name": "cy", "level": 12, "skills": {}},
+], "total": 3, "note": None}
+
+
+class SafeEvalDataTests(unittest.TestCase):
+    def ev(self, expr, results=None):
+        return safe_eval(expr, results)
+
+    def refused(self, *exprs, results=None):
+        for expr in exprs:
+            with self.subTest(expr=expr[:60]):
+                with self.assertRaises(MathError):
+                    self.ev(expr, results)
+
+    def test_result_names(self):
+        results = {"r1": PLAYERS}
+        self.assertEqual(self.ev("r1['total'] + len(r1['players'])", results), 6)
+        self.assertEqual(self.ev("r1['note'] is None", results), True)
+        self.refused("r1")
+        self.refused("r2", results=results)
+
+    def test_results_are_not_mutable_through_scripts(self):
+        results = {"r1": {"xs": [3, 1, 2]}}
+        self.assertEqual(self.ev("xs = r1['xs']; sorted(xs); reversed(xs); set(xs); xs", results), [3, 1, 2])
+        # Scripts may change their copy, but never the stored result
+        self.assertEqual(self.ev("r1['xs'].append(4); r1['xs'].sort(); r1['xs'][0] = 9; r1", results),
+                         {"xs": [9, 2, 3, 4]})
+        self.ev("r1.update({'y': 1}); del r1['xs']", results)
+        self.assertEqual(results, {"r1": {"xs": [3, 1, 2]}})
+
+    def test_dicts(self):
+        self.assertEqual(self.ev("{'a': 1, 'b': 2}['b']"), 2)
+        self.assertEqual(self.ev("d = {'a': 1}; ('a' in d, 'z' in d, 'z' not in d)"), [True, False, True])
+        self.assertEqual(self.ev("2 in [1, 2] and 'ell' in 'hello' and 3 not in [1]"), True)
+        self.assertEqual(self.ev("{k: v * 2 for k, v in dict([['a', 1], ['b', 2]]).items()}"), {"a": 2, "b": 4})
+        self.assertEqual(self.ev("{'a': {'b': [5, 6]}}['a']['b'][1]"), 6)
+        self.assertEqual(self.ev("[None, True, False]"), [None, True, False])
+        self.refused("{'a': 1}['b']", "{[1]: 2}", "{**{'a': 1}}", "{1: 2}[[1]]", "[1] in 5", "1 in 'abc'")
+
+    def test_dicts_count_against_size_limits(self):
+        self.refused(
+            "dict([[i, 1] for i in range(100000)] + [[100001, 1]])",
+            "d = {i: i for i in range(100000)}; e = {j: d for j in range(100000)}",
+            "{i: i for i in range(100001)}",
+        )
+
+    def test_shared_structure_cannot_blow_up(self):
+        self.refused(
+            "x = [1]; x = [x, x]; x = [x, x]; x = [x, x]; x = [x, x]; x = [x, x]; x = [x, x]; x = [x, x]; x = [x, x];"
+            " x = [x, x]; x = [x, x]; x = [x, x]; x = [x, x]; x = [x, x]; x = [x, x]; x = [x, x]; x = [x, x];"
+            " x = [x, x]; x = [x, x]; x = [x, x]; x = [x, x]; x = [x, x]; str(x)",
+            "x = [1]; y = [1]; " + "x = [x, x]; y = [y, y]; " * 20 + "x == y",
+            "x = {'a': 1}; " + "x = {'a': x, 'b': x}; " * 20 + "f'{x}'",
+        )
+
+    def test_new_builtins(self):
+        cases = {
+            "zip([1, 2, 3], 'ab')": [[1, "a"], [2, "b"]],
+            "enumerate(['a', 'b'], 1)": [[1, "a"], [2, "b"]],
+            "[i * x for i, x in enumerate([5, 6, 7])]": [0, 6, 14],
+            "any([0, 0, 2])": True,
+            "all([1, 0])": False,
+            "any([])": False,
+            "set([3, 1, 3, 2, 1])": [3, 1, 2],
+            "len(set('hello'))": 4,
+            "dict([['a', 1]])": {"a": 1},
+            "dict()": {},
+            "reversed([1, 2, 3])": [3, 2, 1],
+            "filter(lambda x: x > 3, [1, 5, 2, 9])": [5, 9],
+            "map(lambda x: x * 2, [1, 2])": [2, 4],
+            "map(str, [1, 2])": ["1", "2"],
+            "abs(-3) + abs(2.5)": 5.5,
+            "divmod(17, 5)": [3, 2],
+            "len({'a': 1}) + len('abc') + len([1])": 5,
+        }
+        for expr, expected in cases.items():
+            with self.subTest(expr=expr):
+                self.assertEqual(self.ev(expr), expected)
+
+    def test_builtin_misuse_is_refused(self):
+        self.refused("zip(1, 2)", "set([[1]])", "dict([1, 2])", "divmod(1, 0)", "enumerate(5)", "map(1, [1])",
+                     "len(5)", "any(3)")
+
+    def test_lambdas_with_sorted_min_max_filter_map(self):
+        results = {"r2": PLAYERS}
+        self.assertEqual(
+            self.ev("[p['name'] for p in sorted(r2['players'], key=lambda p: p['level'], reverse=True)[:2]]", results),
+            ["Bob", "ana"],
+        )
+        self.assertEqual(self.ev("min(r2['players'], key=lambda p: p['level'])['name']", results), "cy")
+        self.assertEqual(self.ev("max(r2['players'], key=lambda p: p['level'])['name']", results), "Bob")
+        self.assertEqual(self.ev("max([], default=0)"), 0)
+        self.assertEqual(self.ev("min([], default=None)"), None)
+        self.assertEqual(self.ev("max(1, 5, 3, key=lambda x: -x)"), 1)
+        self.assertEqual(self.ev("sorted(['bb', 'a', 'ccc'], key=len)"), ["a", "bb", "ccc"])
+        self.assertEqual(self.ev("filter(lambda x: x > 3, [1, 5])"), [5])
+        self.assertEqual(self.ev("map(lambda a, b: a + b, [1, 2], [10, 20])"), [11, 22])
+        self.assertEqual(self.ev("n = 10; map(lambda x: x + n, [1, 2])"), [11, 12])
+        self.assertEqual(self.ev("x = 100; map(lambda x: x + 1, [1, 2]) + [x]"), [2, 3, 100])
+        self.assertEqual(self.ev("map(lambda r: sorted(r, key=lambda v: -v), [[1, 3], [2]])"), [[3, 1], [2]])
+
+    def test_lambdas_are_values(self):
+        self.assertEqual(self.ev("f = lambda x: x * 2; f(4)"), 8)
+        self.assertEqual(self.ev("(lambda x, y=10: x + y)(1)"), 11)
+        self.assertEqual(self.ev("fs = [lambda: 1, lambda: 2]; [f() for f in fs]"), [1, 2])
+        self.assertEqual(self.ev("map(lambda x: lambda y: x + y, [1])[0](5)"), 6)
+        self.assertEqual(repr(self.ev("lambda: 1")), "<function <lambda>>")
+        self.assertEqual(self.ev("f = abs; f(-2)"), 2)
+
+    def test_lambda_misuse_is_refused(self):
+        self.refused(
+            "sorted([1], key=lambda *a: 1)",
+            "sorted([1], key=lambda **k: 1)",
+            "sorted([1], key=lambda x, *, y: 1)",
+            "sum([1], lambda: 1)",
+            "len(lambda: 1)",
+            "random.choice(lambda: 1)",
+            "'a'.join(lambda: 1)",
+            "map(lambda x: x, [1], lambda: 1)",
+            "map(lambda _x: 1, [1])",
+            "map(lambda x, y: 1, [1])",
+            "(lambda x: x)()",
+            "(lambda x: x)(1, 2)",
+            "(lambda x: x)(y=1)",
+            "{lambda: 1: 2}",
+        )
+
+    def test_lambdas_count_against_the_op_budget(self):
+        self.refused(
+            "map(lambda x: sum(map(lambda y: y * x, range(1000))), range(1000))",
+            "sorted(range(100000), key=lambda x: sum(range(100)))",
+            "filter(lambda x: len(map(lambda y: y, range(50000))) > 0, range(100))",
+        )
+
+    def test_keywords(self):
+        self.assertEqual(self.ev("sorted([2, 1], reverse=True)"), [2, 1])
+        self.refused("sorted([1], cmp=1)", "min([1], foo=1)", "max([1], reverse=True)", "round(1.5, ndigits=1)",
+                     "sorted([2, 1], **{})")
+
+    def test_string_methods(self):
+        cases = {
+            "'Ab'.lower()": "ab",
+            "'Ab'.upper()": "AB",
+            "'hello world'.title()": "Hello World",
+            "'  x '.strip()": "x",
+            "'xxaxx'.strip('x')": "a",
+            "'a,b,c'.split(',')": ["a", "b", "c"],
+            "'a b  c'.split()": ["a", "b", "c"],
+            "'a,b,c'.split(',', 1)": ["a", "b,c"],
+            "', '.join(['a', 'b'])": "a, b",
+            "'aaa'.replace('a', 'b')": "bbb",
+            "'aaa'.replace('a', 'b', 2)": "bba",
+            "'abc'.startswith('ab')": True,
+            "'abc'.endswith('bc')": True,
+            "'abab'.count('ab')": 2,
+            "'abc'.find('c')": 2,
+            "'abc'.find('z')": -1,
+        }
+        for expr, expected in cases.items():
+            with self.subTest(expr=expr):
+                self.assertEqual(self.ev(expr), expected)
+
+    def test_list_and_dict_methods(self):
+        self.assertEqual(self.ev("[5, 6, 7].index(6)"), 1)
+        self.assertEqual(self.ev("[1, 2, 1].count(1)"), 2)
+        self.assertEqual(self.ev("{'a': 1}.get('a')"), 1)
+        self.assertEqual(self.ev("{'a': 1}.get('b')"), None)
+        self.assertEqual(self.ev("{'a': 1}.get('b', 0)"), 0)
+        self.assertEqual(self.ev("{'a': 1, 'b': 2}.keys()"), ["a", "b"])
+        self.assertEqual(self.ev("{'a': 1, 'b': 2}.values()"), [1, 2])
+        self.assertEqual(self.ev("{'a': 1}.items()"), [["a", 1]])
+        self.assertEqual(self.ev("[k for k, v in {'a': 1, 'b': 2}.items() if v > 1]"), ["b"])
+        self.refused("[1].index(2)")
+
+    def test_other_methods_and_attributes_are_refused(self):
+        self.refused(
+            "d = {'a': 1}; d.clear()",
+            "xs = [1]; xs.clear()",
+            "d = {'a': 1}; d.popitem()",
+            "'abc'.encode()",
+            "'abc'.format()",
+            "'{}'.format(1)",
+            "'abc'.__class__",
+            "'abc'.__class__.__mro__",
+            "'x'.__class__()",
+            "().__class__",
+            "().__class__()",
+            "[].__len__()",
+            "{}.__getitem__('a')",
+            "'abc'._x()",
+            "(1).real",
+            "(1).bit_length()",
+            "xs = [1]; xs.keys()",
+            "'abc'.lower",
+            "[].index.__self__",
+            "math.floor.__call__(1)",
+            "str.lower('A')",
+            "getattr('a', 'upper')",
+            "'%d' % 1",
+            "'%s' % 'a'",
+        )
+
+    def test_string_building(self):
+        self.assertEqual(self.ev("'a' + 'b'"), "ab")
+        self.assertEqual(self.ev("'-' * 5"), "-----")
+        self.assertEqual(self.ev("3 * 'ab'"), "ababab")
+        self.assertEqual(self.ev("'-' * 0 + 'x'"), "x")
+        self.assertEqual(self.ev("[1] + [2]"), [1, 2])
+        self.assertEqual(len(self.ev("'a' * 10000")), 10000)
+        self.refused(
+            "'a' * 100000", "'a' * 10001", "'a' * 9999 + 'bb'", "('a' * 6000) + ('b' * 6000)", "'a' * 2.5",
+            "'a' * 'b'", "'a' + 1", "1 + 'a'", "'a' - 'b'", "s = 'a' * 5000; s * 3", "'a' * 10 ** 12",
+            "'ab'.replace('', 'x' * 5000)", "'a' * 3000 + ''.join(['b' * 3000] * 5)",
+        )
+
+    def test_fstrings(self):
+        cases = {
+            "f'hi'": "hi",
+            "x = 1234567.891; f'{x:,.2f}'": "1,234,567.89",
+            "x = 5; f'{x} + {x * 2} = {x + x * 2}'": "5 + 10 = 15",
+            "f'{0.256:.1%}'": "25.6%",
+            "f'{42:>6}|{42:<6}|{42:^6}|{42:06}'": "    42|42    |  42  |000042",
+            "f'{\"ab\":*>5}'": "***ab",
+            "f'{3:+d}'": "+3",
+            "f'{1500:_}'": "1_500",
+            "f'{12345.678:.3e}'": "1.235e+04",
+            "f'{\"x\"!s:>3}'": "  x",
+            "name = 'ana'; f'{name.title()} has {len([1, 2])}'": "Ana has 2",
+            "f'{[1, 2]}'": "[1, 2]",
+            "f'{None}'": "None",
+        }
+        for expr, expected in cases.items():
+            with self.subTest(expr=expr):
+                self.assertEqual(self.ev(expr), expected)
+
+    def test_disallowed_fstrings(self):
+        self.refused(
+            "f'{1:1000}'",
+            "f'{1:101}'",
+            "f'{1:>10000}'",
+            "f'{1.5:.100f}'",
+            "f'{1.5:.21f}'",
+            "f'{1:{5}}'",
+            "f'{1:{\"x\"}d}'",
+            "f'{1!r}'",
+            "f'{1!a}'",
+            "f'{1=}'",
+            "f'{\"a\"!r}'",
+            "f'{[1]:>5}'",
+            "f'{1:x}'",
+            "f'{1:b}'",
+            "f'{1:c}'",
+            "f'{1:n}'",
+            "f'{1:abc}'",
+            "f'{__import__}'",
+            "f'{(1).__class__}'",
+            "f'{\"a\" * 5000}{\"b\" * 5000}{\"c\"}'",
+            "f'{\"a\":>100}' * 200",
+            "f'{10 ** 5000}'",
+        )
+
+    def test_output_is_truncated(self):
+        tool = make_compute_tool()
+        out = asyncio.run(tool.handler(expression="list(range(5000))"))["result"]
+        self.assertTrue(out.startswith("[0, 1, 2"))
+        self.assertIn("… (truncated, ", out)
+        full = len(repr(list(range(5000))))
+        self.assertTrue(out.endswith(f"{full} chars total)"))
+        self.assertLessEqual(len(out), MAX_OUTPUT_CHARS + 60)
+        self.assertEqual(asyncio.run(tool.handler(expression="1 + 1")), {"result": "2"})
+
+    def test_compute_tool_reads_loop_results_only_when_enabled(self):
+        token = TOOL_RESULTS.set({"r1": {"total": 3}})
+        try:
+            self.assertEqual(asyncio.run(make_compute_tool(results=True).handler(expression="r1['total'] * 2")),
+                             {"result": "6"})
+            with self.assertRaises(MathError):
+                asyncio.run(make_compute_tool().handler(expression="r1['total']"))
+        finally:
+            TOOL_RESULTS.reset(token)
+
+    def test_tool_name_and_description(self):
+        plain, named = make_compute_tool(), make_compute_tool(results=True)
+        self.assertEqual(plain.name, "compute")
+        self.assertNotIn("[r1]", plain.description)
+        self.assertIn("[r1]", named.description)
+        for tool in (plain, named):
+            self.assertIn("random.choice", tool.description)
+            self.assertIn("lambda", tool.description)
+            self.assertIn("f'", tool.description)
+            self.assertIn("def/return", tool.description)
+            self.assertIn("game", tool.description)
+            self.assertIn("60 seconds", tool.description)
+            self.assertLess(len(tool.description), 4500)
+
+    def test_misc_errors_are_math_errors(self):
+        self.refused("'a' < 1", "[1] < 2", "None + 1", "(-8) ** 0.5", "int('a')", "sorted([1, 'a'])",
+                     "-'a'", "range(3)[5]", "-" * 3000 + "1")
+
+    def test_comprehension_unpacking(self):
+        self.assertEqual(self.ev("[a + b for a, b in zip([1, 2], [10, 20])]"), [11, 22])
+        self.refused("[a for a, b in [[1]]]", "[1 for a.b in [1]]")
+
+
+def script(text: str):
+    """The full result of a script, run in this process."""
+    return lang.run_script(textwrap.dedent(text))
+
+
+class ScriptStatementTests(unittest.TestCase):
+    """Phase 3: blocks, functions, mutation, try/except, print."""
+
+    def ev(self, text, results=None):
+        return safe_eval(textwrap.dedent(text), results)
+
+    def refused(self, *texts):
+        for text in texts:
+            with self.subTest(text=text[:60]):
+                with self.assertRaises(MathError):
+                    self.ev(text)
+
+    def test_if_for_while(self):
+        self.assertEqual(self.ev("""
+            total = 0
+            for i in range(10):
+                if i % 2:
+                    continue
+                elif i == 8:
+                    break
+                else:
+                    total += i
+            total
+        """), 0 + 2 + 4 + 6)
+        self.assertEqual(self.ev("""
+            n, steps = 27, 0
+            while n != 1:
+                n = n // 2 if n % 2 == 0 else 3 * n + 1
+                steps += 1
+            steps
+        """), 111)
+        self.assertEqual(self.ev("for x in []:\n    pass\nelse:\n    found = 'none'\nfound"), "none")
+        self.assertEqual(self.ev("i = 0\nwhile i < 3:\n    i += 1\nelse:\n    i = -i\ni"), -3)
+        self.assertEqual(self.ev("for a, (b, c) in [[1, [2, 3]]]:\n    pass\n[a, b, c]"), [1, 2, 3])
+
+    def test_mutation(self):
+        self.assertEqual(self.ev("""
+            counts = {}
+            for w in 'a b a c b a'.split():
+                counts[w] = counts.get(w, 0) + 1
+            counts
+        """), {"a": 3, "b": 2, "c": 1})
+        self.assertEqual(self.ev("xs = []\nfor i in range(4):\n    xs.append(i * i)\nxs.insert(0, -1); xs"),
+                         [-1, 0, 1, 4, 9])
+        self.assertEqual(self.ev("xs = [3, 1, 2]; xs.sort(reverse=True); xs.pop(0); xs.extend([7]); xs"), [2, 1, 7])
+        self.assertEqual(self.ev("xs = [1, 2, 1]; xs.remove(1); xs.reverse(); xs"), [1, 2])
+        self.assertEqual(self.ev("d = {'a': [1]}; d['a'] += [2]; d.setdefault('b', []).append(3); d"),
+                         {"a": [1, 2], "b": [3]})
+        self.assertEqual(self.ev("d = {'a': 1, 'b': 2}; del d['a']; d.update({'c': 3}); d.pop('b'); d"), {"c": 3})
+        self.assertEqual(self.ev("xs = [1, 2]; ys = xs.copy(); ys.append(3); [xs, ys]"), [[1, 2], [1, 2, 3]])
+        self.assertEqual(self.ev("a, b = 1, 2\na, b = b, a\n[a, b]"), [2, 1])
+        self.assertEqual(self.ev("x = y = 5; x + y"), 10)
+        self.refused("xs = [1]; xs[5] = 1", "xs = [1]; xs[0:1] = [2]", "s = 'ab'; s[0] = 'x'", "d = {}; d['a'] += 1",
+                     "a, b = [1]", "a, *b = [1, 2]", "xs = [1]; del xs[3]")
+
+    def test_mutation_respects_size_limits(self):
+        self.refused(
+            "xs = []\nwhile True:\n    xs.append(1)",
+            "xs = list(range(100000)); xs.extend([1])",
+            "xs = [1]\nfor i in range(20):\n    xs.extend(xs)",
+            "d = {}\nfor i in range(100001):\n    d[i] = i",
+        )
+
+    def test_functions(self):
+        self.assertEqual(self.ev("""
+            def fib(n):
+                if n < 2:
+                    return n
+                return fib(n - 1) + fib(n - 2)
+            [fib(i) for i in range(10)]
+        """), [0, 1, 1, 2, 3, 5, 8, 13, 21, 34])
+        self.assertEqual(self.ev("""
+            def make_adder(n):
+                def add(x):
+                    return x + n
+                return add
+            add3 = make_adder(3)
+            add3(4)
+        """), 7)
+        self.assertEqual(self.ev("def f(a, b=2):\n    return a * b\n[f(3), f(3, 4), f(b=5, a=1)]"), [6, 12, 5])
+        self.assertEqual(self.ev("def f():\n    pass\nf()"), None)
+        self.assertEqual(self.ev("def score(p):\n    return -p\nsorted([1, 3, 2], key=score)"), [3, 2, 1])
+        self.assertEqual(self.ev("def f(x):\n    total = x\n    return total\nf(2); total = 9; f(1) + total"), 10)
+        # Functions aren't part of the variables a script returns
+        self.assertEqual(self.ev("def f():\n    return 1\nx = f()"), {"x": 1})
+
+    def test_function_misuse_is_refused(self):
+        self.refused(
+            "def f(*a):\n    pass",
+            "def f(**k):\n    pass",
+            "def f(a, /):\n    pass",
+            "def f(*, a):\n    pass",
+            "def f(_a):\n    pass",
+            "def _f():\n    pass",
+            "def math():\n    pass",
+            "@abs\ndef f():\n    pass",
+            "def f(x):\n    return x\nf()",
+            "def f(x):\n    return x\nf(1, 2)",
+            "def f(x):\n    return x\nf(y=1)",
+            "return 1",
+            "break",
+            "def f():\n    break\nfor i in [1]:\n    f()",
+            "def f(n):\n    return f(n + 1)\nf(0)",
+            "def f():\n    nonlocal x",
+            "3()",
+            "'a'()",
+        )
+
+    def test_try_except(self):
+        self.assertEqual(self.ev("""
+            try:
+                x = {}['missing']
+            except KeyError as e:
+                x = 'no ' + e
+            x
+        """), "no 'missing'")
+        self.assertEqual(self.ev("""
+            out = []
+            for v in ['1', 'x', '3']:
+                try:
+                    out.append(int(v))
+                except ValueError:
+                    out.append(0)
+                else:
+                    out.append('ok')
+                finally:
+                    out.append('|')
+            out
+        """), [1, "ok", "|", 0, "|", 3, "ok", "|"])
+        self.assertEqual(self.ev("try:\n    1 / 0\nexcept ArithmeticError:\n    r = 'div'\nr"), "div")
+        self.assertEqual(self.ev("try:\n    [][1]\nexcept (KeyError, IndexError):\n    r = 'idx'\nr"), "idx")
+        self.assertEqual(self.ev("try:\n    undefined_name\nexcept Exception as e:\n    r = e\nr"),
+                         "name 'undefined_name' is not defined")
+        self.assertEqual(self.ev("try:\n    raise ValueError('bad')\nexcept ValueError as e:\n    r = e\nr"), "bad")
+        self.assertEqual(self.ev("try:\n    random.choice([])\nexcept:\n    r = 1\nr"), 1)
+        self.assertEqual(self.ev("""
+            def check(x):
+                if x < 0:
+                    raise ValueError('negative')
+                return x
+            try:
+                check(-1)
+            except ValueError as e:
+                r = e
+            r
+        """), "negative")
+
+    def test_errors_a_script_cannot_catch(self):
+        # Limits and refusals go past any except, so a script can't loop past them
+        self.refused(
+            "try:\n    while True:\n        pass\nexcept Exception:\n    pass",
+            "try:\n    'a' * 100000\nexcept:\n    pass",
+            "try:\n    ().__class__\nexcept:\n    pass",
+            "def f(n):\n    return f(n + 1)\ntry:\n    f(0)\nexcept:\n    pass",
+            "try:\n    xs = list(range(10 ** 9))\nexcept Exception:\n    pass",
+            "try:\n    pass\nexcept OSError:\n    pass",
+            "raise SystemExit()",
+            "try:\n    1 / 0\nexcept KeyError:\n    pass",
+            "try:\n    raise\nexcept ValueError:\n    pass",
+        )
+
+    def test_raise_and_assert(self):
+        with self.assertRaisesRegex(MathError, "ValueError: bad"):
+            self.ev("raise ValueError('bad')")
+        with self.assertRaisesRegex(MathError, "AssertionError: x too small"):
+            self.ev("x = 1\nassert x > 2, 'x too small'")
+        with self.assertRaisesRegex(MathError, "KeyError"):
+            self.ev("try:\n    {}['a']\nexcept KeyError:\n    raise")
+
+    def test_print(self):
+        out = script("for i in range(3):\n    print('row', i)")
+        self.assertEqual(out.printed, "row 0\nrow 1\nrow 2\n")
+        self.assertEqual(lang.format_output(out), {"printed": "row 0\nrow 1\nrow 2\n"})
+        out = script("print('a', 'b', sep='-', end='!'); 5")
+        self.assertEqual(lang.format_output(out), {"printed": "a-b!", "result": "5"})
+        out = script("print(1)")
+        self.assertEqual(lang.format_output(out), {"printed": "1\n"})
+        out = script("for i in range(5000):\n    print('x' * 10)")
+        self.assertTrue(out.printed_truncated)
+        self.assertIn("(printed output truncated)", lang.format_output(out)["printed"])
+        self.refused("print(1, file=None)", "print = 1")
+
+    def test_imports(self):
+        self.assertEqual(self.ev("from math import sqrt\nsqrt(9)"), 3.0)
+        self.assertEqual(self.ev("from statistics import mean as avg\navg([1, 3])"), 2)
+        self.assertEqual(self.ev("import time, statistics, itertools, game\n1"), 1)
+        self.refused("from os import path", "from math import __dict__", "from math import *",
+                     "from .math import floor", "import os.path")
+
+    def test_lazy_next_any_all(self):
+        self.assertEqual(self.ev("next(n for n in range(1, 100000) if n * n > 500)"), 23)
+        self.assertEqual(self.ev("next((n for n in [1, 2] if n > 5), 'none')"), "none")
+        self.assertEqual(self.ev("next([4, 5])"), 4)
+        self.assertEqual(self.ev("any(x > 2 for x in range(100000))"), True)
+        self.assertEqual(self.ev("all(x < 2 for x in range(100000))"), False)
+        self.refused("next(n for n in [] if n)", "next([])")
+
+    def test_more_builtins(self):
+        cases = {
+            "isinstance(3, int)": True,
+            "isinstance(3.5, (int, float))": True,
+            "isinstance('a', int)": False,
+            "isinstance(True, int)": False,
+            "isinstance({}, dict) and isinstance([], list)": True,
+            "bool(0), bool([1])": [False, True],
+            "tuple('ab')": ["a", "b"],
+            "pow(2, 10)": 1024,
+            "chr(65) + str(ord('a'))": "A97",
+            "int('42') + int('ff', 16) + int(2.9)": 42 + 255 + 2,
+            "float('1.5')": 1.5,
+            "{1, 2, 2}": [1, 2],
+            "len({x % 3 for x in range(10)})": 3,
+            "filter(None, [0, 1, '', 'a'])": [1, "a"],
+            "'7'.zfill(3) + '|' + 'ab'.rjust(4, '.') + '|' + 'ab'.ljust(3) + '|' + 'x'.center(3, '*')": "007|..ab|ab |*x*",
+            "'12'.isdigit(), 'ab'.isalpha(), 'a1'.isalnum()": [True, True, True],
+            "'a\\nb'.splitlines() + 'a,b,c'.rsplit(',', 1)": ["a", "b", "a,b", "c"],
+            "'  x'.lstrip() + 'y  '.rstrip() + 'hi there'.capitalize()": "xyHi there",
+        }
+        for expr, expected in cases.items():
+            with self.subTest(expr=expr):
+                self.assertEqual(self.ev(expr), expected)
+        self.refused("isinstance(1, abs)", "'a'.rjust(100000)", "'a'.zfill(5000)", "int('1' * 5000)")
+
+
+class ScriptModuleTests(unittest.TestCase):
+    """Phase 4: statistics, itertools, time and game."""
+
+    def test_statistics(self):
+        self.assertEqual(safe_eval("statistics.mean([1, 2, 3, 4])"), 2.5)
+        self.assertEqual(safe_eval("statistics.median([5, 1, 3])"), 3)
+        self.assertEqual(safe_eval("statistics.mode(['a', 'b', 'a'])"), "a")
+        self.assertAlmostEqual(safe_eval("statistics.stdev([2, 4, 4, 4, 5, 5, 7, 9])"), 2.138, places=3)
+        self.assertEqual(safe_eval("statistics.pstdev([2, 4, 4, 4, 5, 5, 7, 9])"), 2.0)
+        self.assertEqual(safe_eval("statistics.quantiles([1, 2, 3, 4, 5, 6, 7, 8], n=4)"), [2.25, 4.5, 6.75])
+        for expr in ("statistics.mean([])", "statistics.mean(['a'])", "statistics.quantiles([1, 2], n=10 ** 6)",
+                     "statistics.correlation([1], [2])"):
+            with self.subTest(expr=expr), self.assertRaises(MathError):
+                safe_eval(expr)
+        self.assertEqual(safe_eval("try:\n    statistics.stdev([1])\nexcept ValueError:\n    r = 'few'\nr"), "few")
+
+    def test_itertools(self):
+        self.assertEqual(safe_eval("itertools.accumulate([1, 2, 3])"), [1, 3, 6])
+        self.assertEqual(safe_eval("itertools.accumulate([1, 2, 3], lambda a, b: a * b, initial=10)"), [10, 10, 20, 60])
+        self.assertEqual(safe_eval("itertools.accumulate([3, 1, 5], max)"), [3, 3, 5])
+        self.assertEqual(safe_eval("itertools.combinations('abc', 2)"), [["a", "b"], ["a", "c"], ["b", "c"]])
+        self.assertEqual(len(safe_eval("itertools.permutations(range(4))")), 24)
+        self.assertEqual(safe_eval("itertools.product([0, 1], repeat=2)"), [[0, 0], [0, 1], [1, 0], [1, 1]])
+        self.assertEqual(safe_eval("itertools.chain([1], 'ab')"), [1, "a", "b"])
+        self.assertEqual(safe_eval("itertools.pairwise([1, 2, 3])"), [[1, 2], [2, 3]])
+        for expr in ("itertools.permutations(range(20))", "itertools.product(range(100), repeat=5)",
+                     "itertools.count()", "itertools.cycle([1])"):
+            with self.subTest(expr=expr), self.assertRaises(MathError):
+                safe_eval(expr)
+
+    def test_time(self):
+        self.assertEqual(safe_eval("time.parse('2026-01-01T00:00:00Z')"), 1767225600.0)
+        self.assertEqual(safe_eval("time.parse('2026-01-01T02:00:00+02:00')"), 1767225600.0)
+        self.assertEqual(safe_eval("time.parse('2026-01-01 00:00:00')"), 1767225600.0)
+        self.assertEqual(safe_eval("time.iso(1767225600)"), "2026-01-01T00:00:00Z")
+        self.assertAlmostEqual(safe_eval("time.now()"), _time.time(), delta=5)
+        self.assertAlmostEqual(safe_eval("time.time()"), _time.time(), delta=5)
+        self.assertTrue(safe_eval("time.since('2020-01-01T00:00:00Z') > 0"))
+        self.assertTrue(safe_eval("time.until(time.now() + 100) > 90"))
+        cases = {
+            "time.duration(3 * 3600 + 12 * 60 + 5)": "3h 12m",
+            "time.duration(45)": "45s",
+            "time.duration(2 * 86400 + 4 * 3600 + 59)": "2d 4h",
+            "time.duration(3600 + 5)": "1h",
+            "time.duration(3661, parts=3)": "1h 1m 1s",
+            "time.duration(-90)": "-1m 30s",
+            "time.duration(0)": "0s",
+        }
+        for expr, expected in cases.items():
+            with self.subTest(expr=expr):
+                self.assertEqual(safe_eval(expr), expected)
+        for expr in ("time.parse('yesterday')", "time.parse(5)", "time.duration(inf)", "time.sleep(1)",
+                     "time.iso(10 ** 20)", "time.duration(5, parts=0)"):
+            with self.subTest(expr=expr), self.assertRaises(MathError):
+                safe_eval(expr)
+
+    def test_game(self):
+        from ravenpy import experience_for_level
+
+        self.assertEqual(safe_eval("game.exp_for_level(2)"), experience_for_level(2))
+        self.assertEqual(safe_eval("game.exp_for_level(500)"), experience_for_level(500))
+        self.assertEqual(safe_eval("game.exp_between(1, 1)"), 0)
+        self.assertEqual(safe_eval("game.exp_between(10, 12)"), experience_for_level(11) + experience_for_level(12))
+        self.assertEqual(safe_eval("game.exp_between(12, 10)"), -safe_eval("game.exp_between(10, 12)"))
+        self.assertEqual(safe_eval("game.max_level"), 999)
+        self.assertEqual(safe_eval("game.exp_between(1, 999)"), sum(experience_for_level(n) for n in range(2, 1000)))
+        values = json.loads(Path("data/item_values.json").read_text(encoding="utf-8"))
+        name, value = next(iter(values.items()))
+        self.assertEqual(safe_eval(f"game.item_value({name.upper()!r})"), value)
+        self.assertIsNone(safe_eval("game.item_value('no such item')"))
+        for expr in ("game.exp_for_level(0)", "game.exp_for_level(1000)", "game.exp_for_level(1.5)",
+                     "game.item_value(5)", "game.load()"):
+            with self.subTest(expr=expr), self.assertRaises(MathError):
+                safe_eval(expr)
+
+    def test_modules_are_not_values(self):
+        for expr in ("math", "x = random", "[time]", "game = 1", "statistics.__name__"):
+            with self.subTest(expr=expr), self.assertRaises(MathError):
+                safe_eval(expr)
+        # A module function is a value, like a builtin
+        self.assertEqual(safe_eval("f = math.floor; f(2.7)"), 2)
+
+
+class ComputePoolTests(unittest.IsolatedAsyncioTestCase):
+    """The worker processes: limits, recovery, and not blocking the event loop."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.pool = ComputePool(size=2, timeout=2, memory_mb=300, max_waiting=2, game_data=game_data())
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.pool.close()
+
+    async def test_runs_scripts_with_worker_limits(self):
+        self.assertEqual(await self.pool.run("1 + 2"), {"result": "3"})
+        # Worker limits are bigger than in-process ones
+        out = await self.pool.run("len(list(range(500000)))")
+        self.assertEqual(out, {"result": "500000"})
+        self.assertEqual(await self.pool.run("def f(n):\n    return 0 if n == 0 else 1 + f(n - 1)\nf(199)"),
+                         {"result": "199"})
+        self.assertEqual(await self.pool.run("r1['a'] + 1", {"r1": {"a": 41}}), {"result": "42"})
+        self.assertEqual(await self.pool.run("game.exp_between(1, 2)"), {"result": str(safe_eval("game.exp_for_level(2)"))})
+        with self.assertRaisesRegex(ComputeError, "Recursion too deep"):
+            await self.pool.run("def f(n):\n    return f(n + 1)\nf(0)")
+        with self.assertRaisesRegex(ComputeError, "KeyError"):
+            await self.pool.run("{}['a']")
+
+    async def test_a_long_script_does_not_block_the_loop(self):
+        ticks = 0
+
+        async def ticker():
+            nonlocal ticks
+            while True:
+                await asyncio.sleep(0.05)
+                ticks += 1
+
+        task = asyncio.create_task(ticker())
+        started = _time.monotonic()
+        try:
+            with self.assertRaisesRegex(ComputeError, "stopped after 2 seconds"):
+                await self.pool.run("while True:\n    pass")
+        finally:
+            task.cancel()
+        self.assertGreaterEqual(_time.monotonic() - started, 1.9)
+        self.assertGreater(ticks, 25)
+        # The killed worker is replaced
+        self.assertEqual(await self.pool.run("2 * 21"), {"result": "42"})
+
+    async def test_memory_limit(self):
+        with self.assertRaisesRegex(ComputeError, "over 300 MB"):
+            await self.pool.run("xs = []\nwhile True:\n    xs.append('x' * 99999)")
+        self.assertEqual(await self.pool.run("1"), {"result": "1"})
+
+    async def test_cancelling_kills_the_script(self):
+        task = asyncio.create_task(self.pool.run("while True:\n    pass"))
+        await asyncio.sleep(0.3)
+        task.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        started = _time.monotonic()
+        self.assertEqual(await self.pool.run("3"), {"result": "3"})
+        self.assertLess(_time.monotonic() - started, 1.5)
+
+    async def test_scripts_queue_and_overflow_is_refused(self):
+        slow = "x = time.now()\nwhile time.now() - x < 0.6:\n    pass\n1"
+        started = _time.monotonic()
+        # Two run at once, two wait, and a fifth is refused
+        jobs = [asyncio.create_task(self.pool.run(slow)) for _ in range(4)]
+        await asyncio.sleep(0.2)
+        with self.assertRaisesRegex(ComputeError, "Too many scripts"):
+            await self.pool.run("1")
+        self.assertEqual(await asyncio.gather(*jobs), [{"result": "1"}] * 4)
+        self.assertGreaterEqual(_time.monotonic() - started, 1.1)
+
+    async def test_crashed_worker_is_reported_and_replaced(self):
+        worker = self.pool._checkout()
+        worker.kill()
+        self.pool._checkin(worker, healthy=True)
+        self.assertEqual(await self.pool.run("5"), {"result": "5"})
+
+    async def test_compute_tool_extends_the_ask_deadline(self):
+        calls = []
+        token = EXTEND_DEADLINE.set(calls.append)
+        try:
+            tool = make_compute_tool(pool=self.pool)
+            self.assertEqual(await tool.handler(expression="1 + 1"), {"result": "2"})
+        finally:
+            EXTEND_DEADLINE.reset(token)
+        self.assertEqual(calls, [self.pool.timeout + 30])
+        self.assertIn("2 seconds", tool.description)
+
+    async def test_compute_tool_sends_only_referenced_results(self):
+        sent = []
+        real_run = self.pool.run
+
+        async def spy(script, results=None):
+            sent.append(results)
+            return await real_run(script, results)
+
+        token = TOOL_RESULTS.set({"r1": {"a": 1}, "r2": {"b": 2}, "r10": {"c": 3}})
+        try:
+            with patch.object(self.pool, "run", spy):
+                tool = make_compute_tool(results=True, pool=self.pool)
+                self.assertEqual(await tool.handler(expression="r1['a'] + r10['c']"), {"result": "4"})
+                with self.assertRaises(MathError):
+                    await tool.handler(expression="1 / 0")
+        finally:
+            TOOL_RESULTS.reset(token)
+        self.assertEqual(sent[0], {"r1": {"a": 1}, "r10": {"c": 3}})
+        self.assertIsNone(sent[1])
+
+
+class AskDeadlineTests(unittest.IsolatedAsyncioTestCase):
+    async def test_extend_deadline_only_pushes_it_later(self):
+        # Mirrors AiHelpService._extend_deadline: never shortens the timeout
+        loop = asyncio.get_running_loop()
+        async with asyncio.timeout(10) as cm:
+            first = cm.when()
+
+            def extend(seconds):
+                target = loop.time() + seconds
+                if cm.when() is not None and cm.when() < target:
+                    cm.reschedule(target)
+
+            extend(1)
+            self.assertEqual(cm.when(), first)
+            extend(100)
+            self.assertGreater(cm.when(), first + 80)
 
 
 if __name__ == "__main__":

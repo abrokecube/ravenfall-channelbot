@@ -6,6 +6,7 @@ import copy
 import inspect
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -81,14 +82,14 @@ class ScriptedClient:
         return step
 
     def tool_results(self, request_index: int) -> list[dict[str, Any]]:
-        """The tool results of the latest turn in one request, parsed from JSON where possible."""
+        """The tool results of the latest turn in one request, parsed from JSON where possible (a leading `[rN] ` name tag is dropped)."""
         out = []
         messages = self.requests[request_index]["messages"]
         start = max((i for i, m in enumerate(messages) if m.get("role") == "assistant"), default=len(messages))
         for m in messages[start + 1:]:
             if m.get("role") == "tool":
                 try:
-                    out.append(json.loads(m["content"]))
+                    out.append(json.loads(re.sub(r"^\[r\d+\] ", "", m["content"])))
                 except (json.JSONDecodeError, TypeError):
                     out.append(m["content"])
         return out

@@ -106,6 +106,9 @@ class Settings:
     ai_help_deferred_timeout_seconds: int = 240
     ai_help_preliminary_delay_seconds: float = 5.0
     ai_help_researcher_timeout_seconds: int = 1200
+    ai_help_compute_timeout_seconds: int = 60
+    ai_help_compute_memory_mb: int = 512
+    ai_help_compute_workers: int = 2
     ai_help_user_rate_limit: int = 3
     ai_help_user_rate_window_seconds: int = 60
     ai_help_channel_rate_limit: int = 5
@@ -227,6 +230,9 @@ _AI_HELP_INT_FIELDS = (
     ("ai_help_frontend_timeout_seconds", "AI_HELP_FRONTEND_TIMEOUT_SECONDS"),
     ("ai_help_deferred_timeout_seconds", "AI_HELP_DEFERRED_TIMEOUT_SECONDS"),
     ("ai_help_researcher_timeout_seconds", "AI_HELP_RESEARCHER_TIMEOUT_SECONDS"),
+    ("ai_help_compute_timeout_seconds", "AI_HELP_COMPUTE_TIMEOUT_SECONDS"),
+    ("ai_help_compute_memory_mb", "AI_HELP_COMPUTE_MEMORY_MB"),
+    ("ai_help_compute_workers", "AI_HELP_COMPUTE_WORKERS"),
     ("ai_help_user_rate_limit", "AI_HELP_USER_RATE_LIMIT"),
     ("ai_help_user_rate_window_seconds", "AI_HELP_USER_RATE_WINDOW_SECONDS"),
     ("ai_help_channel_rate_limit", "AI_HELP_CHANNEL_RATE_LIMIT"),

@@ -1,31 +1,30 @@
-"""Read-only source tools for the Code Researcher, and a safe math evaluator.
+"""Read-only source tools for the Code Researcher, and the `compute` tool.
 
 Every path is resolved with `Path.resolve()` and must stay inside its repo's root,
 so `..` and symlinks that point outside are refused. `channelbot_docs` is this repo,
 limited to an allowlist (`docs/`, `bot/cogs/`, `bot/gamecommands/`, two data files);
 secrets such as `.env`, `channels.json` and `data.db` are refused everywhere.
 
-`safe_eval()` walks the expression's AST itself: numbers, arithmetic, comparisons,
-lists, comprehensions, a few builtins and `math.*`. No names, attributes, imports,
-strings or calls outside that list, and caps on sizes and work.
+`make_compute_tool()` builds the `compute` tool on `scripting/` (a Python-like script
+interpreter that runs no Python, in worker processes); `safe_eval()` runs a script in
+this process.
 """
 
 from __future__ import annotations
 
-import ast
 import fnmatch
 import json
-import math
-import operator
 import os
 import re
 import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import Any, Callable, Iterator
+from typing import Any, Iterator
 
-from bot.ai_help.client import ToolError
+from bot.ai_help.client import EXTEND_DEADLINE, TOOL_RESULTS, ToolError
+from bot.ai_help.scripting import lang
+from bot.ai_help.scripting.pool import ComputeError, ComputePool, game_data, get_pool
 from bot.ai_help.types import Tool
 
 REPO_NAMES = ("ravenfall_legacy", "ravennest", "ravenbot", "channelbot_docs")
@@ -323,275 +322,138 @@ class SourceSession:
         return text
 
 
-# Safe math
+# Compute
 
 
 class MathError(ToolError):
-    """The expression isn't allowed or is too expensive."""
+    """The script isn't allowed, failed, or went over a limit."""
 
 
-MAX_EXPR_CHARS = 2000
-MAX_SEQUENCE = 100_000
-MAX_INT_BITS = 100_000
-MAX_OPS = 1_000_000
-
-_BIN_OPS: dict[type, Callable[[Any, Any], Any]] = {
-    ast.Add: operator.add,
-    ast.Sub: operator.sub,
-    ast.Mult: operator.mul,
-    ast.Div: operator.truediv,
-    ast.FloorDiv: operator.floordiv,
-    ast.Mod: operator.mod,
-    ast.Pow: operator.pow,
-}
-_UNARY_OPS: dict[type, Callable[[Any], Any]] = {
-    ast.UAdd: operator.pos,
-    ast.USub: operator.neg,
-    ast.Not: operator.not_,
-}
-_COMPARE_OPS: dict[type, Callable[[Any, Any], bool]] = {
-    ast.Eq: operator.eq,
-    ast.NotEq: operator.ne,
-    ast.Lt: operator.lt,
-    ast.LtE: operator.le,
-    ast.Gt: operator.gt,
-    ast.GtE: operator.ge,
-}
-_CONSTANTS = {"pi": math.pi, "e": math.e, "tau": math.tau, "inf": math.inf, "True": True, "False": False}
-_MATH_FUNCS = frozenset({
-    "floor", "ceil", "sqrt", "isqrt", "log", "log2", "log10", "exp", "sin", "cos", "tan",
-    "asin", "acos", "atan", "atan2", "fabs", "trunc", "hypot", "fsum", "prod", "gcd", "lcm",
-    "comb", "perm", "factorial", "pow", "degrees", "radians", "copysign", "fmod", "isclose",
-})
+_RESULT_REF = re.compile(r"\br[1-9][0-9]{0,5}\b")
+_GAME_DATA_LOADED = False
 
 
-def _number(value: Any) -> Any:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise MathError("Arithmetic only works on numbers")
-    return value
+def _ensure_game_data() -> None:
+    global _GAME_DATA_LOADED
+    if not _GAME_DATA_LOADED:
+        data = game_data()
+        lang.set_game_data(data.get("exp_for_level"), data.get("item_values"))
+        _GAME_DATA_LOADED = True
 
 
-def _check_size(value: Any) -> Any:
-    if isinstance(value, int) and not isinstance(value, bool) and value.bit_length() > MAX_INT_BITS:
-        raise MathError("Number too large")
-    if isinstance(value, list) and len(value) > MAX_SEQUENCE:
-        raise MathError("List too long")
-    return value
+def safe_eval(expression: str, results: dict[str, Any] | None = None) -> Any:
+    """Runs a `compute` script in this process, with the in-process limits (`lang.LIMITS`).
 
-
-def _safe_range(*args: Any) -> list[int]:
-    if not 1 <= len(args) <= 3 or not all(isinstance(a, int) and not isinstance(a, bool) for a in args):
-        raise MathError("range() takes 1-3 integers")
-    r = range(*args)
-    if len(r) > MAX_SEQUENCE:
-        raise MathError("range too long")
-    return list(r)
-
-
-def _seq(value: Any) -> list[Any]:
-    if not isinstance(value, (list, tuple)):
-        raise MathError("Expected a list")
-    return list(value)
-
-
-_FUNCS: dict[str, Callable[..., Any]] = {
-    "abs": lambda x: abs(_number(x)),
-    "round": lambda x, n=0: round(_number(x), int(n)) if n else round(_number(x)),
-    "min": lambda *a: min(_seq(a[0]) if len(a) == 1 else a),
-    "max": lambda *a: max(_seq(a[0]) if len(a) == 1 else a),
-    "sum": lambda xs, start=0: sum(_seq(xs), start),
-    "len": lambda xs: len(_seq(xs)),
-    "int": lambda x: int(_number(x)),
-    "float": lambda x: float(_number(x)),
-    "sorted": lambda xs: sorted(_seq(xs)),
-    "list": lambda xs: _seq(xs),
-    "range": _safe_range,
-}
-
-
-class _Evaluator:
-    def __init__(self):
-        self.ops = 0
-        self.scopes: list[dict[str, Any]] = []
-
-    def tick(self) -> None:
-        self.ops += 1
-        if self.ops > MAX_OPS:
-            raise MathError("Expression does too much work")
-
-    def lookup(self, name: str) -> Any:
-        for scope in reversed(self.scopes):
-            if name in scope:
-                return scope[name]
-        if name in _CONSTANTS:
-            return _CONSTANTS[name]
-        raise MathError(f"Unknown name {name!r}")
-
-    def eval(self, node: ast.AST) -> Any:
-        self.tick()
-        match node:
-            case ast.Constant(value=value):
-                if isinstance(value, (int, float)) and not isinstance(value, complex):
-                    return value
-                raise MathError("Only numbers are allowed")
-            case ast.Name(id=name):
-                return self.lookup(name)
-            case ast.Attribute(value=ast.Name(id="math"), attr=attr) if attr in ("pi", "e", "tau", "inf"):
-                return _CONSTANTS[attr]
-            case ast.BinOp(left=left, op=op, right=right):
-                fn = _BIN_OPS.get(type(op))
-                if fn is None:
-                    raise MathError(f"Operator {type(op).__name__} is not allowed")
-                a, b = _number(self.eval(left)), _number(self.eval(right))
-                if isinstance(op, ast.Pow) and isinstance(a, int) and isinstance(b, int):
-                    if b < 0:
-                        return float(a) ** b
-                    if abs(a) > 1 and b * math.log2(abs(a)) > MAX_INT_BITS:
-                        raise MathError("Number too large")
-                if isinstance(op, ast.Mult) and isinstance(a, int) and isinstance(b, int):
-                    if a.bit_length() + b.bit_length() > MAX_INT_BITS:
-                        raise MathError("Number too large")
-                try:
-                    return _check_size(fn(a, b))
-                except (ZeroDivisionError, OverflowError, ValueError) as e:
-                    raise MathError(f"{type(e).__name__}: {e}") from e
-            case ast.UnaryOp(op=op, operand=operand):
-                fn = _UNARY_OPS.get(type(op))
-                if fn is None:
-                    raise MathError("Operator not allowed")
-                value = self.eval(operand)
-                return fn(value) if isinstance(op, ast.Not) else fn(_number(value))
-            case ast.BoolOp(op=op, values=values):
-                result: Any = None
-                for v in values:
-                    result = self.eval(v)
-                    if isinstance(op, ast.And) and not result:
-                        return result
-                    if isinstance(op, ast.Or) and result:
-                        return result
-                return result
-            case ast.Compare(left=left, ops=ops, comparators=comparators):
-                a = self.eval(left)
-                for op, comp in zip(ops, comparators):
-                    fn = _COMPARE_OPS.get(type(op))
-                    if fn is None:
-                        raise MathError("Comparison not allowed")
-                    b = self.eval(comp)
-                    if not fn(a, b):
-                        return False
-                    a = b
-                return True
-            case ast.IfExp(test=test, body=body, orelse=orelse):
-                return self.eval(body) if self.eval(test) else self.eval(orelse)
-            case ast.List(elts=elts) | ast.Tuple(elts=elts):
-                if len(elts) > MAX_SEQUENCE:
-                    raise MathError("List too long")
-                return [self.eval(e) for e in elts]
-            case ast.Subscript(value=value, slice=index):
-                seq = _seq(self.eval(value))
-                if isinstance(index, ast.Slice):
-                    parts = [self.eval(p) if p is not None else None for p in (index.lower, index.upper, index.step)]
-                    if not all(p is None or (isinstance(p, int) and not isinstance(p, bool)) for p in parts):
-                        raise MathError("Slice bounds must be integers")
-                    return seq[slice(*parts)]
-                i = self.eval(index)
-                if not isinstance(i, int) or isinstance(i, bool):
-                    raise MathError("Index must be an integer")
-                try:
-                    return seq[i]
-                except IndexError as e:
-                    raise MathError("Index out of range") from e
-            case ast.ListComp(elt=elt, generators=gens) | ast.GeneratorExp(elt=elt, generators=gens):
-                out: list[Any] = []
-                self._comprehension(elt, list(gens), out)
-                return out
-            case ast.Call(func=func, args=args, keywords=keywords):
-                if keywords:
-                    raise MathError("Keyword arguments are not allowed")
-                if any(isinstance(a, ast.Starred) for a in args):
-                    raise MathError("*args is not allowed")
-                fn = self._function(func)
-                values = [self.eval(a) for a in args]
-                try:
-                    if fn is math.factorial and values and isinstance(values[0], int) and values[0] > 1000:
-                        raise MathError("factorial argument too large")
-                    if fn in (math.comb, math.perm) and any(isinstance(v, int) and v > 100_000 for v in values):
-                        raise MathError("comb/perm arguments too large")
-                    return _check_size(fn(*values))
-                except MathError:
-                    raise
-                except (TypeError, ValueError, OverflowError, ZeroDivisionError) as e:
-                    raise MathError(f"{type(e).__name__}: {e}") from e
-            case _:
-                raise MathError(f"{type(node).__name__} is not allowed")
-
-    def _function(self, func: ast.AST) -> Callable[..., Any]:
-        match func:
-            case ast.Name(id=name) if name in _FUNCS:
-                return _FUNCS[name]
-            case ast.Attribute(value=ast.Name(id="math"), attr=attr) if attr in _MATH_FUNCS:
-                return getattr(math, attr)
-            case ast.Name(id=name) if name in _MATH_FUNCS:
-                return getattr(math, name)
-        raise MathError("Only basic functions and math.* are allowed")
-
-    def _comprehension(self, elt: ast.AST, gens: list[ast.comprehension], out: list[Any]) -> None:
-        if not gens:
-            out.append(self.eval(elt))
-            if len(out) > MAX_SEQUENCE:
-                raise MathError("List too long")
-            return
-        gen, rest = gens[0], gens[1:]
-        if not isinstance(gen.target, ast.Name) or gen.is_async:
-            raise MathError("Comprehensions need a simple loop variable")
-        for item in _seq(self.eval(gen.iter)):
-            self.tick()
-            self.scopes.append({gen.target.id: item})
-            try:
-                if all(self.eval(cond) for cond in gen.ifs):
-                    self._comprehension(elt, rest, out)
-            finally:
-                self.scopes.pop()
-
-
-def safe_eval(expression: str) -> Any:
-    """Evaluates a math expression without running any Python code.
-
-    Args:
-        expression: e.g. `sum(math.floor(l / 10) * 100 for l in range(1, 51))`.
+    The bot's agents run scripts in worker processes (`make_compute_tool`); this is for
+    tests and quick checks.
 
     Returns:
-        The value.
+        The last expression's value, or a dict of the assigned variables when the
+        script doesn't end with an expression.
 
     Raises:
-        MathError: The expression uses something not allowed or is too expensive.
+        MathError: The script uses something not allowed, failed, or is too expensive.
     """
-    if not isinstance(expression, str) or not expression.strip():
-        raise MathError("Empty expression")
-    if len(expression) > MAX_EXPR_CHARS:
-        raise MathError("Expression too long")
+    _ensure_game_data()
     try:
-        tree = ast.parse(expression.strip(), mode="eval")
-    except SyntaxError as e:
-        raise MathError(f"Syntax error: {e.msg}") from e
-    return _Evaluator().eval(tree.body)
+        return lang.run_script(expression, results).value
+    except lang.ScriptError as e:
+        raise MathError(str(e)) from None
 
 
-def make_eval_math_tool() -> Tool:
-    """Build the `eval_math` tool shared by the orchestrator, researcher and data agents.
+_COMPUTE_BASE = (
+    "Run a Python-like script and get its result. Use it for all math, counting, sorting, dates "
+    "and random picks (never pick or calculate in your head). It runs in a sandbox for up to "
+    "{timeout} seconds, so simulations and brute-force searches are fine.\n"
+    "Write normal Python: statements on new lines or separated by ';', if/elif/else, for/while "
+    "with break/continue, def/return, lambda, try/except/else/finally, raise, +=, tuple "
+    "unpacking, comprehensions, f-strings with simple specs (f'{{x:,}}', f'{{x:.1f}}', "
+    "f'{{x:>8}}', f'{{p:.1%}}'), print(). The result is the last line's value (or every variable "
+    "if the last line is a statement) plus anything printed.\n"
+    "Values: numbers, strings, True/False/None, lists, dicts (tuples and sets become lists). No "
+    "class, with, global, yield, other modules, or attributes besides those listed.\n"
+    "Builtins: abs round min max sum len int float str bool list tuple dict set sorted reversed "
+    "range zip enumerate any all filter map divmod pow chr ord isinstance next print. "
+    "sorted/min/max take key= and reverse=/default=.\n"
+    "Methods: str lower upper title capitalize strip lstrip rstrip split rsplit splitlines join "
+    "replace startswith endswith count find isdigit isalpha isalnum ljust rjust center zfill; "
+    "list index count append extend insert pop remove sort(key=, reverse=) reverse copy; dict get "
+    "keys values items pop setdefault update copy. No str.format or %; use f-strings.\n"
+    "Modules (import is optional): math.*; random: random uniform randint randrange choice "
+    "choices(xs, weights, k=) sample(xs, k) shuffle(xs) (returns a copy); statistics: mean fmean "
+    "median mode stdev pstdev variance pvariance quantiles(xs, n=); itertools: accumulate "
+    "combinations permutations product(repeat=) chain pairwise; time: now() (unix seconds), "
+    "parse(iso) -> seconds, iso(seconds), since(t), until(t), duration(seconds) -> '3h 12m'; "
+    "game: exp_for_level(n) (exp from level n-1 to n), exp_between(a, b) (exp from the start of "
+    "level a to level b), item_value(name) (credit value or None), max_level.\n"
+    "Examples:\n"
+    "- random.choice(['ana', 'bob', 'cy'])\n"
+    "- price = 1200; qty = 7; f'{{qty}} x {{price:,}} = {{price * qty:,}}'\n"
+    "- next(lvl for lvl in range(51, game.max_level + 1) if game.exp_between(50, lvl) > 5_000_000)\n"
+)
+_COMPUTE_RESULTS = (
+    "- sorted(r2['players'], key=lambda p: p['level'], reverse=True)[:5]\n"
+    "- counts = {{}}\n  for p in r2['players']:\n      counts[p['skill']] = counts.get(p['skill'], 0) + 1\n  counts\n"
+    "Earlier data and KB tool results are named [r1], [r2], ... in their output; use them in a "
+    "script by name (r2['players']) instead of copying numbers. Only your own results are visible.\n"
+)
+_COMPUTE_PLAIN = (
+    "- players = [{{'name': 'ana', 'level': 9}}, {{'name': 'bob', 'level': 30}}]; "
+    "sorted(players, key=lambda p: p['level'], reverse=True)[:5]\n"
+)
+MAX_OUTPUT_CHARS = lang.MAX_OUTPUT_CHARS
+_COMPUTE_END = f"Output is cut at {MAX_OUTPUT_CHARS} characters."
 
-    It is the closest thing to a script tool any agent gets, and it still runs no
-    Python: `safe_eval()` interprets the AST itself.
+
+def _configured_timeout() -> float:
+    try:
+        from bot.config import get_settings
+
+        return float(get_settings().ai_help_compute_timeout_seconds)
+    except Exception:
+        return 60.0
+
+
+def make_compute_tool(*, results: bool = False, pool: ComputePool | None = None) -> Tool:
+    """Build the `compute` tool shared by the orchestrator, researcher and data agents.
+
+    It is the closest thing to a script tool any agent gets, and it still runs no Python:
+    `scripting/lang.py` interprets the AST itself, in a worker process from
+    `scripting/pool.py`, so a long script never blocks the bot. Before it runs, the tool
+    extends the `!ask` deadline (`EXTEND_DEADLINE`) so a long script isn't cut off.
+
+    Args:
+        results: Whether the calling agent's loop names its tool results (`r1`, ...), so
+            the description may mention them and scripts may read them.
+        pool: The worker pool; `get_pool()` when omitted.
 
     Returns:
-        A `Tool` named `"eval_math"` taking one `expression` string.
+        A `Tool` named `"compute"` taking one `expression` string. The agent loops still
+        accept calls to its old name, `eval_math`.
     """
-    async def eval_math(expression: str) -> Any:
-        return {"result": repr(safe_eval(expression))}
+    async def compute(expression: str) -> Any:
+        runner = pool or get_pool()
+        named: dict[str, Any] | None = None
+        if results:
+            store = TOOL_RESULTS.get() or {}
+            named = {name: store[name] for name in set(_RESULT_REF.findall(str(expression))) if name in store}
+        extend = EXTEND_DEADLINE.get()
+        if extend is not None:
+            extend(runner.timeout + 30)
+        try:
+            return await runner.run(expression, named or None)
+        except ComputeError as e:
+            raise MathError(str(e)) from None
 
+    timeout = pool.timeout if pool is not None else _configured_timeout()
+    description = (
+        _COMPUTE_BASE.format(timeout=f"{timeout:g}")
+        + (_COMPUTE_RESULTS if results else _COMPUTE_PLAIN).format()
+        + _COMPUTE_END
+    )
     return Tool(
-        "eval_math",
-        "Evaluate a math expression safely (arithmetic, math.*, sum/min/max, comprehensions over range).",
+        "compute",
+        description,
         {"type": "object", "properties": {"expression": {"type": "string"}}, "required": ["expression"]},
-        eval_math,
+        compute,
     )

@@ -2,7 +2,7 @@
 
 Its tools only read: the game's query server (through each `RFChannel`), the
 RavenNest API (`ravenpy`), ravenpy's item definitions, `data/item_values.json`,
-and a local `eval_math` expression evaluator (no Python runs).
+and the `compute` script tool (no Python runs).
 It never sends anything to the game, chat or the middleman.
 """
 
@@ -25,7 +25,7 @@ from bot import multichat_command
 from bot.ai_help.client import OpenCodeGoClient, ToolError, run_agent_loop
 from bot.ai_help.document import BORKEDBIN_MARKDOWN_GUIDE, DraftDocument, make_document_tool
 from bot.ai_help.kb import KBStore, make_feedback_tool
-from bot.ai_help.sandbox import make_eval_math_tool
+from bot.ai_help.sandbox import make_compute_tool
 from bot.ai_help.transcript import Transcript
 from bot.ai_help.types import AskContext, Tool, make_time_tool
 from database.models import User, UserCredits
@@ -85,8 +85,12 @@ def _normalize_token(value: str) -> str:
 SYSTEM_PROMPT = """You look up live Ravenfall data for a Twitch chat help bot.
 Use the tools to answer the question, then reply with a short, accurate, plain-text summary of
 the facts found (numbers, names, states). Say plainly when something could not be found.
-Use eval_math for any arithmetic (totals, averages, exp per level, percent changes) instead of
-calculating it in your head.
+Use compute for any arithmetic (totals, averages, exp per level, percent changes), counting,
+sorting or filtering instead of doing it in your head, and for any random pick (random.choice,
+random.sample). It runs Python-like scripts with loops and functions, and has game.exp_between
+and game.item_value.
+Each JSON tool result is tagged [r1], [r2], ... in order; in compute you can read one by name
+(e.g. sorted(r2["players"], key=lambda p: p["level"])[:5]) instead of copying numbers by hand.
 You can look up managed towns (boosts, tiers, versions, desync, islands, town redeemables,
 dungeon/raid/ferry state), live town players (sorted by level, skill, or idle time, with skill exp),
 stream quests, town bot state (scroll queue, restart countdown, shared stock coins/items/scrolls,
@@ -2113,7 +2117,7 @@ class DataAgent:
         """
         tools = self.live_data_tools(ctx)
         tools.append(make_time_tool())
-        tools.append(make_eval_math_tool())
+        tools.append(make_compute_tool(results=True))
         if document is not None:
             tools.append(make_document_tool(document, agent="data", transcript=transcript, edit_token=edit_token))
         if self.kb is not None:
@@ -2208,6 +2212,7 @@ class DataAgent:
             transcript=transcript,
             agent="data",
             drain_steer=drain_steer,
+            name_results=True,
         )
 
     async def run(

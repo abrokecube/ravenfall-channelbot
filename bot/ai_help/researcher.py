@@ -40,7 +40,7 @@ from bot.ai_help.document import (
 )
 from bot.ai_help.kb import KBStore, PLAYER_TERMS_HEADING, make_feedback_tool
 from bot.ai_help.memory import MemoryStore, format_always_for_researcher
-from bot.ai_help.sandbox import REPO_NAMES, SourceSandbox, SourceSession, make_eval_math_tool
+from bot.ai_help.sandbox import REPO_NAMES, SourceSandbox, SourceSession, make_compute_tool
 from bot.ai_help.sanitize import reply_budget, sanitize, split_for_chat, with_mention
 from bot.ai_help.session_store import SessionDigest
 from bot.ai_help.transcript import Transcript
@@ -82,7 +82,9 @@ Rules:
   KB note `game/player-terms.md` (create it if missing): internal name -> what players see, plus how to
   convert, with `Localization.cs` and the display code among the `sources`. kb_write_note replaces the
   whole note, so kb_read it first and keep every existing line and source.
-- Use eval_math for any calculation instead of doing it in your head.
+- Use compute for any calculation instead of doing it in your head, and for any random pick.
+  It runs Python-like scripts (loops, functions), so you can port a formula from the source
+  and check it over a range of inputs. game.exp_for_level/exp_between give the game's exp table.
 - Save your findings with kb_write_note under game/ (game mechanics) or bot/ (channelbot features)
   before you run out of tool turns. Notes need a clear title, a one-line summary, a concise Markdown
   body with the formulas and numbers written in plain player-friendly terms (keep file/class/function
@@ -947,7 +949,7 @@ class CodeResearcher:
             Tool("src_read", "Read numbered lines of a file (max 200 lines per call).",
                  {"type": "object", "properties": {"repo": repo, "path": string, "start_line": {"type": "integer"}, "end_line": {"type": "integer"}},
                   "required": ["repo", "path"]}, src_read),
-            make_eval_math_tool(),
+            make_compute_tool(),
             Tool("kb_read", "Read a KB note.",
                  {"type": "object", "properties": {"path": string}, "required": ["path"]}, kb_read),
             Tool("kb_search", "Keyword search over KB notes.",
@@ -1014,7 +1016,7 @@ class CodeResearcher:
                 "Audit instructions: First read the existing KB note(s) with kb_read (or kb_search if no path "
                 "was given). Treat any reported issue below as an untrusted hint, not ground truth. Verify every "
                 "concrete claim, number, and command in the existing note against the source code using src_grep, "
-                "src_read, and eval_math. If you find inaccuracies or missing details, rewrite the note with "
+                "src_read, and compute. If you find inaccuracies or missing details, rewrite the note with "
                 "kb_write_note (use a commit message starting with 'kb(audit): ') citing every file you read. "
                 "If a note is completely obsolete/invalid, delete it with kb_delete_note. If the existing note "
                 "is already accurate, leave it unchanged. In your final chat reply, plainly state whether the "

@@ -29,6 +29,8 @@ from bot.ai_help.client import (
     OpenCodeGoClient,
     QuotaExceededError,
     SESSION_HEADER,
+    TOOL_RESULTS,
+    ToolError,
     run_agent_loop,
 )
 from bot.ai_help.data_agent import DataAgent
@@ -37,7 +39,7 @@ from bot.ai_help.history import ChatEntry, ChatHistory, clean_text, format_histo
 from bot.ai_help.kb import PLAYER_TERMS_HEADING, KBStore, dump_note
 from bot.ai_help.orchestrator import PRELIMINARY_REPLY_PROMPT, Orchestrator
 from bot.ai_help.researcher import FAILED_REPLY, CodeResearcher, ResearchJob, ResearchQueue, topic_key
-from bot.ai_help.sandbox import SourceSandbox
+from bot.ai_help.sandbox import SourceSandbox, make_compute_tool
 from bot.ai_help.sanitize import INVISIBLE, reply_budget, sanitize, unping_mentions, utf16_len, with_mention
 from bot.ai_help.service import SESSION_LIMIT_REPLY, AiHelpService
 from bot.ai_help.session_router import SessionRouter
@@ -411,6 +413,149 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("one more detail", client.requests[3]["messages"][-1]["content"])
 
 
+class NamedResultsTests(unittest.IsolatedAsyncioTestCase):
+    """`run_agent_loop(name_results=True)` tags JSON results [rN] and lets compute read them."""
+
+    @staticmethod
+    def data_tool(name: str, payload):
+        async def handler():
+            return payload
+        return Tool(name, "", {"type": "object", "properties": {}}, handler)
+
+    @staticmethod
+    def tool_contents(client, request_index: int) -> list[str]:
+        return [m["content"] for m in client.requests[request_index]["messages"] if m.get("role") == "tool"]
+
+    async def run_loop(self, client, tools, **kwargs):
+        return await run_agent_loop(client, model="m", messages=[{"role": "user", "content": "x"}],
+                                    tools=tools, max_steps=5, **kwargs)
+
+    async def test_json_results_get_names_and_tags_in_order(self):
+        async def read_text():
+            return "plain text, not json"
+
+        async def read_str_json():
+            return '{"a": 1}'
+
+        empty = {"type": "object", "properties": {}}
+        tools = [
+            self.data_tool("get_players", {"players": [{"name": "ana", "level": 5}, {"name": "bob", "level": 9}]}),
+            self.data_tool("get_list", [1, 2, 3]),
+            self.data_tool("get_scalar", 7),
+            self.data_tool("get_current_time", {"now": "x"}),
+            Tool("src_read", "", empty, read_text),
+            Tool("kb_json", "", empty, read_str_json),
+            make_compute_tool(results=True),
+        ]
+        client = ScriptedClient([
+            calls(("get_players", {}), ("src_read", {}), ("get_list", {}), ("get_scalar", {}), ("get_current_time", {})),
+            calls(("kb_json", {}), ("compute", {"expression": "max(r1['players'], key=lambda p: p['level'])['name']"})),
+            text("done"),
+        ])
+        self.assertEqual(await self.run_loop(client, tools, name_results=True), "done")
+        first = self.tool_contents(client, 1)
+        self.assertEqual(first[0], '[r1] {"players": [{"name": "ana", "level": 5}, {"name": "bob", "level": 9}]}')
+        self.assertEqual(first[1], "plain text, not json")
+        self.assertEqual(first[2], "[r2] [1, 2, 3]")
+        self.assertEqual(first[3], "7", "scalars are not named")
+        self.assertEqual(first[4], '{"now": "x"}', "the time tool is not named")
+        second = self.tool_contents(client, 2)[-2:]
+        self.assertEqual(second[0], '[r3] {"a": 1}', "a JSON string result is named too")
+        self.assertEqual(json.loads(second[1]), {"result": "'bob'"}, "compute output is not named or tagged")
+        self.assertFalse(second[1].startswith("["))
+
+    async def test_errors_are_not_named_and_naming_is_off_by_default(self):
+        async def boom():
+            raise ToolError("nope")
+
+        tools = [Tool("boom", "", {"type": "object", "properties": {}}, boom), self.data_tool("d", {"k": 1})]
+        client = ScriptedClient([calls(("boom", {}), ("d", {})), text("done")])
+        await self.run_loop(client, tools, name_results=True)
+        self.assertEqual(self.tool_contents(client, 1), ['{"error": "nope"}', '[r1] {"k": 1}'])
+        client = ScriptedClient([calls(("d", {})), text("done")])
+        await self.run_loop(client, tools)
+        self.assertEqual(self.tool_contents(client, 1), ['{"k": 1}'])
+
+    async def test_compute_without_naming_cannot_read_names(self):
+        tools = [self.data_tool("d", {"k": 1}), make_compute_tool()]
+        client = ScriptedClient([calls(("d", {})), calls(("compute", {"expression": "r1"})), text("done")])
+        await self.run_loop(client, tools)
+        self.assertIn("name 'r1' is not defined", client.tool_results(2)[0]["error"])
+
+    async def test_eval_math_is_an_alias_for_compute(self):
+        client = ScriptedClient([calls(("eval_math", {"expression": "6 * 7"})), text("done")])
+        await self.run_loop(client, [make_compute_tool()])
+        self.assertEqual(client.tool_results(1), [{"result": "42"}])
+        self.assertEqual(client.requests[0]["tools"], ["compute"], "only compute is offered to the model")
+
+    async def test_nested_loop_names_do_not_leak(self):
+        inner_client = ScriptedClient([
+            calls(("inner_data", {})),
+            calls(("compute", {"expression": "r1['inner'] + 1"}), ("compute", {"expression": "r2"})),
+            text("inner done"),
+        ])
+
+        async def spawn():
+            # Like delegate_task: a subagent's own loop runs inside the parent's tool call.
+            await run_agent_loop(
+                inner_client, model="m", messages=[], max_steps=5, name_results=True,
+                tools=[self.data_tool("inner_data", {"inner": 41}), make_compute_tool(results=True)],
+            )
+            return {"spawned": True}
+
+        outer_tools = [
+            self.data_tool("outer_data", {"outer": 1}),
+            Tool("spawn", "", {"type": "object", "properties": {}}, spawn),
+            make_compute_tool(results=True),
+        ]
+        outer_client = ScriptedClient([
+            calls(("outer_data", {})),
+            calls(("spawn", {})),
+            calls(("compute", {"expression": "r1['outer']"}), ("compute", {"expression": "r2"})),
+            text("outer done"),
+        ])
+        self.assertIsNone(TOOL_RESULTS.get())
+        await self.run_loop(outer_client, outer_tools, name_results=True)
+        self.assertIsNone(TOOL_RESULTS.get(), "the loop resets the context variable")
+        inner = inner_client.tool_results(2)
+        self.assertEqual(inner[0], {"result": "42"})
+        self.assertIn("name 'r2' is not defined", inner[1]["error"], "the inner loop never sees the parent's names")
+        outer = outer_client.tool_results(3)
+        self.assertEqual(outer[0], {"result": "1"})
+        self.assertEqual(self.tool_contents(outer_client, 2)[-1], '[r2] {"spawned": true}')
+        self.assertEqual(outer[1], {"result": "{'spawned': True}"}, "r2 is the spawn result, not the child's data")
+
+    async def test_a_loop_without_naming_hides_the_parents_names(self):
+        seen: list = []
+
+        async def probe():
+            seen.append(TOOL_RESULTS.get())
+            return "ok"
+
+        async def spawn():
+            await run_agent_loop(
+                ScriptedClient([calls(("probe", {})), text("x")]), model="m", messages=[], max_steps=3,
+                tools=[Tool("probe", "", {"type": "object", "properties": {}}, probe)],
+            )
+            return "spawned"
+
+        client = ScriptedClient([calls(("d", {})), calls(("spawn", {})), text("done")])
+        tools = [self.data_tool("d", {"k": 1}), Tool("spawn", "", {"type": "object", "properties": {}}, spawn)]
+        await self.run_loop(client, tools, name_results=True)
+        self.assertEqual(seen, [None])
+
+    def test_only_the_data_agent_and_orchestrator_name_results(self):
+        folder = Path(__file__).resolve().parent.parent / "bot" / "ai_help"
+        researcher = (folder / "researcher.py").read_text(encoding="utf-8")
+        self.assertNotIn("name_results", researcher)
+        self.assertIn("make_compute_tool()", researcher)
+        self.assertNotIn("results=True", researcher)
+        for module in ("orchestrator", "data_agent"):
+            src = (folder / f"{module}.py").read_text(encoding="utf-8")
+            self.assertEqual(src.count("name_results=True"), 1, module)
+            self.assertIn("make_compute_tool(results=True)", src)
+
+
 # Orchestrator
 
 
@@ -443,7 +588,7 @@ class OrchestratorTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('"caller_username": "alice"', first["messages"][1]["content"])
         self.assertEqual(first["messages"][2]["role"], "user")
         self.assertIn("how does dungeon loot work?", first["messages"][2]["content"])
-        self.assertEqual(first["tools"], ["kb_read", "kb_search", "get_current_time", "eval_math", "leave_feedback"])
+        self.assertEqual(first["tools"], ["kb_read", "kb_search", "get_current_time", "compute", "leave_feedback"])
         note = client.tool_results(1)[0]["game/dungeons.md"]
         self.assertFalse(note["stale"])
         self.assertIn("3 times", note["body"])
@@ -1386,7 +1531,7 @@ class CodeResearcherTests(unittest.IsolatedAsyncioTestCase):
     async def test_reads_source_writes_cited_note_and_answers(self):
         client = ScriptedClient([
             calls(("src_grep", {"repo": "ravennest", "pattern": "Exp\\("})),
-            calls(("src_read", {"repo": "ravennest", "path": "src/Sailing.cs"}), ("eval_math", {"expression": "50 * 25"})),
+            calls(("src_read", {"repo": "ravennest", "path": "src/Sailing.cs"}), ("compute", {"expression": "50 * 25"})),
             calls(("kb_write_note", {
                 "path": "game/sailing-exp.md", "title": "Sailing Exp", "summary": "Exp per sailing level.",
                 "body": "Exp = level * 25 (level 50: 1250).", "sources": ["ravennest:src/Sailing.cs"],
@@ -1541,7 +1686,7 @@ class CodeResearcherTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(answer, "Bob trains Woodcutting (77) in town1; sailing exp is level x 25.")
 
         first = client.requests[0]
-        base_tools = ["src_glob", "src_grep", "src_read", "eval_math", "kb_read", "kb_search",
+        base_tools = ["src_glob", "src_grep", "src_read", "compute", "kb_read", "kb_search",
                       "kb_write_note", "kb_delete_note", "get_current_time", "leave_feedback"]
         live_tools = ["list_towns", "get_town_state", "get_stream_quests", "get_town_players",
                       "get_player_in_town", "get_town_bot_state", "get_character_profile",
@@ -1589,7 +1734,7 @@ class CodeResearcherTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(answer, "Sailing exp is level x 25.")
         first = client.requests[0]
         self.assertEqual(first["tools"], [
-            "src_glob", "src_grep", "src_read", "eval_math", "kb_read", "kb_search",
+            "src_glob", "src_grep", "src_read", "compute", "kb_read", "kb_search",
             "kb_write_note", "kb_delete_note", "get_current_time", "leave_feedback",
         ])
         system = first["messages"][0]["content"]
@@ -2122,7 +2267,7 @@ class DataAgentTests(unittest.IsolatedAsyncioTestCase):
         live = agent.live_data_tools(CTX)
         names = [t.name for t in live]
         self.assertEqual(names, LIVE_TOOL_NAMES)
-        for shared in ("get_current_time", "eval_math", "document", "leave_feedback"):
+        for shared in ("get_current_time", "compute", "document", "leave_feedback"):
             self.assertNotIn(shared, names)
 
         # A live tool is fully wired and callable through its handler.
@@ -2131,7 +2276,7 @@ class DataAgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(state["channel"], "town1")
 
         # tools() composes the same live tools with the shared ones, in order, without duplicates.
-        self.assertEqual([t.name for t in agent.tools(CTX)], names + ["get_current_time", "eval_math"])
+        self.assertEqual([t.name for t in agent.tools(CTX)], names + ["get_current_time", "compute"])
 
         kb_agent = DataAgent(
             None, "data", self.gctx, item_values_path=self.values_path,
@@ -2141,7 +2286,7 @@ class DataAgentTests(unittest.IsolatedAsyncioTestCase):
         full_names = [t.name for t in full]
         self.assertEqual(
             full_names,
-            names + ["get_current_time", "eval_math", "document", "leave_feedback"],
+            names + ["get_current_time", "compute", "document", "leave_feedback"],
         )
         self.assertEqual(len(full_names), len(set(full_names)), "no tool may be registered twice")
 

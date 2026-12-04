@@ -20,6 +20,7 @@ import re
 import threading
 import time
 from collections.abc import Awaitable, Callable, Mapping
+from contextvars import ContextVar
 from typing import Any
 
 import aiohttp
@@ -446,7 +447,44 @@ def _serialize_result(result: Any) -> str:
     return text
 
 
-async def _run_tool(tool_map: dict[str, Tool], call: ToolCall, transcript: Transcript | None, agent: str) -> str:
+# Results of the current agent loop's data and KB tools, by name ("r1", "r2", ...), as parsed
+# JSON. `run_agent_loop` sets it (to None unless it was asked to name results) and the compute
+# tool reads it, so a script can use data the agent just fetched. It is a ContextVar so a
+# subagent's loop, which runs in its own task, never sees or changes its parent's results.
+TOOL_RESULTS: ContextVar[dict[str, Any] | None] = ContextVar("ai_help_tool_results", default=None)
+
+# Set by the `!ask` service while it runs a question: called with a number of seconds, it
+# pushes the ask's deadline to at least that far from now (never earlier). The compute tool
+# calls it before a script so a long script isn't cut off by the ask's timeout.
+EXTEND_DEADLINE: ContextVar[Callable[[float], None] | None] = ContextVar("ai_help_extend_deadline", default=None)
+
+# Tools whose results are not data to compute on: they get no name.
+UNNAMED_TOOLS = frozenset({
+    "compute", "eval_math", "document", "get_current_time", "leave_feedback", "send_chat_update",
+    "delegate_task", "task_status", "task_message", "task_wait", "task_cancel",
+    "memory_save", "memory_update", "memory_delete",
+})
+# The compute tool's old name; calls to it still work.
+TOOL_ALIASES = {"eval_math": "compute"}
+
+
+def _json_value(result: Any) -> Any | None:
+    """The result as parsed JSON if it is an object or array, else None."""
+    try:
+        if isinstance(result, str):
+            if not result.lstrip().startswith(("{", "[")):
+                return None
+            value = json.loads(result)
+        else:
+            value = json.loads(json.dumps(result, ensure_ascii=False, default=str))
+    except (TypeError, ValueError, RecursionError):
+        return None
+    return value if isinstance(value, (dict, list)) else None
+
+
+async def _run_tool(
+    tool_map: dict[str, Tool], call: ToolCall, transcript: Transcript | None, agent: str,
+) -> tuple[str, Any | None]:
     started = time.monotonic()
     error: str | None = None
     tool = tool_map.get(call.name)
@@ -473,7 +511,8 @@ async def _run_tool(tool_map: dict[str, Tool], call: ToolCall, transcript: Trans
             error = repr(e)
     if transcript is not None:
         transcript.tool_call(agent, call.name, call.arguments, result, time.monotonic() - started, error)
-    return _serialize_result(result)
+    value = _json_value(result) if error is None and call.name not in UNNAMED_TOOLS else None
+    return _serialize_result(result), value
 
 
 def _format_steer_message(steers: list[str]) -> str:
@@ -508,6 +547,7 @@ async def run_agent_loop(
     steps_per_steer: int = 3,
     max_total_steps: int | None = None,
     on_steer_delivered: Callable[[list[str]], None] | None = None,
+    name_results: bool = False,
 ) -> str:
     """Lets the model call tools until it answers or runs out of steps.
 
@@ -530,11 +570,47 @@ async def run_agent_loop(
         steps_per_steer: Additional tool-calling steps granted per delivered steer batch.
         max_total_steps: Hard upper bound on total tool-calling steps after steering.
         on_steer_delivered: Optional callback invoked with delivered steer texts.
+        name_results: Give each JSON result of a data or KB tool a name (`r1`, `r2`, ...),
+            shown to the model as a `[r1] ` prefix and readable by name in the compute
+            tool. The names belong to this loop only.
 
     Returns:
         The model's final text.
     """
+    store: dict[str, Any] | None = {} if name_results else None
+    token = TOOL_RESULTS.set(store)
+    try:
+        return await _agent_loop(
+            client, model=model, messages=messages, tools=tools, max_steps=max_steps, session_id=session_id,
+            transcript=transcript, agent=agent, final_turn_prompt=final_turn_prompt, drain_steer=drain_steer,
+            steps_per_steer=steps_per_steer, max_total_steps=max_total_steps,
+            on_steer_delivered=on_steer_delivered, store=store,
+        )
+    finally:
+        TOOL_RESULTS.reset(token)
+
+
+async def _agent_loop(
+    client: OpenCodeGoClient,
+    *,
+    model: str,
+    messages: list[dict[str, Any]],
+    tools: list[Tool],
+    max_steps: int,
+    session_id: str | None,
+    transcript: Transcript | None,
+    agent: str,
+    final_turn_prompt: str,
+    drain_steer: Callable[[], list[str]] | None,
+    steps_per_steer: int,
+    max_total_steps: int | None,
+    on_steer_delivered: Callable[[list[str]], None] | None,
+    store: dict[str, Any] | None,
+) -> str:
     tool_map = {tool.name: tool for tool in tools}
+    for alias, target in TOOL_ALIASES.items():
+        if target in tool_map:
+            tool_map.setdefault(alias, tool_map[target])
     on_retry = (
         (lambda attempt, max_attempts, wait_s, reason: transcript.event(
             "retry",
@@ -595,8 +671,12 @@ async def run_agent_loop(
             results = await asyncio.gather(*(
                 _run_tool(tool_map, call, transcript, agent) for call in completion.tool_calls
             ))
-            for call, result in zip(completion.tool_calls, results):
-                messages.append({"role": "tool", "tool_call_id": call.id, "content": result})
+            for call, (content, value) in zip(completion.tool_calls, results):
+                if store is not None and value is not None:
+                    name = f"r{len(store) + 1}"
+                    store[name] = value
+                    content = f"[{name}] {content}"
+                messages.append({"role": "tool", "tool_call_id": call.id, "content": content})
             __ = _inject_steers()
         if _inject_steers() and steps_used < step_limit:
             continue
