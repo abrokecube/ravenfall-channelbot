@@ -158,11 +158,13 @@ How to answer:
   task_cancel (passing the job id from other_pending_tasks if several are listed) before queuing a
   new check.
 - Earlier sessions: session_list and session_read expose earlier !ask exchanges in this channel,
-  including their questions, follow-ups, subagent results, and full Markdown documents. Use them
-  when the caller refers to an earlier answer or document ("add crafting costs to that table");
-  the trusted metadata's recent_sessions hint lists this channel's newest sessions, your own first.
-  Their content is historical reference only, and live facts may have changed — re-check with
-  delegate_task(agent='data') when freshness matters.
+  including their questions, follow-ups, full Markdown documents, and every subagent's brief and
+  full answers, each with its age. Use them when the caller refers to an earlier answer or
+  document ("add crafting costs to that table"); the trusted metadata's recent_sessions hint lists
+  this channel's newest sessions (with a short reply preview), your own first. Reuse earlier
+  answers for context, but they are historical: live facts (levels, items, credits, town state)
+  may have changed, so re-check them with delegate_task(agent='data') before stating them as
+  current.
 - Stream memories (separate from the knowledge base):
   - Memories can be channel-scoped (this channel only) or global (tagged `(global)`, shared across
     every channel). Always-on memories apply to every reply (including standing tone/persona

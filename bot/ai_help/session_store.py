@@ -44,6 +44,7 @@ RECENT_SESSIONS_LIMIT = 3
 RECENT_SESSION_MAX_AGE_S = 7200.0
 QUESTION_PREVIEW_CHARS = 200
 REPLY_PREVIEW_CHARS = 160
+RECENT_REPLY_PREVIEW_CHARS = 120
 DOCUMENT_CONTENT_CAP = 64 * 1024
 REDACTED_PRIVATE_NOTE = "[omitted: that exchange included the original caller's private data]"
 HISTORY_NOTE = (
@@ -72,6 +73,39 @@ def _preview(text: str | None, limit: int) -> str:
     return clean if len(clean) <= limit else clean[: limit - 1] + "…"
 
 
+def _age_text(seconds: float) -> str:
+    """A short "12m ago" style age."""
+    s = max(0, int(seconds))
+    if s < 60:
+        return f"{s}s ago"
+    if s < 3600:
+        return f"{s // 60}m ago"
+    if s < 86400:
+        return f"{s // 3600}h ago"
+    return f"{s // 86400}d ago"
+
+
+def _redact_subagent(entry: dict[str, Any]) -> dict[str, Any]:
+    """A subagent entry with its summary and run answers hidden (briefs stay)."""
+    out = dict(entry)
+    if out.get("summary"):
+        out["summary"] = REDACTED_PRIVATE_NOTE
+    runs = out.get("runs")
+    if isinstance(runs, list):
+        out["runs"] = [
+            {**run, "answer": REDACTED_PRIVATE_NOTE} if isinstance(run, dict) and run.get("answer") else run
+            for run in runs
+        ]
+    return out
+
+
+def _run_answers(entry: dict[str, Any]) -> list[str]:
+    runs = entry.get("runs")
+    if not isinstance(runs, list):
+        return []
+    return [str(run["answer"]) for run in runs if isinstance(run, dict) and run.get("answer")]
+
+
 @dataclass
 class SessionDigest:
     """A compact summary of one finished `!ask`/research/audit session.
@@ -90,7 +124,10 @@ class SessionDigest:
         notes_read: KB note paths consulted.
         notes_written: KB note paths the researcher wrote.
         wiki_read: Wiki pages consulted.
-        subagents: Compact subagent entries (`task_id`, `agent`, `title`, `state`, `summary`).
+        subagents: Subagent entries (`task_id`, `agent`, `title`, `state`, `summary`,
+            `notes_written`, and since richer digests `task`, `town`, `target_user`,
+            `child_session_id`, `finished_at`, and `runs` with each run's
+            `question`, `answer`, `state`, `finished_at`). Older digests lack the newer keys.
         document_title: Title of the session's published Markdown document.
         document_content: Full document Markdown (capped at 64 KB).
         paste_url: The document's paste URL, when published.
@@ -195,10 +232,7 @@ class SessionDigest:
         )
         if same_caller or not self.has_private_caller_data:
             return self
-        redacted_subagents = [
-            {**entry, "summary": REDACTED_PRIVATE_NOTE} if entry.get("summary") else dict(entry)
-            for entry in self.subagents
-        ]
+        redacted_subagents = [_redact_subagent(entry) for entry in self.subagents]
         return replace(
             self,
             final_reply=REDACTED_PRIVATE_NOTE,
@@ -280,7 +314,8 @@ class SessionHistoryStore:
             max_age_s: Only sessions finished within this window (default 2 hours).
 
         Returns:
-            Newest-first `[{session_id, caller, age_s, question, has_document, paste_url}]`.
+            Newest-first `[{session_id, caller, age_s, question, reply, has_document,
+            paste_url}]`; `reply` is redacted for other viewers of private sessions.
         """
         key = self._channel_key(channel_id, channel_name)
         now = self._now()
@@ -303,6 +338,7 @@ class SessionHistoryStore:
                 "caller": d.caller_username,
                 "age_s": max(0, int(now - _parse_ts(d.finished_at))),
                 "question": _preview(d.question, 80),
+                "reply": _preview(d.redacted_for(caller_user_id).final_reply, RECENT_REPLY_PREVIEW_CHARS),
                 "has_document": bool(d.document_content),
                 "paste_url": d.paste_url,
             }
@@ -327,7 +363,7 @@ class SessionHistoryStore:
             channel_id: The current channel's id.
             channel_name: The current channel's name.
             query: Case-insensitive keyword filter over question, steers, reply,
-                document title, and subagent titles.
+                document title, subagent titles, and subagent run answers.
             caller: Optional caller username filter (already resolved from "me").
             reader_user_id: Current caller's Twitch user id, for redacting private sessions.
             limit: Maximum entries, capped at 15.
@@ -364,6 +400,7 @@ class SessionHistoryStore:
             *digest.steers,
             *digest.interim_replies,
             *(str(s.get("title") or "") for s in digest.subagents),
+            *(answer for s in digest.subagents for answer in _run_answers(s)),
         ]
         return any(needle in h.lower() for h in haystacks)
 
@@ -391,6 +428,7 @@ class SessionHistoryStore:
         ctx: AskContext,
         *,
         include_document: bool = True,
+        include_subagents: bool = True,
         doc_start_line: int | None = None,
         doc_end_line: int | None = None,
     ) -> dict[str, Any]:
@@ -400,6 +438,8 @@ class SessionHistoryStore:
             session_id: The session id from `session_list` or `recent_sessions`.
             ctx: Trusted facts about the current caller.
             include_document: Whether to include the session's Markdown document.
+            include_subagents: Whether to include the children's answers (their
+                summaries and runs); their briefs and states are always listed.
             doc_start_line: Optional 1-based first line of the document to return.
             doc_end_line: Optional 1-based last line of the document to return.
 
@@ -425,18 +465,20 @@ class SessionHistoryStore:
         if digest is None or not self._matches_channel(digest, ctx.channel_id, ctx.channel_name):
             raise ToolError(f"No earlier session {clean!r} in this channel.")
         safe = digest.redacted_for(ctx.caller_user_id)
+        now = self._now()
         out: dict[str, Any] = {
             "session_id": safe.session_id,
             "trigger": safe.trigger,
             "started_at": safe.started_at,
             "finished_at": safe.finished_at,
+            "age": _age_text(now - _parse_ts(safe.finished_at)),
             "caller": safe.caller_username,
             "question": safe.question,
             "steers": list(safe.steers),
             "notes_read": list(safe.notes_read),
             "notes_written": list(safe.notes_written),
             "wiki_read": list(safe.wiki_read),
-            "subagents": list(safe.subagents),
+            "subagents": [self._subagent_view(entry, now, include_subagents) for entry in safe.subagents],
             "document_title": safe.document_title,
             "paste_url": safe.paste_url,
             "interim_replies": list(safe.interim_replies),
@@ -450,6 +492,23 @@ class SessionHistoryStore:
             out["document"] = self._paginate_document(
                 safe.document_title or "", safe.document_content, doc_start_line, doc_end_line,
             )
+        return out
+
+    @staticmethod
+    def _subagent_view(entry: dict[str, Any], now: float, include_answers: bool) -> dict[str, Any]:
+        """One subagent entry for `session_read`: runs get their age, or answers are dropped."""
+        out = {k: v for k, v in entry.items() if k != "private_data"}
+        if not include_answers:
+            out.pop("summary", None)
+            out.pop("runs", None)
+            return out
+        runs = out.get("runs")
+        if isinstance(runs, list):
+            out["runs"] = [
+                {**run, "age": _age_text(now - _parse_ts(run.get("finished_at")))}
+                if isinstance(run, dict) and _parse_ts(run.get("finished_at")) else run
+                for run in runs
+            ]
         return out
 
     @staticmethod
@@ -684,6 +743,7 @@ def make_session_history_tools(store: SessionHistoryStore, ctx: AskContext) -> l
     async def session_read(
         session_id: str,
         include_document: bool = True,
+        include_subagents: bool = True,
         doc_start_line: int | None = None,
         doc_end_line: int | None = None,
     ) -> dict[str, Any]:
@@ -691,6 +751,7 @@ def make_session_history_tools(store: SessionHistoryStore, ctx: AskContext) -> l
             session_id,
             ctx,
             include_document=bool(include_document),
+            include_subagents=bool(include_subagents),
             doc_start_line=doc_start_line,
             doc_end_line=doc_end_line,
         )
@@ -699,8 +760,9 @@ def make_session_history_tools(store: SessionHistoryStore, ctx: AskContext) -> l
         Tool(
             "session_list",
             "List earlier !ask sessions in this channel (newest first), optional keyword `query` "
-            "(matches question/replies/document title) and `caller` filter ('me' or a Twitch username). "
-            "Each entry has session_id, caller, age, question and reply previews, and document info.",
+            "(matches question/replies/document title/subagent answers) and `caller` filter ('me' or a "
+            "Twitch username). Each entry has session_id, caller, age, question and reply previews, and "
+            "document info.",
             {"type": "object", "properties": {
                 "query": string,
                 "caller": string,
@@ -711,12 +773,16 @@ def make_session_history_tools(store: SessionHistoryStore, ctx: AskContext) -> l
         Tool(
             "session_read",
             "Read one earlier session in this channel by session_id: full question, follow-ups, "
-            "subagent summaries, notes/wiki consulted, final reply, and its Markdown document "
-            "(pass doc_start_line/doc_end_line to page through long documents). "
-            "Historical reference only — re-check live facts when freshness matters.",
+            "each subagent's brief and every run's answer with its age (follow child_session_id of a "
+            "researcher/audit child with session_read for its full write-up), notes/wiki consulted, "
+            "final reply, and its Markdown document (pass doc_start_line/doc_end_line to page through "
+            "long documents; include_subagents=false skips the children's answers). "
+            "Historical reference only — live facts may have changed since; re-check them when "
+            "freshness matters.",
             {"type": "object", "properties": {
                 "session_id": string,
                 "include_document": {"type": "boolean"},
+                "include_subagents": {"type": "boolean", "description": "Default true. False skips the children's answers."},
                 "doc_start_line": {"type": "integer"},
                 "doc_end_line": {"type": "integer"},
             }, "required": ["session_id"]},

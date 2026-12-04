@@ -571,6 +571,104 @@ class ManagerLevelTests(AsyncTestCase):
         with self.assertRaises(ToolError):
             __ = await tools["task_status"].handler(task_id="nope")
 
+    async def test_resumed_data_child_keeps_every_run_in_digest(self) -> None:
+        agent = StubDataAgent()
+        manager = self.make_manager(data_agent=agent)
+        __ = await manager.delegate(agent="data", title="Mining", task="my mining level", mode="wait",
+                                    town="town1", target_user="alice")
+        agent.answer = "Woodcutting is 70."
+        __ = await manager.message("t1", "What about woodcutting?", mode="wait")
+        record = manager._records[0]
+        self.assertEqual(record.summary, "Woodcutting is 70.", "summary stays the latest answer")
+
+        entry = manager.digest_entries()[0]
+        self.assertEqual(entry["summary"], "Woodcutting is 70.")
+        self.assertEqual(entry["task"], "my mining level")
+        self.assertEqual((entry["town"], entry["target_user"]), ("town1", "alice"))
+        self.assertEqual(entry["child_session_id"], record.session_id)
+        runs = entry["runs"]
+        self.assertEqual([r["question"] for r in runs], ["my mining level", "What about woodcutting?"])
+        self.assertEqual([r["answer"] for r in runs], ["Mining is 82.", "Woodcutting is 70."])
+        self.assertEqual([r["state"] for r in runs], ["completed", "completed"])
+        self.assertEqual(entry["finished_at"], runs[-1]["finished_at"])
+        self.assertNotIn("private_data", entry)
+
+    async def test_failed_data_run_is_recorded_with_its_error(self) -> None:
+        class FailingAgent(StubDataAgent):
+            async def run_conversation(self, *args, **kwargs):
+                raise RuntimeError("town offline")
+
+        manager = self.make_manager(data_agent=FailingAgent())
+        __ = await manager.delegate(agent="data", title="Mining", task="my mining level", mode="wait")
+        run = manager.digest_entries()[0]["runs"][0]
+        self.assertEqual(run["state"], "failed")
+        self.assertIsNone(run["answer"])
+        self.assertIn("town offline", run["error"])
+
+    def test_digest_answers_are_capped_and_oldest_trimmed_first(self) -> None:
+        from bot.ai_help import subagents as sub
+
+        def manager_with(answer_sizes: list[int]) -> SubagentManager:
+            manager = SubagentManager(ctx=CTX, question="q", transcript=Transcript(None, "ask"), session_id="s")
+            for i, size in enumerate(answer_sizes):
+                record = SubagentRecord(task_id=f"t{i + 1}", agent="data", title=f"T{i}", task=f"brief {i}")
+                record.state = "completed"
+                record.summary = "x" * size
+                record.runs = [{"question": f"brief {i}", "answer": str(i % 10) * size, "state": "completed",
+                                "finished_at": f"2026-12-04T10:{i:02d}:00+00:00"}]
+                manager._records.append(record)
+            return manager
+
+        # Seven 3,000-char answers: each is cut to 2,000, then the two oldest are dropped.
+        entries = manager_with([3_000] * 7).digest_entries()
+        answers = [e["runs"][0]["answer"] for e in entries]
+        self.assertEqual(answers[:2], [None, None])
+        self.assertTrue(all(entries[i]["runs"][0]["answer_trimmed"] for i in (0, 1)))
+        self.assertTrue(all(len(a) == sub.DIGEST_RUN_ANSWER_CHARS for a in answers[2:]))
+        self.assertTrue(all(a.endswith("…") for a in answers[2:]))
+        self.assertEqual(sum(len(a) for a in answers if a), sub.DIGEST_TOTAL_ANSWER_CHARS)
+        self.assertEqual(len(entries[0]["summary"]), sub.DIGEST_SUMMARY_CHARS)
+
+        # 2,000 + 4 x 2,000 + 1,000 = 11,000: only the oldest is shortened, by 1,000.
+        entries = manager_with([2_000, 2_000, 2_000, 2_000, 2_000, 1_000]).digest_entries()
+        oldest = entries[0]["runs"][0]
+        self.assertEqual(len(oldest["answer"]), 1_000)
+        self.assertTrue(oldest["answer_trimmed"])
+        self.assertTrue(all("answer_trimmed" not in e["runs"][0] for e in entries[1:]))
+        self.assertEqual(entries[-1]["runs"][0]["answer"], "5" * 1_000, "the newest answer survives whole")
+
+    async def test_finished_research_child_links_job_and_briefs_follow_ups(self) -> None:
+        queue = ResearchQueue(mock.AsyncMock(return_value="verified"))
+        manager = self.make_manager(queue=queue)
+        __ = await manager.delegate(agent="researcher", title="Sailing exp", task="sailing exp formula")
+        record = manager._records[0]
+        job = queue.get_job(record.research_job_id)
+        assert job is not None
+        job_transcript = Transcript(None, "research", session_id=job.session_id)
+        job_transcript.tool_call("researcher", "get_town_bot_state", {"channel": "town1"}, {"ok": True}, 0.01)
+        job.transcript = job_transcript
+        job.status = "done"
+        job.answer = "Sailing exp is level x 25."
+        job.notes_written = ["game/sailing-exp.md"]
+        job.draft_title = "Sailing exp table"
+        manager.on_research_done(job)
+
+        entry = manager.digest_entries()[0]
+        self.assertEqual(entry["child_session_id"], job.session_id)
+        self.assertEqual(entry["runs"][0]["answer"], "Sailing exp is level x 25.")
+        self.assertEqual(entry["runs"][0]["question"], "sailing exp formula")
+        self.assertEqual(entry["notes_written"], ["game/sailing-exp.md"])
+        self.assertTrue(entry["private_data"], "the job's own private lookup reaches the parent's digest")
+
+        with self.assertRaises(ToolError) as caught:
+            __ = await manager.message("t1", "also check rested exp")
+        note = str(caught.exception)
+        self.assertIn("already finished", note)
+        self.assertIn("Sailing exp is level x 25.", note)
+        self.assertIn("game/sailing-exp.md", note)
+        self.assertIn("Sailing exp table", note)
+        self.assertIn("existing_note_path", note)
+
     async def test_completion_notice_includes_researcher_draft(self) -> None:
         record = SubagentRecord(task_id="t2", agent="researcher", title="Sailing exp", task="brief")
         record.state = "completed"

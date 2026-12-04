@@ -1217,7 +1217,11 @@ class AiHelpService:
             for entry in subagents
             for note in (entry.get("notes_written") or [])
         })
-        has_private = transcript.used_tool("get_town_bot_state")
+        # Data children's tool calls reach this transcript; researcher/audit jobs
+        # keep their own transcript, so their entries carry `private_data`.
+        has_private = transcript.used_tool("get_town_bot_state") or any(
+            entry.get("private_data") for entry in subagents
+        )
         return SessionDigest(
             session_id=transcript.session_id,
             trigger="ask",

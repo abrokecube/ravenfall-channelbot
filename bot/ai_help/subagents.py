@@ -35,6 +35,7 @@ import time
 import uuid
 from collections import deque
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Literal
 
 from bot.ai_help.client import ToolError
@@ -73,6 +74,14 @@ MAX_WAIT_MODE_SECONDS = 45.0
 DEFAULT_WAIT_MODE_SECONDS = 30.0
 NOTICE_DRAFT_CHARS = 8_000
 SUMMARY_PREVIEW_CHARS = 4_000
+# Session digest caps. Guesses (no live transcripts to measure against); tune here.
+DIGEST_SUMMARY_CHARS = 300
+DIGEST_TASK_CHARS = 500
+DIGEST_RUN_ANSWER_CHARS = 2_000
+DIGEST_TOTAL_ANSWER_CHARS = 10_000
+DIGEST_MIN_KEPT_ANSWER_CHARS = 200
+FINISHED_RESEARCH_ANSWER_CHARS = 600
+PRIVATE_DATA_TOOL = "get_town_bot_state"
 
 _FENCE_RE = re.compile(r"<{3,}|>{3,}")
 
@@ -89,6 +98,44 @@ def _clean_fence(text: str) -> str:
 
 def _compact(text: str | None, limit: int = 80) -> str:
     return " ".join(str(text or "").split())[:limit]
+
+
+def _cap(text: str | None, limit: int) -> str | None:
+    """Strip and cut text to `limit` chars (ending in an ellipsis), keeping line breaks."""
+    clean = str(text or "").strip()
+    if not clean:
+        return None
+    return clean if len(clean) <= limit else clean[: limit - 1] + "…"
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(UTC).isoformat()
+
+
+def _trim_digest_answers(entries: list[dict[str, Any]], budget: int) -> None:
+    """Cut run answers across all entries to `budget` chars in total, oldest runs first.
+
+    A run cut below `DIGEST_MIN_KEPT_ANSWER_CHARS` loses its answer entirely;
+    otherwise its answer is shortened. Either way it is marked `answer_trimmed`.
+    """
+    runs = [run for entry in entries for run in entry.get("runs") or () if run.get("answer")]
+    total = sum(len(run["answer"]) for run in runs)
+    if total <= budget:
+        return
+    runs.sort(key=lambda run: str(run.get("finished_at") or ""))
+    for run in runs:
+        excess = total - budget
+        if excess <= 0:
+            break
+        answer = run["answer"]
+        keep = len(answer) - excess
+        if keep < DIGEST_MIN_KEPT_ANSWER_CHARS:
+            run["answer"] = None
+            total -= len(answer)
+        else:
+            run["answer"] = answer[: keep - 1] + "…"
+            total -= excess
+        run["answer_trimmed"] = True
 
 
 @dataclass
@@ -109,6 +156,11 @@ class SubagentRecord:
         notes_written: KB note paths a researcher/audit child wrote.
         messages: The saved DataAgent conversation, for `task_message` resumes.
         follow_up_count: Resumes run on this child so far.
+        runs: One entry per finished run, oldest first: `{question, answer, state,
+            finished_at}` (wall-clock ISO), plus `error` for failed runs. The first
+            run's question is the brief; resumes use the follow-up text.
+        run_question: The question of the run in progress.
+        used_private_data: Whether any run read the caller's private data.
         steer_inbox: Steering messages waiting for the child's next step.
         doc_snapshot: Document state before a data child's edits (rollback).
         edit_token: The data child's document edit token (rollback).
@@ -139,6 +191,9 @@ class SubagentRecord:
     notes_written: list[str] = field(default_factory=list)
     messages: list[dict[str, Any]] | None = None
     follow_up_count: int = 0
+    runs: list[dict[str, Any]] = field(default_factory=list)
+    run_question: str | None = None
+    used_private_data: bool = False
     steer_inbox: deque[str] = field(default_factory=deque)
     doc_snapshot: DocumentSnapshot | None = None
     edit_token: str | None = None
@@ -166,6 +221,18 @@ class SubagentRecord:
             if job is not None:
                 return job.status if job.status in ("queued", "running") else self.state
         return self.state
+
+    def add_run(self, answer: str | None, state: str, error: str | None = None) -> None:
+        """Record one finished run (answer, failure, or cancellation)."""
+        run: dict[str, Any] = {
+            "question": self.run_question or self.task,
+            "answer": answer,
+            "state": state,
+            "finished_at": _utc_now_iso(),
+        }
+        if error:
+            run["error"] = error
+        self.runs.append(run)
 
     def elapsed_s(self, now: float | None = None) -> float:
         """Seconds since the child started (or was created), rounded to 1 decimal."""
@@ -447,7 +514,8 @@ class SubagentManager:
         record.state = "running"
         record.started_at = time.monotonic()
         record.finished_at = None
-        child = self._child_transcript(record, question or record.task)
+        record.run_question = question or record.task
+        child = self._child_transcript(record, record.run_question)
         record.transcript = child
         record.session_id = child.session_id
 
@@ -488,7 +556,11 @@ class SubagentManager:
     def _on_data_done(self, record: SubagentRecord, task: asyncio.Task[str]) -> None:
         """Record one data child's completion (or failure) and wake the parent."""
         try:
+            if record.transcript is not None and record.transcript.used_tool(PRIVATE_DATA_TOOL):
+                record.used_private_data = True
             if task.cancelled():
+                with self._lock:
+                    record.add_run(None, "cancelled")
                 if record.transcript is not None:
                     # A task cancelled before it started never ran its own finally.
                     __ = record.transcript.finish(outcome="cancelled")
@@ -498,9 +570,11 @@ class SubagentManager:
                 if exc is not None:
                     record.state = "failed"
                     record.error = repr(exc)
+                    record.add_run(None, "failed", record.error)
                 else:
                     record.state = "completed"
                     record.summary = task.result()
+                    record.add_run(record.summary, "completed")
                     record.delivered = False
                 record.finished_at = time.monotonic()
                 state = record.state
@@ -704,6 +778,12 @@ class SubagentManager:
             record.draft_title = job.draft_title
             record.draft_content = job.draft_content
             record.notes_written = list(job.notes_written)
+            record.add_run(record.summary, record.state, record.error)
+            # The job's transcript isn't a child of this one, so its private
+            # lookups don't reach this session's `used_tool`: carry them here.
+            job_transcript = job.transcript
+            if job_transcript is not None and job_transcript.used_tool(PRIVATE_DATA_TOOL):
+                record.used_private_data = True
             record.delivered = False
             record.finished_at = time.monotonic()
             task_id = record.task_id
@@ -908,11 +988,8 @@ class SubagentManager:
         if self._queue is None or record.research_job_id is None:
             raise ToolError("This background check is no longer manageable.")
         job = self._queue.get_job(record.research_job_id)
-        if job is None:
-            raise ToolError(
-                f"The background check behind {record.task_id} already finished; "
-                "check its result with task_status or start a new one with delegate_task."
-            )
+        if job is None or job.status not in ("queued", "running"):
+            raise ToolError(self._finished_research_note(record, job))
         if job.status == "queued":
             if len(job.requesters) > 1 and not self._is_moderator():
                 raise ToolError(
@@ -936,6 +1013,25 @@ class SubagentManager:
             "status": "steered",
             "note": "The running check will read this on its next step.",
         }
+
+    @staticmethod
+    def _finished_research_note(record: SubagentRecord, job: ResearchJob | None) -> str:
+        """Why a finished check can't be messaged, with what it found for a new brief."""
+        answer = record.summary or (job.answer if job is not None else None)
+        notes = record.notes_written or (list(job.notes_written) if job is not None else [])
+        title = record.draft_title or (job.draft_title if job is not None else None)
+        parts = [f"The background check behind {record.task_id} already finished, so it can't take messages."]
+        if answer:
+            parts.append(f"Its answer: {_compact(answer, FINISHED_RESEARCH_ANSWER_CHARS)}")
+        if notes:
+            parts.append(f"KB notes written: {', '.join(notes)}.")
+        if title:
+            parts.append(f"Document drafted: {title!r}.")
+        parts.append(
+            "To follow up, delegate_task a new researcher with a brief that includes what it found"
+            + (", with existing_note_path set to the note above." if notes else ".")
+        )
+        return " ".join(parts)
 
     # task_wait
 
@@ -1175,19 +1271,44 @@ class SubagentManager:
             return tuple(out)
 
     def digest_entries(self) -> list[dict[str, Any]]:
-        """Compact subagent entries for the session digest."""
+        """Subagent entries for the session digest, with every run's answer.
+
+        Each answer is capped at `DIGEST_RUN_ANSWER_CHARS`, and all answers together
+        at `DIGEST_TOTAL_ANSWER_CHARS`, trimming the oldest runs first.
+        `child_session_id` links to the child's own transcript (a researcher/audit
+        child's is the job session, which has its own digest). `private_data` marks
+        a child that read the caller's private data.
+        """
         with self._lock:
-            return [
-                {
+            entries: list[dict[str, Any]] = []
+            for r in self._records:
+                runs = [
+                    {
+                        **run,
+                        "question": _cap(run.get("question"), DIGEST_TASK_CHARS),
+                        "answer": _cap(run.get("answer"), DIGEST_RUN_ANSWER_CHARS),
+                    }
+                    for run in r.runs
+                ]
+                entry: dict[str, Any] = {
                     "task_id": r.task_id,
                     "agent": r.agent,
                     "title": r.title,
                     "state": r.state,
-                    "summary": _compact(r.summary, 300),
+                    "summary": _compact(r.summary, DIGEST_SUMMARY_CHARS),
                     "notes_written": list(r.notes_written),
+                    "task": _compact(r.task, DIGEST_TASK_CHARS),
+                    "town": r.town,
+                    "target_user": r.target_user,
+                    "child_session_id": r.session_id,
+                    "finished_at": runs[-1]["finished_at"] if runs else None,
+                    "runs": runs,
                 }
-                for r in self._records
-            ]
+                if r.used_private_data:
+                    entry["private_data"] = True
+                entries.append(entry)
+        _trim_digest_answers(entries, DIGEST_TOTAL_ANSWER_CHARS)
+        return entries
 
     def primary_research_ticket(self) -> ResearchTicket | None:
         """The first researcher/audit ticket queued in this session, if any."""

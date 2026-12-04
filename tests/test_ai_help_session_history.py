@@ -120,6 +120,94 @@ class SessionDigestTests(unittest.TestCase):
         self.assertIs(plain.redacted_for("2002"), plain)
 
 
+def rich_subagent(answer: str = "Alice has 12,345 credits.", minutes_ago: int = 12) -> dict[str, Any]:
+    finished = (datetime.now(UTC) - timedelta(minutes=minutes_ago)).isoformat()
+    return {
+        "task_id": "t1", "agent": "data", "title": "Credits", "state": "completed",
+        "summary": answer, "notes_written": [], "task": "Look up alice's credits.",
+        "town": "town1", "target_user": "alice", "child_session_id": "child1", "finished_at": finished,
+        "runs": [
+            {"question": "Look up alice's credits.", "answer": "Alice has 12,000 credits.",
+             "state": "completed", "finished_at": finished},
+            {"question": "And her scrolls?", "answer": answer, "state": "completed", "finished_at": finished},
+        ],
+    }
+
+
+class RichDigestTests(AsyncTestCase):
+    """Subagent entries with every run's answer: redaction, back-compat, search, ages."""
+
+    def test_redaction_hides_run_answers_but_keeps_briefs(self) -> None:
+        digest = make_digest(has_private_caller_data=True, subagents=[rich_subagent()])
+        other = digest.redacted_for("2002")
+        entry = other.subagents[0]
+        self.assertEqual(entry["summary"], REDACTED_PRIVATE_NOTE)
+        self.assertEqual([r["answer"] for r in entry["runs"]], [REDACTED_PRIVATE_NOTE] * 2)
+        self.assertEqual([r["question"] for r in entry["runs"]], ["Look up alice's credits.", "And her scrolls?"])
+        self.assertEqual(entry["task"], "Look up alice's credits.")
+        self.assertEqual(digest.subagents[0]["runs"][0]["answer"], "Alice has 12,000 credits.",
+                         "redaction copies, never mutates the stored digest")
+
+    async def test_old_digest_without_new_keys_loads_and_reads(self) -> None:
+        old_event = make_digest().to_event()
+        old_event["subagents"] = [{"task_id": "t1", "agent": "data", "title": "Mining gear",
+                                   "state": "completed", "summary": "Dragon pick.", "notes_written": []}]
+        old = SessionDigest.from_event(old_event)
+        self.assertEqual(old.subagents[0]["summary"], "Dragon pick.")
+        self.assertIs(old.redacted_for("2002"), old)
+        private = SessionDigest.from_event({**old_event, "has_private_caller_data": True})
+        self.assertEqual(private.redacted_for("2002").subagents[0]["summary"], REDACTED_PRIVATE_NOTE)
+
+        store = SessionHistoryStore(None)
+        __ = store.record(old)
+        out = await store.read_session(old.session_id, CTX_ALICE)
+        self.assertEqual(out["subagents"][0]["summary"], "Dragon pick.")
+        self.assertNotIn("runs", out["subagents"][0])
+        self.assertEqual(len(await store.list_sessions("100", "town1", query="mining")), 1)
+
+    async def test_search_finds_a_word_only_in_a_run_answer(self) -> None:
+        store = SessionHistoryStore(None)
+        digest = make_digest(subagents=[rich_subagent(answer="Alice holds 3 teleport scrolls.")])
+        __ = store.record(digest)
+        found = await store.list_sessions("100", "town1", query="teleport")
+        self.assertEqual([s["session_id"] for s in found], [digest.session_id])
+
+        private = make_digest(has_private_caller_data=True,
+                              subagents=[rich_subagent(answer="Alice holds 7 raid scrolls.")])
+        __ = store.record(private)
+        self.assertEqual(await store.list_sessions("100", "town1", query="raid scrolls", reader_user_id="2002"), [],
+                         "other viewers can't probe a private run answer")
+        self.assertEqual(len(await store.list_sessions("100", "town1", query="raid scrolls", reader_user_id="1001")), 1)
+
+    async def test_session_read_shows_run_ages_and_can_skip_children(self) -> None:
+        store = SessionHistoryStore(None)
+        digest = make_digest(subagents=[rich_subagent(minutes_ago=12)])
+        __ = store.record(digest)
+        out = await store.read_session(digest.session_id, CTX_ALICE)
+        runs = out["subagents"][0]["runs"]
+        self.assertEqual([r["age"] for r in runs], ["12m ago", "12m ago"])
+        self.assertEqual(runs[1]["answer"], "Alice has 12,345 credits.")
+        self.assertEqual(out["subagents"][0]["child_session_id"], "child1")
+        self.assertIn("age", out)
+
+        tools = {t.name: t for t in make_session_history_tools(store, CTX_ALICE)}
+        self.assertIn("include_subagents", tools["session_read"].parameters["properties"])
+        bare = await tools["session_read"].handler(session_id=digest.session_id, include_subagents=False)
+        child = bare["subagents"][0]
+        self.assertNotIn("runs", child)
+        self.assertNotIn("summary", child)
+        self.assertEqual(child["task"], "Look up alice's credits.")
+
+    async def test_recent_sessions_reply_is_redacted_for_other_viewers(self) -> None:
+        store = SessionHistoryStore(None)
+        __ = store.record(make_digest(has_private_caller_data=True, final_reply="You have 12,345 credits. " * 10))
+        alice = store.recent_sessions("100", "town1", "1001")[0]
+        self.assertTrue(alice["reply"].startswith("You have 12,345 credits."))
+        self.assertLessEqual(len(alice["reply"]), 120)
+        bob = store.recent_sessions("100", "town1", "2002")[0]
+        self.assertEqual(bob["reply"], REDACTED_PRIVATE_NOTE)
+
+
 class StoreBufferTests(AsyncTestCase):
     async def test_record_list_and_filters(self) -> None:
         store = SessionHistoryStore(None)
@@ -498,10 +586,26 @@ class ServiceHistoryIntegrationTests(AsyncTestCase):
         bob_view = await bob_tools[1].handler(session_id=first.session_id)
         self.assertTrue(bob_view["private_data_omitted"], "the credits reply is hidden from bob")
         self.assertEqual(bob_view["final_reply"], REDACTED_PRIVATE_NOTE)
+        self.assertEqual(bob_view["subagents"][0]["runs"][0]["answer"], REDACTED_PRIVATE_NOTE)
+        self.assertEqual(bob_view["subagents"][0]["runs"][0]["question"], "What are my credits?")
         alice_tools = make_session_history_tools(self.service.session_history, CTX_ALICE)
         alice_view = await alice_tools[1].handler(session_id=first.session_id)
         self.assertEqual(alice_view["final_reply"], "You have 12,345 credits.")
         self.assertNotIn("private_data_omitted", alice_view)
+        self.assertEqual(alice_view["subagents"][0]["runs"][0]["answer"], "You have 12,345 credits.")
+
+        # The data child's get_town_bot_state call is in its own transcript, yet the
+        # parent's digest is still flagged private.
+        logs = self.base / "logs"
+        child_session_id = alice_view["subagents"][0]["child_session_id"]
+        self.assertTrue(list(logs.rglob(f"*_data_{child_session_id}.jsonl")))
+        parent_path = next(logs.rglob(f"*_ask_{first.session_id}.jsonl"))
+        records = [json.loads(line) for line in parent_path.read_text(encoding="utf-8").splitlines()]
+        self.assertNotIn("get_town_bot_state",
+                         [r.get("tool") for r in records if r["kind"] == "tool_call"],
+                         "the lookup only lands in the child's transcript")
+        digest_record = next(r for r in records if r["kind"] == "session_digest")
+        self.assertTrue(digest_record["has_private_caller_data"])
 
 
 if __name__ == "__main__":
