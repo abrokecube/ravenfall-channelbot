@@ -28,7 +28,7 @@ class SettingsFromEnv(unittest.TestCase):
         self.assertEqual(settings.ai_help_router_model, "")
         self.assertEqual(settings.ai_help_session_history_days, 7)
         self.assertEqual(settings.ai_help_history_max_messages, 200)
-        self.assertEqual(settings.ai_help_history_max_age_seconds, 1800)
+        self.assertEqual(settings.ai_help_history_max_age_seconds, 600)
         self.assertEqual(settings.ai_help_history_max_chars, 12000)
         self.assertTrue(settings.ai_help_chat_log_enabled)
         self.assertEqual(settings.ai_help_chat_log_retention_hours, 24)

@@ -377,7 +377,7 @@ AI_HELP_SESSION_HISTORY_DAYS=7
 
 # Recent chat injected into every !ask (0 turns history off)
 AI_HELP_HISTORY_MAX_MESSAGES=200
-AI_HELP_HISTORY_MAX_AGE_SECONDS=1800
+AI_HELP_HISTORY_MAX_AGE_SECONDS=600
 AI_HELP_HISTORY_MAX_CHARS=12000
 
 # Every chat line for the last 24 hours, and public mirrors for older days

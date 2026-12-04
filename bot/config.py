@@ -124,7 +124,7 @@ class Settings:
     ai_help_researcher_concurrency: int = 2
     ai_help_max_queue_depth: int = 3
     ai_help_history_max_messages: int = 200
-    ai_help_history_max_age_seconds: int = 1800
+    ai_help_history_max_age_seconds: int = 600
     ai_help_history_max_chars: int = 12000
     ai_help_chat_log_enabled: bool = True
     ai_help_chat_log_retention_hours: int = 24

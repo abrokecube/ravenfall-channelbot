@@ -74,7 +74,7 @@ class ChatHistory:
     def __init__(
         self,
         max_messages: int = 200,
-        max_age_seconds: float = 1800,
+        max_age_seconds: float = 600,
         max_chars: int = 12000,
         clock: Callable[[], float] = time.time,
     ):
