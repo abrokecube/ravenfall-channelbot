@@ -17,7 +17,13 @@ from typing import Optional
 from twitchAPI.helper import first
 
 from bot.ai_help.memory import GLOBAL_SCOPE, MemoryError
-from bot.ai_help.service import SESSION_LIMIT_REPLY, STEER_LIMIT_REPLY, AiHelpService
+from bot.ai_help.service import (
+    MAX_CONCURRENT_SESSIONS_PER_USER,
+    MAX_WAITING_SESSIONS_PER_USER,
+    SESSION_LIMIT_REPLY,
+    STEER_LIMIT_REPLY,
+    AiHelpService,
+)
 from bot.ai_help.types import AskContext, AskSession, RouteDecision
 from bot.commands.checks import MinPermissionLevel
 from bot.commands.cog import Cog
@@ -53,37 +59,68 @@ def _highest_role(roles: set[UserRole]) -> UserRole:
     return max(roles or {UserRole.USER}, key=lambda r: r.level())
 
 
+def _format_rate(limit: int, window_seconds: int) -> str:
+    """Format a sliding-window rate limit like '3/min' or '5/2 min'."""
+    if window_seconds == 60:
+        return f"{limit}/min"
+    if window_seconds == 3600:
+        return f"{limit}/hr"
+    if window_seconds > 60 and window_seconds % 60 == 0:
+        return f"{limit}/{window_seconds // 60} min"
+    return f"{limit}/{window_seconds}s"
+
+
+def _format_cooldown(seconds: int) -> str:
+    """Format a cooldown duration like '5-minute' or '90s'."""
+    if seconds == 3600:
+        return "1-hour"
+    if seconds > 3600 and seconds % 3600 == 0:
+        return f"{seconds // 3600}-hour"
+    if seconds >= 60 and seconds % 60 == 0:
+        return f"{seconds // 60}-minute"
+    return f"{seconds}s"
+
+
 class AiHelpCog(Cog):
     """`!ask` and the commands that manage it."""
 
-    help_doc = """
-    Ask the bot questions about itself, Ravenfall, or the stream: `!ask <question>`.
+    @property
+    def help_doc(self) -> str:
+        """Render the AI Help guide using the live configured rate limits."""
+        service = getattr(self, "service", None)
+        s = service.settings if service is not None else get_settings()
+        user_rate = _format_rate(s.ai_help_user_rate_limit, s.ai_help_user_rate_window_seconds)
+        channel_rate = _format_rate(s.ai_help_channel_rate_limit, s.ai_help_channel_rate_window_seconds)
+        deep_parts: list[str] = []
+        if s.ai_help_deep_user_cooldown_seconds > 0:
+            deep_parts.append(f"a {_format_cooldown(s.ai_help_deep_user_cooldown_seconds)} per-user cooldown")
+        deep_parts.append(
+            f"a shared hourly/daily budget ({s.ai_help_deep_hourly_limit}/hr, {s.ai_help_deep_daily_limit}/day)"
+        )
+        deep_text = " and ".join(deep_parts)
+        return f"""
+        Ask the bot questions about Ravenfall, this bot's commands, or the stream: `!ask <question>`.
 
-    **What You Can Ask**
+        **What It Can Do**
 
-    - **Knowledge base & live data:** Answers draw from a maintained Markdown knowledge base as well as live town, global, and character data — active boosts, islands, events, stream quests, scroll queue, shared stock, restart countdown, your own credit balance, global highscores, hero leaderboards, live game version, marketplace listings/valuations, player stats, character profiles, and item info/redeemables/prices.
-    - **Bot command helptext:** The helper reads this bot's own live command help — exact syntax, arguments, flags, aliases, cooldowns, and who may run each command — straight from the registered commands, plus per-feature guides, so answers about the bot's commands are always current.
-    - **Specialist delegation:** For anything complex, the helper splits the work across specialist lookups — fast live-data queries and slower background code checks — runs several at once, and can steer, re-ask, or cancel them mid-question if you change your mind (just send another !ask follow-up).
-    - **Automatic deep code lookups & audits:** If a game or bot mechanic isn't in the knowledge base yet (or the note is flagged outdated after a patch), the bot searches the game, RavenNest, and RavenBot source code in the background, saves a new note, and pings you in chat when it's ready. If the bot said something wrong, ask it to audit its knowledge (or use `!aiaudit`) to verify and fix the note against the source code. While a code check runs for minutes, the bot replies right away that it's checking and follows up with the verified answer.
-    - **Earlier sessions:** The helper remembers earlier !ask exchanges in the same channel, including full documents it published — so follow-ups like "add crafting costs to that table" work on your previous answer. Other viewers' credit balances from those exchanges stay private.
-    - **Trusted stream memories:** Moderators and trusted regulars (`!aitrust`) can tell the bot to remember, update, or forget channel-specific or global (shared across every channel) stream/community context outside the game code (always-on rules/persona, recall-on-demand quirks/lore, or temporary notices that auto-delete when they expire). All viewers benefit from recalled memories; inspect or remove them with `!aimemories` (`!aimemories global` / `!aimemories channel`) and `!aiforget`.
-    - **Long answers:** When an answer is too long for chat (such as a list, table, or guide), the bot drafts a Markdown document and publishes it to a paste link when sending its reply.
+        - **Game, bot & live info:** Answers questions about Ravenfall mechanics, bot commands, and live town, player, item, and marketplace data (including your own credit balance).
+        - **Source-code checks:** If a mechanic isn't known yet or looks outdated, it checks the game/bot source code in the background and pings you when the verified answer is ready. You can also ask it to double-check something (or use `!aiaudit` if trusted).
+        - **Follow-ups & long answers:** Remembers recent `!ask` exchanges in the channel — send another `!ask` to follow up or adjust an in-progress question. Long tables or guides are shared via a paste link.
+        - **Stream memories:** Mods and trusted regulars (`!aitrust`) can ask the bot to remember channel-specific or global stream notes, and inspect or remove them with `!aimemories` and `!aiforget`.
 
-    **Limits & Moderation**
+        **Limits & Controls**
 
-    - **Rate limits:** Up to 3 questions per minute per user and 5 per minute per channel; up to 3 questions may be worked on at once, plus up to 3 more parked waiting on background code checks. Deep code lookups and audits also have a per-user cooldown and a shared hourly/daily budget.
-    - **Status:** Anyone can check `!aistatus` to see if `!ask` is enabled, synced source/wiki versions, active research jobs, and remaining budgets.
-    - **Moderator controls:** Turn `!ask` on or off per town or globally (`!aion`, `!aioff`, `!aion global`, `!aioff global`), manage bans (`!aiban`, `!aiunban`, `!aibanlist`) and trusted users (`!aitrust`, `!aiuntrust`, `!aitrustlist`), manage memories (`!aimemories`, `!aiforget`), trigger audits (`!aiaudit`), or force a source sync (`!aisync`).
+        - **Rate limits:** Up to {user_rate} per user and {channel_rate} per channel (at most {MAX_CONCURRENT_SESSIONS_PER_USER} active questions per user at once, plus up to {MAX_WAITING_SESSIONS_PER_USER} waiting on code checks). Deep code checks also have {deep_text}.
+        - **Status & moderation:** Check `!aistatus` for on/off state and remaining budgets. Mods can toggle `!ask` (`!aion`/`!aioff`), ban users (`!aiban`), manage trusted users (`!aitrust`), and force source/wiki syncs (`!aisync`).
 
-    **Examples**
+        **Examples**
 
-    ```text
-    !ask how does dungeon loot work?
-    !ask what's my woodcutting level and what boost is active in this town?
-    !ask check the game code for the exact sailing exp formula
-    !ask add crafting costs to that mining gear table you made me
-    ```
-    """
+        ```text
+        !ask how does dungeon loot work?
+        !ask what's my woodcutting level and what boost is active in this town?
+        !ask check the game code for the exact sailing exp formula
+        ```
+        """
 
     def __init__(self, event_manager, *, service: AiHelpService | None = None):
         super().__init__(event_manager)

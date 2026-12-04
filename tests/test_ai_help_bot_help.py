@@ -278,5 +278,36 @@ class OrchestratorHelpStoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Run the alpha action against a target.", lookup["help"])
 
 
+class AiHelpCogHelpDocTests(unittest.IsolatedAsyncioTestCase):
+    async def test_help_doc_reflects_configured_rate_limits(self) -> None:
+        from types import SimpleNamespace
+        from bot.cogs.ai_help import AiHelpCog
+        from bot.config import Settings
+
+        custom = Settings(
+            ai_help_user_rate_limit=6,
+            ai_help_user_rate_window_seconds=120,
+            ai_help_channel_rate_limit=12,
+            ai_help_channel_rate_window_seconds=60,
+            ai_help_deep_user_cooldown_seconds=90,
+            ai_help_deep_hourly_limit=20,
+            ai_help_deep_daily_limit=100,
+        )
+        fake_service = SimpleNamespace(settings=custom, start=mock.AsyncMock(), stop=mock.AsyncMock())
+        event_manager = EventManager(GlobalContext())
+        event_manager.add_dispatcher(CommandDispatcher())
+        await event_manager.add_cog(AiHelpCog, service=fake_service)
+
+        doc = event_manager.cogs["AiHelpCog"].help_doc
+        self.assertIn("6/2 min per user", doc)
+        self.assertIn("12/min per channel", doc)
+        self.assertIn("90s per-user cooldown", doc)
+        self.assertIn("20/hr, 100/day", doc)
+
+        store = BotHelpStore(event_manager)
+        cat = store.read(category="AI Help")
+        self.assertIn("6/2 min per user", cat["guide"])
+
+
 if __name__ == "__main__":
     unittest.main()
