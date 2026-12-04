@@ -17,7 +17,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from bot.ai_help.client import run_agent_loop
-from bot.ai_help.researcher import ResearchJob, ResearchQueue
+from bot.ai_help.kb import KBStore
+from bot.ai_help.researcher import CodeResearcher, ResearchQueue
+from bot.ai_help.sandbox import SourceSandbox
 from bot.ai_help.session_store import SessionHistoryStore
 from bot.ai_help.subagents import SubagentManager, make_subagent_tools
 from bot.ai_help.transcript import (
@@ -201,6 +203,7 @@ class StubDataAgent:
     async def run_conversation(self, messages, ctx, *, transcript=None, session_id=None,
                                document=None, edit_token=None, drain_steer=None, max_steps=5):
         self.transcripts.append(transcript)
+        logging.getLogger("bot.ai_help.test_data").info("data child looking up %s", messages[-1]["content"])
         if transcript is not None:
             transcript.tool_call("data", "get_town_bot_state", {"town": "town1"}, {"ok": True}, 0.01)
         if self.blocker is not None:
@@ -252,17 +255,199 @@ class OneLinePerActionTests(unittest.IsolatedAsyncioTestCase):
 
         records = read_jsonl(transcript.jsonl_path)
         kinds = [r["kind"] for r in records]
-        self.assertEqual(sum(1 for r in records if r["kind"] == "tool_call" and r["agent"] == "orchestrator"), 2)
+        self.assertEqual(kinds.count("tool_call"), 2, "the data child's own calls are in its own file")
         self.assertNotIn("delegate", kinds)
         self.assertNotIn("subagent_spawn", kinds, "the spawns are folded into their tool calls")
-        calls_by_agent = {
-            r["arguments"]["agent"]: r for r in records if r["kind"] == "tool_call" and r["agent"] == "orchestrator"
-        }
+        calls_by_agent = {r["arguments"]["agent"]: r for r in records if r["kind"] == "tool_call"}
         self.assertEqual([e["kind"] for e in calls_by_agent["data"]["effects"]], ["subagent_spawn"])
         research_spawn = calls_by_agent["researcher"]["effects"][0]
         self.assertEqual(research_spawn["kind"], "subagent_spawn")
+        self.assertIn(research_spawn["research_job_id"], calls_by_agent["researcher"]["result"])
+        self.assertTrue(research_spawn["child_session_id"])
         md = transcript.md_path.read_text(encoding="utf-8")
         self.assertIn("**subagent_spawn**", md)
+
+
+def find_one(root: Path, pattern: str) -> Path:
+    found = list(root.rglob(pattern))
+    if len(found) != 1:
+        raise AssertionError(f"expected one {pattern}, found {found}")
+    return found[0]
+
+
+class ChildSessionTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        self.logs = base / "logs"
+        install_session_logging()
+        self.parent_logger = logging.getLogger("bot.ai_help")
+        self.old_level = self.parent_logger.level
+        self.parent_logger.setLevel(logging.DEBUG)
+        nest = base / "RavenNest"
+        nest.mkdir()
+        (nest / "Sailing.cs").write_text("int Exp(int level) => level * 25;\n", encoding="utf-8")
+        self.sandbox = SourceSandbox.from_paths(ravennest=nest)
+        self.kb = KBStore(base / "kb")
+        await self.kb.ensure_repo()
+
+    async def asyncTearDown(self) -> None:
+        self.parent_logger.setLevel(self.old_level)
+        drain_writes()
+        self.tmp.cleanup()
+
+    async def test_data_child_writes_its_own_linked_files(self) -> None:
+        parent = Transcript(self.logs, "ask", channel="town1", caller="alice")
+        data = StubDataAgent()
+        manager = SubagentManager(
+            ctx=CTX, question="mining?", transcript=parent, session_id=parent.session_id, data_agent=data,
+        )
+        with use_transcript(parent):
+            out = await manager.delegate(agent="data", title="Mining level", task="mining level?", mode="wait")
+        self.assertEqual(out["status"], "completed")
+        await manager.close()
+        await parent.close("Mining is 82.")
+
+        child = data.transcripts[0]
+        self.assertIsNot(child, parent)
+        self.assertTrue(parent.used_tool("get_town_bot_state"), "the parent's digest still sees private lookups")
+        child_records = read_jsonl(find_one(self.logs, f"*_data_{child.session_id}.jsonl"))
+        header = child_records[0]
+        self.assertEqual(header["parent_session_id"], parent.session_id)
+        self.assertEqual(header["task_id"], "t1")
+        self.assertEqual(header["question"], "mining level?")
+        self.assertEqual([r["kind"] for r in child_records[1:]], ["tool_call", "footer"])
+        self.assertEqual(child_records[-1]["outcome"], "answered")
+        self.assertTrue(find_one(self.logs, f"*_data_{child.session_id}.md").is_file())
+        child_log = find_one(self.logs, f"*_data_{child.session_id}.log").read_text(encoding="utf-8")
+        self.assertIn("data child looking up mining level?", child_log)
+        self.assertNotIn("data child looking up", parent.log_path.read_text(encoding="utf-8"))
+
+        parent_records = read_jsonl(parent.jsonl_path)
+        self.assertFalse(any(r["kind"] == "tool_call" for r in parent_records), "the child's calls are in its file")
+        spawn = next(r for r in parent_records if r["kind"] == "subagent_spawn")
+        done = next(r for r in parent_records if r["kind"] == "subagent_complete")
+        self.assertEqual(spawn["child_session_id"], child.session_id)
+        self.assertEqual(done["child_session_id"], child.session_id)
+
+    def make_manager(self, parent: Transcript, queue: ResearchQueue, sent: list[str]) -> SubagentManager:
+        async def send(msg: str) -> None:
+            sent.append(msg)
+
+        def submit(topic, reason, existing, c, question, parent_id, requester=None, **_kwargs):
+            return queue.submit(topic, reason, existing, requester or Requester(c, question, send, parent_id))
+
+        return SubagentManager(
+            ctx=CTX, question="sailing?", transcript=parent, session_id=parent.session_id,
+            submit_research=submit, research_queue=queue, make_send=lambda c: send,
+        )
+
+    async def test_parent_times_out_while_research_runs(self) -> None:
+        release = asyncio.Event()
+
+        async def gated(_messages):
+            await release.wait()
+            return text("Sailing exp is level x 25.")
+
+        researcher = CodeResearcher(
+            ScriptedClient([gated]), "big", self.kb, self.sandbox, max_steps=3, timeout=30,
+            transcripts_dir=str(self.logs),
+        )
+        queue = ResearchQueue(researcher.run)
+        parent = Transcript(self.logs, "ask", channel="town1", caller="alice", question="sailing?")
+        sent: list[str] = []
+        manager = self.make_manager(parent, queue, sent)
+        out = await manager.delegate(agent="researcher", title="Sailing exp", task="sailing exp formula")
+        job_id = out["research_job_id"]
+        job = queue.get_job(job_id)
+        queue.start()
+        try:
+            await wait_until(lambda: job.transcript is not None)
+            # The parent gives up (its ask timed out) while the research still runs.
+            await manager.close()
+            await parent.close("timeout", outcome="timeout")
+            release.set()
+            await wait_until(lambda: bool(sent))
+            await wait_until(lambda: any(e["kind"] == "fallback_post" for e in parent.events))
+        finally:
+            await queue.stop()
+        drain_writes()
+        self.assertEqual(sent, ["Sailing exp is level x 25."])
+
+        parent_records = read_jsonl(parent.jsonl_path)
+        kinds = [r["kind"] for r in parent_records]
+        self.assertEqual(kinds[-3:], ["footer", "subagent_complete", "fallback_post"])
+        spawn = next(r for r in parent_records if r["kind"] == "subagent_spawn")
+        self.assertEqual(spawn["research_job_id"], job_id)
+        self.assertEqual(spawn["child_session_id"], job.session_id)
+        started = next(r for r in parent_records if r["kind"] == "research_started")
+        self.assertEqual(started["research_session_id"], job.session_id)
+        self.assertEqual(started["task_id"], "t1")
+        complete = parent_records[-2]
+        self.assertTrue(complete["late"])
+        self.assertEqual(complete["state"], "completed")
+        self.assertEqual(complete["research_session_id"], job.session_id)
+        self.assertEqual(parent_records[-1]["channel"], "town1")
+        self.assertIn("## After close", parent.md_path.read_text(encoding="utf-8"))
+
+        research = read_jsonl(find_one(self.logs, f"*_research_{job.session_id}.jsonl"))
+        header = research[0]
+        self.assertEqual(header["job_id"], job_id)
+        self.assertEqual(header["parent_session_id"], parent.session_id)
+        self.assertEqual(header["task_id"], "t1")
+        self.assertIsInstance(header["queue_wait_s"], float)
+        self.assertEqual([r["kind"] for r in research[-2:]], ["footer", "posted"])
+        self.assertTrue(research[-1]["late"])
+        self.assertEqual(research[-1]["requester"], "alice")
+
+    async def test_live_parent_gets_the_answer_and_research_records_delivery(self) -> None:
+        researcher = CodeResearcher(
+            ScriptedClient([text("Verified.")]), "big", self.kb, self.sandbox, max_steps=3, timeout=30,
+            transcripts_dir=str(self.logs),
+        )
+        queue = ResearchQueue(researcher.run)
+        parent = Transcript(self.logs, "ask", channel="town1", caller="alice")
+        sent: list[str] = []
+        manager = self.make_manager(parent, queue, sent)
+        out = await manager.delegate(agent="researcher", title="Sailing exp", task="sailing exp formula")
+        job = queue.get_job(out["research_job_id"])
+        queue.start()
+        try:
+            await wait_until(lambda: any(e["kind"] == "subagent_complete" for e in parent.events))
+            await wait_until(lambda: job.transcript is not None and any(
+                e["kind"] == "delivered" for e in job.transcript.events))
+        finally:
+            await queue.stop()
+        await manager.close()
+        await parent.close("Verified.")
+        self.assertEqual(sent, [], "the live parent answers, not the queue")
+        complete = next(e for e in parent.events if e["kind"] == "subagent_complete")
+        self.assertEqual(complete["research_session_id"], job.session_id)
+        delivered = next(e for e in job.transcript.events if e["kind"] == "delivered")
+        self.assertEqual(delivered["parent_session_id"], parent.session_id)
+        self.assertEqual(delivered["task_id"], "t1")
+
+    async def test_fallback_post_after_late_wakeup_is_recorded(self) -> None:
+        queue = ResearchQueue(lambda job: asyncio.sleep(0, "unused"))
+        parent = Transcript(self.logs, "ask", channel="town1", caller="alice")
+        sent: list[str] = []
+        manager = self.make_manager(parent, queue, sent)
+        out = await manager.delegate(agent="researcher", title="Sailing exp", task="sailing exp formula")
+        job = queue.get_job(out["research_job_id"])
+        job_transcript = Transcript(self.logs, "research", session_id=job.session_id)
+        await job_transcript.close("Exp is level x 25.")
+        job.transcript = job_transcript
+        job.status, job.answer = "done", "Exp is level x 25."
+        await manager.close()
+        await parent.close("timeout")
+        # The wakeup was queued while the parent was alive and runs after it closed.
+        manager.on_research_done(job)
+        await wait_until(lambda: bool(sent))
+        await wait_until(lambda: any(e["kind"] == "fallback_post" for e in parent.events))
+        self.assertEqual(sent, ["Exp is level x 25."])
+        late = [e["kind"] for e in parent.events if e.get("late")]
+        self.assertEqual(late, ["subagent_complete", "fallback_post"])
+        self.assertEqual([e["kind"] for e in job_transcript.events if e.get("late")], ["posted"])
 
 
 if __name__ == "__main__":
