@@ -1217,10 +1217,7 @@ class AiHelpService:
             for entry in subagents
             for note in (entry.get("notes_written") or [])
         })
-        has_private = any(
-            e.get("kind") == "tool_call" and e.get("tool") == "get_town_bot_state"
-            for e in transcript.events
-        )
+        has_private = transcript.used_tool("get_town_bot_state")
         return SessionDigest(
             session_id=transcript.session_id,
             trigger="ask",

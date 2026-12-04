@@ -39,8 +39,15 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable, Literal
 
 from bot.ai_help.client import ToolError
 from bot.ai_help.document import DocumentSnapshot, DraftDocument
-from bot.ai_help.researcher import ResearchJob, ResearchQueue, ResearchSubscriber, post_research_answer
-from bot.ai_help.transcript import CURRENT_TOOL_CALL, Transcript, use_transcript
+from bot.ai_help.researcher import (
+    ResearchJob,
+    ResearchQueue,
+    ResearchSubscriber,
+    post_research_answer,
+    record_fallback,
+    record_post,
+)
+from bot.ai_help.transcript import CURRENT_TOOL_CALL, CURRENT_TRANSCRIPT, Transcript, use_transcript
 from bot.ai_help.types import (
     MODERATOR_ROLES,
     AskContext,
@@ -70,6 +77,9 @@ SUMMARY_PREVIEW_CHARS = 4_000
 _FENCE_RE = re.compile(r"<{3,}|>{3,}")
 
 ResearchSubmit = Callable[..., ResearchTicket]
+
+# Fallback posts run after their session ended; keep them referenced until they finish.
+_BACKGROUND_TASKS: set[asyncio.Task[None]] = set()
 
 
 def _clean_fence(text: str) -> str:
@@ -103,6 +113,9 @@ class SubagentRecord:
         doc_snapshot: Document state before a data child's edits (rollback).
         edit_token: The data child's document edit token (rollback).
         research_job_id: The linked `ResearchQueue` job id, if any.
+        session_id: The child's own transcript id: a data child's latest run, or
+            a researcher/audit child's job session.
+        transcript: A data child's transcript for its latest run.
         asyncio_task: The running `asyncio` task for data children.
         town: Optional target town for data children, and for researcher/audit
             children whose brief is about that town's live state.
@@ -130,6 +143,8 @@ class SubagentRecord:
     doc_snapshot: DocumentSnapshot | None = None
     edit_token: str | None = None
     research_job_id: str | None = None
+    session_id: str | None = None
+    transcript: Transcript | None = None
     asyncio_task: asyncio.Task[str] | None = None
     town: str | None = None
     target_user: str | None = None
@@ -285,10 +300,15 @@ class SubagentManager:
             record = SubagentRecord(task_id=f"t{self._next_id}", agent=agent, title=title, task=task)
             self._next_id += 1
             self._records.append(record)
-        self._transcript.event(
-            "subagent_spawn", task_id=record.task_id, agent=agent, title=title, brief=_compact(task, 300),
-        )
         return record
+
+    def _log_spawn(self, record: SubagentRecord, **extra: Any) -> None:
+        """One `subagent_spawn` line, with the ids that link to the child's own transcript."""
+        self._transcript.event(
+            "subagent_spawn", task_id=record.task_id, agent=record.agent, title=record.title,
+            brief=_compact(record.task, 300), child_session_id=record.session_id,
+            **{k: v for k, v in extra.items() if v is not None},
+        )
 
     def _check_caps(self, agent: SubagentType) -> None:
         with self._lock:
@@ -368,6 +388,7 @@ class SubagentManager:
             record.town = _compact(town, 100) or None
             record.target_user = _compact(target_user, 50) or None
             self._start_data_child(record)
+            self._log_spawn(record, town=record.town, target_user=record.target_user)
             if mode_norm == "wait":
                 return await self._await_child(record, timeout_s)
             return self._async_result(record)
@@ -401,29 +422,63 @@ class SubagentManager:
             out["research_job_id"] = record.research_job_id
         return out
 
-    def _start_data_child(self, record: SubagentRecord) -> None:
-        """Launch (or resume) a data child's DataAgent conversation as a task."""
+    def _child_transcript(self, record: SubagentRecord, question: str) -> Transcript:
+        """A data child's own transcript for one run, linked to this session."""
+        ctx = self._effective_ctx()
+        return Transcript(
+            self._transcript.directory, "data", parent=self._transcript,
+            channel=ctx.channel_name, caller=ctx.caller_username, caller_role=ctx.caller_role,
+            channel_id=ctx.channel_id, caller_user_id=ctx.caller_user_id,
+            question=question, parent_session_id=self._session_id, task_id=record.task_id,
+            title=record.title, town=record.town, target_user=record.target_user,
+            follow_up=record.follow_up_count or None,
+            models={"data": getattr(self._data_agent, "model", None)},
+        )
+
+    def _start_data_child(self, record: SubagentRecord, question: str | None = None) -> None:
+        """Launch (or resume) a data child's DataAgent conversation as a task.
+
+        Each run gets its own transcript (trigger `data`), linked to this session by
+        `parent_session_id` and `task_id`; its tool calls go there.
+        """
         assert self._data_agent is not None
         record.edit_token = uuid.uuid4().hex[:8] if self._doc is not None else None
         record.doc_snapshot = self._doc.snapshot() if self._doc is not None else None
         record.state = "running"
         record.started_at = time.monotonic()
         record.finished_at = None
+        child = self._child_transcript(record, question or record.task)
+        record.transcript = child
+        record.session_id = child.session_id
 
         async def _run() -> str:
-            # This task copied the context of the delegate_task call that started it.
+            # This task copied the context of the tool call that started it.
             __ = CURRENT_TOOL_CALL.set(None)
-            if record.messages is None:
-                record.messages = self._data_agent.build_initial_messages(
-                    record.task, self._effective_ctx(),
-                    town=record.town, target_user=record.target_user, document=self._doc,
+            __ = CURRENT_TRANSCRIPT.set(child)
+            answer = ""
+            outcome = "error"
+            try:
+                if record.messages is None:
+                    record.messages = self._data_agent.build_initial_messages(
+                        record.task, self._effective_ctx(),
+                        town=record.town, target_user=record.target_user, document=self._doc,
+                    )
+                answer = await self._data_agent.run_conversation(
+                    record.messages, self._effective_ctx(),
+                    transcript=child, session_id=self._session_id,
+                    document=self._doc, edit_token=record.edit_token,
+                    drain_steer=record.drain_steer,
                 )
-            return await self._data_agent.run_conversation(
-                record.messages, self._effective_ctx(),
-                transcript=self._transcript, session_id=self._session_id,
-                document=self._doc, edit_token=record.edit_token,
-                drain_steer=record.drain_steer,
-            )
+                outcome = "answered"
+                return answer
+            except asyncio.CancelledError:
+                outcome = "cancelled"
+                raise
+            except Exception as e:
+                child.error(repr(e))
+                raise
+            finally:
+                __ = child.finish(answer or None, outcome=outcome)
 
         record.asyncio_task = asyncio.create_task(
             _run(), name=f"ai-help-subagent-{record.task_id}",
@@ -434,6 +489,9 @@ class SubagentManager:
         """Record one data child's completion (or failure) and wake the parent."""
         try:
             if task.cancelled():
+                if record.transcript is not None:
+                    # A task cancelled before it started never ran its own finally.
+                    __ = record.transcript.finish(outcome="cancelled")
                 return
             exc = task.exception()
             with self._lock:
@@ -449,7 +507,7 @@ class SubagentManager:
                 summary_text = record.summary or record.error
             self._transcript.event(
                 "subagent_complete", task_id=record.task_id, agent=record.agent,
-                state=state, summary=_compact(summary_text, 300),
+                state=state, summary=_compact(summary_text, 300), child_session_id=record.session_id,
             )
         except Exception:
             logger.warning("Subagent completion bookkeeping failed for %s", record.task_id, exc_info=True)
@@ -580,10 +638,15 @@ class SubagentManager:
             self.first_ticket = ticket
         job = self._queue.get_job(ticket.job_id) if self._queue is not None else None
         if job is not None:
-            self._subscribe(job, requester)
+            record.session_id = job.session_id
+            self._subscribe(job, requester, record)
             if job.status == "running":
                 record.state = "running"
                 record.started_at = record.started_at or time.monotonic()
+        self._log_spawn(
+            record, research_job_id=ticket.job_id, status=ticket.status, position=ticket.position,
+            town=town, target_user=target_user,
+        )
         out = self._async_result(record)
         if ticket.position is not None:
             out["position"] = ticket.position
@@ -594,7 +657,7 @@ class SubagentManager:
             )
         return out
 
-    def _subscribe(self, job: ResearchJob, requester: Requester) -> None:
+    def _subscribe(self, job: ResearchJob, requester: Requester, record: SubagentRecord | None = None) -> None:
         """Register this manager as a live parent subscriber on a research job."""
         if self._loop is None:
             self._loop = asyncio.get_running_loop()
@@ -606,7 +669,11 @@ class SubagentManager:
             is_alive=lambda: not self._closed,
             adopt_requesters=[requester],
             owner=self,
+            transcript=self._transcript,
+            task_id=record.task_id if record is not None else None,
         )
+        if job.parent_task_id is None and record is not None and job.status == "queued":
+            job.parent_task_id = record.task_id
         job.subscribers.append(subscriber)
         self._job_requesters.setdefault(job.id, []).append(requester)
 
@@ -646,33 +713,45 @@ class SubagentManager:
         self._transcript.event(
             "subagent_complete", task_id=task_id, agent=agent,
             state=state, summary=_compact(summary_text, 300),
-            research_job_id=job.id,
+            research_job_id=job.id, research_session_id=job.session_id,
         )
         self._wake()
 
     def _fallback_post(self, job: ResearchJob) -> None:
-        """The parent died before delivery: post the answer directly to chat."""
-        requesters = self._job_requesters.get(job.id, [])
+        """The parent died before delivery: post the answer directly to chat.
+
+        Both transcripts (closed by now) record it: this session gets a late
+        `subagent_complete` and a `fallback_post` per post, the job's gets `posted`.
+        """
+        requesters = [r for r in self._job_requesters.get(job.id, []) if r.send is not None]
+        with self._lock:
+            record = next((r for r in self._records if r.research_job_id == job.id), None)
+        task_id = record.task_id if record is not None else None
         text = job.answer if job.status == "done" and job.answer and job.answer.strip() else None
-        if not text:
+        if not text or not requesters:
+            record_fallback(self._transcript, job, task_id, None, None)
             return
 
         async def _post() -> None:
             for requester in requesters:
-                if requester.send is None:
-                    continue
+                error: str | None = None
                 try:
                     await post_research_answer(requester, text)
-                except Exception:
+                except Exception as e:
+                    error = repr(e)
                     logger.warning(
                         "Fallback research post failed for %s", requester.context.channel_name, exc_info=True,
                     )
+                record_post(job, requester, error)
+                record_fallback(self._transcript, job, task_id, requester, error)
 
         try:
             loop = asyncio.get_running_loop()
         except RuntimeError:
             return
-        __ = loop.create_task(_post(), name="ai-help-research-fallback")
+        task = loop.create_task(_post(), name="ai-help-research-fallback")
+        _BACKGROUND_TASKS.add(task)
+        task.add_done_callback(_BACKGROUND_TASKS.discard)
 
     # task_status
 
@@ -812,7 +891,10 @@ class SubagentManager:
                 f"<<<\n{msg}\n>>>\nAnswer this follow-up using the data tools."
             ),
         })
-        self._start_data_child(record)
+        self._start_data_child(record, msg)
+        self._transcript.event(
+            "subagent_resume", task_id=record.task_id, agent=record.agent, child_session_id=record.session_id,
+        )
         if str(mode or "async").strip().lower() == "wait":
             return await self._await_child(record, timeout_s)
         return {
@@ -993,7 +1075,9 @@ class SubagentManager:
         record.finished_at = time.monotonic()
         if self._doc is not None and record.doc_snapshot is not None and record.edit_token is not None:
             __ = self._doc.restore_if_token(record.doc_snapshot, record.edit_token)
-        self._transcript.event("subagent_cancel", task_id=record.task_id, agent="data")
+        self._transcript.event(
+            "subagent_cancel", task_id=record.task_id, agent="data", child_session_id=record.session_id,
+        )
         self._wake()
 
     def _cancel_research_child(self, record: SubagentRecord, reason: str | None) -> bool:

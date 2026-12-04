@@ -43,7 +43,7 @@ from bot.ai_help.memory import MemoryStore, format_always_for_researcher
 from bot.ai_help.sandbox import REPO_NAMES, SourceSandbox, SourceSession, make_compute_tool
 from bot.ai_help.sanitize import reply_budget, sanitize, split_for_chat, with_mention
 from bot.ai_help.session_store import SessionDigest
-from bot.ai_help.transcript import CURRENT_TRANSCRIPT, Transcript, use_transcript
+from bot.ai_help.transcript import CURRENT_TRANSCRIPT, Transcript, new_session_id, use_transcript
 from bot.ai_help.types import AskContext, Requester, ResearchTicket, Tool, make_time_tool
 from bot.ai_help.wiki.store import WikiStore
 
@@ -157,6 +157,9 @@ class ResearchSubscriber:
             falls back to posting the answer directly to chat.
         adopt_requesters: Requesters whose chat replies this parent will deliver.
         owner: The parent's `SubagentManager`, for removing its own subscription.
+        transcript: The parent's transcript, for `research_started` and, once the
+            parent has closed, where its answer went.
+        task_id: The parent's task id for this job.
     """
 
     loop: asyncio.AbstractEventLoop
@@ -164,11 +167,17 @@ class ResearchSubscriber:
     is_alive: Callable[[], bool]
     adopt_requesters: list["Requester"] = field(default_factory=list)
     owner: Any = None
+    transcript: Any = None
+    task_id: str | None = None
 
 
 @dataclass
 class ResearchJob:
-    """A research or audit topic and everyone waiting on it."""
+    """A research or audit topic and everyone waiting on it.
+
+    `session_id` is the job's transcript id, known from the start so the parent can
+    link to it; `enqueued_at` and `started_at` are wall-clock times (`time.time()`).
+    """
 
     id: str
     topic: str
@@ -192,6 +201,20 @@ class ResearchJob:
     draft_title: str | None = None
     draft_content: str | None = None
     transcript: Any = field(default=None, repr=False, compare=False)
+    session_id: str = field(default_factory=new_session_id)
+    enqueued_at: float = field(default_factory=time.time)
+    started_at: float | None = None
+    parent_task_id: str | None = None
+
+    @property
+    def queue_wait_s(self) -> float | None:
+        """Seconds the job waited in the queue, once it started."""
+        return round(self.started_at - self.enqueued_at, 3) if self.started_at is not None else None
+
+    def record(self, kind: str, **data: Any) -> None:
+        """Adds an event to the job's own transcript, if it has one yet."""
+        if self.transcript is not None:
+            self.transcript.event(kind, **data)
 
     def drain_steers(self) -> list[str]:
         """Drain and return any steering messages queued by a parent orchestrator."""
@@ -730,8 +753,11 @@ class ResearchQueue:
                 if job.status == "cancelled":
                     cancelled_explicitly = True
                 else:
+                    job.started_at = time.time()
                     task = asyncio.create_task(self.runner(job), name=f"ai-help-job-{job.id}")
                     self._active_tasks[job.id] = task
+            if task is not None:
+                self._record_started(job)
             if not cancelled_explicitly and task is not None:
                 job.answer = await task
                 with self._lock:
@@ -763,12 +789,31 @@ class ResearchQueue:
         with use_transcript(job.transcript):
             await self._deliver(job, requesters, cancelled_explicitly)
 
+    @staticmethod
+    def _record_started(job: ResearchJob) -> None:
+        """Tells each parent that its job left the queue, with the job's session id."""
+        for sub in list(job.subscribers):
+            if sub.transcript is None:
+                continue
+            sub.transcript.event(
+                "research_started", task_id=sub.task_id, research_job_id=job.id,
+                research_session_id=job.session_id, queue_wait_s=job.queue_wait_s,
+            )
+
     async def _deliver(self, job: ResearchJob, requesters: list[Requester], cancelled_explicitly: bool) -> None:
-        """Wakes live parents and posts the answer to the requesters nobody else will answer."""
+        """Wakes live parents and posts the answer to the requesters nobody else will answer.
+
+        The job's transcript (already closed) gets where the answer went: `delivered`
+        per live parent, `posted` or `post_failed` per direct post. A parent that had
+        already closed gets a late `subagent_complete` and `fallback_post`.
+        """
+        notified = self._notify_subscribers(job)
         if cancelled_explicitly:
-            self._notify_subscribers(job)
             return
-        self._notify_subscribers(job)
+        for sub in notified:
+            job.record(
+                "delivered", parent_session_id=getattr(sub.transcript, "session_id", None), task_id=sub.task_id,
+            )
         text = job.answer if job.status == "done" and job.answer and job.answer.strip() else FAILED_REPLY
         for requester in requesters:
             if requester.send is None:
@@ -780,14 +825,24 @@ class ResearchQueue:
             )
             if adopted_by_live_parent:
                 continue
+            closed_parent = next(
+                (sub for sub in job.subscribers for adopted in sub.adopt_requesters if adopted is requester),
+                None,
+            )
+            error: str | None = None
             try:
                 await post_research_answer(requester, text)
-            except Exception:
+            except Exception as e:
+                error = repr(e)
                 logger.warning("Couldn't post research answer to %s", requester.context.channel_name, exc_info=True)
+            record_post(job, requester, error)
+            if closed_parent is not None and closed_parent.transcript is not None:
+                record_fallback(closed_parent.transcript, job, closed_parent.task_id, requester, error)
 
     @staticmethod
-    def _notify_subscribers(job: ResearchJob) -> None:
-        """Wake every live parent orchestrator waiting on this job, cross-loop."""
+    def _notify_subscribers(job: ResearchJob) -> list[ResearchSubscriber]:
+        """Wake every live parent orchestrator waiting on this job, cross-loop. Returns those woken."""
+        notified: list[ResearchSubscriber] = []
         for sub in job.subscribers:
             if not sub.is_alive():
                 continue
@@ -798,6 +853,36 @@ class ResearchQueue:
                 __ = loop.call_soon_threadsafe(sub.notify, job)
             except RuntimeError:
                 continue
+            notified.append(sub)
+        return notified
+
+
+def record_post(job: ResearchJob, requester: Requester, error: str | None) -> None:
+    """Records a direct chat post of the job's answer in the job's transcript."""
+    who = {"channel": requester.context.channel_name, "requester": requester.context.caller_username}
+    if error is None:
+        job.record("posted", **who)
+    else:
+        job.record("post_failed", **who, error=error)
+
+
+def record_fallback(
+    parent: Any, job: ResearchJob, task_id: str | None, requester: Requester | None, error: str | None,
+) -> None:
+    """Records, in a parent that closed before its research finished, how it ended and the post."""
+    parent.event(
+        "subagent_complete", task_id=task_id, agent="audit" if job.mode == "audit" else "researcher",
+        state={"done": "completed"}.get(job.status, job.status),
+        summary=" ".join(str(job.answer or job.error or "").split())[:300],
+        research_job_id=job.id, research_session_id=job.session_id,
+    )
+    if requester is None:
+        return
+    who = {"channel": requester.context.channel_name, "requester": requester.context.caller_username}
+    if error is None:
+        parent.event("fallback_post", **who)
+    else:
+        parent.event("fallback_post", **who, error=error)
 
 
 class CodeResearcher:
@@ -1010,8 +1095,12 @@ class CodeResearcher:
             caller=first.context.caller_username if first else None,
             channel_id=first.context.channel_id if first else None,
             caller_user_id=first.context.caller_user_id if first else None,
+            session_id=job.session_id,
             question=job.topic,
-            parent_session_id=first.parent_session_id if first else None,
+            parent_session_id=(first.parent_session_id or None) if first else None,
+            task_id=job.parent_task_id,
+            job_id=job.id,
+            queue_wait_s=job.queue_wait_s,
             models={"researcher": self.model},
         )
         job.transcript = transcript
@@ -1206,10 +1295,7 @@ class CodeResearcher:
             answer: The final chat answer, if any.
         """
         first = job.requesters[0] if job.requesters else None
-        has_private = any(
-            e.get("kind") == "tool_call" and e.get("tool") == "get_town_bot_state"
-            for e in transcript.events
-        )
+        has_private = transcript.used_tool("get_town_bot_state")
         digest = SessionDigest(
             session_id=transcript.session_id,
             trigger=job.mode,

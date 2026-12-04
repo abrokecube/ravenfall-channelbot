@@ -241,6 +241,8 @@ class Transcript:
         directory: The transcripts folder, or None to keep nothing on disk.
         trigger: "ask", "research", "audit", "data" or "invalidation".
         session_id: The session's id; a new one if None.
+        parent: The session that started this one (a data child's `!ask`). Token usage
+            and the tools used are also counted there.
         header: Who, where and what: channel, caller, question, models.
     """
 
@@ -249,9 +251,13 @@ class Transcript:
         directory: str | Path | None,
         trigger: str,
         session_id: str | None = None,
+        *,
+        parent: "Transcript | None" = None,
         **header: Any,
     ):
         self.directory = Path(directory) if directory else None
+        self.parent = parent
+        self.tools_used: set[str] = set()
         self.trigger = trigger
         self.session_id = session_id or new_session_id()
         self.started = datetime.now(UTC)
@@ -408,6 +414,7 @@ class Transcript:
             "result": _preview(result),
             "error": error,
         }
+        self._note_tool(name)
         if scope is None:
             self.event("tool_call", **data)
             return
@@ -416,6 +423,17 @@ class Transcript:
             if scope.effects:
                 data["effects"] = list(scope.effects)
         self.event("tool_call", **data)
+
+    def _note_tool(self, name: str) -> None:
+        with self._lock:
+            self.tools_used.add(name)
+        if self.parent is not None:
+            self.parent._note_tool(name)
+
+    def used_tool(self, name: str) -> bool:
+        """Whether this session or one of its child sessions called the tool."""
+        with self._lock:
+            return name in self.tools_used
 
     def iter_events(self) -> Iterator[dict[str, Any]]:
         """Every event, with tool call effects listed right after their tool call."""
@@ -440,6 +458,8 @@ class Transcript:
             self.usage = self.usage + usage
             if count_step:
                 self.steps += 1
+        if self.parent is not None:
+            self.parent.add_usage(usage, count_step=False)
 
     def error(self, message: str) -> None:
         with self._lock:

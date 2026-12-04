@@ -545,7 +545,8 @@ class SessionHistoryStore:
     def _parse_transcript_file(self, path: Path) -> SessionDigest | None:
         """Parse one transcript JSONL into a digest, with a legacy fallback."""
         trigger, session_id = self._trigger_from_stem(path.stem)
-        if trigger == "invalidation":
+        if trigger in ("invalidation", "data"):
+            # Data children are part of their `!ask` session, which has the digest.
             return None
         try:
             lines = path.read_text(encoding="utf-8").splitlines()

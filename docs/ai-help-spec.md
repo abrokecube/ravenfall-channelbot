@@ -323,10 +323,11 @@ Transcripts are written live by one background writer thread: the header when th
 
 ### What Each Transcript Captures
 
-- **Header:** `session_id`, timestamp, trigger type (`ask` | `research` | `invalidation`), channel (name + id), caller username/role (+ Twitch user id), raw question, and models used.
+- **Header:** `session_id`, timestamp, trigger type (`ask` | `research` | `audit` | `data` | `invalidation`), channel (name + id), caller username/role (+ Twitch user id), raw question, and models used. Child sessions also carry `parent_session_id` and the parent's `task_id`; research and audit headers add `job_id` and `queue_wait_s`.
 - **Action timeline:** Every agent turn in chronological order:
   - Tool calls with tool name, arguments, duration, and summarized/truncated result. One action is one line: events raised while a tool runs (the `subagent_spawn` of a `delegate_task`, the `kb_write` of a `kb_write_note`, a paste) are folded into that `tool_call` record as `effects`.
-  - Sub-agent events: `subagent_spawn`, `subagent_complete`, `subagent_message`, `subagent_cancel`, and `waiting_for_children` parking snapshots (with live children).
+  - Sub-agent events: `subagent_spawn`, `subagent_complete`, `subagent_message`, `subagent_resume`, `subagent_cancel`, `research_started`, and `waiting_for_children` parking snapshots (with live children). Each data child run writes its own `data` transcript (its tool calls go there; tokens count toward the parent too), and research/audit jobs write their own; the parent's spawn and completion lines link to them by `child_session_id` / `research_session_id`.
+  - Where a research answer went, appended to the research transcript after its footer: `delivered` (to a live parent), `posted` or `post_failed` (direct chat post). A parent that closed before its research finished gets a late `subagent_complete` and `fallback_post`.
   - Side effects highlighted clearly: **paste URLs created**, **KB notes written/updated/deleted** (with git commit SHA), and **notes marked stale**.
 - **Session digest:** A single `session_digest` record written before the footer, capturing the question, steers, notes/wiki consulted, compact subagent entries, document title/content, interim replies, final reply, and outcome — the same `SessionDigest` the session-history tools read back (`AI_HELP_SESSION_HISTORY_DAYS`, default 7, bounds the disk backfill; legacy transcripts without a digest record are reconstructed from their header/events/footer).
 - **Footer:** Total duration, step counts, token usage (prompt / completion / cached), final sanitized chat reply, and any errors or cooldown hits.
