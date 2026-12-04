@@ -325,7 +325,7 @@ Transcripts are written live by one background writer thread: the header when th
 
 - **Header:** `session_id`, timestamp, trigger type (`ask` | `research` | `invalidation`), channel (name + id), caller username/role (+ Twitch user id), raw question, and models used.
 - **Action timeline:** Every agent turn in chronological order:
-  - Tool calls with tool name, arguments, duration, and summarized/truncated result.
+  - Tool calls with tool name, arguments, duration, and summarized/truncated result. One action is one line: events raised while a tool runs (the `subagent_spawn` of a `delegate_task`, the `kb_write` of a `kb_write_note`, a paste) are folded into that `tool_call` record as `effects`.
   - Sub-agent events: `subagent_spawn`, `subagent_complete`, `subagent_message`, `subagent_cancel`, and `waiting_for_children` parking snapshots (with live children).
   - Side effects highlighted clearly: **paste URLs created**, **KB notes written/updated/deleted** (with git commit SHA), and **notes marked stale**.
 - **Session digest:** A single `session_digest` record written before the footer, capturing the question, steers, notes/wiki consulted, compact subagent entries, document title/content, interim replies, final reply, and outcome — the same `SessionDigest` the session-history tools read back (`AI_HELP_SESSION_HISTORY_DAYS`, default 7, bounds the disk backfill; legacy transcripts without a digest record are reconstructed from their header/events/footer).

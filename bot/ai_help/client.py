@@ -25,7 +25,7 @@ from typing import Any
 
 import aiohttp
 
-from bot.ai_help.transcript import Transcript
+from bot.ai_help.transcript import CURRENT_TOOL_CALL, ToolCallScope, Transcript
 from bot.ai_help.types import Completion, Tool, ToolCall, Usage
 from bot.clients.session import get_session
 
@@ -489,10 +489,32 @@ async def _run_tool(
     tool_map: dict[str, Tool], call: ToolCall, transcript: Transcript | None, agent: str,
 ) -> tuple[str, Any | None]:
     started = time.monotonic()
-    error: str | None = None
     tool = tool_map.get(call.name)
     if transcript is not None and tool is not None and call.name in SLOW_TOOLS:
         transcript.event("tool_start", agent=agent, tool=call.name, arguments=call.arguments)
+    scope = ToolCallScope(transcript) if transcript is not None else None
+    token = CURRENT_TOOL_CALL.set(scope)
+    recorded = False
+    try:
+        result, error = await _call_tool(tool, call)
+        if transcript is not None:
+            transcript.tool_call(
+                agent, call.name, call.arguments, result, time.monotonic() - started, error, scope=scope,
+            )
+        recorded = True
+    finally:
+        CURRENT_TOOL_CALL.reset(token)
+        if transcript is not None and not recorded:
+            transcript.tool_call(
+                agent, call.name, call.arguments, None, time.monotonic() - started, "interrupted", scope=scope,
+            )
+    value = _json_value(result) if error is None and call.name not in UNNAMED_TOOLS else None
+    return _serialize_result(result), value
+
+
+async def _call_tool(tool: Tool | None, call: ToolCall) -> tuple[Any, str | None]:
+    """Runs one tool. Returns its result and an error message, if it failed."""
+    error: str | None = None
     if tool is None:
         result: Any = {"error": f"Unknown tool {call.name!r}"}
         error = "unknown tool"
@@ -514,10 +536,7 @@ async def _run_tool(
             logger.warning("AI help tool %s failed", call.name, exc_info=True)
             result = {"error": f"Tool failed: {type(e).__name__}"}
             error = repr(e)
-    if transcript is not None:
-        transcript.tool_call(agent, call.name, call.arguments, result, time.monotonic() - started, error)
-    value = _json_value(result) if error is None and call.name not in UNNAMED_TOOLS else None
-    return _serialize_result(result), value
+    return result, error
 
 
 def _format_steer_message(steers: list[str]) -> str:

@@ -16,7 +16,10 @@ import unittest
 from datetime import UTC, datetime
 from pathlib import Path
 
+from bot.ai_help.client import run_agent_loop
+from bot.ai_help.researcher import ResearchJob, ResearchQueue
 from bot.ai_help.session_store import SessionHistoryStore
+from bot.ai_help.subagents import SubagentManager, make_subagent_tools
 from bot.ai_help.transcript import (
     AI_HELP_LOG_FORMAT,
     CURRENT_TRANSCRIPT,
@@ -27,7 +30,8 @@ from bot.ai_help.transcript import (
     install_session_logging,
     use_transcript,
 )
-from bot.ai_help.types import AskContext
+from bot.ai_help.types import AskContext, Requester
+from tests.ai_help_fakes import ScriptedClient, calls, text
 
 CTX = AskContext(
     caller_username="alice",
@@ -181,6 +185,84 @@ class SessionLogTests(unittest.IsolatedAsyncioTestCase):
         lines = stream.getvalue().splitlines()
         self.assertIn(f"[{transcript.session_id}] bot.ai_help.test_session: OpenCode Go request failed", lines[0])
         self.assertIn("[-] bot.ai_help.test_session: no session", lines[1])
+
+
+class StubDataAgent:
+    """Answers at once; records the transcript each conversation was given."""
+
+    def __init__(self, answer: str = "Mining is 82.", blocker: asyncio.Event | None = None):
+        self.answer = answer
+        self.blocker = blocker
+        self.transcripts: list[Transcript | None] = []
+
+    def build_initial_messages(self, question, ctx, *, town=None, target_user=None, document=None):
+        return [{"role": "user", "content": question}]
+
+    async def run_conversation(self, messages, ctx, *, transcript=None, session_id=None,
+                               document=None, edit_token=None, drain_steer=None, max_steps=5):
+        self.transcripts.append(transcript)
+        if transcript is not None:
+            transcript.tool_call("data", "get_town_bot_state", {"town": "town1"}, {"ok": True}, 0.01)
+        if self.blocker is not None:
+            await self.blocker.wait()
+        return self.answer
+
+
+async def wait_until(predicate, tries: int = 300) -> None:
+    for _ in range(tries):
+        if predicate():
+            return
+        await asyncio.sleep(0.01)
+    raise AssertionError("condition never became true")
+
+
+class OneLinePerActionTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.logs = Path(self.tmp.name) / "logs"
+
+    async def asyncTearDown(self) -> None:
+        drain_writes()
+        self.tmp.cleanup()
+
+    async def test_delegations_are_one_line_each(self) -> None:
+        transcript = Transcript(self.logs, "ask", channel="town1", caller="alice")
+        queue = ResearchQueue(lambda job: asyncio.sleep(0, "unused"))
+
+        def submit(topic, reason, existing, c, question, parent, requester=None, **_kwargs):
+            return queue.submit(topic, reason, existing, requester or Requester(c, question, None, parent))
+
+        manager = SubagentManager(
+            ctx=CTX, question="mining?", transcript=transcript, session_id=transcript.session_id,
+            data_agent=StubDataAgent(), submit_research=submit, research_queue=queue,
+        )
+        client = ScriptedClient([
+            calls(
+                ("delegate_task", {"agent": "data", "title": "Mining level", "task": "mining level?"}),
+                ("delegate_task", {"agent": "researcher", "title": "Mining exp", "task": "mining exp formula"}),
+            ),
+            text("Checking."),
+        ])
+        __ = await run_agent_loop(
+            client, model="small", messages=[{"role": "user", "content": "mining?"}],
+            tools=make_subagent_tools(manager), max_steps=3, transcript=transcript, agent="orchestrator",
+        )
+        await manager.close()
+        await transcript.close("Checking.")
+
+        records = read_jsonl(transcript.jsonl_path)
+        kinds = [r["kind"] for r in records]
+        self.assertEqual(sum(1 for r in records if r["kind"] == "tool_call" and r["agent"] == "orchestrator"), 2)
+        self.assertNotIn("delegate", kinds)
+        self.assertNotIn("subagent_spawn", kinds, "the spawns are folded into their tool calls")
+        calls_by_agent = {
+            r["arguments"]["agent"]: r for r in records if r["kind"] == "tool_call" and r["agent"] == "orchestrator"
+        }
+        self.assertEqual([e["kind"] for e in calls_by_agent["data"]["effects"]], ["subagent_spawn"])
+        research_spawn = calls_by_agent["researcher"]["effects"][0]
+        self.assertEqual(research_spawn["kind"], "subagent_spawn")
+        md = transcript.md_path.read_text(encoding="utf-8")
+        self.assertIn("**subagent_spawn**", md)
 
 
 if __name__ == "__main__":

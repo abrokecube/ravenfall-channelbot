@@ -40,7 +40,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable, Literal
 from bot.ai_help.client import ToolError
 from bot.ai_help.document import DocumentSnapshot, DraftDocument
 from bot.ai_help.researcher import ResearchJob, ResearchQueue, ResearchSubscriber, post_research_answer
-from bot.ai_help.transcript import Transcript, use_transcript
+from bot.ai_help.transcript import CURRENT_TOOL_CALL, Transcript, use_transcript
 from bot.ai_help.types import (
     MODERATOR_ROLES,
     AskContext,
@@ -411,14 +411,12 @@ class SubagentManager:
         record.finished_at = None
 
         async def _run() -> str:
+            # This task copied the context of the delegate_task call that started it.
+            __ = CURRENT_TOOL_CALL.set(None)
             if record.messages is None:
                 record.messages = self._data_agent.build_initial_messages(
                     record.task, self._effective_ctx(),
                     town=record.town, target_user=record.target_user, document=self._doc,
-                )
-                self._transcript.event(
-                    "delegate", agent="data", question=_compact(record.task, 300),
-                    town=record.town, target_user=record.target_user, task_id=record.task_id,
                 )
             return await self._data_agent.run_conversation(
                 record.messages, self._effective_ctx(),

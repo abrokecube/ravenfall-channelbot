@@ -862,7 +862,7 @@ class SteerBackgroundingTests(OrchestratorBase):
         # Exactly one backgrounding event, and no duplicate completion notice anywhere.
         backgroundings = [
             (e.get("task_id"), e.get("reason"))
-            for e in transcript.events if e["kind"] == "subagent_backgrounded"
+            for e in transcript.iter_events() if e["kind"] == "subagent_backgrounded"
         ]
         self.assertEqual(backgroundings, [("t1", "steer")])
         for req in client.requests:
@@ -918,7 +918,7 @@ class SteerBackgroundingTests(OrchestratorBase):
         self.assertEqual(final_wait["summary"], "Mining 900: no headwear bonus.")
         backgroundings = [
             (e.get("task_id"), e.get("reason"))
-            for e in transcript.events if e["kind"] == "subagent_backgrounded"
+            for e in transcript.iter_events() if e["kind"] == "subagent_backgrounded"
         ]
         self.assertEqual(backgroundings, [("t1", "steer"), ("t1", "steer")])
         for req in client.requests:

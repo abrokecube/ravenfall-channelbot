@@ -2244,8 +2244,6 @@ class DataAgent:
         """
         if self.client is None or not self.model:
             raise ToolError("Live data lookups are not configured")
-        if transcript is not None:
-            transcript.event("delegate", agent="data", question=question, town=town, target_user=target_user)
         messages = self.build_initial_messages(question, ctx, town=town, target_user=target_user, document=document)
         return await self.run_conversation(
             messages, ctx,

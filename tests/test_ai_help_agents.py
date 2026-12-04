@@ -1553,7 +1553,10 @@ class CodeResearcherTests(unittest.IsolatedAsyncioTestCase):
         transcripts = list(self.logs.rglob("*_research_*.jsonl"))
         self.assertEqual(len(transcripts), 1)
         events = [json.loads(line) for line in transcripts[0].read_text(encoding="utf-8").splitlines()]
-        self.assertTrue(any(e.get("what") == "kb_write" for e in events))
+        writes = [e for e in events if e["kind"] == "tool_call" and e["tool"] == "kb_write_note"]
+        self.assertEqual(len(writes), 1, "one line for the write, with the KB write folded in")
+        self.assertEqual([x["what"] for x in writes[0]["effects"]], ["kb_write"])
+        self.assertFalse(any(e["kind"] == "side_effect" for e in events))
         self.assertTrue(list(self.logs.rglob("*_research_*.md")))
 
     async def test_wrap_up_turn_saves_note_when_max_steps_reached(self):
@@ -1977,7 +1980,6 @@ class DataAgentTests(unittest.IsolatedAsyncioTestCase):
                          "the data agent gets its player-facing values from the tools, not this guide")
         found = client.tool_results(1)[0]
         self.assertEqual(found["channel"], "town2")
-        self.assertTrue(any(e["kind"] == "delegate" for e in transcript.events))
         self.assertTrue(any(e.get("agent") == "data" for e in transcript.events if e["kind"] == "tool_call"))
 
     async def test_lookup_item_rich_fields_and_list_items(self):

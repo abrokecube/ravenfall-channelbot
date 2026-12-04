@@ -10,6 +10,11 @@ Events recorded after `close()` (a research answer delivered after its parent
 gave up, say) are still appended: in the JSONL after the footer with
 `"late": true`, and in the Markdown under an `## After close` heading.
 
+One action is one line: events raised while a tool call runs (the spawn a
+`delegate_task` starts, the KB write a `kb_write_note` makes) are folded into
+that call's `tool_call` record as `effects` instead of getting lines of their own.
+Tool calls are recorded when they finish; slow ones also get a `tool_start` line.
+
 Each session also gets a `.log` file with the ordinary Python log records
 (`bot.ai_help` and `bot.cogs.ai_help`) emitted while it ran. The session is found
 through the `CURRENT_TRANSCRIPT` context variable, which the `!ask` service, the
@@ -158,6 +163,25 @@ def use_transcript(transcript: "Transcript | None") -> Iterator[None]:
 def _record_transcript(record: logging.LogRecord) -> "Transcript | None":
     explicit = getattr(record, "ai_transcript", None)
     return explicit if isinstance(explicit, Transcript) else CURRENT_TRANSCRIPT.get()
+
+
+class ToolCallScope:
+    """The tool call running in this context: events for its transcript become its effects."""
+
+    __slots__ = ("transcript", "effects", "open")
+
+    def __init__(self, transcript: "Transcript"):
+        self.transcript = transcript
+        self.effects: list[dict[str, Any]] = []
+        self.open = True
+
+
+# Set by `_run_tool` in client.py while a tool runs. A subagent's task resets it, so the
+# child's own events never fold into the parent's tool call.
+CURRENT_TOOL_CALL: ContextVar[ToolCallScope | None] = ContextVar("ai_help_current_tool_call", default=None)
+
+# Kinds that are always lines of their own, even inside a tool call.
+UNFOLDED_KINDS = frozenset({"tool_call", "tool_start", "session_digest"})
 
 
 SESSION_LOG_FORMAT = "[{asctime}.{msecs:03.0f}] [{levelname:<8}] {name}: {message}"
@@ -349,25 +373,57 @@ class Transcript:
         _writer.append(md, md_text)
 
     def event(self, kind: str, **data: Any) -> None:
-        """Records one event, e.g. a tool call, a delegation or a side effect."""
+        """Records one event, e.g. a tool call, a delegation or a side effect.
+
+        Inside one of this session's tool calls the event becomes an effect of that call.
+        """
+        scope = CURRENT_TOOL_CALL.get() if kind not in UNFOLDED_KINDS else None
         with self._lock:
             record: dict[str, Any] = {"t": round(time.monotonic() - self._t0, 3), "kind": kind, **data}
+            if scope is not None and scope.transcript is self and scope.open:
+                scope.effects.append(record)
+                return
             if self._closed:
                 record["late"] = True
             self.events.append(record)
             self._append_record(record)
 
-    def tool_call(self, agent: str, name: str, arguments: Any, result: Any, duration: float, error: str | None = None) -> None:
-        """Records a tool call with a preview of its result."""
-        self.event(
-            "tool_call",
-            agent=agent,
-            tool=name,
-            arguments=arguments,
-            duration_s=round(duration, 3),
-            result=_preview(result),
-            error=error,
-        )
+    def tool_call(
+        self,
+        agent: str,
+        name: str,
+        arguments: Any,
+        result: Any,
+        duration: float,
+        error: str | None = None,
+        *,
+        scope: ToolCallScope | None = None,
+    ) -> None:
+        """Records a tool call with a preview of its result, and ends its `scope` (its effects)."""
+        data: dict[str, Any] = {
+            "agent": agent,
+            "tool": name,
+            "arguments": arguments,
+            "duration_s": round(duration, 3),
+            "result": _preview(result),
+            "error": error,
+        }
+        if scope is None:
+            self.event("tool_call", **data)
+            return
+        with self._lock:
+            scope.open = False
+            if scope.effects:
+                data["effects"] = list(scope.effects)
+        self.event("tool_call", **data)
+
+    def iter_events(self) -> Iterator[dict[str, Any]]:
+        """Every event, with tool call effects listed right after their tool call."""
+        with self._lock:
+            events = list(self.events)
+        for e in events:
+            yield e
+            yield from e.get("effects") or ()
 
     def side_effect(self, what: str, **data: Any) -> None:
         """Records something that changed the world: a paste, a KB write, notes marked stale."""
