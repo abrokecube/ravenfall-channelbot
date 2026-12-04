@@ -39,6 +39,8 @@ logger = logging.getLogger(__name__)
 INDEX_NAME = "INDEX.md"
 FEEDBACK_NAME = "FEEDBACK.md"
 WIKI_DIR_NAME = "wiki"
+PLAYER_TERMS_PATH = "game/player-terms.md"
+PLAYER_TERMS_HEADING = "Game terms (how the game shows them)"
 RESERVED_FILES = frozenset((INDEX_NAME, FEEDBACK_NAME))
 FEEDBACK_CATEGORIES = ("missing_info", "tool_issue", "kb_gap", "bug", "suggestion")
 MAX_FEEDBACK_CHARS = 1000
@@ -276,6 +278,18 @@ class KBStore:
 
     async def index_text(self) -> str:
         return await asyncio.to_thread(self.index_text_sync)
+
+    def player_terms_text_sync(self) -> str | None:
+        """The `game/player-terms.md` body, or None when that note doesn't exist."""
+        note = self.read_note_sync(PLAYER_TERMS_PATH)
+        if note is None:
+            return None
+        body = note.body.strip()
+        return body or None
+
+    async def player_terms_text(self) -> str | None:
+        """Read the player-terms word list off the event loop, if that note exists."""
+        return await asyncio.to_thread(self.player_terms_text_sync)
 
     def search_sync(self, query: str, limit: int = 5) -> list[SearchHit]:
         """Keyword search over paths, titles, summaries and bodies."""

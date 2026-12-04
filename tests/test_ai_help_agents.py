@@ -32,9 +32,9 @@ from bot.ai_help.client import (
     run_agent_loop,
 )
 from bot.ai_help.data_agent import DataAgent
-from bot.ai_help.document import DraftDocument
+from bot.ai_help.document import PLAYER_TERMS_GUIDE, DraftDocument
 from bot.ai_help.history import ChatEntry, ChatHistory, clean_text, format_history, should_record
-from bot.ai_help.kb import KBStore, dump_note
+from bot.ai_help.kb import PLAYER_TERMS_HEADING, KBStore, dump_note
 from bot.ai_help.orchestrator import PRELIMINARY_REPLY_PROMPT, Orchestrator
 from bot.ai_help.researcher import FAILED_REPLY, CodeResearcher, ResearchJob, ResearchQueue, topic_key
 from bot.ai_help.sandbox import SourceSandbox
@@ -536,6 +536,32 @@ class OrchestratorTests(unittest.IsolatedAsyncioTestCase):
         client = ScriptedClient([text("ok")])
         __ = await Orchestrator(client, "small", self.kb).ask(CTX, "hi", self.transcript, history=[])
         self.assertEqual(client.requests[0]["messages"][2]["content"], "<<<\nhi\n>>>")
+
+    async def test_player_terms_guide_is_in_the_system_prompt(self):
+        client = ScriptedClient([text("ok")])
+        __ = await Orchestrator(client, "small", self.kb).ask(CTX, "hi", self.transcript)
+        system = client.requests[0]["messages"][0]["content"]
+        self.assertIn(PLAYER_TERMS_GUIDE, system)
+        self.assertIn("never", system)
+        self.assertIn("repeat the internal term as is.", system)
+
+    async def test_player_terms_note_body_is_injected_when_present(self):
+        write_note(
+            self.kb_root, "game/player-terms.md", "Player Terms", "Code names vs. what players see.",
+            "- tower step 32 -> 4-2 (floor = ceil(step / 10), part = ((step - 1) mod 10) + 1)\n",
+            sources=["ravenfall_legacy:Assets/Scripts/Localization.cs"],
+        )
+        client = ScriptedClient([text("ok")])
+        __ = await Orchestrator(client, "small", self.kb).ask(CTX, "hi", self.transcript)
+        system = client.requests[0]["messages"][0]["content"]
+        self.assertIn("\n" + PLAYER_TERMS_HEADING + ":\n", system)
+        self.assertIn("tower step 32 -> 4-2", system)
+
+    async def test_player_terms_block_is_omitted_without_the_note(self):
+        client = ScriptedClient([text("ok")])
+        __ = await Orchestrator(client, "small", self.kb).ask(CTX, "hi", self.transcript)
+        system = client.requests[0]["messages"][0]["content"]
+        self.assertNotIn("\n" + PLAYER_TERMS_HEADING + ":\n", system)
 
     async def test_document_allows_multiple_edits_and_uploads_once_on_send(self):
         paste = mock.AsyncMock(return_value="https://bin.example/abc")
@@ -1437,6 +1463,57 @@ class CodeResearcherTests(unittest.IsolatedAsyncioTestCase):
         for result in client.tool_results(1):
             self.assertIn("error", result)
 
+    async def test_researcher_system_prompt_has_the_player_terms_rules(self):
+        client = ScriptedClient([
+            calls(("src_read", {"repo": "ravennest", "path": "src/Sailing.cs"})),
+            calls(("kb_write_note", {
+                "path": "game/sailing-exp.md", "title": "Sailing Exp", "summary": "Exp per sailing level.",
+                "body": "Exp = level * 25.", "sources": ["ravennest:src/Sailing.cs"],
+                "commit_message": "kb: sailing exp",
+            })),
+            text("Sailing exp is level x 25."),
+        ])
+        __ = await self.researcher(client).run(self.job())
+        system = client.requests[0]["messages"][0]["content"]
+        self.assertIn(PLAYER_TERMS_GUIDE, system)
+        self.assertIn("ravenfall_legacy:Assets/Scripts/Localization.cs", system)
+        self.assertIn("game/player-terms.md", system)
+        self.assertIn("the code counts this as step", system)
+
+    async def test_player_terms_note_is_injected_when_present(self):
+        write_note(
+            self.kb.root, "game/player-terms.md", "Player Terms", "Code names vs. what players see.",
+            "- tower step 32 -> 4-2 (floor = ceil(step / 10), part = ((step - 1) mod 10) + 1)\n",
+            sources=["ravenfall_legacy:Assets/Scripts/Localization.cs"],
+        )
+        client = ScriptedClient([
+            calls(("src_read", {"repo": "ravennest", "path": "src/Sailing.cs"})),
+            calls(("kb_write_note", {
+                "path": "game/sailing-exp.md", "title": "Sailing Exp", "summary": "Exp per sailing level.",
+                "body": "Exp = level * 25.", "sources": ["ravennest:src/Sailing.cs"],
+                "commit_message": "kb: sailing exp",
+            })),
+            text("Sailing exp is level x 25."),
+        ])
+        __ = await self.researcher(client).run(self.job())
+        index_block = client.requests[0]["messages"][1]["content"]
+        self.assertIn(PLAYER_TERMS_HEADING + ":", index_block)
+        self.assertIn("tower step 32 -> 4-2", index_block)
+
+    async def test_player_terms_block_is_omitted_without_the_note(self):
+        client = ScriptedClient([
+            calls(("src_read", {"repo": "ravennest", "path": "src/Sailing.cs"})),
+            calls(("kb_write_note", {
+                "path": "game/sailing-exp.md", "title": "Sailing Exp", "summary": "Exp per sailing level.",
+                "body": "Exp = level * 25.", "sources": ["ravennest:src/Sailing.cs"],
+                "commit_message": "kb: sailing exp",
+            })),
+            text("Sailing exp is level x 25."),
+        ])
+        __ = await self.researcher(client).run(self.job())
+        index_block = client.requests[0]["messages"][1]["content"]
+        self.assertNotIn(PLAYER_TERMS_HEADING, index_block)
+
     async def test_live_data_tools_and_metadata_when_data_agent_wired(self):
         town = FakeTown("town1", "100", [player("bob", "c-bob")])
         gctx = GlobalContext()
@@ -1749,6 +1826,8 @@ class DataAgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('"current_channel_name": "town1"', trusted)
         self.assertIn('"managed_towns": ["town1", "town2"]', trusted)
         self.assertEqual(client.requests[0]["session_id"], "s1-data")
+        self.assertNotIn(PLAYER_TERMS_GUIDE, client.requests[0]["messages"][0]["content"],
+                         "the data agent gets its player-facing values from the tools, not this guide")
         found = client.tool_results(1)[0]
         self.assertEqual(found["channel"], "town2")
         self.assertTrue(any(e["kind"] == "delegate" for e in transcript.events))

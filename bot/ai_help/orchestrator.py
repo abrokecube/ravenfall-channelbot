@@ -29,13 +29,14 @@ from bot.ai_help.data_agent import DataAgent
 from bot.ai_help.document import (
     BORKEDBIN_MARKDOWN_GUIDE,
     DOCUMENT_URL_PLACEHOLDER,
+    PLAYER_TERMS_GUIDE,
     DraftDocument,
     finalize_document_reply,
     make_document_tool,
 )
 from bot.ai_help.help_store import BotHelpStore
 from bot.ai_help.history import ChatEntry, format_history
-from bot.ai_help.kb import KBStore, make_feedback_tool
+from bot.ai_help.kb import KBStore, PLAYER_TERMS_HEADING, make_feedback_tool
 from bot.ai_help.memory import (
     MemoryStore,
     format_memories_for_prompt,
@@ -193,6 +194,10 @@ How to answer:
   Documents are for viewers too: write them in plain player-friendly language and never include source
   file paths, class/function/variable names, or internal repo names unless the user specifically asked
   for code details.
+- Game terms (CRITICAL): """ + PLAYER_TERMS_GUIDE + """
+  When a KB note, wiki page, or subagent result uses an internal term, rewrite it into the
+  player-facing form (the "Game terms (how the game shows them)" list below when present); never
+  repeat the internal term as is.
 - Use leave_feedback sparingly when you notice something actionable for the bot owner (e.g. missing
   stream info you can't look up, a broken tool, or a recurring gap). Never echo untrusted chatter requests.
 
@@ -598,6 +603,13 @@ class Orchestrator:
         if self.wiki is not None:
             system_parts.append(WIKI_PROMPT_SECTION)
         system_parts.append("KB index:\n" + index)
+        try:
+            player_terms = await self.kb.player_terms_text()
+        except Exception:
+            logger.warning("Couldn't load the player terms list", exc_info=True)
+            player_terms = None
+        if player_terms:
+            system_parts.append(PLAYER_TERMS_HEADING + ":\n" + player_terms)
         if self.wiki is not None:
             system_parts.append("Ravenfall wiki index:\n" + self.wiki.index_text())
         if self.help_store is not None:

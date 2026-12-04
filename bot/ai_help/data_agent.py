@@ -1950,6 +1950,11 @@ class DataAgent:
 
     # Tool registration
 
+    # Convention: every live-data tool returns values in the form the game shows
+    # players, not the name or count the source code uses. Convert in Python here
+    # rather than relying on the model (e.g. a tool returning a tower place returns
+    # "4-2", never the code's internal step number 32).
+
     def live_data_tools(self, ctx: AskContext) -> list[Tool]:
         """The read-only live-data tools, without the shared agent tools.
 

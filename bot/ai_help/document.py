@@ -57,6 +57,15 @@ BORKEDBIN_MARKDOWN_GUIDE = (
     "task checkboxes (- [x]), GitHub alerts (> [!NOTE]), Mermaid, or LaTeX."
 )
 
+PLAYER_TERMS_GUIDE = (
+    "Write game terms the way the game shows them on screen and the way chat types them, not the "
+    "way the source code names them. Code often counts or names things differently from what "
+    "players see: the tower, for example, numbers every part 1-60 straight through as a \"step\", "
+    "while players see the floor and part (\"Floor 4, part 2\", typed `!tower 4-2`), so never say "
+    "\"step 32\" — say \"4-2\". Internal numbers and names never appear in chat or documents unless "
+    "the user specifically asked for code details."
+)
+
 
 def normalize_title(title: str | None) -> str:
     """Normalize a document title to a single line within BorkedBin's 80-char limit."""

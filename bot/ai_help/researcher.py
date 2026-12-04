@@ -31,13 +31,14 @@ from rapidfuzz import fuzz
 from bot.ai_help.client import OpenCodeGoClient, ToolError, run_agent_loop
 from bot.ai_help.document import (
     BORKEDBIN_MARKDOWN_GUIDE,
+    PLAYER_TERMS_GUIDE,
     DraftDocument,
     finalize_document_reply,
     make_document_tool,
     normalize_title,
     strip_document_placeholder,
 )
-from bot.ai_help.kb import KBStore, make_feedback_tool
+from bot.ai_help.kb import KBStore, PLAYER_TERMS_HEADING, make_feedback_tool
 from bot.ai_help.memory import MemoryStore, format_always_for_researcher
 from bot.ai_help.sandbox import REPO_NAMES, SourceSandbox, SourceSession, make_eval_math_tool
 from bot.ai_help.sanitize import reply_budget, sanitize, split_for_chat, with_mention
@@ -70,6 +71,17 @@ Repos you can read (read-only): {repos}
 
 Rules:
 - Verify facts in code. Use src_glob/src_grep to find files and src_read to read them.
+- """ + PLAYER_TERMS_GUIDE + """
+- Before writing a note or reply, check how the game actually displays any value or name you took from
+  code: src_grep `ravenfall_legacy:Assets/Scripts/Localization.cs` (it holds every string players see;
+  search it, don't read it whole) for the term, read the code that formats the value for display (e.g. `ravenfall_legacy:Assets/Scripts/Game/Tower/TowerWords.cs`),
+  and check RavenBot for the exact command syntax players type. Note bodies use the displayed form; if the
+  internal number helps future code readers it may appear at most once, explicitly marked as the code's
+  internal count (e.g. "(the code counts this as step 52)").
+- When you find a term where the code naming and what players see differ, add or update one line in the
+  KB note `game/player-terms.md` (create it if missing): internal name -> what players see, plus how to
+  convert, with `Localization.cs` and the display code among the `sources`. kb_write_note replaces the
+  whole note, so kb_read it first and keep every existing line and source.
 - Use eval_math for any calculation instead of doing it in your head.
 - Save your findings with kb_write_note under game/ (game mechanics) or bot/ (channelbot features)
   before you run out of tool turns. Notes need a clear title, a one-line summary, a concise Markdown
@@ -1046,6 +1058,13 @@ class CodeResearcher:
             except Exception:
                 logger.warning("Couldn't load always-on memories for researcher reply", exc_info=True)
         index_block = "KB index:\n" + await self.kb.index_text()
+        try:
+            player_terms = await self.kb.player_terms_text()
+        except Exception:
+            logger.warning("Couldn't load the player terms list", exc_info=True)
+            player_terms = None
+        if player_terms:
+            index_block += "\n\n" + PLAYER_TERMS_HEADING + ":\n" + player_terms
         if self.wiki is not None:
             index_block += "\n\nRavenfall wiki index:\n" + self.wiki.index_text()
         messages = [
