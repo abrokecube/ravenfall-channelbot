@@ -27,6 +27,7 @@ from bot.ai_help.data_agent import ALL_TOWN_TABLES, DataAgent
 from bot.ai_help.types import AskContext
 from bot.commands.global_context import GlobalContext
 from database.models import Base, UserCredits
+from tests.async_case import AsyncTestCase
 
 CTX = AskContext(
     caller_username="alice",
@@ -162,7 +163,7 @@ class FakeManager:
         self.channels = list(towns)
 
 
-class Phase2DataAgentTests(unittest.IsolatedAsyncioTestCase):
+class Phase2DataAgentTests(AsyncTestCase):
     async def asyncSetUp(self):
         self.town1 = RichFakeTown(
             "town1",

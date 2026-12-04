@@ -58,6 +58,7 @@ from bot.commands.global_context import GlobalContext
 from bot.config import Settings
 from database.models import Base
 from tests.ai_help_fakes import ScriptedClient, calls, git, text
+from tests.async_case import AsyncTestCase
 
 CTX = AskContext(
     caller_username="alice",
@@ -337,7 +338,7 @@ class MarkdownConverterTests(unittest.TestCase):
 # ---------------------------------------------------------------------------
 
 
-class WikiFetcherTests(unittest.IsolatedAsyncioTestCase):
+class WikiFetcherTests(AsyncTestCase):
     async def asyncSetUp(self):
         self.seen_headers: list[dict[str, str]] = []
         self.responses: list[tuple[int, str]] = []
@@ -408,7 +409,7 @@ class WikiFetcherTests(unittest.IsolatedAsyncioTestCase):
 # ---------------------------------------------------------------------------
 
 
-class WikiDumpAndKBStoreTests(unittest.IsolatedAsyncioTestCase):
+class WikiDumpAndKBStoreTests(AsyncTestCase):
     async def asyncSetUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name) / "kb"
@@ -558,7 +559,7 @@ class WikiDumpAndKBStoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(note.stale)
 
 
-class WikiIncrementalSyncTests(unittest.IsolatedAsyncioTestCase):
+class WikiIncrementalSyncTests(AsyncTestCase):
     """Refreshes fetch only the pages edited since the last sync."""
 
     async def asyncSetUp(self):
@@ -751,7 +752,7 @@ class WikiIncrementalSyncTests(unittest.IsolatedAsyncioTestCase):
 # ---------------------------------------------------------------------------
 
 
-class WikiStoreTests(unittest.IsolatedAsyncioTestCase):
+class WikiStoreTests(AsyncTestCase):
     async def asyncSetUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name) / "kb"
@@ -886,7 +887,7 @@ class WikiStoreTests(unittest.IsolatedAsyncioTestCase):
 # ---------------------------------------------------------------------------
 
 
-class AgentsWikiIntegrationTests(unittest.IsolatedAsyncioTestCase):
+class AgentsWikiIntegrationTests(AsyncTestCase):
     async def asyncSetUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.base = Path(self.tmp.name)
@@ -1006,7 +1007,7 @@ class AgentsWikiIntegrationTests(unittest.IsolatedAsyncioTestCase):
 # ---------------------------------------------------------------------------
 
 
-class WikiWiringTests(unittest.IsolatedAsyncioTestCase):
+class WikiWiringTests(AsyncTestCase):
     async def asyncSetUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.base = Path(self.tmp.name)

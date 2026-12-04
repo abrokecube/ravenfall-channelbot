@@ -29,6 +29,7 @@ from ravenpy import (
 )
 from ravenpy.modals import InternalItemData, RFItemJson, RFItemRedeemableJson
 from ravenpy.ravenpy import _fetch_raw_item_data, _load_item_data
+from tests.async_case import AsyncTestCase
 
 
 def _make_rf_item(
@@ -112,7 +113,7 @@ def _make_legacy_internal_item(item_id: str, name: str) -> InternalItemData:
     }
 
 
-class RedeemablePersistenceTests(unittest.IsolatedAsyncioTestCase):
+class RedeemablePersistenceTests(AsyncTestCase):
     """Tests for redeemable persistence in _fetch_raw_item_data and _load_item_data."""
 
     def tearDown(self) -> None:
@@ -256,7 +257,7 @@ class RedeemablePersistenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(items[0].redeemable)
 
 
-class RavenNestPublicEndpointsTests(unittest.IsolatedAsyncioTestCase):
+class RavenNestPublicEndpointsTests(AsyncTestCase):
     """Tests for Phase 1 public RavenNest read endpoints."""
 
     def tearDown(self) -> None:

@@ -58,6 +58,7 @@ from bot.config import Settings
 from bot.streamquests import RunningQuest, StreamQuestOffer
 from database.models import Base, User
 from tests.ai_help_fakes import ScriptedClient, calls, text
+from tests.async_case import AsyncTestCase
 
 CTX = AskContext(
     caller_username="alice",
@@ -147,7 +148,7 @@ class SanitizeTests(unittest.TestCase):
 # HTTP client
 
 
-class ClientHttpTests(unittest.IsolatedAsyncioTestCase):
+class ClientHttpTests(AsyncTestCase):
     async def asyncSetUp(self):
         self.requests: list[dict] = []
         self.responses: list[tuple[int, dict | str] | tuple[int, dict | str, dict[str, str]]] = []
@@ -342,7 +343,7 @@ class ClientHttpTests(unittest.IsolatedAsyncioTestCase):
 # Agent loop limits
 
 
-class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
+class AgentLoopTests(AsyncTestCase):
     async def test_max_steps_forces_a_final_answer_without_tools(self):
         async def ping():
             return "pong"
@@ -413,7 +414,7 @@ class AgentLoopTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("one more detail", client.requests[3]["messages"][-1]["content"])
 
 
-class NamedResultsTests(unittest.IsolatedAsyncioTestCase):
+class NamedResultsTests(AsyncTestCase):
     """`run_agent_loop(name_results=True)` tags JSON results [rN] and lets compute read them."""
 
     @staticmethod
@@ -559,7 +560,7 @@ class NamedResultsTests(unittest.IsolatedAsyncioTestCase):
 # Orchestrator
 
 
-class OrchestratorTests(unittest.IsolatedAsyncioTestCase):
+class OrchestratorTests(AsyncTestCase):
     async def asyncSetUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.kb_root = Path(self.tmp.name) / "kb"
@@ -1242,7 +1243,7 @@ def requester(name: str, user_id: str, send=None, question: str = "q") -> Reques
     return Requester(ctx, question, send)
 
 
-class ResearchQueueTests(unittest.IsolatedAsyncioTestCase):
+class ResearchQueueTests(AsyncTestCase):
     def make_queue(self, **kwargs) -> tuple[ResearchQueue, list[float]]:
         now = [1000.0]
         defaults = dict(user_cooldown_s=300, hourly_limit=10, daily_limit=50, max_queue_depth=3)
@@ -1502,7 +1503,7 @@ class ResearchQueueTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sent, ["fast answer"], "cancelled running job must not send FAILED_REPLY")
 
 
-class CodeResearcherTests(unittest.IsolatedAsyncioTestCase):
+class CodeResearcherTests(AsyncTestCase):
     async def asyncSetUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         base = Path(self.tmp.name)
@@ -1868,7 +1869,7 @@ def fake_character(name: str):
     )
 
 
-class DataAgentTests(unittest.IsolatedAsyncioTestCase):
+class DataAgentTests(AsyncTestCase):
     async def asyncSetUp(self):
         self.town1 = FakeTown("town1", "100", [player("bob", "c-bob")])
         self.town2 = FakeTown("town2", "200", [player("alice", "c-alice"), player("bob", "c-bob2")], "Fishing 20%")
@@ -2314,7 +2315,7 @@ def make_settings(base: Path, **overrides) -> Settings:
     return Settings(**values)
 
 
-class SessionRouterTests(unittest.IsolatedAsyncioTestCase):
+class SessionRouterTests(AsyncTestCase):
     async def test_routes_clarification_to_specific_session_and_escapes_fences(self):
         client = ScriptedClient([
             calls(("route_message", {
@@ -2389,7 +2390,7 @@ class SessionRouterTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(d2.fallback)
 
 
-class CogTests(unittest.IsolatedAsyncioTestCase):
+class CogTests(AsyncTestCase):
     async def asyncSetUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.base = Path(self.tmp.name)

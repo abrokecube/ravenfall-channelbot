@@ -5,11 +5,12 @@ from unittest import mock
 from bot import ravenfallchannel
 from bot.ravenfallchannel import RFChannel
 from shared_loc import shared_localization
+from tests.async_case import AsyncTestCase
 
 ITEM_USE = "{name} is used for: {list}"
 
 
-class ItemUses(unittest.IsolatedAsyncioTestCase):
+class ItemUses(AsyncTestCase):
     def make_town(self) -> RFChannel:
         town = RFChannel.__new__(RFChannel)
         town.rfloc = shared_localization()

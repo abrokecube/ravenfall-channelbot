@@ -37,6 +37,7 @@ from bot.commands.global_context import GlobalContext
 from bot.config import Settings
 from database.models import Base
 from tests.ai_help_fakes import ScriptedClient, calls, make_repo, text
+from tests.async_case import AsyncTestCase
 
 
 class _MemoryDBMixin:
@@ -65,7 +66,7 @@ class _MemoryDBMixin:
         await self._engine.dispose()
 
 
-class TestMemoryStore(_MemoryDBMixin, unittest.IsolatedAsyncioTestCase):
+class TestMemoryStore(_MemoryDBMixin, AsyncTestCase):
     async def asyncSetUp(self) -> None:
         await self._setup_db()
 
@@ -207,7 +208,7 @@ class TestMemoryStore(_MemoryDBMixin, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(glob2.scope, GLOBAL_SCOPE)
 
 
-class TestOrchestratorMemoryAndAudit(_MemoryDBMixin, unittest.IsolatedAsyncioTestCase):
+class TestOrchestratorMemoryAndAudit(_MemoryDBMixin, AsyncTestCase):
     async def asyncSetUp(self) -> None:
         await self._setup_db()
         self.tmp = tempfile.TemporaryDirectory()
@@ -447,7 +448,7 @@ class TestOrchestratorMemoryAndAudit(_MemoryDBMixin, unittest.IsolatedAsyncioTes
         ])
 
 
-class TestResearcherAuditMode(_MemoryDBMixin, unittest.IsolatedAsyncioTestCase):
+class TestResearcherAuditMode(_MemoryDBMixin, AsyncTestCase):
     async def asyncSetUp(self) -> None:
         await self._setup_db()
         self.tmp = tempfile.TemporaryDirectory()
@@ -572,7 +573,7 @@ class TestResearcherAuditMode(_MemoryDBMixin, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(r3.job_id, r2.job_id)
 
 
-class TestAiHelpCogGlobalMemories(_MemoryDBMixin, unittest.IsolatedAsyncioTestCase):
+class TestAiHelpCogGlobalMemories(_MemoryDBMixin, AsyncTestCase):
     async def asyncSetUp(self) -> None:
         await self._setup_db()
         self.tmp = tempfile.TemporaryDirectory()

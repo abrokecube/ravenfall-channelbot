@@ -26,6 +26,7 @@ from bot.commands.enums import UserRole
 from bot.commands.event_manager import EventManager
 from bot.commands.global_context import GlobalContext
 from tests.ai_help_fakes import ScriptedClient, calls, text
+from tests.async_case import AsyncTestCase
 
 CTX = AskContext(
     caller_username="alice",
@@ -81,7 +82,7 @@ def write_note(root: Path, path: str, title: str, summary: str, body: str) -> No
     target.write_text(dump_note({"title": title, "summary": summary}, body), encoding="utf-8")
 
 
-class BotHelpStoreTests(unittest.IsolatedAsyncioTestCase):
+class BotHelpStoreTests(AsyncTestCase):
     async def asyncSetUp(self) -> None:
         self.event_manager = EventManager(GlobalContext())
         self.event_manager.add_dispatcher(CommandDispatcher())
@@ -218,7 +219,7 @@ class BotHelpStoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(out["commands"], [])
 
 
-class OrchestratorHelpStoreTests(unittest.IsolatedAsyncioTestCase):
+class OrchestratorHelpStoreTests(AsyncTestCase):
     async def asyncSetUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.kb_root = Path(self.tmp.name) / "kb"
@@ -278,7 +279,7 @@ class OrchestratorHelpStoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Run the alpha action against a target.", lookup["help"])
 
 
-class AiHelpCogHelpDocTests(unittest.IsolatedAsyncioTestCase):
+class AiHelpCogHelpDocTests(AsyncTestCase):
     async def test_help_doc_reflects_configured_rate_limits(self) -> None:
         from types import SimpleNamespace
         from bot.cogs.ai_help import AiHelpCog

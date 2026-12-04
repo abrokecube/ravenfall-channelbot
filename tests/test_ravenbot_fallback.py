@@ -8,6 +8,7 @@ from bot.messageprocessor import MessageMetadata
 from bot.ravenbotfallback import RavenBotChatFallback, normalize, render, split_message
 from bot.ravenfallmanager import RFChannelManager
 from tests.test_channel_bugfixes import chat_message, make_town, set_env
+from tests.async_case import AsyncTestCase
 
 CID = "3f2b8c1e-0d4a-4b7e-9a51-6c2d8e9f0a1b"
 
@@ -52,7 +53,7 @@ class Rendering(unittest.TestCase):
         self.assertEqual(normalize("@Alice,  You   WIN"), normalize("you win"))
 
 
-class Fallback(unittest.IsolatedAsyncioTestCase):
+class Fallback(AsyncTestCase):
     def setUp(self):
         self.clock = Clock()
         self.send = mock.AsyncMock()
@@ -135,7 +136,7 @@ class Fallback(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.advance(2), 1)
 
 
-class Wiring(unittest.IsolatedAsyncioTestCase):
+class Wiring(AsyncTestCase):
     async def handle(self, source, out_message):
         town = SimpleNamespace(
             middleman_connection_id="rf_town",

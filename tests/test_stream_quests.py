@@ -30,6 +30,7 @@ from bot.streamquests import (
     pick_offer,
 )
 from tests.shared_loc import shared_localization
+from tests.async_case import AsyncTestCase
 
 OFFERS_FORMAT = "No stream quest running. Today's: {offers}. The streamer or a mod starts one with !quest stream start 1."
 RUNNING_FORMAT = "Stream quest: {quest} ({progress}/{amount}), {minutes} minutes left, {helpers} helping so far. Reward: {reward}."
@@ -233,7 +234,7 @@ class FasterOffer(unittest.TestCase):
         self.assertIsNone(faster_offer(offers, RunningQuest("Win 3 raids", "raid", 3, 0), TownActivity(players=[player()])))
 
 
-class LevelRate(unittest.IsolatedAsyncioTestCase):
+class LevelRate(AsyncTestCase):
     async def rate(self, result=None, error=None) -> float | None:
         town = RFChannel.__new__(RFChannel)
         town.channel_name = "town"
@@ -256,7 +257,7 @@ class LevelRate(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(await self.rate(error=OSError("down")))
 
 
-class RoutineTestCase(unittest.IsolatedAsyncioTestCase):
+class RoutineTestCase(AsyncTestCase):
     def make_town(self, players: list[dict]) -> RFChannel:
         town = RFChannel.__new__(RFChannel)
         town.channel_name = "town"
@@ -542,7 +543,7 @@ class QuestLog(RoutineTestCase):
         self.assertIn("bad player", text)
 
 
-class QuestEnd(unittest.IsolatedAsyncioTestCase):
+class QuestEnd(AsyncTestCase):
     """The formats are `MSG_STREAM_QUEST_DONE`, `_OUT_OF_TIME` and `_STOPPED`, which the game sends without their meta."""
 
     ENDED = (
@@ -600,7 +601,7 @@ class QuestEnd(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(town.scroll_uses), 4)
 
 
-class QuestToggle(unittest.IsolatedAsyncioTestCase):
+class QuestToggle(AsyncTestCase):
     async def test_toggles_the_town_and_says_which_way(self):
         cog = GameCog.__new__(GameCog)
         ctx = SimpleNamespace(message=SimpleNamespace(reply=mock.AsyncMock()))

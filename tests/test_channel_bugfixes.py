@@ -29,6 +29,7 @@ from bot.ravenfallmanager import RFChannelManager
 from database import utils as db_utils
 from database.models import Base
 from tests.shared_loc import shared_localization
+from tests.async_case import AsyncTestCase
 
 
 real_sleep = asyncio.sleep
@@ -93,7 +94,7 @@ def chat_message(text: str, first: bool = False):
     )
 
 
-class ProcessorWireFormat(unittest.IsolatedAsyncioTestCase):
+class ProcessorWireFormat(AsyncTestCase):
     async def asyncSetUp(self):
         self.processor = MessageProcessor()
         self.seen: list[MessageMetadata] = []
@@ -145,7 +146,7 @@ class ProcessorWireFormat(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response["correlation_id"], "old")
 
 
-class Manager(unittest.IsolatedAsyncioTestCase):
+class Manager(AsyncTestCase):
     def make_manager(self, town=None):
         manager = RFChannelManager.__new__(RFChannelManager)
         manager.channels = [town] if town else []
@@ -196,7 +197,7 @@ class Manager(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await self.make_manager().get_desync_info(), {})
 
 
-class ChatHandling(unittest.IsolatedAsyncioTestCase):
+class ChatHandling(AsyncTestCase):
     async def test_bare_prefix_is_ignored(self):
         await make_town().event_twitch_message(chat_message("!", first=True))
 
@@ -265,7 +266,7 @@ class ChatHandling(unittest.IsolatedAsyncioTestCase):
         town.monitor_ravenbot_response.assert_not_called()
 
 
-class Watchdog(unittest.IsolatedAsyncioTestCase):
+class Watchdog(AsyncTestCase):
     async def test_monitor_state_is_reset_after_an_error(self):
         town = make_town()
         town.ravenbot_waiter.wait_for_message.side_effect = RuntimeError("boom")
@@ -299,7 +300,7 @@ class Watchdog(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(town.ravenbot_restart_attempts["count"], 0)
 
 
-class PostRestart(unittest.IsolatedAsyncioTestCase):
+class PostRestart(AsyncTestCase):
     async def run_post_restart(self, town):
         ok = mock.AsyncMock(return_value={"status": 200})
         with (
@@ -327,7 +328,7 @@ class PostRestart(unittest.IsolatedAsyncioTestCase):
         ok.assert_awaited_once()
 
 
-class ScrollQueue(unittest.IsolatedAsyncioTestCase):
+class ScrollQueue(AsyncTestCase):
     def make_town(self, entry: QueuedScroll) -> RFChannel:
         town = make_town()
         town.update_events_routine_first_iteration = False
@@ -396,7 +397,7 @@ class ScrollQueue(unittest.IsolatedAsyncioTestCase):
         town.save_scroll_queue.assert_not_awaited()
 
 
-class GameQueries(unittest.IsolatedAsyncioTestCase):
+class GameQueries(AsyncTestCase):
     async def test_unreadable_reply_counts_as_a_failed_query(self):
         response = mock.MagicMock()
         response.__aenter__ = mock.AsyncMock(return_value=response)
@@ -412,7 +413,7 @@ class GameQueries(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(await town.get_query("select * from session"))
 
 
-class CoinTracking(unittest.IsolatedAsyncioTestCase):
+class CoinTracking(AsyncTestCase):
     async def test_coins_use_their_own_endpoint(self):
         response = mock.MagicMock(status=200)
         response.__aenter__ = mock.AsyncMock(return_value=response)
@@ -428,7 +429,7 @@ class CoinTracking(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(session.post.call_args.args[0].endswith("/track_coin_use"))
 
 
-class Credits(unittest.IsolatedAsyncioTestCase):
+class Credits(AsyncTestCase):
     async def asyncSetUp(self):
         self.folder = tempfile.TemporaryDirectory()
         self.engine = create_async_engine(f"sqlite+aiosqlite:///{Path(self.folder.name) / 'test.db'}")
@@ -480,7 +481,7 @@ def fake_db(rows=()):
 ONE_PLAYER = {"id": "c1", "name": "solo", "training": "None", "island": "Home", "sailing": False}
 
 
-class PlayerList(unittest.IsolatedAsyncioTestCase):
+class PlayerList(AsyncTestCase):
     async def players(self, reply):
         town = make_town()
         town.get_query = mock.AsyncMock(return_value=reply)
@@ -527,7 +528,7 @@ class PlayerList(unittest.IsolatedAsyncioTestCase):
         town.multichat.assert_awaited_once_with("?randleave")
 
 
-class BoxPids(unittest.IsolatedAsyncioTestCase):
+class BoxPids(AsyncTestCase):
     async def test_empty_listpids_output_means_no_pids(self):
         manager = Manager().make_manager(SimpleNamespace(channel_name="town", sandboxie_box="box"))
         for output in (None, ""):
@@ -540,7 +541,7 @@ class BoxPids(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await manager.list_box_pids(), {"town": ["12", "34"]})
 
 
-class ShowCommand(unittest.IsolatedAsyncioTestCase):
+class ShowCommand(AsyncTestCase):
     NOT_PLAYING = "You are not currently playing. Use !join to start playing!"
 
     async def run_character(self, invoked_with: str, target: str | None, player=None):

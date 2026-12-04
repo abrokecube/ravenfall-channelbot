@@ -34,6 +34,7 @@ from bot.ai_help.transcript import (
 )
 from bot.ai_help.types import AskContext, Requester
 from tests.ai_help_fakes import ScriptedClient, calls, text
+from tests.async_case import AsyncTestCase
 
 CTX = AskContext(
     caller_username="alice",
@@ -50,7 +51,7 @@ def read_jsonl(path: Path) -> list[dict]:
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
-class LiveTranscriptTests(unittest.IsolatedAsyncioTestCase):
+class LiveTranscriptTests(AsyncTestCase):
     async def asyncSetUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.logs = Path(self.tmp.name) / "logs"
@@ -116,7 +117,7 @@ class LiveTranscriptTests(unittest.IsolatedAsyncioTestCase):
         await running.close("later")
 
 
-class SessionLogTests(unittest.IsolatedAsyncioTestCase):
+class SessionLogTests(AsyncTestCase):
     async def asyncSetUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.logs = Path(self.tmp.name) / "logs"
@@ -219,7 +220,7 @@ async def wait_until(predicate, tries: int = 300) -> None:
     raise AssertionError("condition never became true")
 
 
-class OneLinePerActionTests(unittest.IsolatedAsyncioTestCase):
+class OneLinePerActionTests(AsyncTestCase):
     async def asyncSetUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.logs = Path(self.tmp.name) / "logs"
@@ -275,7 +276,7 @@ def find_one(root: Path, pattern: str) -> Path:
     return found[0]
 
 
-class ChildSessionTests(unittest.IsolatedAsyncioTestCase):
+class ChildSessionTests(AsyncTestCase):
     async def asyncSetUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         base = Path(self.tmp.name)

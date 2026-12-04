@@ -30,6 +30,7 @@ from database.models import (
 from database.utils import add_credits, get_user_credits
 from ravenpy import ravenpy
 from shared_loc import shared_localization
+from tests.async_case import AsyncTestCase
 
 GIFT = "You gifted {giftCount}x {itemName} to {player}!"
 LEAVE = "You have left the game."
@@ -89,7 +90,7 @@ def make_message(login="viewer"):
     return SimpleNamespace(author_login=login, author_name=login.capitalize(), author_id="123", id="msg-1")
 
 
-class DatabaseTestCase(unittest.IsolatedAsyncioTestCase):
+class DatabaseTestCase(AsyncTestCase):
     """A temporary database behind get_async_session in the exchange modules."""
 
     async def asyncSetUp(self):
@@ -658,7 +659,7 @@ class LogStorageTests(DatabaseTestCase):
         self.assertIsNone(await cog._session_log_text(["EX-NOPE"]))
 
 
-class SendItemsVerificationTests(unittest.IsolatedAsyncioTestCase):
+class SendItemsVerificationTests(AsyncTestCase):
     """send_items(verify_recipient=True) settles gifts that got no reply by counting."""
 
     async def send(self, counts):

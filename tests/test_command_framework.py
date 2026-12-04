@@ -11,6 +11,7 @@ from bot.commands.events import CommandEvent, MessageEvent, TwitchMessageEvent
 from bot.commands.exceptions import ArgumentConversionError
 from bot.commands.listeners import CommandListener
 from bot.commands.command_parser import CommandArgs
+from tests.async_case import AsyncTestCase
 
 
 def make_message(user: str = "user1", room: str = "room1") -> MessageEvent:
@@ -66,7 +67,7 @@ def make_twitch_message(channel_twitch) -> TwitchMessageEvent:
     )
 
 
-class TwitchSending(unittest.IsolatedAsyncioTestCase):
+class TwitchSending(AsyncTestCase):
     async def test_channel_without_its_own_client_uses_irc_quietly(self):
         event = make_twitch_message(None)
         with self.assertNoLogs("bot.commands.events", "WARNING"):
@@ -136,7 +137,7 @@ class StackedChecks(unittest.TestCase):
         self.assertCountEqual(command._listener_command_checks, [first, second])
 
 
-class UnionAnnotationParsing(unittest.IsolatedAsyncioTestCase):
+class UnionAnnotationParsing(AsyncTestCase):
     async def test_pep604_optional_union_unwraps_inner_type(self) -> None:
         received: dict[str, object] = {}
 

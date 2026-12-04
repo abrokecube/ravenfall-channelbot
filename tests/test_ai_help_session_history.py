@@ -45,6 +45,7 @@ from bot.commands.global_context import GlobalContext
 from bot.config import Settings
 from database.models import Base, UserCredits
 from tests.ai_help_fakes import ScriptedClient, calls, text
+from tests.async_case import AsyncTestCase
 
 
 def ctx_for(user: str, user_id: str, channel: str = "town1", cid: str = "100") -> AskContext:
@@ -119,7 +120,7 @@ class SessionDigestTests(unittest.TestCase):
         self.assertIs(plain.redacted_for("2002"), plain)
 
 
-class StoreBufferTests(unittest.IsolatedAsyncioTestCase):
+class StoreBufferTests(AsyncTestCase):
     async def test_record_list_and_filters(self) -> None:
         store = SessionHistoryStore(None)
         __ = store.record(make_digest(question="best mining gear?"))
@@ -237,7 +238,7 @@ class StoreBufferTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(listed[0]["question"], f"question {MAX_HOT_SESSIONS_PER_CHANNEL + 4}")
 
 
-class DiskBackfillTests(unittest.IsolatedAsyncioTestCase):
+class DiskBackfillTests(AsyncTestCase):
     async def asyncSetUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.base = Path(self.tmp.name)
@@ -314,7 +315,7 @@ class DiskBackfillTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await store.list_sessions("100", "town1"), [])
 
 
-class SessionToolsTests(unittest.IsolatedAsyncioTestCase):
+class SessionToolsTests(AsyncTestCase):
     async def test_session_list_and_read_tools_are_channel_scoped(self) -> None:
         store = SessionHistoryStore(None)
         mine = make_digest(question="my mining gear question")
@@ -362,7 +363,7 @@ class FakeTown:
         return False
 
 
-class ServiceHistoryIntegrationTests(unittest.IsolatedAsyncioTestCase):
+class ServiceHistoryIntegrationTests(AsyncTestCase):
     """End-to-end: the service records digests and later asks can read them back."""
 
     async def asyncSetUp(self) -> None:

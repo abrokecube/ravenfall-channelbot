@@ -23,9 +23,14 @@ from bot.process_watchdog_client import ProcessWatcherClient
 from bot.ravenfallmanager import RFChannelManager
 from bot.rf_webops_client import WebOpsClient
 from tests.test_channel_bugfixes import make_town, set_env
+from tests.async_case import AsyncTestCase
+
+# Connecting to port 0 fails at once with ClientConnectorError. A closed port
+# such as 1 fails the same way but takes 2 s on Windows, which retries the SYN.
+NO_SERVER_PORT = 0
 
 
-class ClientTestCase(unittest.IsolatedAsyncioTestCase):
+class ClientTestCase(AsyncTestCase):
     async def asyncSetUp(self):
         self.addAsyncCleanup(close_session)
         self.requests = []
@@ -136,7 +141,7 @@ class Queries(ClientTestCase):
 
     async def test_refused_connection_is_none(self):
         with self.assertLogs("bot.clients.query", "ERROR"):
-            self.assertIsNone(await QueryClient("http://127.0.0.1:1").get("select * from session"))
+            self.assertIsNone(await QueryClient(f"http://127.0.0.1:{NO_SERVER_PORT}").get("select * from session"))
 
     async def test_timeout_is_none_and_can_be_quiet(self):
         release = asyncio.Event()
@@ -217,7 +222,7 @@ class Multichat(ClientTestCase):
         )
 
     async def test_failures_are_status_500(self):
-        set_env(self, MULTICHAT_COMMAND_SERVER_HOST="127.0.0.1", MULTICHAT_COMMAND_SERVER_PORT="1")
+        set_env(self, MULTICHAT_COMMAND_SERVER_HOST="127.0.0.1", MULTICHAT_COMMAND_SERVER_PORT=str(NO_SERVER_PORT))
         with self.assertLogs("bot.multichat_command", "ERROR"):
             sent = await multichat_command.send_multichat_command("?ping")
         self.assertEqual(sent["status"], 500)
@@ -299,7 +304,7 @@ class OtherClients(ClientTestCase):
             await client.get_total_loyalty_points(["a"])
 
 
-class ChannelHelpers(unittest.IsolatedAsyncioTestCase):
+class ChannelHelpers(AsyncTestCase):
     def town(self):
         town = make_town()
         town.channel_id = "1"
@@ -331,7 +336,7 @@ class ChannelHelpers(unittest.IsolatedAsyncioTestCase):
         town.get_query.assert_awaited_once_with("select * from players where name = 'viewer'")
 
 
-class PreRestart(unittest.IsolatedAsyncioTestCase):
+class PreRestart(AsyncTestCase):
     def town(self, players):
         town = make_town()
         town.manager.middleman_connected = True
@@ -381,7 +386,7 @@ class Boosts(unittest.TestCase):
         self.assertIsNone(parse_boost("Attack"))
 
 
-class BoxPids(unittest.IsolatedAsyncioTestCase):
+class BoxPids(AsyncTestCase):
     async def test_list_box_pids(self):
         manager = RFChannelManager.__new__(RFChannelManager)
         manager.channels = [

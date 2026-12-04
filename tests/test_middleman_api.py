@@ -14,6 +14,7 @@ from bot.message_templates import RavenBotTemplates
 from bot.messageprocessor import MessageProcessor
 from bot.ravenfallmanager import RFChannelManager
 from tests.test_channel_bugfixes import chat_message, make_town, set_env
+from tests.async_case import AsyncTestCase
 
 
 # Fields of APIRequest in types.go. The Go decoder ignores anything else.
@@ -24,7 +25,7 @@ def api_returning(body: dict, status: int = 200):
     return mock.patch.object(middleman, "_call_middleman_api", mock.AsyncMock(return_value=(body, status)))
 
 
-class Requests(unittest.IsolatedAsyncioTestCase):
+class Requests(AsyncTestCase):
     async def test_endpoints_and_keys(self):
         cases = [
             (middleman.force_reconnect("rf_town", 60), "/api/reconnect"),
@@ -48,14 +49,15 @@ class Requests(unittest.IsolatedAsyncioTestCase):
 
     async def test_failed_request_can_be_read_like_a_middleman_error(self):
         self.addAsyncCleanup(close_session)
-        set_env(self, RF_MIDDLEMAN_HOST="127.0.0.1", RF_MIDDLEMAN_PORT="1")
+        # Port 0 fails at once. A closed port takes 2 s on Windows (see test_clients).
+        set_env(self, RF_MIDDLEMAN_HOST="127.0.0.1", RF_MIDDLEMAN_PORT="0")
         with self.assertLogs("middleman", "ERROR"):
             response = await middleman.send_to_server_and_wait_response("rf_town", "{}")
         self.assertIs(response["success"], False)
         self.assertIn("error", response)
 
 
-class Replies(unittest.IsolatedAsyncioTestCase):
+class Replies(AsyncTestCase):
     async def test_connection_status(self):
         body = {
             "success": True,
@@ -97,7 +99,7 @@ class Replies(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(manager.middleman_connected)
 
 
-class Inspect(unittest.IsolatedAsyncioTestCase):
+class Inspect(AsyncTestCase):
     async def test_correlation_id_is_inside_the_message(self):
         """The middleman takes it from CorrelationId in `data`, and matches replies on it."""
         town = make_town()
@@ -114,7 +116,7 @@ class Inspect(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(json.loads(RavenBotTemplates.inspect("viewer"))["CorrelationId"])
 
 
-class Processor(unittest.IsolatedAsyncioTestCase):
+class Processor(AsyncTestCase):
     async def asyncSetUp(self):
         self.processor = MessageProcessor()
         self.seen = []

@@ -33,6 +33,7 @@ from bot.gameio import CouldNotSendMessageError, GameTimeoutError, RavenfallResp
 from database.models import Base, ControlLog, SenderData
 from database.utils import get_recent_control_logs
 from tests.test_channel_bugfixes import set_env
+from tests.async_case import AsyncTestCase
 
 
 class FakeTown:
@@ -77,7 +78,7 @@ def fake_search_item(name: str, limit: int = 1):
     return [(item, 100)] if item else []
 
 
-class ControlTestBase(unittest.IsolatedAsyncioTestCase):
+class ControlTestBase(AsyncTestCase):
     """Wires ControlCog into a real EventManager + CommandDispatcher + in-memory SQLite DB."""
 
     async def asyncSetUp(self):

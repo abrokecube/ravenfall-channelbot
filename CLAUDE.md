@@ -7,8 +7,8 @@ scroll queue. Python 3.13, asyncio, SQLAlchemy async over `data.db`.
 
 ## Running the tests
 
-From the repo root, with a timeout of at least 180000 ms (the suite takes
-about 75 seconds):
+From the repo root, with a timeout of at least 300000 ms (the suite takes
+about 125 seconds):
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 uv run --no-sync python -m unittest discover -s tests -p "test_*.py"
@@ -46,7 +46,7 @@ Use `-s tests` without `-t .`: `tests` is not a package. In a worktree with no
 | `database/` | Tables in `models.py`, helpers in `utils.py`, session in `session.py` |
 | `ravenpy/` | RavenNest API client, shared with `ravenhelper-bot` |
 | `utils/` | Sandboxie process control (`runshell.py`), routines, alert monitors, helpers |
-| `tests/` | `test_ai_help_agents.py`, `test_ai_help_chatlog.py`, `test_ai_help_invalidation.py`, `test_ai_help_kb.py`, `test_ai_help_memory.py`, `test_ai_help_sandbox.py`, `test_ai_help_transcripts.py`, `test_ai_help_wiki.py`, `test_channel_bugfixes.py`, `test_clients.py`, `test_command_framework.py`, `test_config.py`, `test_control.py`, `test_game_commands.py`, `test_gifting.py`, `test_item_exchange.py`, `test_item_uses.py`, `test_middleman_api.py`, `test_query_players.py`, `test_quest_exp.py`, `test_ravenfall_updater.py`, `test_ravenfall_shutdown.py`, `test_ravenfall_loc.py`, `test_ravenbot_fallback.py`, `test_single_instance.py`, `test_stream_quests.py`. Helpers: `ai_help_fakes.py` (scripted LLM client and git helpers), `fastclock.py` (sped-up time for tests that run real restarts and updates), `shared_loc.py` (one loaded `definitions.yaml`) |
+| `tests/` | `test_ai_help_agents.py`, `test_ai_help_chatlog.py`, `test_ai_help_invalidation.py`, `test_ai_help_kb.py`, `test_ai_help_memory.py`, `test_ai_help_sandbox.py`, `test_ai_help_transcripts.py`, `test_ai_help_wiki.py`, `test_channel_bugfixes.py`, `test_clients.py`, `test_command_framework.py`, `test_config.py`, `test_control.py`, `test_game_commands.py`, `test_gifting.py`, `test_item_exchange.py`, `test_item_uses.py`, `test_middleman_api.py`, `test_query_players.py`, `test_quest_exp.py`, `test_ravenfall_updater.py`, `test_ravenfall_shutdown.py`, `test_ravenfall_loc.py`, `test_ravenbot_fallback.py`, `test_single_instance.py`, `test_stream_quests.py`. Helpers: `async_case.py` (`AsyncTestCase`, the base for every async test: `IsolatedAsyncioTestCase` with asyncio debug mode off, which made the suite several times slower; `ASYNC_TEST_DEBUG=1` turns it back on), `ai_help_fakes.py` (scripted LLM client and git helpers), `fastclock.py` (sped-up time for tests that run real restarts and updates), `shared_loc.py` (one loaded `definitions.yaml`) |
 | `scripts/` | One-off scripts, run from the repo root with `python -m scripts.<name>` (e.g. `python -m scripts.itemcreditprice`) |
 
 Sibling repos in the parent folder: `ravenfall-middleman` (Go), `ravenfall-multichat`,

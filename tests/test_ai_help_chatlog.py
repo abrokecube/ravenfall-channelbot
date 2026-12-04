@@ -37,6 +37,7 @@ from bot.ai_help.types import AskContext
 from bot.config import Settings
 from bot.commands.global_context import GlobalContext
 from database.models import Base
+from tests.async_case import AsyncTestCase
 
 SAMPLE = (
     "[2026-12-03 10:00:00] #town1 alice: hello\r\n"
@@ -51,7 +52,7 @@ def at(year: int, month: int, day: int, hour: int = 0, minute: int = 0) -> float
     return datetime(year, month, day, hour, minute, tzinfo=UTC).timestamp()
 
 
-class BufferTests(unittest.IsolatedAsyncioTestCase):
+class BufferTests(AsyncTestCase):
     def test_drain_and_requeue(self):
         buffer = ChatLogBuffer(max_entries=2)
         for i in range(3):
@@ -85,7 +86,7 @@ class ParserTests(unittest.TestCase):
         self.assertEqual(parse_log_lines(SAMPLE, "elsewhere"), [])
 
 
-class StoreTests(unittest.IsolatedAsyncioTestCase):
+class StoreTests(AsyncTestCase):
     async def asyncSetUp(self):
         self.engine = create_async_engine("sqlite+aiosqlite://", poolclass=StaticPool)
         async with self.engine.begin() as conn:
@@ -132,7 +133,7 @@ class StoreTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([e.text for e in await self.store.query("100", now - 86400, now)], ["new"])
 
 
-class MirrorTests(unittest.IsolatedAsyncioTestCase):
+class MirrorTests(AsyncTestCase):
     async def test_falls_back_in_order_and_caches(self):
         calls: list[str] = []
         clock = [1000.0]
@@ -170,7 +171,7 @@ class MirrorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(errors), 2)
 
 
-class ReaderTests(unittest.IsolatedAsyncioTestCase):
+class ReaderTests(AsyncTestCase):
     async def asyncSetUp(self):
         self.engine = create_async_engine("sqlite+aiosqlite://", poolclass=StaticPool)
         async with self.engine.begin() as conn:
@@ -278,7 +279,7 @@ class ReaderTests(unittest.IsolatedAsyncioTestCase):
             await self.reader.read("100", "town1", date_value="2026-12-03", since="2026-12-03T00:00:00Z")
 
 
-class ToolTests(unittest.IsolatedAsyncioTestCase):
+class ToolTests(AsyncTestCase):
     def setUp(self):
         self.reader = mock.Mock()
         self.ctx = AskContext("alice", "id-alice", "user", "town1", "100", True)
@@ -308,7 +309,7 @@ class OrchestratorToolTests(unittest.TestCase):
         self.assertIn("chat_log", [tool.name for tool in tools])
 
 
-class ServiceTests(unittest.IsolatedAsyncioTestCase):
+class ServiceTests(AsyncTestCase):
     async def asyncSetUp(self):
         self.engine = create_async_engine("sqlite+aiosqlite://", poolclass=StaticPool)
         async with self.engine.begin() as conn:

@@ -31,6 +31,7 @@ from bot.ai_help.sandbox import (
     safe_eval,
     trim_wildcards,
 )
+from tests.async_case import AsyncTestCase
 
 
 def write(root: Path, rel: str, content: str) -> None:
@@ -900,7 +901,7 @@ class ScriptModuleTests(unittest.TestCase):
         self.assertEqual(safe_eval("f = math.floor; f(2.7)"), 2)
 
 
-class ComputePoolTests(unittest.IsolatedAsyncioTestCase):
+class ComputePoolTests(AsyncTestCase):
     """The worker processes: limits, recovery, and not blocking the event loop."""
 
     @classmethod
@@ -1010,7 +1011,7 @@ class ComputePoolTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(sent[1])
 
 
-class AskDeadlineTests(unittest.IsolatedAsyncioTestCase):
+class AskDeadlineTests(AsyncTestCase):
     async def test_extend_deadline_only_pushes_it_later(self):
         # Mirrors AiHelpService._extend_deadline: never shortens the timeout
         loop = asyncio.get_running_loop()

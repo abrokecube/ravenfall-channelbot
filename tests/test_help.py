@@ -16,6 +16,7 @@ from bot.commands.event_manager import EventManager
 from bot.commands.events import CommandEvent, MessageEvent
 from bot.commands.global_context import GlobalContext
 from utils.utils import upload_to_borkedbin
+from tests.async_case import AsyncTestCase
 
 
 class SamplePublicCog(Cog):
@@ -84,7 +85,7 @@ def make_command_event(
     return ctx, reply_mock
 
 
-class HelpCogTests(unittest.IsolatedAsyncioTestCase):
+class HelpCogTests(AsyncTestCase):
     async def asyncSetUp(self) -> None:
         self.g_ctx = GlobalContext()
         self.event_manager = EventManager(self.g_ctx)
@@ -202,7 +203,7 @@ class HelpCogTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Couldn't upload the command list", reply.await_args.args[0])
 
 
-class BorkedBinUploadTests(unittest.IsolatedAsyncioTestCase):
+class BorkedBinUploadTests(AsyncTestCase):
     async def test_upload_to_borkedbin_markdown_uses_markdown_endpoint_and_title(self) -> None:
         response = mock.AsyncMock()
         response.status = 200

@@ -13,6 +13,7 @@ from pathlib import Path
 
 from bot.ai_help.kb import KBError, KBStore, dump_note, parse_note
 from tests.ai_help_fakes import git
+from tests.async_case import AsyncTestCase
 
 
 class FrontmatterTests(unittest.TestCase):
@@ -46,7 +47,7 @@ class FrontmatterTests(unittest.TestCase):
         self.assertEqual(note.meta, {})
 
 
-class KBStoreTests(unittest.IsolatedAsyncioTestCase):
+class KBStoreTests(AsyncTestCase):
     async def asyncSetUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name) / "kb"

@@ -19,6 +19,7 @@ from bot.ai_help.sync import SourceRepoConfig, SourceSyncer, SyncResult
 from bot.commands.global_context import GlobalContext
 from bot.config import Settings
 from tests.ai_help_fakes import ScriptedClient, calls, commit, git, make_repo, text
+from tests.async_case import AsyncTestCase
 
 
 def note_file(root: Path, path: str, title: str, sources: list[str], **meta) -> None:
@@ -30,7 +31,7 @@ def note_file(root: Path, path: str, title: str, sources: list[str], **meta) -> 
     )
 
 
-class SyncTests(unittest.IsolatedAsyncioTestCase):
+class SyncTests(AsyncTestCase):
     async def asyncSetUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.base = Path(self.tmp.name)
@@ -104,7 +105,7 @@ class SyncTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await syncer.sync("nope")).error, "not configured")
 
 
-class InvalidationTests(unittest.IsolatedAsyncioTestCase):
+class InvalidationTests(AsyncTestCase):
     async def asyncSetUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.base = Path(self.tmp.name)
@@ -186,7 +187,7 @@ class InvalidationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.flagged, ["game/loot.md"])
 
 
-class ServiceSyncTests(unittest.IsolatedAsyncioTestCase):
+class ServiceSyncTests(AsyncTestCase):
     async def test_force_sync_from_another_loop_flags_notes(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)

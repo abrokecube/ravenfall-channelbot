@@ -27,6 +27,7 @@ from bot.ravenfallrestarttask import RestartReason
 from bot.ravenfallshutdown import RFTownShutdown
 from bot.ravenfallupdater import GameRelease, ReleaseAsset, RFGameUpdater, TownGate
 from tests.fastclock import speed_up_time
+from tests.async_case import AsyncTestCase
 
 
 def write(path: Path, text: str = "x") -> Path:
@@ -141,7 +142,7 @@ class FileTests(unittest.TestCase):
         self.assertEqual((bot / "user-settings" / "a.json").read_text(), "mine")
 
 
-class DownloadTests(unittest.IsolatedAsyncioTestCase):
+class DownloadTests(AsyncTestCase):
     async def asyncSetUp(self):
         self.body = b"update" * 1000
         app = web.Application()
@@ -241,7 +242,7 @@ class FindAssetTests(unittest.TestCase):
             updater.find_asset({"assets": [{"name": "RavenBot.7z"}]}, "v1", "RavenBot.7z")
 
 
-class FetchReleaseTests(unittest.IsolatedAsyncioTestCase):
+class FetchReleaseTests(AsyncTestCase):
     def response(self, payload):
         class Response:
             status = 200
@@ -336,7 +337,7 @@ def make_town(manager: FakeManager, name: str, version: str, log: list, auth_fai
     return town
 
 
-class UpdateFlowTests(unittest.IsolatedAsyncioTestCase):
+class UpdateFlowTests(AsyncTestCase):
     async def asyncSetUp(self):
         speed_up_time(self)
         self.log: list[str] = []
@@ -742,7 +743,7 @@ class UpdateFlowTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.manager.global_restart_lock.locked())
 
 
-class UpdateAvailableTests(unittest.IsolatedAsyncioTestCase):
+class UpdateAvailableTests(AsyncTestCase):
     """A town restarted while an update is out gets stuck on the game's update screen."""
 
     async def asyncSetUp(self):

@@ -9,6 +9,7 @@ from bot.questexp import RewardExp, exp_percent, find_reward_exp
 from bot.ravenfallchannel import RFChannel
 from bot.ravenfallloc import TranslatedString
 from shared_loc import shared_localization
+from tests.async_case import AsyncTestCase
 
 QUEST_TAKEN = "Quest taken: {quest}. Reward: {reward}."
 REWARD = "66,550 coins and 30,788,099 Gathering exp"
@@ -42,7 +43,7 @@ class ExpPercent(unittest.TestCase):
         self.assertIsNone(exp_percent(reward, player(10, "mining")))
 
 
-class Translation(unittest.IsolatedAsyncioTestCase):
+class Translation(AsyncTestCase):
     def make_town(self, translation: str, found) -> RFChannel:
         town = RFChannel.__new__(RFChannel)
         town.rfloc = shared_localization()

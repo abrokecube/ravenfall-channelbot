@@ -33,6 +33,7 @@ from bot.ai_help.transcript import Transcript
 from bot.ai_help.types import AskContext, AskSession, Requester
 from bot.commands.global_context import GlobalContext
 from tests.ai_help_fakes import ScriptedClient, calls, text
+from tests.async_case import AsyncTestCase
 
 
 def _write_note(root: Path, rel: str, title: str, summary: str, body: str) -> None:
@@ -190,7 +191,7 @@ class BorkedBinMarkdownLintTests(unittest.TestCase):
         self.assertEqual(strip_document_placeholder("Plain reply"), "Plain reply")
 
 
-class FinalizeDocumentReplyTests(unittest.IsolatedAsyncioTestCase):
+class FinalizeDocumentReplyTests(AsyncTestCase):
     async def test_substitutes_placeholder_and_uploads_once(self) -> None:
         doc = DraftDocument()
         __ = doc.write("# Table\n\n| A | B |\n| --- | --- |\n| 1 | 2 |", title="My Table", agent="orchestrator")
@@ -302,7 +303,7 @@ class FinalizeDocumentReplyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(client.requests[0]["tools"], ["document"])
 
 
-class AgentDocumentIntegrationTests(unittest.IsolatedAsyncioTestCase):
+class AgentDocumentIntegrationTests(AsyncTestCase):
     async def asyncSetUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.kb_root = Path(self.tmp.name) / "kb"

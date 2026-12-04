@@ -14,6 +14,7 @@ from unittest import mock
 from bot import gameio, gifting
 from bot.gameio import GameTimeoutError, RavenfallResponse
 from bot.models import RFChannelSubEvent
+from tests.async_case import AsyncTestCase
 
 
 ITEM = SimpleNamespace(id="item-id", name="Rune Sword")
@@ -36,7 +37,7 @@ def finish_preparing_after(town, sleeps: int):
     return sleep
 
 
-class WaitWhileDungeonPreparesTests(unittest.IsolatedAsyncioTestCase):
+class WaitWhileDungeonPreparesTests(AsyncTestCase):
     async def test_returns_straight_away_without_a_dungeon_being_prepared(self):
         on_wait = mock.AsyncMock()
         waited = await gameio.wait_while_dungeon_prepares(make_town(), on_wait)
@@ -64,7 +65,7 @@ class WaitWhileDungeonPreparesTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(await gameio.wait_while_dungeon_prepares(town, on_wait))
 
 
-class GetSenderStrTests(unittest.IsolatedAsyncioTestCase):
+class GetSenderStrTests(AsyncTestCase):
     async def test_safe_strips_elevated_roles_without_changing_default(self):
         raw_sender = {
             "Id": "user-id",
@@ -169,7 +170,7 @@ class PlanGiftAllocationTests(unittest.TestCase):
         self.assertEqual(allocated, [("C", 5), ("B", 5), ("A", 5)])
 
 
-class SendItemsDuringDungeonPreparationTests(unittest.IsolatedAsyncioTestCase):
+class SendItemsDuringDungeonPreparationTests(AsyncTestCase):
     async def test_items_are_gifted_once_the_dungeon_is_prepared(self):
         town = make_town(RFChannelSubEvent.DUNGEON_PREPARE)
         item = SimpleNamespace(id="item-id", name="Rune Sword")
@@ -206,7 +207,7 @@ class SendItemsDuringDungeonPreparationTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(RFChannelSubEvent.DUNGEON_PREPARE, sent_during)
 
 
-class SendItemsAllocationTests(unittest.IsolatedAsyncioTestCase):
+class SendItemsAllocationTests(AsyncTestCase):
     """send_items balances item requests and re-plans when a gift falls short."""
 
     async def send(self, stocks, amount, replies=None):
@@ -304,7 +305,7 @@ class SendItemsAllocationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(gifts, [("A", 7), ("B", 3)])
 
 
-class SendCoinsTests(unittest.IsolatedAsyncioTestCase):
+class SendCoinsTests(AsyncTestCase):
     """send_coins balances coin requests across stock characters, one gift each."""
 
     async def send(self, replies, amount, coins=(10, 10, 10)):

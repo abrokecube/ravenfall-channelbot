@@ -35,6 +35,7 @@ from bot.ai_help.subagents import (
 from bot.ai_help.transcript import Transcript
 from bot.ai_help.types import ActiveSessionSummary, AskContext, AskSession, Requester, ResearchTicket
 from tests.ai_help_fakes import ScriptedClient, calls, text
+from tests.async_case import AsyncTestCase
 
 
 def _ctx(user: str = "alice", user_id: str = "1001", channel: str = "town1", cid: str = "100") -> AskContext:
@@ -90,7 +91,7 @@ class StubDataAgent:
         return self.answer
 
 
-class OrchestratorBase(unittest.IsolatedAsyncioTestCase):
+class OrchestratorBase(AsyncTestCase):
     async def asyncSetUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.kb_root = Path(self.tmp.name) / "kb"
@@ -274,7 +275,7 @@ class DelegateTaskTests(OrchestratorBase):
         self.assertEqual(result.reply, "All three lookups came back fine.")
 
 
-class ManagerLevelTests(unittest.IsolatedAsyncioTestCase):
+class ManagerLevelTests(AsyncTestCase):
     """Manager-level behavior without the orchestrator loop."""
 
     def make_manager(self, *, data_agent=None, queue=None, ctx: AskContext = CTX,
@@ -1031,7 +1032,7 @@ class SteerBackgroundingTests(OrchestratorBase):
         self.assertEqual(session.state, "working", "state restored after the final wake")
 
 
-class RouterParkingTests(unittest.IsolatedAsyncioTestCase):
+class RouterParkingTests(AsyncTestCase):
     async def test_router_prompt_shows_parked_state_and_children(self) -> None:
         from bot.ai_help.session_router import SessionRouter, _format_user_prompt
 
@@ -1056,7 +1057,7 @@ class RouterParkingTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("state=working", prompt)
 
 
-class ResearcherDraftHandoffTests(unittest.IsolatedAsyncioTestCase):
+class ResearcherDraftHandoffTests(AsyncTestCase):
     async def test_researcher_hands_off_draft_to_live_parent_and_skips_paste(self) -> None:
         from bot.ai_help.document import DOCUMENT_URL_PLACEHOLDER
 

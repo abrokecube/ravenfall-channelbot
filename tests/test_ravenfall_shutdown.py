@@ -5,7 +5,6 @@ logic are the real code.
 """
 
 import asyncio
-import unittest
 from types import SimpleNamespace
 from unittest import mock
 
@@ -14,9 +13,10 @@ from bot.models import RFChannelEvent
 from bot.ravenfallrestarttask import PreRestartEvent, RestartReason
 from tests.fastclock import speed_up_time
 from tests.test_ravenfall_updater import FakeManager, make_town
+from tests.async_case import AsyncTestCase
 
 
-class TownTestCase(unittest.IsolatedAsyncioTestCase):
+class TownTestCase(AsyncTestCase):
     async def asyncSetUp(self):
         speed_up_time(self)
         self.log: list[str] = []
