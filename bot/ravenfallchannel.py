@@ -814,6 +814,10 @@ class RFChannel:
             self.current_mult = multiplier['multiplier']
         if multiplier['multiplier'] > self.current_mult:
             msg = f"{multiplier['eventname']} increased the multiplier to {int(multiplier['multiplier'])}x, ending in {format_seconds(multiplier['timeleft'], TimeSize.MEDIUM_SPACES)}!"
+            duration = multiplier.get('duration') or 0
+            if duration > 0:
+                percent = max(0, min(100, round(multiplier['timeleft'] / duration * 100)))
+                msg += f" ({percent}%)"
             await self.send_chat_message(msg)
         elif multiplier['multiplier'] < self.current_mult and multiplier['multiplier'] == 1:
             msg = self.rfloc.s("The exp multiplier has expired.")
