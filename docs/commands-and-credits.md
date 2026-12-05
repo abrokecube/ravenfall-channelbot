@@ -262,6 +262,23 @@ that only produce a RavenBot chat reply (`!help`, `!pubsub`) and the debug-only
   saved to `exchange_log_entries` in batches. Sessions older than 60 days are purged
   daily, except ones that still owe something.
 
+## Shared scrolls
+
+The helper characters that multichat runs carry the town's shared scrolls.
+`get_scroll_counts` reads the stock: `channel` counts the town's characters, and
+`total` counts every town's. `GameCog` uses the scrolls with `!ds`, `!rs`, `!fs`,
+`!exps` and `!ts` (each also with a `?` prefix). Each one checks the stock, then
+sends `?ds`, `?rs`, `?fs`, `?exps <n>` or `?ts` through multichat with user id
+`"0"`. Multichat picks a character in the town that holds the scroll and types the
+game command as it.
+
+`!ts` uses a Tower Boss Scroll (`!tower scroll`), which calls back every beaten
+tower boss that is still away. No query shows the tower, so `!ts` checks only the
+stock and the restart. The game keeps the scroll when no boss is away. `!ts`
+listens for the game's answer (the `tower_scroll_*` keys and `tower_not_ready`)
+for 15 seconds and replies with it. It doesn't know which helper read the scroll,
+so the same answer to anyone in the town would count.
+
 ## Scroll queue
 
 Commands are in `bot/cogs/redeem_rf.py`; the queue is in `RFChannel`.

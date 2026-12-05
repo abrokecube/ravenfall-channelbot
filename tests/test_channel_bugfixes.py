@@ -606,3 +606,73 @@ class ShowCommand(AsyncTestCase):
         town = self.show_town()
         message = self.game_reply("other")
         self.assertIs(await town.process_ravenfall_message(message, None), message)
+
+
+class TowerScrollCommand(AsyncTestCase):
+    """!ts: checks the shared stock, sends ?ts through multichat, reports the game's answer."""
+
+    READ = "{player} reads a Tower Boss Scroll: every tower boss the stream has beaten is back ({count} called back)! Go to a boss's part (!tower 1-10) and !tower boss to fight it."
+    BACK = "Every tower boss your stream has beaten is back already: go to its part and !tower boss to fight it. Your scroll is kept."
+
+    def setUp(self):
+        from bot.cogs import game
+        from bot.messagewaiter import RavenfallMessageWaiter
+        self.game = game
+        self.town = make_town()
+        self.town.rfloc = shared_localization()
+        self.town.ravenfall_waiter = RavenfallMessageWaiter()
+        self.town.is_restarting = lambda: False
+        self.town.get_seconds_until_restart = lambda: 3600
+        self.reply = mock.AsyncMock()
+        self.ctx = SimpleNamespace(message=SimpleNamespace(reply=self.reply))
+
+    def counts(self, channel: dict) -> mock.AsyncMock:
+        return mock.AsyncMock(return_value={"status": 200, "data": {"channel": channel, "total": channel}})
+
+    async def run_ts(self, channel: dict, answer: dict | None = None):
+        async def send(*_args):
+            if answer is not None:
+                await self.town.ravenfall_waiter.process_message(answer)
+        sender = mock.AsyncMock(side_effect=send)
+        with mock.patch.object(self.game, "get_scroll_counts", self.counts(channel)), \
+                mock.patch.object(self.game, "send_multichat_command", sender), \
+                mock.patch.object(self.game, "wait_for_message", self.short_wait):
+            await self.game.GameCog.ts(SimpleNamespace(), self.ctx, channel=self.town)
+        return sender
+
+    async def short_wait(self, channel, check, timeout=15):
+        from bot import gameio
+        return await gameio.wait_for_message(channel, check, timeout=0.2)
+
+    def message(self, fmt: str, *args) -> dict:
+        return {"Identifier": "message", "Format": fmt, "Args": list(args), "CorrelationId": None}
+
+    async def test_out_of_stock_is_refused(self):
+        from bot.commands.exceptions import CommandError
+        for channel in ({}, {"Tower Boss Scroll": 0}):
+            with self.assertRaises(CommandError):
+                await self.run_ts(channel)
+
+    async def test_refused_during_a_restart(self):
+        from bot.commands.exceptions import CommandError
+        self.town.get_seconds_until_restart = lambda: 30
+        with self.assertRaises(CommandError):
+            await self.run_ts({"Tower Boss Scroll": 2})
+        self.town.get_seconds_until_restart = lambda: 3600
+        self.town.is_restarting = lambda: True
+        with self.assertRaises(CommandError):
+            await self.run_ts({"Tower Boss Scroll": 2})
+
+    async def test_read_reports_the_bosses_called_back(self):
+        sender = await self.run_ts({"Tower Boss Scroll": 2}, self.message(self.READ, "helper", 3))
+        self.assertEqual(sender.await_args.args[:3], ("?ts", "0", ""))
+        self.reply.assert_awaited_once_with("Read a Tower Boss Scroll: 3 tower bosses called back!")
+
+    async def test_kept_scroll_is_reported(self):
+        await self.run_ts({"Tower Boss Scroll": 1}, self.message(self.BACK))
+        self.reply.assert_awaited_once_with(self.game.TOWER_SCROLL_REPLIES["tower_scroll_back"])
+
+    async def test_no_answer_stays_quiet(self):
+        sender = await self.run_ts({"Tower Boss Scroll": 1}, self.message("Something else entirely."))
+        sender.assert_awaited_once()
+        self.reply.assert_not_awaited()

@@ -35,6 +35,7 @@ from utils.utils import upload_to_bin
 from ..models import RFChannelEvent, GameMultiplier
 from ..message_templates import RavenBotTemplates
 from ..middleman import send_to_server
+from ..gameio import wait_for_message, GameTimeoutError
 
 import logging
 logger = logging.getLogger(__name__)
@@ -43,6 +44,16 @@ from datetime import datetime, timezone
 from typing import Dict
 
 import re
+
+# The game's answers to !tower scroll (TowerCommand.Scroll), and what !ts says
+# for each. Only tower_scroll_read uses the scroll.
+TOWER_SCROLL_REPLIES = {
+    "tower_scroll_read": "Read a Tower Boss Scroll: every beaten tower boss is back!",
+    "tower_scroll_back": "Every beaten tower boss is back already. The scroll was kept.",
+    "tower_scroll_not_beaten": "This town hasn't beaten a tower boss yet. The scroll was kept.",
+    "tower_scroll_none": "The helper character had no Tower Boss Scroll. Try again in a few seconds.",
+    "tower_not_ready": "The tower isn't ready yet. Try again in a moment.",
+}
 
 
 def town_names(towns: list[RFChannel]) -> str:
@@ -59,7 +70,7 @@ class GameCog(Cog):
     help_doc = """
     Scroll usage, stream camera focus, town boosts, and town lifecycle controls (restarts, shutdowns, and updates).
 
-    - **Viewer commands:** Use the streamer's Dungeon (`!ds`), Raid (`!rs`), EXP multiplier (`!exps`), or Ferry (`!fs`) scrolls, check stock with `!channelscrolls`, focus the camera with `!showuser <player>`, refresh the town boost with `!updateboost`, or check scheduled restarts with `!rfrestartstatus`.
+    - **Viewer commands:** Use the streamer's Dungeon (`!ds`), Raid (`!rs`), EXP multiplier (`!exps`), Ferry (`!fs`), or Tower Boss (`!ts`) scrolls, check stock with `!channelscrolls`, focus the camera with `!showuser <player>`, refresh the town boost with `!updateboost`, or check scheduled restarts with `!rfrestartstatus`.
     - **Mod / Admin controls:** Schedule, postpone, or cancel restarts (`!rfrestart`, `!rfrestartpostpone`, `!rfrestartcancel`), toggle auto-restarts/quests/Ravebridge, shut down or start towns (`!rfshutdown`, `!rfstart`, `!rfstopall`, `!rfstartall`), and run Ravenfall/RavenBot updates (`!rfupdate`).
     - Commands in this category also accept a `?` prefix in chat (e.g. `?ds`, `?rs`).
     """
@@ -711,7 +722,56 @@ class GameCog(Cog):
         if f['boost']['isactive']:
             raise CommandError(f"There is currently an active ferry boost, ending in {format_seconds(f['boost']['remainingtime'], size=TimeSize.LONG, include_zero=False)}.")
         await send_multichat_command("?fs", "0", "", channel.channel_id, channel.channel_name)
- 
+
+    @command(name="ts")
+    @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
+    async def ts(self, ctx: CommandEvent, *, channel: RFChannel = 'this'):
+        """Use a shared Tower Boss Scroll in the target town.
+
+        Calls back every beaten tower boss that is still away. The game keeps
+        the scroll when no boss is away. Requires more than 60 seconds before
+        a restart.
+
+        Args:
+            channel: Target channel (defaults to the current channel).
+        """
+        scrolls = await get_scroll_counts(channel.channel_id)
+        if scrolls.get("status") != 200:
+            raise CommandError("Could not get the scroll stock. Try again later.")
+        # a multichat build before v0.9.8 has no key for it
+        if scrolls["data"]["channel"].get("Tower Boss Scroll", 0) == 0:
+            raise CommandError("Currently out of tower boss scrolls.")
+        if channel.is_restarting():
+            raise CommandError("Ravenfall is restarting")
+        if channel.get_seconds_until_restart() <= 60:
+            raise CommandError("Ravenfall will restart soon")
+
+        def scroll_reply(msg) -> bool:
+            match = channel.rfloc.identify_string(msg['Format'])
+            return match is not None and match.key in TOWER_SCROLL_REPLIES
+
+        # Listen before sending so a quick reply isn't missed. The helper
+        # character multichat picks isn't known here, so any reader's reply
+        # in the town counts.
+        waiter = asyncio.create_task(wait_for_message(channel, scroll_reply, timeout=15))
+        await asyncio.sleep(0)  # let the waiter register
+        try:
+            await send_multichat_command("?ts", "0", "", channel.channel_id, channel.channel_name)
+            response = await waiter
+        except GameTimeoutError:
+            return  # multichat or the game has said what went wrong
+        finally:
+            waiter.cancel()
+        reply = TOWER_SCROLL_REPLIES[response.response_id]
+        if response.response_id == "tower_scroll_read":
+            args = response.response.get("Args") or []
+            count = args[1] if len(args) > 1 else None
+            if isinstance(count, str) and count.isdigit():
+                count = int(count)
+            if isinstance(count, int) and not isinstance(count, bool):
+                reply = f"Read a Tower Boss Scroll: {count:,} tower {'boss' if count == 1 else 'bosses'} called back!"
+        await ctx.message.reply(reply)
+
     @command(name="channelscrolls", aliases=['sharedscrolls'])
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
     async def scrolls(self, ctx: CommandEvent, *, channel: RFChannel = 'this'):
@@ -732,11 +792,10 @@ class GameCog(Cog):
         scroll_list = []
         for name, scope in scroll_names.items():
             count = scrolls["data"][scope].get(name, 0)
-            if count or name != "Tower Boss Scroll":
-                scroll_list.append(f"{pl(count, name)}")
+            scroll_list.append(f"{pl(count, name)}")
         await ctx.message.reply(f"Available channel scrolls: {', '.join(scroll_list)}")
         
-    @on_message(lambda e: re.match(r"^\?(rs|ds|exps|fs)", e.text, re.IGNORECASE))
+    @on_message(lambda e: re.match(r"^\?(rs|ds|exps|fs|ts)", e.text, re.IGNORECASE))
     async def scrolls_use_aliases(self, ctx: MessageEvent, result: re.Match):
         await self.event_manager.execute_text(ctx.text[1:], ctx)
         
