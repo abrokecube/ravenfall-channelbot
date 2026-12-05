@@ -116,9 +116,31 @@ Added in this order in `main.py`:
 | `HelperCharactersCog` | `bot/cogs/helper/characters.py` | Ported ravenhelper-bot `?` character lookups (RavenNest API versions) |
 | `BotStuffCog` | `bot/cogs/bot.py` | `reload_strings`, `pausemon`, `resumemon`, watchdog process control |
 | `DebugCog` | `bot/cogs/debug.py` | `debug`, `eval`, `translate` |
+| `ReminderCog` | `bot/cogs/helper/reminders.py` | `remind` (`rem`, `r`) and `remind status` (`remind list`, `rem list`, ...), on both prefixes |
+| `SmallTalkCog` | `bot/cogs/helper/smalltalk.py` | `hello` (`hi`), `goodbye` (`bye`) and owner-only `rf_reauth`, on `?` |
 
 `GameCog` also takes `?`-prefixed aliases of its commands, through an `on_message`
 listener that calls `execute_text`.
+
+`uptime` and `ping` answer on both prefixes. `uptime` is one reply with the town's
+Ravenfall session and the bot process, both from `GlobalContext.started_at`.
+
+## Reminders
+
+`bot/cogs/helper/reminders.py` (`ReminderCog`), ported from ravenhelper-bot.
+
+- `remind <time> [description]` (aliases `rem`, `r`), on both prefixes. `<time>` is
+  minutes when bare, or carries a unit (`1h30m`, `2 days`), through
+  `utils.parse_duration.parse_time`. Below 10 seconds it is refused.
+- `remind status` (`remind list`, `rem status`, `rem list`, `r status`, `r list`)
+  lists the caller's reminders in this channel.
+- Rows live in the `reminders` table (plain columns, no foreign keys) and are
+  loaded on `setup()`, so a restart keeps them. A reminder for a channel the bot
+  is no longer in is dropped.
+- In memory, an end-time heap fires the earliest first (the timer task every
+  0.25 s), and a per-channel-per-user list answers `status`. Sending goes through
+  `GlobalContext.twitch_chat` by channel name; a failed send is retried every
+  10 s until it works.
 
 ## Credits
 

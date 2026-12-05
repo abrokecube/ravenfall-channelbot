@@ -203,6 +203,24 @@ class PendingExchangeDelivery(Base):
     created_at = Column(DateTime, nullable=False)
 
 
+class Reminder(Base):
+    """A `remind` reminder, kept until it fires or its channel is gone.
+
+    No foreign keys: the helper's `users`/`channels` tables have a different
+    schema than this repo's, so the names are stored on the row instead.
+    """
+    __tablename__ = 'reminders'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    description = Column(String)
+    start_time = Column(DateTime, nullable=False)
+    end_time = Column(DateTime, nullable=False)
+    user_id = Column(String, nullable=False)
+    user_name = Column(String)
+    channel_id = Column(String, nullable=False)
+    channel_name = Column(String)
+
+
 class ControlLog(Base):
     """One !control invocation, whether sent to the game or refused."""
     __tablename__ = 'control_logs'

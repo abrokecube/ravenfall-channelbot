@@ -5,13 +5,12 @@ Contains simple ping/hi commands and test redeems used in development.
 
 from typing import Optional, Dict, Any
 from ..commands.cog import Cog
-from ..commands.events import CommandEvent, TwitchRedemptionEvent, MessageEvent
+from ..commands.events import CommandEvent, TwitchRedemptionEvent
 from ..commands.exceptions import CommandError
-from ..commands.decorators import command, on_match, on_twitch_redeem, checks, on_message
+from ..commands.decorators import command, on_twitch_redeem, checks
 from ..commands.checks import MinPermissionLevel
-from ..commands.enums import UserRole
+from ..commands.enums import Prefixes, UserRole
 
-import re
 
 class TestingCog(Cog):
     """Small set of test commands and redeems for development.
@@ -44,14 +43,10 @@ class TestingCog(Cog):
     async def test_error_redeem(self, ctx: TwitchRedemptionEvent, match_result: bool):
         raise CommandError("boom i exploded")
 
-    @command(name="ping")
+    @command(name="ping", prefixes=Prefixes.BOTH)
     async def ping(self, ctx: CommandEvent):
         """Reply with "Pong!" to verify the bot is responsive."""
         await ctx.message.reply("Pong!")
-
-    @on_message(lambda e: re.match(r"^\?ping", e.text, re.IGNORECASE))
-    async def ping_alias(self, ctx: MessageEvent, result: re.Match):
-        await self.event_manager.execute_text("ping", ctx)
 
     # @on_message(lambda e: bool(re.match(r"^\?\?(ping)", e.text, re.IGNORECASE)))
     # async def ping_alias(self, ctx: MessageEvent, result: re.Match):

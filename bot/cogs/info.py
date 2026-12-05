@@ -18,7 +18,7 @@ from utils import (
 from ..commands.cog import Cog
 from ..commands.events import CommandEvent
 from ..commands.decorators import command, parameter, cooldown
-from ..commands.enums import BucketType
+from ..commands.enums import BucketType, Prefixes
 from ..commands.converters import Glob, RFChannelConverter, TwitchUsername, RFSkill, Choice
 
 from ..prometheus import get_prometheus_instant, get_prometheus_series
@@ -153,19 +153,34 @@ class InfoCog(Cog):
                 f"@{channel.channel_name} has finished {describe(channel.channel_name)} in {month_year}"
             )
 
-    @command(name="uptime")
+    @command(name="uptime", prefixes=Prefixes.BOTH)
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
     async def uptime(self, ctx: CommandEvent, *, channel: RFChannel = 'this'):
-        """Show how long the Ravenfall session has been running.
+        """Show how long the Ravenfall session and the bot process have been running.
 
         Args:
             channel: Ravenfall channel to check.
         """
         session: GameSession = await channel.get_query('select * from session')
+        started_at = getattr(self.global_context, "started_at", None) or datetime.now()
+        bot_uptime = format_seconds(
+            (datetime.now() - started_at).total_seconds(),
+            TimeSize.SMALL_SPACES,
+            max_terms=2,
+            include_zero=False,
+        )
         if not isinstance(session, dict):
-            await ctx.message.reply("Ravenfall seems to be offline!")
+            await ctx.message.reply(f"Ravenfall is offline · Bot uptime: {bot_uptime}")
             return
-        await ctx.message.reply(f"Ravenfall uptime: {seconds_to_dhms(session['secondssincestart'])}")
+        ravenfall_uptime = format_seconds(
+            session['secondssincestart'],
+            TimeSize.SMALL_SPACES,
+            max_terms=2,
+            include_zero=False,
+        )
+        await ctx.message.reply(
+            f"Ravenfall uptime: {ravenfall_uptime} · Bot uptime: {bot_uptime}"
+        )
     
     @command(name="system")
     async def system(self, ctx: CommandEvent):

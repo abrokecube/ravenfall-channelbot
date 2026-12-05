@@ -342,6 +342,11 @@ async def run():
     # ravenhelper-bot: characters
     from bot.cogs.helper.characters import HelperCharactersCog
     await event_manager.add_cog(HelperCharactersCog)
+    # ravenhelper-bot: reminders, small talk
+    from bot.cogs.helper.reminders import ReminderCog
+    await event_manager.add_cog(ReminderCog)
+    from bot.cogs.helper.smalltalk import SmallTalkCog
+    await event_manager.add_cog(SmallTalkCog)
 
     await setup_twitch(global_ctx, event_manager)
 

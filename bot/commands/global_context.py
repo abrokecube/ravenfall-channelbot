@@ -1,6 +1,7 @@
 from __future__ import annotations
 from typing import TYPE_CHECKING, Dict, List
 from dataclasses import dataclass, field
+from datetime import datetime
 
 if TYPE_CHECKING:
     from twitchAPI.chat import Chat
@@ -19,5 +20,5 @@ class GlobalContext:
     
     ravennest: RavenNest = None
     ravenfall_manager: RFChannelManager = None
-    
-    
+    # When this process started, for `uptime`. Set when the context is made.
+    started_at: datetime = field(default_factory=datetime.now)

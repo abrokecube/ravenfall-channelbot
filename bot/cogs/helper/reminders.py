@@ -1,0 +1,381 @@
+"""`remind` from ravenhelper-bot: one-shot chat reminders.
+
+Ported from the helper's ``components/reminders.py``. A reminder is kept in
+memory in an end-time heap, so the earliest one fires first, and in the
+``reminders`` table so it survives a restart. The timer sends through
+``twitchAPI``'s chat by channel name; a send that fails is retried until it
+works. A stored reminder for a channel the bot no longer sits in is dropped.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import heapq
+import logging
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import NamedTuple
+
+from sqlalchemy import select
+
+from database import models
+from database.session import get_async_session
+from utils.format_time import TimeSize, format_seconds, format_timedelta
+from utils.parse_duration import parse_time
+from utils.utils import pl, strjoin, truncate_sentence
+
+from ...commands.cog import Cog
+from ...commands.decorators import command, cooldown
+from ...commands.enums import Prefixes
+from ...commands.events import CommandEvent
+
+logger = logging.getLogger(__name__)
+
+# How often the timer looks for due reminders and the retry loop runs, as in the helper.
+TIMER_INTERVAL = 0.25
+UNSENT_RETRY_INTERVAL = 10
+# The shortest reminder the helper accepted.
+MIN_REMINDER_SECONDS = 10
+DESCRIPTION_LIMIT = 50
+
+
+@dataclass
+class Reminder:
+    """One reminder, in memory and as a ``reminders`` row."""
+
+    user_name: str
+    user_id: str
+    channel_name: str
+    channel_id: str
+    description: str
+    start_time: datetime
+    end_time: datetime
+    id: int = None
+
+    def to_model_obj(self) -> models.Reminder:
+        return models.Reminder(
+            description=self.description,
+            start_time=self.start_time,
+            end_time=self.end_time,
+            user_id=self.user_id,
+            user_name=self.user_name,
+            channel_id=self.channel_id,
+            channel_name=self.channel_name,
+        )
+
+    @staticmethod
+    def from_model_obj(obj: models.Reminder) -> "Reminder":
+        return Reminder(
+            user_name=obj.user_name,
+            user_id=obj.user_id,
+            channel_name=obj.channel_name,
+            channel_id=obj.channel_id,
+            description=obj.description,
+            start_time=obj.start_time,
+            end_time=obj.end_time,
+            id=obj.id,
+        )
+
+    def __lt__(self, value: "Reminder"):
+        return self.end_time < value.end_time
+
+
+class UnsentMessage(NamedTuple):
+    channel_name: str
+    reminder_id: int
+    message_content: str
+
+
+class ReminderCog(Cog):
+    """Reminders, on both the `!` and `?` prefixes.
+
+    `!remind 90 water the plants` pings you 90 minutes later in the same
+    channel. `!remind status` lists what you have waiting.
+    """
+
+    default_dispatchers = Prefixes.BOTH
+
+    def __init__(self, event_manager):
+        super().__init__(event_manager)
+        self.active_reminders: list[Reminder] = []
+        self.active_reminders_user: dict[str, list[Reminder]] = {}
+        self.unsent_messages: list[UnsentMessage] = []
+        self._tasks: set[asyncio.Task] = set()
+        self._pruned_unjoined = False
+
+    async def setup(self):
+        await self.load_reminders_from_db()
+        # Cogs are added before Twitch connects, so the channel list is often
+        # unknown here; the timer tries again until it is.
+        await self._prune_unjoined()
+        self._tasks.add(asyncio.create_task(self.timer_task()))
+        self._tasks.add(asyncio.create_task(self.unsent_message_task()))
+
+    async def stop(self):
+        for task in self._tasks:
+            task.cancel()
+        await asyncio.gather(*self._tasks, return_exceptions=True)
+        self._tasks.clear()
+
+    # Channels and reminders in memory
+
+    def _joined_channel_names(self) -> set[str] | None:
+        """The channels the bot is in, or ``None`` when it can't tell yet."""
+        chat = self.g_ctx.twitch_chat
+        if chat is not None:
+            room_cache = getattr(chat, "room_cache", None)
+            if room_cache:
+                return {name.lower() for name in room_cache}
+        manager = self.g_ctx.ravenfall_manager
+        if manager is not None:
+            names = {channel.channel_name.lower() for channel in manager.channels}
+            if names:
+                return names
+        # An empty list before Twitch connects means "not known yet", not "in no
+        # channel": reminders only come from channels the bot was in.
+        return None
+
+    def _is_joined(self, channel_name: str) -> bool:
+        joined = self._joined_channel_names()
+        return joined is None or (channel_name or "").lower() in joined
+
+    async def _prune_unjoined(self):
+        """Drop reminders for channels the bot no longer sits in.
+
+        Does nothing until the channel list is known; the timer calls it again.
+        """
+        if self._pruned_unjoined:
+            return
+        joined = self._joined_channel_names()
+        if joined is None:
+            return
+        self._pruned_unjoined = True
+
+        kept: list[Reminder] = []
+        for reminder in self.active_reminders:
+            if (reminder.channel_name or "").lower() in joined:
+                kept.append(reminder)
+                continue
+            logger.info(
+                "Dropping reminder %s for %s: the bot is not in that channel",
+                reminder.id, reminder.channel_name,
+            )
+            await self.delete_reminder_from_db(reminder)
+        if len(kept) == len(self.active_reminders):
+            return
+
+        heapq.heapify(kept)
+        self.active_reminders = kept
+        self.active_reminders_user.clear()
+        for reminder in kept:
+            key = f"{reminder.channel_name}_{reminder.user_id}"
+            self.active_reminders_user.setdefault(key, []).append(reminder)
+
+    def get_active_rem_user_key(self, ctx: CommandEvent) -> str:
+        return f"{ctx.message.room_name}_{ctx.message.author_id}"
+
+    def _add_active(self, reminder: Reminder):
+        heapq.heappush(self.active_reminders, reminder)
+        key = f"{reminder.channel_name}_{reminder.user_id}"
+        self.active_reminders_user.setdefault(key, []).append(reminder)
+
+    def _remove_active_user(self, reminder: Reminder):
+        key = f"{reminder.channel_name}_{reminder.user_id}"
+        reminders = self.active_reminders_user.get(key)
+        if not reminders:
+            return
+        try:
+            reminders.remove(reminder)
+        except ValueError:
+            return
+        if not reminders:
+            self.active_reminders_user.pop(key, None)
+
+    # The database
+
+    async def load_reminders_from_db(self):
+        try:
+            async with get_async_session() as session:
+                result = await session.execute(select(models.Reminder))
+                # Read the rows inside the session: they are expired once it closes.
+                reminders = [Reminder.from_model_obj(row) for row in result.scalars().all()]
+        except Exception:
+            logger.error("Could not load reminders from the database", exc_info=True)
+            return
+        for reminder in reminders:
+            self._add_active(reminder)
+
+    async def save_reminder_to_db(self, reminder: Reminder):
+        async with get_async_session() as session:
+            reminder_obj = reminder.to_model_obj()
+            session.add(reminder_obj)
+            await session.flush()
+            reminder.id = reminder_obj.id
+
+    async def delete_reminder_from_db(self, reminder: Reminder = None, id: int = None):
+        reminder_id = id
+        if reminder is not None and reminder.id is not None:
+            reminder_id = reminder.id
+        if reminder_id is None:
+            return
+        try:
+            async with get_async_session() as session:
+                reminder_obj = await session.get(models.Reminder, reminder_id)
+                if reminder_obj:
+                    await session.delete(reminder_obj)
+        except Exception:
+            logger.error("Could not delete reminder %s", reminder_id, exc_info=True)
+
+    # Sending
+
+    async def _send_channel_message(self, channel_name: str, text: str):
+        chat = self.g_ctx.twitch_chat
+        if chat is None:
+            raise RuntimeError("Twitch chat is not available")
+        await chat.send_message(channel_name, text)
+
+    async def _fire(self, reminder: Reminder):
+        description = reminder.description or "Reminder!"
+        duration = format_seconds(
+            (reminder.end_time - reminder.start_time).total_seconds(),
+            include_zero=False,
+        )
+        message_text = f"/me @{reminder.user_name} dinkDonk {description} ({duration})"
+        try:
+            await self._send_channel_message(reminder.channel_name, message_text)
+        except Exception as e:
+            logger.error(
+                "Failed to send a reminder message. Channel: %s/%s. Exception: %s",
+                reminder.channel_name, reminder.channel_id, e,
+            )
+            self.unsent_messages.append(
+                UnsentMessage(reminder.channel_name, reminder.id, message_text)
+            )
+        else:
+            await self.delete_reminder_from_db(reminder)
+
+    async def _tick(self, now: datetime | None = None):
+        """Fire every reminder that is due, earliest first."""
+        now = now or datetime.now()
+        while self.active_reminders and now > self.active_reminders[0].end_time:
+            reminder = heapq.heappop(self.active_reminders)
+            self._remove_active_user(reminder)
+            await self._fire(reminder)
+
+    async def _retry_unsent(self):
+        for message in self.unsent_messages[:]:
+            if not self._is_joined(message.channel_name):
+                logger.warning(
+                    "Dropping a reminder for %s: the bot is not in that channel",
+                    message.channel_name,
+                )
+                self.unsent_messages.remove(message)
+                await self.delete_reminder_from_db(id=message.reminder_id)
+                continue
+            try:
+                await self._send_channel_message(message.channel_name, message.message_content)
+            except Exception as e:
+                logger.warning(
+                    "Could not resend a reminder for channel %s: %s",
+                    message.channel_name, e,
+                )
+                continue
+            self.unsent_messages.remove(message)
+            await self.delete_reminder_from_db(id=message.reminder_id)
+
+    async def timer_task(self):
+        while True:
+            try:
+                await self._prune_unjoined()
+                await self._tick()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.error("Reminder timer failed", exc_info=True)
+            await asyncio.sleep(TIMER_INTERVAL)
+
+    async def unsent_message_task(self):
+        while True:
+            try:
+                await self._retry_unsent()
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.error("Reminder resend failed", exc_info=True)
+            await asyncio.sleep(UNSENT_RETRY_INTERVAL)
+
+    # Commands
+
+    @command(name="remind", aliases=["rem", "r"])
+    @cooldown(2, 3)
+    async def remind(self, ctx: CommandEvent, duration: str = "", description: str = ""):
+        """Set a reminder for yourself. You are notified in this channel.
+
+        Args:
+            duration: Time until the reminder, in minutes or with a unit (ex: 1h2m, 1:04, 55 seconds).
+            description: Optional description to go with the reminder (up to 50 chars).
+        """
+        if not duration:
+            await ctx.message.send("Enter a duration.", me=True)
+            return
+        description = truncate_sentence(description, DESCRIPTION_LIMIT)
+
+        seconds = parse_time(duration)
+        if seconds <= 0:
+            await ctx.message.send("uuh Invalid duration.", me=True)
+            return
+        if seconds < MIN_REMINDER_SECONDS:
+            await ctx.message.send("uuh Duration must be 10 seconds or longer.", me=True)
+            return
+
+        now = datetime.now()
+        reminder = Reminder(
+            user_name=ctx.message.author_login,
+            user_id=ctx.message.author_id,
+            channel_name=ctx.message.room_name,
+            channel_id=ctx.message.room_id,
+            description=description,
+            start_time=now,
+            end_time=now + timedelta(seconds=seconds),
+        )
+
+        await self.save_reminder_to_db(reminder)
+        self._add_active(reminder)
+
+        timeout = format_seconds(seconds, TimeSize.LONG, include_zero=False)
+        if description:
+            await ctx.message.send(
+                f'Will remind you about "{description}" in {timeout}.', me=True
+            )
+        else:
+            await ctx.message.send(f"Will remind you in {timeout}.", me=True)
+
+    @command(
+        name="remind status",
+        aliases=[
+            "remind list",
+            "rem status",
+            "rem list",
+            "r status",
+            "r list",
+        ],
+    )
+    async def status(self, ctx: CommandEvent):
+        """List the reminders you have waiting in this channel."""
+        key = self.get_active_rem_user_key(ctx)
+        user_reminders = self.active_reminders_user.get(key)
+        if not user_reminders:
+            await ctx.message.send("You have no reminders in this channel.", me=True)
+            return
+
+        reminders = []
+        now = datetime.now()
+        for reminder in user_reminders:
+            time_left = format_timedelta(reminder.end_time - now)
+            name = reminder.description or "reminder"
+            reminders.append(f"{name} in {time_left}")
+        await ctx.message.send(
+            f"You have {pl(len(user_reminders), 'active reminder')} in this channel: "
+            f"{strjoin(', ', *reminders, before_end=' and ')}.",
+            me=True,
+        )
