@@ -17,7 +17,8 @@ skill_contractions = {
     Skills.Ranged: "Range",
     Skills.Healing: "Heal",
     Skills.Sailing: "Sail",
-    Skills.Slayer: "Slay"
+    Skills.Slayer: "Slay",
+    Skills.Taming: "Tame",
 }
 material_names = {
     ItemMaterials.Bronze: "Bronze",
@@ -80,6 +81,7 @@ status_effect_names = {
     Effects.ReducedAttackSpeed: "Reduced attack speed",
     Effects.ReducedCastSpeed: "Reduced cast speed",
     Effects.IncreasedCriticalHitDamage: "Increased crit. damage",
+    Effects.IncreasedFerrySpeed: "Increased ferry speed",
     Effects.RemoveItem: "Remove item",
     Effects.AddItem: "Add item",
     Effects.Teleport: "Teleport",
@@ -114,6 +116,7 @@ status_effect_names_short = {
     Effects.ReducedAttackSpeed: "Reduced attack",
     Effects.ReducedCastSpeed: "Reduced cast speed",
     Effects.IncreasedCriticalHitDamage: "Crit dmg",
+    Effects.IncreasedFerrySpeed: "Ferry speed",
     Effects.RemoveItem: "Remove item",
     Effects.AddItem: "Add item",
     Effects.Teleport: "Teleport",
