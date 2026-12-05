@@ -1,5 +1,6 @@
 from __future__ import annotations
 import asyncio
+import logging
 
 from ..process_watchdog_client import ProcessWatcherClient
 
@@ -19,6 +20,8 @@ from collections import defaultdict
 
 from typing import TYPE_CHECKING, NamedTuple, Any, List, Dict
 from ..ravenfallchannel import RFChannel
+
+logger = logging.getLogger(__name__)
 
 class BotStuffCog(Cog):
     def __init__(self, event_manager, watcher_urls=["http://127.0.0.1:8110"]):
@@ -45,16 +48,26 @@ class BotStuffCog(Cog):
             channel: Ravenfall channel to reload strings for.
         """
         rf_manager = self.global_context.ravenfall_manager
-        if all_:
-            for _channel in rf_manager.channels:
-                _channel.rfloc.load_definitions()
-                _channel.rfloc.load_translations()
-            await ctx.message.reply("Strings reloaded for all channels!")
-            return
+        channels = rf_manager.channels if all_ else [channel]
+        errors: list[str] = []
+        for _channel in channels:
+            for what, load in (("definitions", _channel.rfloc.load_definitions),
+                               ("translations", _channel.rfloc.load_translations)):
+                try:
+                    load()
+                except Exception as e:
+                    logger.exception(f"Could not reload {what} for {_channel.channel_name}")
+                    error = f"{what}: {type(e).__name__}: {e}"
+                    if error not in errors:
+                        errors.append(error)
 
-        channel.rfloc.load_definitions()
-        channel.rfloc.load_translations()
-        await ctx.message.reply("Strings reloaded!")
+        if errors:
+            summary = " | ".join(" ".join(e.split()) for e in errors)
+            if len(summary) > 400:
+                summary = summary[:397] + "..."
+            await ctx.message.reply(f"Some strings failed to reload, kept the old ones. {summary}")
+            return
+        await ctx.message.reply("Strings reloaded for all channels!" if all_ else "Strings reloaded!")
     
     @command(name="pausemon", aliases=["pausemonitoring", "pause_monitoring"])
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)

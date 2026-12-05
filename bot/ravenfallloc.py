@@ -128,71 +128,103 @@ class RavenfallLocalization:
         self.regex_matches: List[Match] = []
         self.translated_strings: Dict[str, TranslatedString] = {}
         
-        # Load definitions and translations
-        self.load_definitions()
-        self.load_translations()
-    
-    
-    def load_definitions(self):
-        """Load string definitions from YAML file."""
+        # Load definitions and translations. A broken file at startup is logged
+        # and leaves that part empty, so one bad edit doesn't stop the bot.
+        try:
+            self.load_definitions()
+        except Exception:
+            logger.exception(f"Could not load definitions from {self.definitions_path}")
+            self._set_definitions({})
+        try:
+            self.load_translations()
+        except Exception:
+            logger.exception(f"Could not load translations from {self.strings_path}")
+
+
+    @staticmethod
+    def _read_yaml_mapping(path: str) -> dict:
+        """Parse a YAML file whose top level must be a mapping."""
         yaml = YAML()
-        with open(self.definitions_path, 'r', encoding="utf-8") as f:
-            defs = yaml.load(f)
-            
-        self.strings.clear()
-        self.simple_matches.clear()
-        self.regex_matches.clear()
-        self.strings_dict.clear()
-        
+        with open(path, 'r', encoding="utf-8") as f:
+            data = yaml.load(f)
+        if not isinstance(data, dict):
+            raise ValueError(f"{path}: top level is {type(data).__name__}, expected a mapping")
+        return data
+
+
+    def _set_definitions(self, defs: dict):
+        """Build the matchers from parsed definitions and swap them in.
+
+        Everything is built first, so an error leaves the current matchers in place.
+        """
+        strings: List[Match] = []
+        simple_matches: Dict[str, Match] = {}
+        regex_matches: List[Match] = []
+        strings_dict: Dict[str, Match] = {}
+
         # Load string definitions
         for key, match_str in defs.items():
             if isinstance(match_str, yamllib.CommentedSeq):
                 for sub_match_str in match_str:
-                    self.strings.append(Match(key, sub_match_str))
+                    strings.append(Match(key, sub_match_str))
             else:
-                self.strings.append(Match(key, match_str))
-        
+                strings.append(Match(key, match_str))
+
         # Index strings for faster lookup
-        for matcher in self.strings:
-            if matcher.key in self.simple_matches:
+        for matcher in strings:
+            if matcher.key in simple_matches:
                 if matcher.key != "-":
                     raise Exception(f"Duplicate key '{matcher.key}'!")
             if matcher.regex is None:
-                self.simple_matches[matcher.match_string] = matcher
+                simple_matches[matcher.match_string] = matcher
             else:
-                self.regex_matches.append(matcher)
-        
+                regex_matches.append(matcher)
+
         # Add default bot strings to the strings dict
         for key, value in _default_bot_strings.items():
-            self.strings.append(Match(key, value))
-        
+            strings.append(Match(key, value))
+
         # Create a dictionary for quick lookup by key
-        for a in self.strings:
-            self.strings_dict[a.key] = a
-    
-    
+        for a in strings:
+            strings_dict[a.key] = a
+
+        self.strings = strings
+        self.simple_matches = simple_matches
+        self.regex_matches = regex_matches
+        self.strings_dict = strings_dict
+
+
+    def load_definitions(self):
+        """Load string definitions from YAML file.
+
+        Raises on a bad file and keeps the definitions already loaded.
+        """
+        self._set_definitions(self._read_yaml_mapping(self.definitions_path))
+
+
     def load_translations(self):
-        """Load string translations from YAML file."""
-        yaml = YAML()
+        """Load string translations from YAML file.
+
+        Raises on a bad file and keeps the translations already loaded.
+        """
         if self.strings_path is None:
             logger.debug("No strings file was loaded")
             return
         if not os.path.exists(self.strings_path):
             logger.warning(f"Strings file not found: {self.strings_path}")
             return
-            
-        with open(self.strings_path, 'r', encoding='utf-8') as f:
-            defs = yaml.load(f)
-            
-        self.translated_strings.clear()
-        
+
+        defs = self._read_yaml_mapping(self.strings_path)
+
+        translated_strings: Dict[str, TranslatedString] = {}
         for key, trans_str in defs.items():
             strs = []
             if isinstance(trans_str, yamllib.CommentedSeq):
                 strs = [x for x in trans_str]
             elif isinstance(trans_str, str):
                 strs = [trans_str]
-            self.translated_strings[key] = TranslatedString(key, strs)
+            translated_strings[key] = TranslatedString(key, strs)
+        self.translated_strings = translated_strings
     
     def _fill_args(self, in_str: str, in_args: List, named_args: Dict[str, str] = {}) -> str:
         """Fill in arguments in a format string."""

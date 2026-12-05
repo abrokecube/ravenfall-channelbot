@@ -1,5 +1,7 @@
 """Run with: python -m unittest tests.test_ravenfall_loc"""
 
+import os
+import tempfile
 import unittest
 
 from bot.ravenfallloc import Match, RavenfallLocalization, decode_obscured, round_skill_bonuses
@@ -87,6 +89,59 @@ class DefinitionMatchingTest(unittest.TestCase):
         ]:
             with self.subTest(text=text):
                 self.assertEqual(loc.identify_string(text).key, key)
+
+
+class BrokenFilesTest(unittest.TestCase):
+    GOOD_DEFS = "hello: 'Hello {name}!'\nscrolls: 'You have {{count:\\d+}} scrolls.'\n"
+    GOOD_STRINGS = 'hello: "Hi {name}!"\n'
+    BAD_YAML = 'hello: "unterminated\n  - : [\n'
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.defs_path = os.path.join(self.dir.name, "definitions.yaml")
+        self.strings_path = os.path.join(self.dir.name, "strings.yaml")
+
+    def write(self, path, text):
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+
+    def assert_good_state(self, loc):
+        self.assertEqual(loc.identify_string("Hello {name}!").key, "hello")
+        self.assertEqual(loc.identify_string("You have 5 scrolls.").key, "scrolls")
+        self.assertEqual(loc.translated_strings["hello"].strings, ["Hi {name}!"])
+
+    def test_bad_files_at_startup_are_logged_not_raised(self):
+        self.write(self.defs_path, self.BAD_YAML)
+        self.write(self.strings_path, self.BAD_YAML)
+        with self.assertLogs("bot.ravenfallloc", level="ERROR") as logs:
+            loc = RavenfallLocalization(self.defs_path, self.strings_path)
+        self.assertEqual(len(logs.records), 2)
+        self.assertIsNone(loc.identify_string("Hello {name}!"))
+        self.assertEqual(loc.translated_strings, {})
+        self.assertTrue(loc.strings_dict)  # the bot's own default strings are still there
+
+    def test_failed_reload_keeps_the_old_strings(self):
+        self.write(self.defs_path, self.GOOD_DEFS)
+        self.write(self.strings_path, self.GOOD_STRINGS)
+        loc = RavenfallLocalization(self.defs_path, self.strings_path)
+        self.assert_good_state(loc)
+
+        broken = {
+            "syntax error": self.BAD_YAML,
+            "empty file": "",
+            "not a mapping": "- a\n- b\n",
+            "duplicate key": 'hello: "Hello {name}!"\nhello: "Again"\n',
+        }
+        for name, text in broken.items():
+            with self.subTest(name):
+                self.write(self.defs_path, text)
+                self.write(self.strings_path, text)
+                with self.assertRaises(Exception):
+                    loc.load_definitions()
+                with self.assertRaises(Exception):
+                    loc.load_translations()
+                self.assert_good_state(loc)
 
 
 if __name__ == "__main__":
