@@ -95,6 +95,13 @@ class ReminderCog(Cog):
 
     default_dispatchers = Prefixes.BOTH
 
+    help_doc = """
+    Personal one-shot reminders that ping you in the current channel when time is up (works with `!` or `?`).
+
+    - **Set a reminder:** `?remind <duration> [description]` (e.g. `?remind 90 check ferry`, `?remind 1h30m dungeon`). Bare numbers count as minutes; units like `s`, `m`, `h`, `d`, or `mm:ss` / `hh:mm:ss` are also supported. Minimum duration is 10 seconds.
+    - **Check active reminders:** `?remind status` (or `?remind list`) shows your pending reminders in this channel.
+    """
+
     def __init__(self, event_manager):
         super().__init__(event_manager)
         self.active_reminders: list[Reminder] = []
@@ -315,11 +322,11 @@ class ReminderCog(Cog):
     @command(name="remind", aliases=["rem", "r"])
     @cooldown(2, 3)
     async def remind(self, ctx: CommandEvent, duration: str = "", description: str = ""):
-        """Set a reminder for yourself. You are notified in this channel.
+        """Set a reminder that pings you in this channel after a duration.
 
         Args:
-            duration: Time until the reminder, in minutes or with a unit (ex: 1h2m, 1:04, 55 seconds).
-            description: Optional description to go with the reminder (up to 50 chars).
+            duration: Time until the reminder fires — bare number in minutes, or with units (e.g. `90`, `1h2m`, `1:04`, `55s`; minimum 10s).
+            description: Optional reminder note (truncated to 50 characters).
         """
         if not duration:
             await ctx.message.send("Enter a duration.", me=True)
@@ -367,7 +374,7 @@ class ReminderCog(Cog):
         ],
     )
     async def status(self, ctx: CommandEvent):
-        """List the reminders you have waiting in this channel."""
+        """List your pending reminders in this channel."""
         key = self.get_active_rem_user_key(ctx)
         user_reminders = self.active_reminders_user.get(key)
         if not user_reminders:

@@ -127,6 +127,14 @@ class HelperItemsCog(Cog):
 
     default_dispatchers = Prefixes.HELPER
 
+    help_doc = """
+    Look up Ravenfall items, crafting recipes, recipe uses, vendor prices, and gathering level requirements.
+
+    - **Item lookup:** `?item <name>` shows full details, `?req <name> [count]` shows crafting levels and scaled ingredients, `?uses <name>` lists recipes that use an item, `?value <name>` shows vendor sell price, and `?search <text>` finds matching item names.
+    - **Gathering tables:** `?wood`, `?fish`, `?crops`, `?forage`, and `?ores` list the skill levels required to gather each resource.
+    - Item names use fuzzy matching, so partial names and minor typos usually work.
+    """
+
     async def setup(self):
         self.refresh_items_task.start()
 
@@ -152,35 +160,35 @@ class HelperItemsCog(Cog):
 
     @command(aliases=["woodcuttingitems", "chop"])
     async def wood(self, ctx: CommandEvent):
-        """Show the Woodcutting level required to obtain each log."""
+        """List every log and the Woodcutting level required to chop it."""
         await ctx.message.send(
             f"🌳 Woodcutting level required to obtain logs: {get_wood()}", me=True
         )
 
     @command(aliases=["fishes", "fishingitems"])
     async def fish(self, ctx: CommandEvent):
-        """Show the Fishing level required to obtain each fish."""
+        """List every fish and the Fishing level required to catch it."""
         await ctx.message.send(
             f"🎣 Fishing level required to obtain fish: {get_fish()}", me=True
         )
 
     @command(aliases=["crop", "farmingitems", "farm"])
     async def crops(self, ctx: CommandEvent):
-        """Show the Farming level required to obtain each crop."""
+        """List every crop and the Farming level required to grow it."""
         await ctx.message.send(
             f"🌾 Farming level required to obtain crops: {get_crops()}", me=True
         )
 
     @command(aliases=["foraging", "gatheringitems", "gather"])
     async def forage(self, ctx: CommandEvent):
-        """Show the Gathering level required to obtain each item."""
+        """List every forageable item and the Gathering level required to collect it."""
         await ctx.message.send(
             f"🧺 Gathering level required to obtain items: {get_forage()}", me=True
         )
 
     @command(aliases=["ore", "bar", "bars", "miningitems", "mine"])
     async def ores(self, ctx: CommandEvent):
-        """Show the Mining level required to obtain each ore."""
+        """List every ore and the Mining level required to mine it."""
         await ctx.message.send(
             f"⛏️ Mining level required to obtain ores: {get_ores()}", me=True
         )
@@ -188,10 +196,10 @@ class HelperItemsCog(Cog):
     @command(aliases=["info"])
     @parameter("item_name", greedy=True)
     async def item(self, ctx: CommandEvent, item_name: str = ""):
-        """Show an item's stats, requirements, drops, recipe and value.
+        """Show an item's stats, status effects, requirements, drop source, recipe, and vendor value.
 
         Args:
-            item_name: Name of the item to look up. `rand` picks a random item.
+            item_name: Item name to look up, or `rand`/`random` for a random item.
         """
         if item_name.strip().lower() in ('rand', 'random'):
             item = ravenpy.get_item(random.choice(ravenpy.get_all_item_names()))
@@ -294,13 +302,13 @@ class HelperItemsCog(Cog):
     @command(aliases=["requirements", "craft", "reqs"])
     @parameter("item_name", greedy=True)
     async def req(self, ctx: CommandEvent, item_name: str = ""):
-        """Show the levels and ingredients needed to make or obtain an item.
+        """Show equip/drop levels and crafting ingredients for an item.
 
-        Add a trailing count to see the ingredients for that many
-        (`?req rune sword 5`).
+        Add a number at the end to multiply the ingredient amounts
+        (e.g. `?req rune sword 5`).
 
         Args:
-            item_name: Name of the item to look up, optionally followed by a count.
+            item_name: Item name to look up, optionally followed by a quantity.
         """
         args = tuple(item_name.split())
         if not args:
@@ -370,10 +378,10 @@ class HelperItemsCog(Cog):
     @command(aliases=["usage", "use"])
     @parameter("item_name", greedy=True)
     async def uses(self, ctx: CommandEvent, item_name: str = ""):
-        """Show the recipes an item is an ingredient of.
+        """List all crafting recipes that use an item as an ingredient.
 
         Args:
-            item_name: Name of the item to look up.
+            item_name: Item name to look up.
         """
         item = await self.search_item(ctx, item_name)
         if not item:
@@ -393,10 +401,10 @@ class HelperItemsCog(Cog):
     @command(aliases=["itemsearch", "find"])
     @parameter("item_name", greedy=True)
     async def search(self, ctx: CommandEvent, item_name: str = ""):
-        """Search item names, showing every close match.
+        """Search for items by partial name and list up to 25 close matches.
 
         Args:
-            item_name: Text to search item names for.
+            item_name: Text to match against item names.
         """
         item_name_full = item_name.strip()
         search_result = ravenpy.search_item(item_name_full, limit=25)
@@ -411,10 +419,10 @@ class HelperItemsCog(Cog):
     @command(aliases=["worth", "vendor"])
     @parameter("item_name", greedy=True)
     async def value(self, ctx: CommandEvent, item_name: str = ""):
-        """Show what an item sells to a vendor for.
+        """Show how many coins an item sells for at a vendor.
 
         Args:
-            item_name: Name of the item to look up. `rand` picks a random item.
+            item_name: Item name to look up, or `rand`/`random` for a random item.
         """
         if item_name.strip().lower() in ('rand', 'random'):
             item = ravenpy.get_item(random.choice(ravenpy.get_all_item_names()))
@@ -429,7 +437,7 @@ class HelperItemsCog(Cog):
     @command(aliases=["reloaditems", "refreshitems"])
     @checks(_OWNER_ONLY)
     async def fetchitems(self, ctx: CommandEvent):
-        """Refetch RavenNest's item table."""
+        """Refresh the cached RavenNest item table."""
         await ctx.message.send("Fetching items...", me=True)
         await self.g_ctx.ravennest.refresh_items()
         clear_item_split_query()

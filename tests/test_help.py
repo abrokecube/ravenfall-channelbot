@@ -203,6 +203,28 @@ class HelpCogTests(AsyncTestCase):
         reply.assert_awaited_once()
         self.assertIn("Couldn't upload the command list", reply.await_args.args[0])
 
+    async def test_help_omits_empty_string_defaults_and_uses_helper_category_names(self) -> None:
+        from bot.cogs.helper.characters import HelperCharactersCog
+        from bot.cogs.helper.smalltalk import SmallTalkCog
+        from bot.commands.enums import Dispatcher
+
+        helper_dispatcher = CommandDispatcher(prefix="?", dispatcher_id=Dispatcher.HelperCommand)
+        self.event_manager.add_dispatcher(helper_dispatcher)
+        await self.event_manager.add_cog(HelperCharactersCog)
+        await self.event_manager.add_cog(SmallTalkCog)
+
+        ctx, _ = make_command_event(roles={UserRole.USER}, prefix="?")
+        paste = await self.help_cog.build_help_paste(ctx, show_more=False)
+        assert paste is not None
+        self.assertIn("## Characters (RavenNest)", paste)
+        self.assertIn("## Small Talk", paste)
+        self.assertNotIn("default: ``", paste)
+        self.assertNotIn("rf_reauth", paste)
+
+        all_paste = await self.help_cog.build_help_paste(ctx, show_more=True)
+        assert all_paste is not None
+        self.assertIn("`?rf_reauth`", all_paste)
+
 
 class BorkedBinUploadTests(AsyncTestCase):
     async def test_upload_to_borkedbin_markdown_uses_markdown_endpoint_and_title(self) -> None:

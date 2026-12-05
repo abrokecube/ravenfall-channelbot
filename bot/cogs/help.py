@@ -60,6 +60,13 @@ COG_CATEGORY_NAMES: dict[str | None, str] = {
     "TestingCog": "Testing",
     "DebugCog": "Debug",
     "ExampleCog": "Example",
+    "HelperCharactersCog": "Characters (RavenNest)",
+    "HelperItemsCog": "Items & Recipes",
+    "HelperMarketCog": "Marketplace",
+    "HelperTextCog": "Skills, Islands & Gear",
+    "HelperRavenInfoCog": "RavenNest Info",
+    "ReminderCog": "Reminders",
+    "SmallTalkCog": "Small Talk",
     None: "Other",
 }
 
@@ -91,7 +98,12 @@ def _format_parameter_line(param: Parameter) -> str:
             help_text = param.type_short_help or param.type_help or ""
 
     extras: list[str] = []
-    if param.default != inspect.Parameter.empty and param.default is not False and param.default is not None:
+    if (
+        param.default != inspect.Parameter.empty
+        and param.default is not False
+        and param.default is not None
+        and param.default != ""
+    ):
         extras.append(f"default: `{param.default}`")
     if param.aliases:
         aliases_md = ", ".join(f"`{alias}`" for alias in sorted(param.aliases))
@@ -161,6 +173,12 @@ class HelpCog(Cog):
     """Provides the !help command and formats command documentation."""
 
     help_doc = """
+    **Prefixes:**
+
+    - **`!`** — Town and channel-bot commands (credits, stock, item exchange, scroll queue, character control, live town info, and AI help).
+    - **`?`** — RavenNest lookup and helper commands (characters, stats, items, recipes, marketplace, skill/gear guides, and greetings).
+    - **Both (`!`/`?`)** — Shared commands like `!help`/`?help`, `!remind`/`?remind`, `!uptime`/`?uptime`, and `!ping`/`?ping` work with either prefix.
+
     **How to read command syntax:**
 
     | Syntax | Meaning |
@@ -172,9 +190,9 @@ class HelpCog(Cog):
 
     **How arguments work:**
 
-    - **Positional arguments** are separated by spaces in the order shown (e.g. `!credits buy "rune sword" 5`).
-    - **Multi-word values:** Wrap values with spaces in `"double quotes"` or `'single quotes'` (escape inner quotes with `\\"` or `\\'`). Some trailing text or item arguments automatically accept multiple words without quotes.
-    - **Flags & named arguments** can be placed anywhere after the command name, and even positional arguments can be passed by name:
+    - **Positional arguments** are separated by spaces in the order shown (e.g. `!credits buy "rune sword" 5`, `?req rune sword 5`).
+    - **Multi-word values:** Wrap values with spaces in `"double quotes"` or `'single quotes'` (escape inner quotes with `\\"` or `\\'`). Trailing text and `?` lookup arguments accept multiple words without quotes.
+    - **Flags & named arguments** (used on `!` commands) can be placed anywhere after the command name, and even positional arguments can be passed by name:
         - **Value flags must use `=` or `:` with no spaces** — e.g. `--channel=town1`, `--channel:town1`, `-c=town1`, or `-c:town1` (writing `--channel town1` with a space will not attach the value).
         - For parameter names of 3 or more letters, leading dashes are optional: `channel=town1` or `channel:town1`. Single-letter aliases need a leading `-` (e.g. `-c=town1`).
         - Quote multi-word flag values after `=` or `:`: `--reason="scheduled update"`.
@@ -188,14 +206,17 @@ class HelpCog(Cog):
     !stock "rune sword" -c=town1
     !credits buy item="rune sword" count=5 --channel:town1
     !playerlist --sort=level -r
+    ?character @player 1
+    ?req rune sword 5
+    ?market cheapest 2
     ```
 
     **Tips:**
 
-    - Run `!help <command>` in chat for a quick one-line summary.
-    - Run `!help <command> <arg>` for details on a specific argument.
-    - Run `!help -a` (or `!help --all`) to include commands restricted to mods/admins.
-    - Most town-scoped commands accept `-c=<town>` / `--channel=<town>` and default to the current channel.
+    - Run `!help <command>` or `?help <command>` in chat for a quick one-line summary.
+    - Run `!help <command> <arg>` (or `?help <command> <arg>`) for details on a specific argument.
+    - Run `!help -a` (or `?help --all`) to include commands restricted to mods/admins.
+    - Most town-scoped `!` commands accept `-c=<town>` / `--channel=<town>` and default to the current channel.
     """
 
     async def _get_visible_commands_by_category(

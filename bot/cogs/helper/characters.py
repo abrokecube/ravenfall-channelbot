@@ -133,29 +133,25 @@ class HelperCharactersCog(Cog):
     default_dispatchers = Prefixes.HELPER
 
     help_doc = """
-    Character lookups from the RavenNest API. Answer on `?`; the `!` versions
-    in the other cogs query the running town instead.
+    Look up any player's Ravenfall characters via the RavenNest API (works even if they are not in this town). For live in-town data, use `!character` instead.
 
-    - **Characters:** `?character` shows training, location, rest time, stats and active effects.
-    - **Advice:** `?recommend` suggests islands and gear, `?inspect` links each character's page.
-    - **Where they are:** `?training`, `?where`, `?auto`, `?rested`, `?status` and `?desync`.
-    - **Numbers:** `?stats` shows skill levels, `?items` counts inventory items, `?resources` adds up coins and stock.
+    - **Overview & advice:** `?character` shows training, island, rest time, EXP rate, and active effects; `?recommend` suggests where to train and what gear to equip (`?recsymbols` explains the armor codes); `?inspect` links each character's Ravenfall profile.
+    - **Quick checks:** `?training`, `?where`, `?auto`, `?rested`, `?status`, and `?desync`.
+    - **Stats & inventory:** `?stats` shows skill levels, `?items` counts specific items across all characters, and `?resources` totals coins and vendor inventory value.
+    - **Targeting characters:** Most commands accept an optional Twitch username (defaults to you; prefix with `@` if a username matches a character name). `?character` and `?stats` also accept a character name, slot number (`1`–`3`), or `all`.
     """
 
     @command(name="character", aliases=["char", "chars", "characters"])
-    @parameter(
-        "query",
-        greedy=True,
-        help="A character name, a user name, or both (in that order).",
-    )
+    @parameter("query", greedy=True)
     async def character(self, ctx: CommandEvent, query: str = ''):
-        """Get information about a user's characters.
+        """Show a player's characters, training, location, rest time, and active effects.
 
-        Supply a character name, a user name, or both (in that order) to get
-        more information about another user's characters or a specific one.
+        Pass a Twitch username, a character name or slot (1–3), or both
+        (username first). Prefix a name with `@` to force a Twitch username
+        lookup.
 
         Args:
-            query: Twitch username and/or character index or name.
+            query: Optional Twitch username and/or character name or slot (1–3). Defaults to all of your characters.
         """
         args = query.split()
         result = await charutils.search_user_characters(self.g_ctx.ravennest, ctx, *args)
@@ -175,12 +171,14 @@ class HelperCharactersCog(Cog):
             await ctx.message.send(msg, me=True)
 
     @command(name="recommend", aliases=["rec"])
-    @parameter("user", help="Twitch username. Defaults to you.")
     async def recommend(self, ctx: CommandEvent, user: str = ''):
-        """Get recommendations for all characters.
+        """Suggest training islands and gear upgrades for a player's characters.
+
+        Use `?recsymbols` to decode the armor slot abbreviations shown in gear
+        recommendations.
 
         Args:
-            user: Twitch username.
+            user: Twitch username to check (defaults to you).
         """
         user_chars = await charutils.get_user_characters(self.g_ctx.ravennest, ctx, user)
         if user_chars is None:
@@ -203,7 +201,7 @@ class HelperCharactersCog(Cog):
 
     @command(name="recsymbols")
     async def recsymbols(self, ctx: CommandEvent):
-        """Explain the letters in `?recommend`'s armor line."""
+        """Explain the armor slot letters and symbols used by `?recommend`."""
         await ctx.message.send(
             "The letters represent different armor pieces: "
             "H for Helmet, C for Chest, and so on. "
@@ -214,12 +212,11 @@ class HelperCharactersCog(Cog):
             "while a dash (-) signifies that it is missing.", me=True)
 
     @command(name="inspect", aliases=["insp"])
-    @parameter("user", help="Twitch username. Defaults to you.")
     async def inspect(self, ctx: CommandEvent, user: str = ''):
-        """Get inspect URLs for all characters.
+        """Show Ravenfall web inspect links for all of a player's characters.
 
         Args:
-            user: Twitch username.
+            user: Twitch username to check (defaults to you).
         """
         user_chars = await charutils.get_user_characters(self.g_ctx.ravennest, ctx, user)
         if user_chars is None:
@@ -237,12 +234,11 @@ class HelperCharactersCog(Cog):
         await ctx.message.send(out, me=True)
 
     @command(name="resources", aliases=["res", "coins", "coin"])
-    @parameter("user", help="Twitch username. Defaults to you.")
     async def resources(self, ctx: CommandEvent, user: str = ''):
-        """Get a user's coin amount and inventory value.
+        """Show a player's coins, per-character inventory vendor value, and total net worth.
 
         Args:
-            user: Twitch username.
+            user: Twitch username to check (defaults to you).
         """
         user_chars = await charutils.get_user_characters(self.g_ctx.ravennest, ctx, user)
         if user_chars is None:
@@ -266,12 +262,11 @@ class HelperCharactersCog(Cog):
         )
 
     @command(name="training")
-    @parameter("user", help="Twitch username. Defaults to you.")
     async def training(self, ctx: CommandEvent, user: str = ''):
-        """Get a user's currently training skills.
+        """Show which skill each of a player's characters is currently training.
 
         Args:
-            user: Twitch username.
+            user: Twitch username to check (defaults to you).
         """
         user_chars = await charutils.get_user_characters(self.g_ctx.ravennest, ctx, user)
         if user_chars is None:
@@ -284,12 +279,11 @@ class HelperCharactersCog(Cog):
         )
 
     @command(name="where", aliases=["island"])
-    @parameter("user", help="Twitch username. Defaults to you.")
     async def where(self, ctx: CommandEvent, user: str = ''):
-        """Get a user's current location.
+        """Show each character's current island, event, ferry, or onsen location.
 
         Args:
-            user: Twitch username.
+            user: Twitch username to check (defaults to you).
         """
         user_chars = await charutils.get_user_characters(self.g_ctx.ravennest, ctx, user)
         if user_chars is None:
@@ -338,12 +332,11 @@ class HelperCharactersCog(Cog):
         )
 
     @command(name="auto")
-    @parameter("user", help="Twitch username. Defaults to you.")
     async def auto(self, ctx: CommandEvent, user: str = ''):
-        """Get a user's auto dungeon/raid/rest status.
+        """Show each character's auto-join dungeon, raid, and auto-rest settings.
 
         Args:
-            user: Twitch username.
+            user: Twitch username to check (defaults to you).
         """
         user_chars = await charutils.get_user_characters(self.g_ctx.ravennest, ctx, user)
         if user_chars is None:
@@ -380,12 +373,11 @@ class HelperCharactersCog(Cog):
         )
 
     @command(name="status", aliases=["effects"])
-    @parameter("user", help="Twitch username. Defaults to you.")
     async def status(self, ctx: CommandEvent, user: str = ''):
-        """Get a user's active status effects.
+        """Show active potion and food status effects and remaining durations.
 
         Args:
-            user: Twitch username.
+            user: Twitch username to check (defaults to you).
         """
         user_chars = await charutils.get_user_characters(self.g_ctx.ravennest, ctx, user)
         if user_chars is None:
@@ -412,12 +404,11 @@ class HelperCharactersCog(Cog):
         )
 
     @command(name="rested")
-    @parameter("user", help="Twitch username. Defaults to you.")
     async def rested(self, ctx: CommandEvent, user: str = ''):
-        """Get a user's rested status.
+        """Show each character's rested time and auto-rest schedule.
 
         Args:
-            user: Twitch username.
+            user: Twitch username to check (defaults to you).
         """
         user_chars = await charutils.get_user_characters(self.g_ctx.ravennest, ctx, user)
         if user_chars is None:
@@ -456,12 +447,11 @@ class HelperCharactersCog(Cog):
         )
 
     @command(name="desync", aliases=["lastupdate", "lastupdated?"])
-    @parameter("user", help="Twitch username. Defaults to you.")
     async def desync(self, ctx: CommandEvent, user: str = ''):
-        """Get a user's desync (time since last updated).
+        """Estimate how far behind RavenNest's character data is (time since last sync).
 
         Args:
-            user: Twitch username.
+            user: Twitch username to check (defaults to you).
         """
         user_chars = await charutils.get_user_characters(self.g_ctx.ravennest, ctx, user)
         if user_chars is None:
@@ -498,19 +488,15 @@ class HelperCharactersCog(Cog):
         )
 
     @command(name="stats")
-    @parameter(
-        "query",
-        greedy=True,
-        help="A character name or index, then up to 10 skills.",
-    )
+    @parameter("query", greedy=True)
     async def stats(self, ctx: CommandEvent, query: str = ''):
-        """Get stats of a character.
+        """Show skill levels and EXP progress for one or more characters.
+
+        Pass an optional Twitch username, character name or slot (1–3 or `all`),
+        and up to 10 skills or groups (`level`, `combat`, `resource`, `every`).
 
         Args:
-            query: Twitch username, then character index or name, then up to 10
-                stats. You can also use 'level' for combat level, 'resource'
-                for resource skills, 'combat' for combat skills, and 'every'
-                for all skills.
+            query: Optional username, character name/slot, and up to 10 skills or groups (`level`, `combat`, `resource`, `every`).
         """
         args = query.split()
         result = await charutils.search_user_characters(
@@ -656,17 +642,15 @@ class HelperCharactersCog(Cog):
             await ctx.message.send(text, me=True)
 
     @command(name="items", aliases=["charitem", "count"])
-    @parameter(
-        "query",
-        greedy=True,
-        help="A user name, then up to 10 item names.",
-    )
+    @parameter("query", greedy=True)
     async def items(self, ctx: CommandEvent, query: str = ''):
-        """Show how much of an item a user has.
+        """Count how many of one or more items a player owns across all characters.
+
+        Prefix a username with `@` if needed to separate it from item names
+        (e.g. `?items @player rune sword iron ore`).
 
         Args:
-            query: Twitch username, then item name(s). Up to 10 item names
-                will be accepted.
+            query: Optional Twitch username followed by up to 10 item names.
         """
         args = query.split()
         if not args:

@@ -105,6 +105,14 @@ class HelperTextCog(Cog):
 
     default_dispatchers = Prefixes.HELPER
 
+    help_doc = """
+    Quick reference guides for equipment tiers, island level ranges, and how to train skills.
+
+    - **Equipment tiers:** `?materials` lists equip levels for Bronze through Atlarus gear, and `?ematerials` covers Elder gear (level 500+). Invoke with a specific gear piece (e.g. `?sword`, `?2haxe`, `?shield`, `?armor`, `?esword`) to also see its bar/log crafting cost.
+    - **Islands & skills:** `?islands` shows island level ranges, `?skills` lists all trainable skills by category, `?combatskills` (or a combat skill alias like `?attack`, `?magic`) explains combat island requirements, and `?otherskills` (or a skill alias like `?mining`, `?fishing`) shows training islands and points to the matching gathering table.
+    - **Special skills:** `?sailing`, `?enchanting`, and `?slayer` explain how to train those skills.
+    """
+
     @command(
         name="materials",
         aliases=[
@@ -126,10 +134,10 @@ class HelperTextCog(Cog):
         ],
     )
     async def materials(self, ctx: CommandEvent):
-        """Show the bars and level to equip each equipment material.
+        """Show equip levels for Bronze through Atlarus equipment.
 
-        Using a form alias (`?sword`, `?2haxe`, `?shield`, ...) shows that
-        form's bar cost.
+        Invoke with a gear piece alias (e.g. `?sword`, `?2haxe`, `?shield`,
+        `?armor`) to also show its bar and log crafting cost.
         """
         msg_prefix, msg_postfix = _GEAR_MATERIALS.get(
             ctx.invoked_with.lower(), _GEAR_MATERIALS["materials"]
@@ -165,10 +173,10 @@ class HelperTextCog(Cog):
         ],
     )
     async def ematerials(self, ctx: CommandEvent):
-        """Show the bars and level to equip each elder equipment material.
+        """Show equip levels for Elder equipment (level 500–999).
 
-        Using an elder form alias (`?esword`, `?e2haxe`, `?eshield`, ...) shows
-        that form's bar cost.
+        Invoke with an elder gear alias (e.g. `?esword`, `?e2haxe`, `?eshield`,
+        `?earmor`) to also show its bar and log crafting cost.
         """
         msg_prefix, msg_postfix = _ELDER_MATERIALS.get(
             ctx.invoked_with.lower()[1:], ("Elder 🧱", "")
@@ -185,7 +193,7 @@ class HelperTextCog(Cog):
 
     @command(aliases=["skill", "train"])
     async def skills(self, ctx: CommandEvent):
-        """List the skills that can be trained, by group."""
+        """List all trainable Ravenfall skills grouped by category."""
         await ctx.message.send(
             "Skills you can train ✦ "
             "Combat skills: Health, Attack, Defense, Strength, Magic, Ranged, Healing ✦ "
@@ -197,7 +205,7 @@ class HelperTextCog(Cog):
 
     @command(name="islands", aliases=["destination", "destinations"])
     async def islands(self, ctx: CommandEvent):
-        """Show every island destination and its level range."""
+        """List all Ravenfall islands and their recommended level ranges."""
         await ctx.message.send(
             "🏝️ Destinations: Home - 1-99 • Away - 50-150 • Ironhill - 100-300 • "
             "Kyo - 200-400 • Heim - 300-700 • Atria - 500-900 • Eldara - 700+",
@@ -212,10 +220,10 @@ class HelperTextCog(Cog):
         ],
     )
     async def otherskills(self, ctx: CommandEvent):
-        """Show the islands and level ranges to train a resource or crafting skill.
+        """Show island level ranges for training resource and crafting skills.
 
-        Using an alias (`?mining`, `?fishing`, ...) names that skill and points
-        at the matching list command.
+        Invoke with a skill alias (e.g. `?mining`, `?fishing`) to name that
+        skill and see its gathering table command.
         """
         command = ctx.invoked_with.lower()
         hint = _RESOURCE_LIST_HINTS.get(command)
@@ -232,7 +240,7 @@ class HelperTextCog(Cog):
         aliases=["combat", "attack", "atk", "defense", "strength", "magic", "ranged", "healing"],
     )
     async def combatskills(self, ctx: CommandEvent):
-        """Show the combat level ranges for each island."""
+        """Show island level ranges and rules for training combat skills."""
         await ctx.message.send(
             "🏝️ You can train any combat skill if your Combat Level is within these ranges for each island: "
             "Home - 1-99 • Away - 50-150 • Ironhill - 100-300 • Kyo - 200-400 — "
@@ -264,7 +272,7 @@ class HelperTextCog(Cog):
 
     @command(aliases=["github", "source"])
     async def sourcecode(self, ctx: CommandEvent):
-        """Link the ravenhelper-bot source code on GitHub."""
+        """Link the ravenhelper-bot source repository on GitHub."""
         await ctx.message.send(
             "Source code on GitHub: https://github.com/abrokecube/ravenhelper-bot",
             me=True,

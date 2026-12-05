@@ -24,9 +24,15 @@ class HelperRavenInfoCog(Cog):
 
     default_dispatchers = Prefixes.HELPER
 
+    help_doc = """
+    Global RavenNest status queries on the `?` prefix.
+
+    - Use `?multiplier` (or `?mult`) to check the global EXP multiplier directly from RavenNest (works even when a town is offline).
+    """
+
     @command(name="multiplier", aliases=["mult"])
     async def multiplier(self, ctx: CommandEvent):
-        """Show the current global exp multiplier and how long it lasts."""
+        """Show the current global EXP multiplier and time remaining from RavenNest."""
         mult = await self.g_ctx.ravennest.get_global_mult()
         now = datetime.now(timezone.utc)
         time_left = mult.end_time - now
@@ -43,10 +49,10 @@ class HelperRavenInfoCog(Cog):
     @command(name="ravenresponsetime", aliases=["ravenping"])
     @checks(_OWNER_ONLY)
     async def ravenresponsetime(self, ctx: CommandEvent):
-        """Test RavenNest's response time with a burst of API calls.
+        """Measure RavenNest API latency with a short burst of requests.
 
-        Sends requests for up to 4 seconds and reports the min, max and average
-        latency.
+        Sends up to 10 requests over 4 seconds and reports min, max, and
+        average response times.
         """
         await ctx.message.send("Testing for 4 seconds...")
         response_times = []

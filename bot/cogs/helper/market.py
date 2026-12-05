@@ -54,6 +54,14 @@ class HelperMarketCog(Cog):
 
     default_dispatchers = Prefixes.HELPER
 
+    help_doc = """
+    Browse live Ravenfall marketplace listings from the RavenNest API.
+
+    - **Single item:** `?market <item>` shows all current listings for an item, cheapest first.
+    - **Browse all listings:** `?market list` (newest), `?market oldest`, `?market cheapest`, and `?market expensive` show 5 listings per page (append a page number, e.g. `?market cheapest 2`).
+    - **Show sellers:** Add `inspect` before the item name or page number (e.g. `?market inspect rune sword` or `?market list inspect 2`) to include who listed each item.
+    """
+
     async def search_item(self, ctx: CommandEvent, query: str) -> ravenpy.Item | None:
         """The item a fuzzy name query means, or a reply saying why not."""
         return await search_item(ctx, query)
@@ -64,12 +72,13 @@ class HelperMarketCog(Cog):
     )
     @parameter("item_name", greedy=True)
     async def market(self, ctx: CommandEvent, item_name: str = ""):
-        """Show a marketplace item's listings, cheapest first.
+        """Show current marketplace listings for an item, sorted cheapest first.
 
-        Write `inspect` first to show each seller.
+        Put `inspect` before the item name to also look up each seller
+        (e.g. `?market inspect rune sword`).
 
         Args:
-            item_name: Name of the item to look up, optionally starting with `inspect`.
+            item_name: Item name to search for, optionally prefixed with `inspect`.
         """
         item_name_args = item_name.split()
         inspect_items = False
@@ -133,14 +142,14 @@ class HelperMarketCog(Cog):
     )
     @parameter("args", greedy=True)
     async def market_list(self, ctx: CommandEvent, args: str = ""):
-        """List marketplace items, 5 per page.
+        """Browse all marketplace listings, 5 per page.
 
-        Sort with the invoked name: `?market list` (newest), `?market oldest`,
-        `?market cheapest`, `?market expensive`.
-        Write `inspect` to show sellers and a page number to pick a page.
+        Choose a sort with the subcommand: `?market list` (newest),
+        `?market oldest`, `?market cheapest`, or `?market expensive`. Add
+        `inspect` to show sellers and a number to pick a page.
 
         Args:
-            args: Optional `inspect`, then an optional page number.
+            args: Optional `inspect` keyword and/or page number (starts at 1).
         """
         market_items = await self.g_ctx.ravennest.get_marketplace()
         invoked_with = ctx.invoked_with.lower().split()[-1]
