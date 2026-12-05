@@ -51,7 +51,7 @@ from bot.ai_help.memory import MemoryStore
 from bot.ai_help.orchestrator import AskResult, Orchestrator
 from bot.ai_help.researcher import CodeResearcher, ResearchQueue
 from bot.ai_help.sandbox import SourceSandbox
-from bot.ai_help.sanitize import INVISIBLE, reply_budget, sanitize, split_for_chat
+from bot.ai_help.sanitize import INVISIBLE, reply_budget, sanitize, split_for_chat, with_ai_prefix
 from bot.ai_help.session_router import SessionRouter
 from bot.ai_help.session_store import SessionDigest, SessionHistoryStore
 from bot.ai_help.sync import SourceRepoConfig, SourceSyncer, SyncResult
@@ -126,12 +126,17 @@ class AskOutcome:
     extra: dict[str, Any] = field(default_factory=dict)
     replies: tuple[str, ...] = ()
     deferred_reply: str | None = None
+    ai_written: bool = False
 
     def messages(self) -> tuple[str, ...]:
-        """The 1-2 sanitized chat messages to post (empty if staying quiet)."""
-        if self.replies:
-            return self.replies
-        return (self.reply,) if self.reply else ()
+        """The 1-2 sanitized chat messages to post (empty if staying quiet).
+
+        Text the model wrote starts with `[AI] `; canned replies don't.
+        """
+        parts = self.replies or ((self.reply,) if self.reply else ())
+        if self.ai_written:
+            return tuple(with_ai_prefix(p) for p in parts)
+        return parts
 
 
 class AiHelpService:
@@ -1096,6 +1101,7 @@ class AiHelpService:
             outcome.research = result.research
             outcome.paste_url = result.paste_url
             text = result.reply.strip()
+            outcome.ai_written = bool(text)
             if not text and result.research is not None and result.research.status in ("queued", "already_in_progress"):
                 text = RESEARCH_DEFAULT_REPLY
             if result.paste_url and result.paste_url not in text:

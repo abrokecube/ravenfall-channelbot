@@ -25,6 +25,9 @@ from utils.strutils import strip_markdown, truncate_by_bytes
 
 INVISIBLE = "\U000e0000"
 TWITCH_MAX_MESSAGE = 500
+AI_PREFIX = "[AI] "
+# What's left of a Twitch message once `AI_PREFIX` is added in front.
+AI_MAX_MESSAGE = TWITCH_MAX_MESSAGE - len(AI_PREFIX)
 
 _AT_WORD = re.compile(r"(?<![\w@])@(\w+)")
 _LEADING_JUNK = re.compile(r"^[\s/.]+")
@@ -37,7 +40,14 @@ def utf16_len(text: str) -> int:
 
 def reply_budget(username: str) -> int:
     """UTF-16 units left for a message that starts with `@username `."""
-    return TWITCH_MAX_MESSAGE - len(username) - 2
+    return AI_MAX_MESSAGE - len(username) - 2
+
+
+def with_ai_prefix(text: str) -> str:
+    """`text` with `AI_PREFIX` in front, once. Empty text stays empty."""
+    if not text or text.startswith(AI_PREFIX):
+        return text
+    return AI_PREFIX + text
 
 
 def _clean(text: str) -> str:
@@ -114,9 +124,9 @@ def _find_split_point(text: str, max_prefix_len: int) -> int:
 
 def split_for_chat(
     text: str,
-    first_budget: int = TWITCH_MAX_MESSAGE,
+    first_budget: int = AI_MAX_MESSAGE,
     *,
-    continuation_budget: int = TWITCH_MAX_MESSAGE,
+    continuation_budget: int = AI_MAX_MESSAGE,
     max_parts: int = 2,
     rng: random.Random | None = None,
 ) -> list[str] | None:
@@ -165,7 +175,7 @@ def split_for_chat(
     return None
 
 
-def sanitize(text: str, budget: int = TWITCH_MAX_MESSAGE, *, rng: random.Random | None = None) -> str:
+def sanitize(text: str, budget: int = AI_MAX_MESSAGE, *, rng: random.Random | None = None) -> str:
     """Makes `text` safe to post and fits it in `budget` UTF-16 units.
 
     Args:

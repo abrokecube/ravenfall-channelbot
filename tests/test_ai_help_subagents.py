@@ -735,7 +735,7 @@ class ParkingAndFallbackTests(OrchestratorBase):
         # Exactly one interim ack, sanitized, through the session's reply channel.
         self.assertEqual(len(sent), 1)
         self.assertIn("checking the code", sent[0])
-        self.assertEqual(result.interim_replies, [sent[0]])
+        self.assertEqual(result.interim_replies, [sent[0].removeprefix("[AI] ")])
         self.assertEqual(result.reply, "Your Mining is 82 and sailing exp is level x 25, verified from the code.")
         self.assertEqual(parked_children, [["t1 [researcher]: Sailing exp"]])
         self.assertEqual(session.state, "working", "state restored after the wake")
@@ -805,14 +805,14 @@ class ParkingAndFallbackTests(OrchestratorBase):
         kinds = [e["kind"] for e in transcript.events]
         self.assertIn("waiting_for_children", kinds)
         self.assertNotIn("fallback_post", kinds)
-        self.assertEqual(sent, ["Checking the item stats now, will ping you."])
+        self.assertEqual(sent, ["[AI] Checking the item stats now, will ping you."])
         self.assertEqual(result.reply, "The ring has Melee Power 35, so Power +18% adds 6.")
         self.assertIn("Melee Power 35", client.requests[-1]["messages"][-1]["content"])
 
     async def test_audit_result_answers_in_session_with_default_limits(self) -> None:
         result, transcript, sent, _client = await self._ask_with_audit(max_steps=5, steps_per_wake=3)
         self.assertIn("waiting_for_children", [e["kind"] for e in transcript.events])
-        self.assertEqual(sent, ["Checking the item stats now, will ping you."])
+        self.assertEqual(sent, ["[AI] Checking the item stats now, will ping you."])
         self.assertEqual(result.reply, "The ring has Melee Power 35, so Power +18% adds 6.")
 
     def test_total_steps_below_first_turn_plus_a_wake_is_raised(self) -> None:
@@ -897,7 +897,7 @@ class ParkingAndFallbackTests(OrchestratorBase):
                 await asyncio.sleep(0.01)
         finally:
             await queue.stop()
-        self.assertEqual(sent, ["sailing exp verified"], "the queue posted the answer directly")
+        self.assertEqual(sent, ["[AI] sailing exp verified"], "the queue posted the answer directly")
 
     async def test_standalone_audit_without_parent_posts_directly(self) -> None:
         sent: list[str] = []
@@ -920,7 +920,7 @@ class ParkingAndFallbackTests(OrchestratorBase):
                 await asyncio.sleep(0.01)
         finally:
             await queue.stop()
-        self.assertEqual(sent, ["audit verified"])
+        self.assertEqual(sent, ["[AI] audit verified"])
 
     async def test_cross_loop_wakeup_from_worker_loop(self) -> None:
         """The queue runs on its own loop/thread; the parked parent still wakes."""
@@ -1037,7 +1037,7 @@ class SteerBackgroundingTests(OrchestratorBase):
         self.assertTrue(step2[0]["sent"])
         self.assertEqual(step2[1]["status"], "completed")
         self.assertEqual(step2[1]["summary"], "Mining 900: no headwear bonus.")
-        self.assertEqual(sent, ["m2:Got it, checking Mining 900 headwear instead!"])
+        self.assertEqual(sent, ["m2:[AI] Got it, checking Mining 900 headwear instead!"])
         # Exactly one backgrounding event, and no duplicate completion notice anywhere.
         backgroundings = [
             (e.get("task_id"), e.get("reason"))
@@ -1148,7 +1148,7 @@ class SteerBackgroundingTests(OrchestratorBase):
         self.assertTrue(client.tool_results(3)[0]["sent"])
         # The first turn's text went out as the opening update, then one post per
         # steer: the wake turn's end text was not re-posted (budget consumed).
-        self.assertEqual(sent, ["m1:Checking your mining level now.", "m2:Got it, adding woodcutting too."])
+        self.assertEqual(sent, ["m1:[AI] Checking your mining level now.", "m2:[AI] Got it, adding woodcutting too."])
         self.assertEqual(result.interim_replies, ["Checking your mining level now.", "Got it, adding woodcutting too."])
         self.assertEqual(result.reply, "Your Mining is 82 and Woodcutting is 50.")
         self.assertFalse(agent.cancelled, "the parked child kept running through the steer wake")
@@ -1198,7 +1198,7 @@ class SteerBackgroundingTests(OrchestratorBase):
         # The model's ack text was posted exactly once without any send_chat_update call,
         # after the first turn's text went out as the opening update.
         expected_ack = "Got it, I'll add woodcutting when the lookup lands."
-        self.assertEqual(sent, ["m1:Checking your mining level now.", f"m2:{expected_ack}"])
+        self.assertEqual(sent, ["m1:[AI] Checking your mining level now.", f"m2:[AI] {expected_ack}"])
         self.assertEqual(result.interim_replies, ["Checking your mining level now.", expected_ack])
         self.assertTrue(any(
             e["kind"] == "chat_update" and e.get("via") == "steer" and e.get("text") == expected_ack
@@ -1248,8 +1248,8 @@ class NudgeParkingTests(OrchestratorBase):
             text("Your Mining is 82."),
         ], nudge=5.0, release=release)
 
-        self.assertEqual(sent, ["Looking up your mining level now."])
-        self.assertEqual(result.interim_replies, sent)
+        self.assertEqual(sent, ["[AI] Looking up your mining level now."])
+        self.assertEqual(result.interim_replies, ["Looking up your mining level now."])
         self.assertTrue(any(
             e["kind"] == "chat_update" and e.get("via") == "opening" for e in transcript.iter_events()
         ))
@@ -1275,7 +1275,7 @@ class NudgeParkingTests(OrchestratorBase):
             text("Your Mining is 82."),
         ], nudge=5.0, release=release)
 
-        self.assertEqual(sent, ["Checking your mining level!"])
+        self.assertEqual(sent, ["[AI] Checking your mining level!"])
         self.assertEqual(result.reply, "Your Mining is 82.")
         self.assertEqual(self._nudges(transcript), [])
 
@@ -1293,8 +1293,8 @@ class NudgeParkingTests(OrchestratorBase):
             text("Your Mining is 82."),
         ], nudge=5.0, release=release)
 
-        self.assertEqual(sent, ["Still checking your mining level!"])
-        self.assertEqual(result.interim_replies, sent)
+        self.assertEqual(sent, ["[AI] Still checking your mining level!"])
+        self.assertEqual(result.interim_replies, ["Still checking your mining level!"])
         nudge = self.client.requests[2]["messages"][-1]
         self.assertEqual(nudge["role"], "user")
         self.assertIn("your lookups are still running", nudge["content"])
@@ -1341,7 +1341,7 @@ class NudgeParkingTests(OrchestratorBase):
             text("Your Mining is 82."),
         ], nudge=0.0, release=release)
 
-        self.assertEqual(sent, ["Still checking your mining level!"])
+        self.assertEqual(sent, ["[AI] Still checking your mining level!"])
         self.assertEqual(result.reply, "Your Mining is 82.")
         self.assertIn("[Subagent t1 (data", self.client.requests[4]["messages"][-1]["content"])
 
@@ -1358,7 +1358,7 @@ class NudgeParkingTests(OrchestratorBase):
             text("Your Mining is 82."),
         ], nudge=5.0, release=release)
 
-        self.assertEqual(sent, ["Looking that up."])
+        self.assertEqual(sent, ["[AI] Looking that up."])
         self.assertEqual(len(self.client.requests), 3)
         self.assertEqual(result.reply, "Your Mining is 82.")
         self.assertNotIn("timer", [reason for _g, _p, reason in self._nudges(transcript)])
@@ -1380,7 +1380,7 @@ class NudgeParkingTests(OrchestratorBase):
         finally:
             await releaser
         # The first turn still reaches chat; only the timed nudges are off.
-        self.assertEqual(sent, ["Looking that up."])
+        self.assertEqual(sent, ["[AI] Looking that up."])
         self.assertEqual(len(self.client.requests), 3)
         self.assertNotIn("timer", [reason for _g, _p, reason in self._nudges(transcript)])
 

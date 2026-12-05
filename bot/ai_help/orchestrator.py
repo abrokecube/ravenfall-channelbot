@@ -56,7 +56,7 @@ from bot.ai_help.memory import (
     make_memory_write_tools,
 )
 from bot.ai_help.sandbox import make_compute_tool
-from bot.ai_help.sanitize import reply_budget, sanitize
+from bot.ai_help.sanitize import reply_budget, sanitize, with_ai_prefix
 from bot.ai_help.session_store import SessionHistoryStore, make_session_history_tools
 from bot.ai_help.subagents import (
     SubagentManager,
@@ -515,7 +515,8 @@ class ChatUpdates:
         self._result.interim_replies.append(cleaned)
         reply_fn = self._reply_fn()
         if reply_fn is not None:
-            await reply_fn(cleaned)
+            # The fallback line is canned; every other update is the model's own text.
+            await reply_fn(cleaned if kind == "fallback" else with_ai_prefix(cleaned))
         return cleaned
 
 

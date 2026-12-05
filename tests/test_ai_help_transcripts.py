@@ -373,7 +373,7 @@ class ChildSessionTests(AsyncTestCase):
         finally:
             await queue.stop()
         drain_writes()
-        self.assertEqual(sent, ["Sailing exp is level x 25."])
+        self.assertEqual(sent, ["[AI] Sailing exp is level x 25."])
 
         parent_records = read_jsonl(parent.jsonl_path)
         kinds = [r["kind"] for r in parent_records]
@@ -445,7 +445,7 @@ class ChildSessionTests(AsyncTestCase):
         manager.on_research_done(job)
         await wait_until(lambda: bool(sent))
         await wait_until(lambda: any(e["kind"] == "fallback_post" for e in parent.events))
-        self.assertEqual(sent, ["Exp is level x 25."])
+        self.assertEqual(sent, ["[AI] Exp is level x 25."])
         late = [e["kind"] for e in parent.events if e.get("late")]
         self.assertEqual(late, ["subagent_complete", "fallback_post"])
         self.assertEqual([e["kind"] for e in job_transcript.events if e.get("late")], ["posted"])

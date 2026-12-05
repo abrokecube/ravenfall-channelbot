@@ -41,7 +41,7 @@ from bot.ai_help.document import (
 from bot.ai_help.kb import KBStore, PLAYER_TERMS_HEADING, make_feedback_tool
 from bot.ai_help.memory import MemoryStore, format_always_for_researcher
 from bot.ai_help.sandbox import REPO_NAMES, SourceSandbox, SourceSession, make_compute_tool
-from bot.ai_help.sanitize import reply_budget, sanitize, split_for_chat, with_mention
+from bot.ai_help.sanitize import reply_budget, sanitize, split_for_chat, with_ai_prefix, with_mention
 from bot.ai_help.session_store import SessionDigest
 from bot.ai_help.transcript import CURRENT_TRANSCRIPT, Transcript, new_session_id, use_transcript
 from bot.ai_help.types import AskContext, Requester, ResearchTicket, Tool, make_time_tool
@@ -250,20 +250,21 @@ class ResearchJob:
         return [sub for sub in self.subscribers if sub.is_alive()]
 
 
-def post_research_answer(requester: Requester, text: str) -> Awaitable[None]:
+def post_research_answer(requester: Requester, text: str, *, ai_written: bool = True) -> Awaitable[None]:
     """Post one sanitized research answer part to a requester's chat.
 
     Args:
         requester: Who asked and how to reach them.
         text: The job's answer text (already unsanitized model output).
+        ai_written: Whether the model wrote `text`; only then does it start with `[AI] `.
 
     Returns:
         A coroutine that sends the reply (at most two Twitch messages).
     """
-    return _post_research_answer(requester, text)
+    return _post_research_answer(requester, text, ai_written)
 
 
-async def _post_research_answer(requester: Requester, text: str) -> None:
+async def _post_research_answer(requester: Requester, text: str, ai_written: bool) -> None:
     username = requester.context.caller_username
     budget = reply_budget(username)
     parts = split_for_chat(text, budget, max_parts=2)
@@ -272,7 +273,7 @@ async def _post_research_answer(requester: Requester, text: str) -> None:
     for i, part in enumerate(parts):
         if i == 0 and not requester.context.message_id:
             part = with_mention(username, text) if len(parts) == 1 else f"@{username} {part}".rstrip()
-        await requester.send(part)
+        await requester.send(with_ai_prefix(part) if ai_written else part)
 
 
 class ResearchQueue:
@@ -837,7 +838,8 @@ class ResearchQueue:
             job.record(
                 "delivered", parent_session_id=getattr(sub.transcript, "session_id", None), task_id=sub.task_id,
             )
-        text = job.answer if job.status == "done" and job.answer and job.answer.strip() else FAILED_REPLY
+        ai_written = job.status == "done" and bool(job.answer and job.answer.strip())
+        text = job.answer if ai_written else FAILED_REPLY
         for requester in requesters:
             if requester.send is None:
                 continue
@@ -854,7 +856,7 @@ class ResearchQueue:
             )
             error: str | None = None
             try:
-                await post_research_answer(requester, text)
+                await post_research_answer(requester, text, ai_written=ai_written)
             except Exception as e:
                 error = repr(e)
                 logger.warning("Couldn't post research answer to %s", requester.context.channel_name, exc_info=True)

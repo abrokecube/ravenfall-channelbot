@@ -44,8 +44,16 @@ from bot.ai_help.researcher import (
     FAILED_REPLY, CodeResearcher, ResearchJob, ResearchQueue, named_items, topic_key,
 )
 from bot.ai_help.sandbox import SourceSandbox, make_compute_tool
-from bot.ai_help.sanitize import INVISIBLE, reply_budget, sanitize, unping_mentions, utf16_len, with_mention
-from bot.ai_help.service import SESSION_LIMIT_REPLY, AiHelpService
+from bot.ai_help.sanitize import (
+    INVISIBLE,
+    reply_budget,
+    sanitize,
+    unping_mentions,
+    utf16_len,
+    with_ai_prefix,
+    with_mention,
+)
+from bot.ai_help.service import ERROR_REPLY, SESSION_LIMIT_REPLY, AiHelpService, AskOutcome
 from bot.ai_help.session_router import SessionRouter
 from bot.ai_help.sync import SourceSyncer
 from bot.ai_help.transcript import Transcript, cleanup_transcripts
@@ -154,6 +162,15 @@ class SanitizeTests(unittest.TestCase):
         # No trailing period before ellipsis when shortened
         shortened = sanitize("Hello world. More words follow here.", 14)
         self.assertFalse(shortened.endswith(".…"))
+
+    def test_ai_prefix_marks_only_model_text(self):
+        self.assertEqual(with_ai_prefix("Hi."), "[AI] Hi.")
+        self.assertEqual(with_ai_prefix("[AI] Hi."), "[AI] Hi.")
+        self.assertEqual(with_ai_prefix(""), "")
+        self.assertEqual(AskOutcome(None, replies=("a", "b"), ai_written=True).messages(), ("[AI] a", "[AI] b"))
+        self.assertEqual(AskOutcome(ERROR_REPLY).messages(), (ERROR_REPLY,))
+        # The prefix still fits in one Twitch message.
+        self.assertLessEqual(len("[AI] @") + len("bob") + 1 + reply_budget("bob"), 500)
 
 
 # HTTP client
@@ -815,14 +832,14 @@ class OrchestratorTests(AsyncTestCase):
         orch = Orchestrator(client, "small", self.kb)
         result = await orch.ask(CTX, "how does dungeon loot work?", self.transcript, on_update=on_update)
         self.assertEqual(len(sent), 1)
-        self.assertTrue(sent[0].startswith(f"{INVISIBLE}!{INVISIBLE}"), "updates are sanitized")
+        self.assertTrue(sent[0].startswith(f"[AI] {INVISIBLE}!{INVISIBLE}"), "updates are sanitized")
         self.assertNotIn("@someone", sent[0])
-        self.assertEqual(result.interim_replies, sent)
+        self.assertEqual(result.interim_replies, [s.removeprefix("[AI] ") for s in sent])
         self.assertEqual(result.reply, "Each boss rolls loot 3 times.")
         self.assertIn("send_chat_update", client.requests[0]["tools"])
         self.assertTrue(client.tool_results(1)[0]["sent"])
         updates = [e for e in self.transcript.iter_events() if e["kind"] == "chat_update"]
-        self.assertEqual([(e["via"], e["text"]) for e in updates], [("opening", sent[0])])
+        self.assertEqual([(e["via"], e["text"]) for e in updates], [("opening", sent[0].removeprefix("[AI] "))])
 
     async def test_second_opening_update_is_refused(self):
         sent: list[str] = []
@@ -837,7 +854,7 @@ class OrchestratorTests(AsyncTestCase):
         ])
         orch = Orchestrator(client, "small", self.kb)
         result = await orch.ask(CTX, "how does dungeon loot work?", self.transcript, on_update=on_update)
-        self.assertEqual(sent, ["Checking dungeon loot now."])
+        self.assertEqual(sent, ["[AI] Checking dungeon loot now."])
         self.assertIn("only allowed once", client.tool_results(2)[0]["error"])
         self.assertEqual(result.reply, "Each boss rolls loot 3 times.")
 
@@ -875,7 +892,7 @@ class OrchestratorTests(AsyncTestCase):
         ])
         orch = Orchestrator(client, "small", self.kb, update_nudge=0.0)
         result = await orch.ask(CTX, "how does dungeon loot work?", self.transcript, on_update=on_update)
-        self.assertEqual(sent, ["Checking dungeon loot for you."])
+        self.assertEqual(sent, ["[AI] Checking dungeon loot for you."])
         reminded = client.requests[1]["messages"][-1]
         self.assertEqual(reminded["role"], "user")
         self.assertIn("System notice (from the bot, not the chatter)", reminded["content"])
@@ -920,7 +937,7 @@ class OrchestratorTests(AsyncTestCase):
         orch = Orchestrator(client, "small", self.kb, update_nudge=0.05)
         result = await orch.ask(CTX, "how does dungeon loot work?", self.transcript, on_update=on_update)
         self.assertEqual(result.reply, "Each boss rolls loot 3 times.")
-        self.assertEqual(sent, ["Checking dungeon loot for you."])
+        self.assertEqual(sent, ["[AI] Checking dungeon loot for you."])
         # The nudge follows the first round of tool results as a bot notice.
         nudged = client.requests[1]["messages"][-1]
         self.assertEqual(nudged["role"], "user")
@@ -982,7 +999,7 @@ class OrchestratorTests(AsyncTestCase):
         ])
         orch = Orchestrator(client, "small", self.kb, update_nudge=0.05)
         result = await orch.ask(CTX, "how does dungeon loot work?", self.transcript, session=session)
-        self.assertEqual(sent, ["m1:Checking dungeon loot.", "m2:Got it, switching to sailing."])
+        self.assertEqual(sent, ["m1:[AI] Checking dungeon loot.", "m2:[AI] Got it, switching to sailing."])
         self.assertEqual(result.interim_replies, ["Checking dungeon loot.", "Got it, switching to sailing."])
         # The spent opening update isn't nudged, and the steer restarts the clock:
         # no nudge right after the steer lands, one after the next slow step.
@@ -1031,7 +1048,7 @@ class OrchestratorTests(AsyncTestCase):
         finally:
             await queue.stop()
         self.assertIn("code check is running", client.tool_results(2)[0]["error"])
-        self.assertEqual(sent, ["Checking the code, I'll ping you shortly."], "only the park ack posts")
+        self.assertEqual(sent, ["[AI] Checking the code, I'll ping you shortly."], "only the park ack posts")
         self.assertEqual(result.reply, "Sailing exp is level x 25, verified.")
         self.assertFalse(any(e["kind"] == "update_nudge" for e in self.transcript.iter_events()))
 
@@ -1104,7 +1121,7 @@ class OrchestratorTests(AsyncTestCase):
             result = await orch.ask(CTX, "sailing exp?", self.transcript, on_update=on_update, on_park=on_park)
         finally:
             await queue.stop()
-        self.assertEqual(sent, ["Checking the game code for sailing exp."])
+        self.assertEqual(sent, ["[AI] Checking the game code for sailing exp."])
         self.assertEqual(parked, [["t1 [researcher]: Sailing exp"]], "the service still hears about the park")
         self.assertEqual(result.reply, "Sailing exp is level x 25, verified.")
 
@@ -1182,8 +1199,8 @@ class OrchestratorTests(AsyncTestCase):
         self.assertEqual(drained_steers, [["Switch to mining headwear at level 900."]])
         self.assertEqual(result.reply, "No headwear has a built-in Mining bonus.")
         self.assertEqual(sent_updates, [
-            "m1:Checking gathering headwear.",
-            "m2:Got it, checking Mining 900 headwear instead!",
+            "m1:[AI] Checking gathering headwear.",
+            "m2:[AI] Got it, checking Mining 900 headwear instead!",
         ])
         self.assertEqual(result.interim_replies, [
             "Checking gathering headwear.",
@@ -1573,9 +1590,9 @@ class ResearchQueueTests(AsyncTestCase):
         finally:
             await queue.stop()
         self.assertEqual(len(sent), 2)
-        self.assertTrue(sent[0].startswith(f"{INVISIBLE}!{INVISIBLE}"))
+        self.assertTrue(sent[0].startswith(f"[AI] {INVISIBLE}!{INVISIBLE}"))
         self.assertNotIn("@alice", sent[0])
-        self.assertTrue(sent[1].startswith(f"@bob {INVISIBLE}!{INVISIBLE}"))
+        self.assertTrue(sent[1].startswith(f"[AI] @bob {INVISIBLE}!{INVISIBLE}"))
         self.assertNotIn("@moderator", sent[0])
         self.assertEqual(queue.history[-1].status, "done")
 
@@ -1701,7 +1718,7 @@ class ResearchQueueTests(AsyncTestCase):
                 await asyncio.sleep(0.01)
         finally:
             await live_q.stop()
-        self.assertEqual(sent, ["fast answer"], "cancelled running job must not send FAILED_REPLY")
+        self.assertEqual(sent, ["[AI] fast answer"], "cancelled running job must not send FAILED_REPLY")
 
 
 class CodeResearcherTests(AsyncTestCase):
@@ -2776,7 +2793,7 @@ class CogTests(AsyncTestCase):
         ]
         replies = await self.dispatch("!ask how does dungeon loot work?")
         self.assertEqual(len(replies), 1)
-        self.assertTrue(replies[0].startswith(f"{INVISIBLE}!{INVISIBLE}"))
+        self.assertTrue(replies[0].startswith(f"[AI] {INVISIBLE}!{INVISIBLE}"))
         self.assertNotIn("@someone", replies[0])
         meta = json.loads(self.client.requests[0]["messages"][1]["content"].split("\n", 1)[1])
         self.assertEqual(meta, {
@@ -2802,7 +2819,7 @@ class CogTests(AsyncTestCase):
         ]
         replies = await self.dispatch("!ask how many loot rolls do bosses get?")
         self.assertIn("checking the game code", replies[0], "the interim ack is posted while parked")
-        self.assertEqual(replies[-1], "Bosses roll loot 3 times.")
+        self.assertEqual(replies[-1], "[AI] Bosses roll loot 3 times.")
         # The live parent handled delivery, so the queue never posted directly.
         self.assertEqual(self.gctx.twitch_chat.send_message.await_count, 0)
         note = await self.service.kb.read_note("game/loot.md")
@@ -2928,8 +2945,8 @@ class CogTests(AsyncTestCase):
         ]
         replies = await self.dispatch("!ask how does dungeon loot work?", msg_id="a1")
         self.assertEqual(replies, [
-            "Hang tight, checking dungeon loot for you!",
-            "Each boss rolls loot 3 times.",
+            "[AI] Hang tight, checking dungeon loot for you!",
+            "[AI] Each boss rolls loot 3 times.",
         ])
         bot_entries = [e for e in self.service.history.snapshot("100") if e.is_bot]
         self.assertEqual([e.text for e in bot_entries], ["Each boss rolls loot 3 times."])
@@ -2967,7 +2984,7 @@ class CogTests(AsyncTestCase):
 
         self.assertEqual(replies, [
             DEFERRED_REPLY,
-            "None of the new headwear has a built-in Mining bonus.",
+            "[AI] None of the new headwear has a built-in Mining bonus.",
         ])
         bot_entries = [e for e in self.service.history.snapshot("100") if e.is_bot]
         self.assertEqual([e.text for e in bot_entries], ["None of the new headwear has a built-in Mining bonus."])
@@ -2997,7 +3014,7 @@ class CogTests(AsyncTestCase):
             replies = await self.dispatch("!ask slow question?", msg_id="a-slow")
         finally:
             await releaser
-        self.assertEqual(replies, [DEFERRED_REPLY, "Finally answered."])
+        self.assertEqual(replies, [DEFERRED_REPLY, "[AI] Finally answered."])
 
     async def test_cog_steers_active_user_session_silently_and_isolates_other_users(self):
         self.service.settings = dataclasses.replace(
@@ -3066,12 +3083,12 @@ class CogTests(AsyncTestCase):
         self.assertEqual(len(router_reqs), 1, "router called only for Alice's overlapping ask")
 
         # Bob got his own answer
-        self.assertEqual([c.args[1] for c in chat_bob.send_message.call_args_list], ["Bob's independent answer."])
+        self.assertEqual([c.args[1] for c in chat_bob.send_message.call_args_list], ["[AI] Bob's independent answer."])
         # Alice's mid-work update and final reply both threaded onto her latest message (m-a2 / chat_alice_2)
         self.assertEqual(chat_alice_1.send_message.await_count, 0)
         self.assertEqual(
             [c.args[1] for c in chat_alice_2.send_message.call_args_list],
-            ["Switching to Mining 900 now!", "Alice's final Mining 900 answer."],
+            ["[AI] Switching to Mining 900 now!", "[AI] Alice's final Mining 900 answer."],
         )
         # Only the final answer (not the interim update) is recorded in chat history for Alice
         alice_bot_entries = [e.text for e in self.service.history.snapshot("100") if e.is_bot and e.reply_to == "alice"]
@@ -3080,7 +3097,7 @@ class CogTests(AsyncTestCase):
         # After closing, a new !ask from Alice starts a fresh session cleanly without calling the router
         self.client.script["small"] += [text("Fresh session answer.")]
         replies = await self.dispatch("!ask new question", user="alice", msg_id="m-a3")
-        self.assertEqual(replies, ["Fresh session answer."])
+        self.assertEqual(replies, ["[AI] Fresh session answer."])
         self.assertEqual(len([r for r in self.client.requests if r["model"] == "router"]), 1)
 
     async def test_cog_router_starts_new_concurrent_session_and_routes_followup_by_id(self):
@@ -3159,8 +3176,8 @@ class CogTests(AsyncTestCase):
 
         self.assertEqual(router_calls, 2)
         self.assertTrue(q1_steered_seen.is_set())
-        self.assertEqual([c.args[1] for c in chat_2.send_message.call_args_list], ["Q2 independent answer: Woodcutting boost is active."])
-        self.assertEqual([c.args[1] for c in chat_3.send_message.call_args_list], ["Q1 steered answer: Mining 900 headwear."])
+        self.assertEqual([c.args[1] for c in chat_2.send_message.call_args_list], ["[AI] Q2 independent answer: Woodcutting boost is active."])
+        self.assertEqual([c.args[1] for c in chat_3.send_message.call_args_list], ["[AI] Q1 steered answer: Mining 900 headwear."])
         self.assertEqual(chat_1.send_message.await_count, 0)
 
     async def test_cog_router_opens_new_session_if_steer_target_closes_mid_route(self):
@@ -3217,8 +3234,8 @@ class CogTests(AsyncTestCase):
         release_router.set()
         await self.cog.wait_idle()
 
-        self.assertEqual([c.args[1] for c in chat_1.send_message.call_args_list], ["First answer."])
-        self.assertEqual([c.args[1] for c in chat_2.send_message.call_args_list], ["Second answer after Q1 closed."])
+        self.assertEqual([c.args[1] for c in chat_1.send_message.call_args_list], ["[AI] First answer."])
+        self.assertEqual([c.args[1] for c in chat_2.send_message.call_args_list], ["[AI] Second answer after Q1 closed."])
 
     async def test_cog_router_enforces_concurrent_session_limit(self):
         self.service.settings = dataclasses.replace(
@@ -3274,7 +3291,7 @@ class CogTests(AsyncTestCase):
 
         self.assertEqual([c.args[1] for c in chats[3].send_message.call_args_list], [SESSION_LIMIT_REPLY])
         for i in range(3):
-            self.assertEqual([c.args[1] for c in chats[i].send_message.call_args_list], ["Done."])
+            self.assertEqual([c.args[1] for c in chats[i].send_message.call_args_list], ["[AI] Done."])
 
 
 class TranscriptCleanupTests(unittest.TestCase):
