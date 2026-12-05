@@ -615,6 +615,7 @@ class ScaleCommands(AsyncTestCase):
     def town(self) -> RFChannel:
         town = make_town()
         town.scale_commands = {}
+        town.named_observes = deque(maxlen=50)
         town.record_user = mock.AsyncMock()
         town.record_sender_data = mock.AsyncMock()
 
@@ -634,6 +635,23 @@ class ScaleCommands(AsyncTestCase):
         out = await town.process_ravenbot_message(self.ravenbot(), None)
         self.assertEqual(out["Sender"]["Username"], "someone")
         self.assertEqual(town.scale_commands, {})
+        self.assertIn("msg1", town.named_observes)
+
+    async def test_not_playing_reply_to_a_named_scale_is_blocked(self):
+        town = self.town()
+        town.rfloc = shared_localization()
+        town.auto_end_ravebridge = False
+        town.ravenfall_loc_strings_path = None
+        town.record_scale_command("msg1", "absent")
+        await town.process_ravenbot_message(self.ravenbot(), None)
+        reply = ShowCommand.game_reply(ShowCommand, "msg1")
+        self.assertEqual(await town.process_ravenfall_message(reply, None), {"block": True})
+
+    async def test_bare_command_keeps_the_not_playing_reply(self):
+        town = self.town()
+        town.record_scale_command("msg1", None)
+        await town.process_ravenbot_message(self.ravenbot(), None)
+        self.assertNotIn("msg1", town.named_observes)
 
     async def test_chat_arriving_after_ravenbot_still_counts(self):
         town = self.town()

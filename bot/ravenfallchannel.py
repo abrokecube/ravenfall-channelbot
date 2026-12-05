@@ -175,7 +175,7 @@ class RFChannel:
         self.restart_timeout: int = config.restart_timeout
         self.town_level_notifications: bool = config.town_level_notifications
 
-        # Correlation ids of observes aimed at a name, whose not_playing reply is wrong
+        # Correlation ids of observes and !big/!small aimed at a name, whose not_playing reply is wrong
         self.named_observes: deque[str] = deque(maxlen=50)
         # !big/!small chat messages by message ID (RavenBot's CorrelationId):
         # (time seen, the named player or None). See scale_target().
@@ -433,7 +433,7 @@ class RFChannel:
     async def process_ravenbot_message(self, message: RavenBotMessage, metadata: MessageMetadata):
         platform_id = message['Sender']['PlatformId']
         if not platform_id:
-            if message['Identifier'] == 'observe':
+            if message['Identifier'] in ('observe', 'set_player_scale'):
                 self.named_observes.append(message['CorrelationId'])
             if message['Identifier'] in ('observe', 'travel', 'set_player_scale'):
                 message['Sender'] = await self.get_sender_data(message['Sender']['Username'].lower())
@@ -466,6 +466,9 @@ class RFChannel:
                 # everyone else themselves; scale the named player for anyone.
                 target = await self.scale_target(message['CorrelationId'])
                 if target and target.lower() != sender['Username'].lower():
+                    # The game answers an absent target with "You are not currently
+                    # playing", which reads as if it were about the sender.
+                    self.named_observes.append(message['CorrelationId'])
                     message['Sender'] = await self.get_sender_data(target)
                     logger.info(f"{self.channel_name}: {sender['Username']} scaled {target}")
 
