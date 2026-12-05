@@ -60,7 +60,7 @@ class BaseDispatcher:
             listener = self._func_to_listener(listener)
         if listener._id in self.listeners:
             raise ValueError(f"Listener with id '{listener._id}' already exists!")
-        if listener.expected_dispatcher != self._id:
+        if self._id not in listener.expected_dispatchers:
             raise ValueError(f"Listener {listener} cannot be assigned to this dispatcher!")
         self.listeners[listener._id] = listener
     
@@ -134,9 +134,23 @@ class TwitchRedeemDispatcher(SimpleDispatcher):
             logging.error("Failed to refund points", exc_info=True)
 
 class CommandDispatcher(BaseDispatcher):
-    def __init__(self, case_sensitive: bool = False):
+    """Serve chat commands for one prefix.
+
+    Each prefix gets its own dispatcher, so both keep their own command names:
+    a command named `character` can exist on `!` and on `?` with different
+    implementations. `dispatcher_id` is the `Dispatcher` enum value the
+    `EventManager` keys it by; `prefix` is the chat prefix it answers on.
+    """
+
+    def __init__(
+        self,
+        prefix: str = "!",
+        dispatcher_id: Dispatcher = Dispatcher.Command,
+        case_sensitive: bool = False,
+    ):
         super().__init__()
-        self._id = Dispatcher.Command
+        self._id = dispatcher_id
+        self.prefix = prefix
         self._func_listener = CommandListener
         self.categories = set([EventCategory.Message])
         self.listeners: Dict[str, CommandListener] = {}
@@ -147,7 +161,7 @@ class CommandDispatcher(BaseDispatcher):
     def add_listener(self, listener: CommandListener | Callable[[GlobalContext, BaseEvent], None | Awaitable[None]]):
         if not isinstance(listener, BaseListener):
             listener = self._func_to_listener(listener)
-        if listener.expected_dispatcher != self._id:
+        if self._id not in listener.expected_dispatchers:
             raise ValueError(f"Listener {listener} cannot be assigned to this dispatcher!")
         
         name: str = listener._id
@@ -174,6 +188,7 @@ class CommandDispatcher(BaseDispatcher):
         self.listeners_and_aliases[name] = listener
         for alias in aliases:
             self.listeners_and_aliases[alias] = listener
+        listener.command_prefixes[self._id] = self.prefix
     
     def remove_listener(self, listener: CommandListener | Callable[[GlobalContext, BaseEvent], None | Awaitable[None]]):
         name: str = ""
@@ -189,12 +204,14 @@ class CommandDispatcher(BaseDispatcher):
             aliases = [a.lower() for a in aliases]
             
         if not name in self.listeners:
-            raise ValueError(f"Dispatcher '{self.__qualname__}' does not have a listener with the name '{listener._id}'")
+            raise ValueError(f"Dispatcher '{self._id.name}' does not have a listener with the name '{listener._id}'")
             
         self.listeners.pop(name)
         self.listeners_and_aliases.pop(name)
         for alias in aliases:
             self.listeners_and_aliases.pop(alias)
+        if isinstance(listener, BaseListener):
+            listener.command_prefixes.pop(self._id, None)
 
     def _find_command(self, text: str) -> tuple[str, str]:
         norm_text = text
@@ -300,4 +317,4 @@ class CommandDispatcher(BaseDispatcher):
             await event.message.reply(f"❌ An unknown error occurred")
                 
     async def get_prefix(self, global_context: GlobalContext, event: MessageEvent):
-        return "!"
+        return self.prefix

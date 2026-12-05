@@ -1,13 +1,14 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from typing import Sequence
 import inspect
 import logging
 
 from ..commands.cog import Cog
 from ..commands.decorators import command, parameter
 from ..commands.dispatchers import CommandDispatcher
-from ..commands.enums import Dispatcher, ParameterKind
+from ..commands.enums import ParameterKind, Prefixes
 from ..commands.events import CommandEvent
 from ..commands.exceptions import CheckFailure
 from ..commands.listeners import CommandListener
@@ -17,6 +18,33 @@ from utils.utils import upload_to_bin
 LOGGER = logging.getLogger(__name__)
 
 MAX_CHAT_LENGTH = 500
+
+
+def _command_prefixes(cmd: CommandListener, fallback: str | Sequence[str] | None = "!") -> list[str]:
+    """The prefixes a command answers on, for usage strings.
+
+    A command registered with the framework records every command dispatcher
+    (and so every prefix) holding it. Otherwise `fallback` is used.
+    """
+    answered = cmd.answered_prefixes()
+    if answered:
+        return answered
+    if fallback is None:
+        return ["!"]
+    if isinstance(fallback, str):
+        return [fallback]
+    return list(fallback)
+
+
+def command_usage_text(cmd: CommandListener, fallback: str | Sequence[str] | None = "!") -> str:
+    """``!name``, ``?name`` or ``!name/?name`` plus the visible parameters."""
+    return cmd.get_usage_text(_command_prefixes(cmd, fallback))
+
+
+def command_display_name(cmd: CommandListener, fallback: str | Sequence[str] | None = "!") -> str:
+    """``!name``, ``?name`` or ``!name/?name``, without the parameters."""
+    prefixes = _command_prefixes(cmd, fallback)
+    return "/".join(f"{p}{cmd.name}" for p in prefixes)
 
 COG_CATEGORY_NAMES: dict[str | None, str] = {
     "HelpCog": "Help",
@@ -75,9 +103,15 @@ def _format_parameter_line(param: Parameter) -> str:
     return f"- `{display}`{suffix}"
 
 
-def format_command_block(prefix: str, cmd: CommandListener) -> str:
-    """Format a single command's full help entry in Markdown for the help paste."""
-    blocks: list[str] = [f"### `{cmd.get_usage_text(prefix)}`"]
+def format_command_block(prefix: str | Sequence[str] | None, cmd: CommandListener) -> str:
+    """Format a single command's full help entry in Markdown for the help paste.
+
+    Args:
+        prefix: Fallback prefix when the command wasn't registered on a
+            dispatcher; a command on both prefixes shows both.
+        cmd: The command to format.
+    """
+    blocks: list[str] = [f"### `{command_usage_text(cmd, prefix)}`"]
 
     short_desc = (cmd.short_help or "").strip()
     long_desc = (cmd.help or "").strip()
@@ -180,10 +214,15 @@ class HelpCog(Cog):
         """
         cogs_dict: dict[str | None, list[CommandListener]] = defaultdict(list)
         cog_instances: dict[str | None, Cog | None] = {}
-        cmd_dispatcher: CommandDispatcher | None = self.event_manager.dispatchers.get(Dispatcher.Command)
+        seen: set[int] = set()
 
-        if cmd_dispatcher is not None:
+        # Both command dispatchers: a command registered on both prefixes is
+        # held by each, and shows once with both prefixes.
+        for cmd_dispatcher in self.event_manager.command_dispatchers():
             for lis in cmd_dispatcher.listeners.values():
+                if id(lis) in seen:
+                    continue
+                seen.add(id(lis))
                 cog_name = lis.cog.__class__.__name__ if lis.cog else None
                 cogs_dict[cog_name].append(lis)
                 if cog_name not in cog_instances:
@@ -238,7 +277,10 @@ class HelpCog(Cog):
             A single-line string listing visible command names by category.
         """
         categories = await self._get_visible_commands_by_category(ctx, show_more=show_more)
-        commands_lists = [", ".join(c.name for c in cmds) for _, _, cmds in categories]
+        commands_lists = [
+            ", ".join(command_display_name(c, ctx.prefix if ctx else "!") for c in cmds)
+            for _, _, cmds in categories
+        ]
         return f"Commands: {' | '.join(commands_lists)}"
 
     async def build_help_paste(
@@ -263,16 +305,16 @@ class HelpCog(Cog):
         if not categories:
             return None
 
-        prefix = ctx.prefix if ctx else "!"
         sections: list[str] = [
             "# Commands",
-            f"Use `{prefix}help <command> [arg]` in chat for details on a specific command.",
+            f"Use {self._help_invocations()} <command> [arg] in chat for details on a specific command.",
         ]
 
         # Top section: categorized command list
+        fallback_prefix = self.event_manager.command_prefixes() or ["!"]
         list_lines: list[str] = []
         for category_name, _, cmds in categories:
-            cmd_list = ", ".join(f"`{c.name}`" for c in cmds)
+            cmd_list = ", ".join(f"`{command_display_name(c, fallback_prefix)}`" for c in cmds)
             list_lines.append(f"- **{category_name}:** {cmd_list}")
         sections.append("\n".join(list_lines))
         sections.append("---")
@@ -285,7 +327,7 @@ class HelpCog(Cog):
                 if cleaned_doc:
                     sections.append(cleaned_doc)
             for cmd in cmds:
-                sections.append(format_command_block(prefix, cmd))
+                sections.append(format_command_block(fallback_prefix, cmd))
 
         return "\n\n".join(sections).rstrip() + "\n"
 
@@ -296,7 +338,9 @@ class HelpCog(Cog):
         invoked_name: str,
     ) -> str:
         """Build a single-line usage and help summary for one command."""
-        return f"Usage: {command.get_help_text(ctx.prefix, invoked_name)}"
+        prefixes = _command_prefixes(command, ctx.prefix)
+        command_name = invoked_name
+        return f"Usage: {command.get_help_text(prefixes, command_name)}"
 
     def build_arg_info_single_line(
         self,
@@ -313,7 +357,27 @@ class HelpCog(Cog):
             return f"Argument '{arg_name}' not found in command '{command.name}'."
         return param_data.get_help_text(arg_name)
 
-    @command(name="help")
+    def _help_invocations(self) -> str:
+        """`!help`/`?help` for every command dispatcher, identical from either."""
+        prefixes = self.event_manager.command_prefixes() or ["!"]
+        return f"`{'/'.join(f'{p}help' for p in prefixes)}`"
+
+    def _find_commands(self, command_name: str) -> list[tuple[CommandDispatcher, str, str]]:
+        """Look a command up in every command dispatcher; one entry per match."""
+        matches: list[tuple[CommandDispatcher, str, str]] = []
+        seen: set[int] = set()
+        for cmd_dispatcher in self.event_manager.command_dispatchers():
+            cmd_name, param_name = cmd_dispatcher._find_command(command_name)
+            if cmd_name is None:
+                continue
+            listener = cmd_dispatcher.listeners_and_aliases.get(cmd_name)
+            if listener is None or id(listener) in seen:
+                continue
+            seen.add(id(listener))
+            matches.append((cmd_dispatcher, cmd_name, param_name))
+        return matches
+
+    @command(name="help", prefixes=Prefixes.BOTH)
     @parameter("command_name", greedy=True)
     @parameter("all_", display_name="all", aliases=["a", "more", "m"])
     @parameter("kwargs", hidden=True)
@@ -330,23 +394,24 @@ class HelpCog(Cog):
             command_name: Command name (and optional argument name) to look up.
             all_: Include commands you don't have permission to use.
         """
-        cmd_dispatcher: CommandDispatcher | None = self.event_manager.dispatchers.get(Dispatcher.Command)
-        if not cmd_dispatcher:
+        if not self.event_manager.command_dispatchers():
             return
 
         if kwargs and command_name:
             command_name += " " + " ".join(kwargs.keys())
 
         if command_name:
-            cmd_name, param_name = cmd_dispatcher._find_command(command_name)
-            if cmd_name is None:
+            matches = self._find_commands(command_name)
+            if not matches:
                 await ctx.message.reply(f"Command '{command_name}' not found.")
                 return
-            cmd_listener = cmd_dispatcher.listeners_and_aliases[cmd_name]
-            if not param_name:
-                await ctx.message.reply(self.build_command_info_single_line(ctx, cmd_listener, command_name))
-            else:
-                await ctx.message.reply(self.build_arg_info_single_line(ctx, cmd_listener, param_name))
+            # Same name on both prefixes with different functions: show each.
+            for cmd_dispatcher, cmd_name, param_name in matches:
+                cmd_listener = cmd_dispatcher.listeners_and_aliases[cmd_name]
+                if not param_name:
+                    await ctx.message.reply(self.build_command_info_single_line(ctx, cmd_listener, command_name))
+                else:
+                    await ctx.message.reply(self.build_arg_info_single_line(ctx, cmd_listener, param_name))
             return
 
         paste_text = await self.build_help_paste(ctx, show_more=all_)
@@ -358,19 +423,16 @@ class HelpCog(Cog):
         try:
             paste_url = await upload_to_bin(paste_text, markdown=True, title=paste_title)
         except Exception:
-            LOGGER.exception("Failed to upload !help paste")
+            LOGGER.exception("Failed to upload help paste")
             paste_url = None
 
+        help_hint = f"Use {self._help_invocations()} <command> for details on a specific command"
         if paste_url:
-            await ctx.message.reply(
-                f"Commands: {paste_url} (Use {ctx.prefix}help <command> for details on a specific command)"
-            )
+            await ctx.message.reply(f"Commands: {paste_url} ({help_hint})")
             return
 
         fallback = await self.build_command_list_single_line(ctx, show_more=all_)
         if len(fallback) <= MAX_CHAT_LENGTH:
             await ctx.message.reply(fallback)
         else:
-            await ctx.message.reply(
-                f"Couldn't upload the command list right now. Use {ctx.prefix}help <command> for a specific command."
-            )
+            await ctx.message.reply(f"Couldn't upload the command list right now. {help_hint}.")

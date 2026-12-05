@@ -1,5 +1,6 @@
 from __future__ import annotations
-from enum import IntEnum, auto, StrEnum, Enum
+from enum import IntEnum, IntFlag, auto, StrEnum, Enum
+from typing import Sequence
 
 class EventCategory(IntEnum):
     Generic = auto()
@@ -20,6 +21,50 @@ class Dispatcher(IntEnum):
     Generic = auto()
     Command = auto()
     TwitchRedeem = auto()
+    HelperCommand = auto()
+
+
+class Prefixes(IntFlag):
+    """The chat prefixes a command answers on.
+
+    `Command` is the bot's own prefix (`BOT_COMMAND_PREFIX`, default `!`) and
+    `Helper` is the merged helper bot's (`HELPER_COMMAND_PREFIX`, default `?`).
+    A command registered on both runs once per message: a message starts with
+    one prefix, so only one dispatcher claims it.
+    """
+
+    COMMAND = 1
+    HELPER = 2
+    BOTH = COMMAND | HELPER
+
+
+def prefixes_to_dispatchers(
+    value: Prefixes | Dispatcher | Sequence[Prefixes | Dispatcher],
+) -> list[Dispatcher]:
+    """Normalize a `prefixes=`/`default_dispatchers` argument to dispatcher ids."""
+    if isinstance(value, (list, tuple, set, frozenset)):
+        out: list[Dispatcher] = []
+        for item in value:
+            for dispatcher in prefixes_to_dispatchers(item):
+                if dispatcher not in out:
+                    out.append(dispatcher)
+        return out
+    if isinstance(value, Dispatcher):
+        return [value]
+    flags = Prefixes(value)
+    out = []
+    if flags & Prefixes.COMMAND:
+        out.append(Dispatcher.Command)
+    if flags & Prefixes.HELPER:
+        out.append(Dispatcher.HelperCommand)
+    return out
+
+# The command dispatchers in display order. Help listings show every command
+# with the prefixes it answers on, so this order is what a "both" command lists.
+COMMAND_DISPATCHER_ORDER: tuple[Dispatcher, ...] = (
+    Dispatcher.Command,
+    Dispatcher.HelperCommand,
+)
 
 class BucketType(IntEnum):
     USER = auto()

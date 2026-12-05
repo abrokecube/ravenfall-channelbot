@@ -16,11 +16,49 @@
 | `converters.py` | `RFChannelConverter`, `RFItemConverter`, `TwitchUsername`, `RFSkill`, `Choice`, `RangeInt` and others |
 | `cog.py` | `Cog` collects decorated methods; `setup` and `stop` are the lifecycle hooks |
 | `global_context.py` | `GlobalContext`: what cogs reach through `self.global_context` |
-| `enums.py`, `exceptions.py` | `UserRole`, `BucketType`, and `CommandError` and friends |
+| `enums.py`, `exceptions.py` | `UserRole`, `BucketType`, `Prefixes`, and `CommandError` and friends |
 
-`MyCmdDispatcher` in `main.py` subclasses `CommandDispatcher` and takes the prefix
-from `BOT_COMMAND_PREFIX` (default `!`). Command names match longest first and may
-contain spaces, so `rf restart` works as an alias.
+### Two prefixes
+
+Chat commands answer on two prefixes: `BOT_COMMAND_PREFIX` (default `!`) for
+this bot's own commands, and `HELPER_COMMAND_PREFIX` (default `?`) for the
+merged ravenhelper-bot commands (ravenhelper-bot's commands are being ported in
+later phases). `main.py` registers one `CommandDispatcher` per prefix,
+keyed by `Dispatcher.Command` and `Dispatcher.HelperCommand`; each keeps its own
+command names, so a command called `character` can exist on both prefixes with
+different implementations and neither clashes.
+
+Which prefix a command answers on comes from `prefixes=` (or its alias
+`dispatchers=`, which takes `Dispatcher` ids):
+
+| Form | Answers on |
+| --- | --- |
+| `@command(name='x')` | `!` only (the default, so existing commands are unchanged) |
+| `@command(name='x', prefixes=Prefixes.HELPER)` | `?` only |
+| `@command(name='x', prefixes=Prefixes.BOTH)` | both `!` and `?` |
+
+A cog sets a default for all its commands with the `default_dispatchers` class
+attribute, so a ported cog sets it once instead of flagging every command:
+
+```python
+class PortedCog(Cog):
+    default_dispatchers = Prefixes.HELPER  # or Prefixes.BOTH
+
+    @command(name='character')
+    async def character(self, ctx: CommandEvent):
+        ...
+```
+
+A command registered on both prefixes is one listener, so it shares a cooldown
+and its state, and runs exactly once per message: a message starts with one
+prefix, so only one dispatcher claims it. `ctx.prefix` is the prefix that message
+used, and usage and error replies show that one.
+
+`!help` and `?help` are the same command and produce identical output. The
+listing combines both dispatchers and shows each command with the prefix(es) it
+answers on (`!char`, `?char`, `!remind/?remind`), and `help <name>` with either
+prefix searches both. `BotHelpStore` (the AI help tool) reads the same combined
+listing.
 
 ### Writing a command
 
@@ -36,6 +74,9 @@ class MyCog(Cog):
             channel: Target channel.
         """
 ```
+
+Command names match longest first and may contain spaces, so `rf restart` works
+as an alias.
 
 - Positional arguments are positional in chat, and keyword-only arguments are flags.
 - `RFChannelConverter`'s default of `'this'` resolves to the current room.

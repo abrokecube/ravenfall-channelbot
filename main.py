@@ -23,6 +23,7 @@ from bot.commands.global_context import GlobalContext
 from bot.commands.event_sources import TwitchAPIEventSource
 from bot.commands.event_manager import EventManager
 from bot.commands.dispatchers import CommandDispatcher, TwitchRedeemDispatcher
+from bot.commands.enums import Dispatcher
 
 from bot.clients.session import close_session
 from bot.config import get_settings, load_channels
@@ -271,13 +272,6 @@ async def setup_twitch(global_ctx: GlobalContext, event_manager: EventManager):
                 logger.error(f"Error listening for redeems in {channel.channel_name}: {e}", exc_info=True)
                 await eventsub.stop()    
 
-class MyCmdDispatcher(CommandDispatcher):
-    def __init__(self):
-        super().__init__()
-        
-    async def get_prefix(self, global_context, event):
-        return settings.bot_command_prefix
-
 async def run():
     def handle_loop_exception(loop, context):
         exc = context.get("exception")
@@ -303,8 +297,14 @@ async def run():
 
     global_ctx = GlobalContext()
     event_manager = EventManager(global_ctx)
-    command_dispatcher = MyCmdDispatcher()
+    command_dispatcher = CommandDispatcher(
+        prefix=settings.bot_command_prefix, dispatcher_id=Dispatcher.Command
+    )
     event_manager.add_dispatcher(command_dispatcher)
+    helper_command_dispatcher = CommandDispatcher(
+        prefix=settings.helper_command_prefix, dispatcher_id=Dispatcher.HelperCommand
+    )
+    event_manager.add_dispatcher(helper_command_dispatcher)
     twitch_redeem_dispatcher = TwitchRedeemDispatcher()
     event_manager.add_dispatcher(twitch_redeem_dispatcher)
     

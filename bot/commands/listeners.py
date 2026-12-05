@@ -1,5 +1,5 @@
 from __future__ import annotations
-from typing import TYPE_CHECKING, Callable, Awaitable, get_origin, get_args, Union, Any
+from typing import TYPE_CHECKING, Callable, Awaitable, get_origin, get_args, Union, Any, Sequence
 from uuid import uuid4
 import inspect
 import types
@@ -37,9 +37,26 @@ LOGGER = logging.getLogger(__name__)
 class BaseListener:
     def __init__(self, func: Callable[[GlobalContext, BaseEvent], None | Awaitable[None]], cog: Cog = None):
         self._id: str = f"{func.__name__}_{uuid4()}"
-        self.expected_dispatcher: Dispatcher = Dispatcher.Base
+        self.expected_dispatchers: tuple[Dispatcher, ...] = (Dispatcher.Base,)
+        # dispatcher id -> the chat prefix it serves. Filled in by the
+        # dispatchers that actually hold this listener, so a listener on both
+        # prefixes can show both in help.
+        self.command_prefixes: dict[Dispatcher, str] = {}
         self.func = func
         self.cog: Cog = None
+
+    def answered_prefixes(self) -> list[str]:
+        """The chat prefixes this listener answers on, in dispatcher order."""
+        from .enums import COMMAND_DISPATCHER_ORDER
+        return [
+            self.command_prefixes[d] for d in COMMAND_DISPATCHER_ORDER
+            if d in self.command_prefixes
+        ]
+
+    @property
+    def expected_dispatcher(self) -> Dispatcher:
+        """The first dispatcher this listener is registered on."""
+        return self.expected_dispatchers[0] if self.expected_dispatchers else Dispatcher.Base
     
     async def check_for_match(self, event: BaseEvent) -> bool:
         return True
@@ -68,10 +85,18 @@ class GenericListener(BaseListener):
     def __init__(
         self, func: Callable[[GlobalContext, BaseEvent], None | Awaitable[None]], cog: Cog = None,
         cooldown: Cooldown | None = None, 
-        expected_dispatcher: Dispatcher = Dispatcher.Generic
+        expected_dispatcher: Dispatcher = Dispatcher.Generic,
+        expected_dispatchers: Sequence[Dispatcher] | None = None,
         ):
         super().__init__(func, cog)
-        self.expected_dispatcher: Dispatcher = getattr(func, '_listener_dispatcher', expected_dispatcher)
+        if expected_dispatchers is None:
+            listener_dispatchers = getattr(func, '_listener_dispatchers', None)
+            if listener_dispatchers is not None:
+                expected_dispatchers = tuple(listener_dispatchers)
+        self.expected_dispatchers: tuple[Dispatcher, ...] = (
+            tuple(expected_dispatchers) if expected_dispatchers is not None
+            else (getattr(func, '_listener_dispatcher', expected_dispatcher),)
+        )
         self.meta_filter: MetaFilter = getattr(func, '_listener_meta_filter', MetaFilter([], False, [], False))
         self.cooldown: Cooldown | None = getattr(func, '_listener_cooldown', cooldown)
 
@@ -117,9 +142,10 @@ class CommandListener(GenericListener):
         name: str = None, aliases: list[str] = [], cooldown = None, checks: list[BaseCheck] = None,
         verifier: Callable = None, hidden: bool = False, 
         help: str = None, short_help: str = None, title: str = None,
-        expected_dispatcher: Dispatcher = Dispatcher.Command
+        expected_dispatcher: Dispatcher = Dispatcher.Command,
+        expected_dispatchers: Sequence[Dispatcher] | None = None,
         ):
-        super().__init__(func, cog, cooldown, expected_dispatcher)
+        super().__init__(func, cog, cooldown, expected_dispatcher, expected_dispatchers)
         self.verifier: Callable = getattr(func, '_listener_command_verifier', verifier)
         
         self.checks: list[BaseCheck] = []
@@ -545,10 +571,11 @@ class CommandListener(GenericListener):
         await self._run_verification(event, *args, **kwargs)
         await self._run_func(global_ctx, event, *args, **kwargs)
 
-    def get_usage_text(self, prefix: str, invoked_name: str = None):
+    def get_usage_text(self, prefix: str | Sequence[str], invoked_name: str = None):
         if not invoked_name:
             invoked_name = self.name
-        nm_out = [f"{prefix}{invoked_name}"]
+        prefixes = (prefix,) if isinstance(prefix, str) else tuple(prefix)
+        nm_out = ["/".join(f"{p}{invoked_name}" for p in prefixes)]
         
         for param in self.parameters:
             if param.hidden:
@@ -558,7 +585,7 @@ class CommandListener(GenericListener):
         
         return " ".join(nm_out)
         
-    def get_help_text(self, prefix: str, invoked_name: str = None):
+    def get_help_text(self, prefix: str | Sequence[str], invoked_name: str = None):
         if not invoked_name:
             invoked_name = self.name
         description = self.short_help or self.help or ""

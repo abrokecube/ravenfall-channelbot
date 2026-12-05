@@ -34,6 +34,7 @@ def _flag(env: Mapping[str, str], name: str, default: bool) -> bool:
 class Settings:
     log_level: str = "info"
     bot_command_prefix: str = "!"
+    helper_command_prefix: str = "?"
     command_testing: bool = False
     disable_ravenfall_integration: bool = False
 
@@ -150,6 +151,7 @@ class Settings:
         return cls(
             log_level=env.get("LOG_LEVEL", defaults.log_level),
             bot_command_prefix=env.get("BOT_COMMAND_PREFIX", defaults.bot_command_prefix),
+            helper_command_prefix=env.get("HELPER_COMMAND_PREFIX", defaults.helper_command_prefix),
             command_testing=env.get("COMMAND_TESTING") == "1",
             disable_ravenfall_integration=env.get("DISABLE_RAVENFALL_INTEGRATION", "").lower() in ("1", "true"),
             twitch_app_id=env.get("TWITCH_APP_ID", defaults.twitch_app_id),

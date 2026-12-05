@@ -1,5 +1,5 @@
-from typing import List, Callable, Type
-from .enums import EventCategory, EventSource, Dispatcher, BucketType
+from typing import List, Callable, Type, Sequence
+from .enums import EventCategory, EventSource, Dispatcher, BucketType, Prefixes, prefixes_to_dispatchers
 from .modals import MetaFilter
 from .cooldown import Cooldown
 from .converters import BaseConverter
@@ -62,7 +62,30 @@ def on_twitch_redeem(match_fn: Callable[[TwitchRedemptionEvent], bool]):
 
 def command(
     name: str | None = None, short_help: str | None = None, help: str | None = None,
-    aliases: List[str] = [], verifier: Callable = None, hidden: bool = False, **kwargs):
+    aliases: List[str] = [], verifier: Callable = None, hidden: bool = False,
+    prefixes: Prefixes | Dispatcher | Sequence[Prefixes | Dispatcher] | None = None,
+    dispatchers: Prefixes | Dispatcher | Sequence[Prefixes | Dispatcher] | None = None,
+    **kwargs):
+    """Declare a chat command.
+
+    Args:
+        name: The command name; defaults to the function name.
+        short_help: One-line help, defaulting to the docstring's summary.
+        help: Long help, defaulting to the docstring's description.
+        aliases: Other names the command answers to.
+        verifier: Optional verification function.
+        hidden: Hide the command from help listings.
+        prefixes: The prefix(es) the command answers on: `Prefixes.COMMAND`
+            (default, `!`), `Prefixes.HELPER` (`?`) or `Prefixes.BOTH`. A cog's
+            `default_dispatchers` applies when this is None.
+        dispatchers: Alias of `prefixes` that takes `Dispatcher` ids instead.
+    """
+    if prefixes is None:
+        prefixes = dispatchers
+    dispatcher_ids = (
+        prefixes_to_dispatchers(prefixes) if prefixes is not None else None
+    )
+
     def decorator(func):
         kwargs.update({
             "name": name,
@@ -78,6 +101,7 @@ def command(
             [], False
         )
         func._listener_dispatcher = Dispatcher.Command
+        func._listener_dispatchers = dispatcher_ids
         return func
     return decorator
 

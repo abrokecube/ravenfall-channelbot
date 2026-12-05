@@ -19,8 +19,11 @@ from collections import defaultdict
 from typing import TYPE_CHECKING, Any
 
 from bot.ai_help.client import ToolError
-from bot.cogs.help import category_display_name, format_command_block
-from bot.commands.enums import Dispatcher
+from bot.cogs.help import (
+    category_display_name,
+    command_usage_text,
+    format_command_block,
+)
 
 if TYPE_CHECKING:
     from bot.commands.cog import Cog
@@ -84,8 +87,10 @@ class BotHelpStore:
     methods are synchronous and safe from any thread or event loop.
 
     Args:
-        event_manager: The bot's event manager; its `Dispatcher.Command` entry is read.
-        prefix: The command prefix used in usage strings, e.g. `!`.
+        event_manager: The bot's event manager; its command dispatchers are read,
+            both `!` and `?`.
+        prefix: The fallback command prefix used in usage strings when a command
+            wasn't registered through a dispatcher.
     """
 
     def __init__(self, event_manager: EventManager, prefix: str = "!"):
@@ -94,9 +99,21 @@ class BotHelpStore:
 
     # Snapshotting
 
-    def _command_dispatcher(self) -> CommandDispatcher | None:
-        """The command dispatcher currently registered, or None."""
-        return self.event_manager.dispatchers.get(Dispatcher.Command)
+    def _command_dispatchers(self) -> list[CommandDispatcher]:
+        """The registered command dispatchers, `!` first, then `?`."""
+        return self.event_manager.command_dispatchers()
+
+    def _all_listeners(self) -> list[CommandListener]:
+        """Every command listener, once, across all command dispatchers."""
+        listeners: list[CommandListener] = []
+        seen: set[int] = set()
+        for cmd_dispatcher in self._command_dispatchers():
+            for cmd in list(cmd_dispatcher.listeners.values()):
+                if id(cmd) in seen:
+                    continue
+                seen.add(id(cmd))
+                listeners.append(cmd)
+        return listeners
 
     def _command_categories(self) -> list[tuple[str, Cog | None, list[CommandListener]]]:
         """Snapshot of the visible commands grouped by category, ready to render.
@@ -105,17 +122,15 @@ class BotHelpStore:
             `(category_display_name, cog, sorted_commands)` tuples per cog with at
             least one visible command, sorted by category name.
         """
-        cmd_dispatcher = self._command_dispatcher()
         grouped: dict[str | None, list[CommandListener]] = defaultdict(list)
         cog_instances: dict[str | None, Cog | None] = {}
-        if cmd_dispatcher is not None:
-            for cmd in list(cmd_dispatcher.listeners.values()):
-                if cmd.hidden:
-                    continue
-                cog_name = cmd.cog.__class__.__name__ if cmd.cog else None
-                grouped[cog_name].append(cmd)
-                if cog_name not in cog_instances:
-                    cog_instances[cog_name] = cmd.cog
+        for cmd in self._all_listeners():
+            if cmd.hidden:
+                continue
+            cog_name = cmd.cog.__class__.__name__ if cmd.cog else None
+            grouped[cog_name].append(cmd)
+            if cog_name not in cog_instances:
+                cog_instances[cog_name] = cmd.cog
         categories: list[tuple[str, Cog | None, list[CommandListener]]] = []
         for cog_name, commands in grouped.items():
             commands.sort(key=lambda cmd: cmd.name)
@@ -123,20 +138,33 @@ class BotHelpStore:
         categories.sort(key=lambda item: item[0].lower())
         return categories
 
+    def _command_prefixes(self) -> list[str]:
+        """The chat prefixes of the command dispatchers, for fallback usage strings."""
+        return self.event_manager.command_prefixes() or [self.prefix]
+
     def _normalize_name(self, raw: str) -> str:
-        """Lowercases and strips whitespace and the command prefix from a name."""
+        """Lowercases and strips whitespace and any command prefix from a name."""
         name = " ".join(str(raw or "").split()).strip()
-        if self.prefix:
-            while name.startswith(self.prefix):
-                name = name[len(self.prefix):].lstrip()
+        prefixes = sorted(
+            {self.prefix, *self._command_prefixes()}, key=len, reverse=True
+        )
+        changed = True
+        while changed:
+            changed = False
+            for prefix in prefixes:
+                if prefix and name.startswith(prefix):
+                    name = name[len(prefix):].lstrip()
+                    changed = True
+                    break
         return name.lower()
 
     def _command_summary(self, cmd: CommandListener) -> dict[str, Any]:
         """The compact per-command summary used for category listings."""
+        fallback = self._command_prefixes()
         return {
             "name": cmd.name,
             "aliases": sorted(cmd.aliases),
-            "usage": cmd.get_usage_text(self.prefix),
+            "usage": command_usage_text(cmd, fallback),
             "short_help": (cmd.short_help or "").strip(),
             "limited_to": _limited_to(cmd),
         }
@@ -207,14 +235,16 @@ class BotHelpStore:
             raise ToolError("Pass 1-5 command names or aliases in 'commands'.")
         if len(commands) > MAX_COMMANDS_PER_READ:
             raise ToolError(f"Pass at most {MAX_COMMANDS_PER_READ} command names at once.")
-        cmd_dispatcher = self._command_dispatcher()
         lookups: dict[str, dict[str, Any]] = {}
         for raw in commands:
             name = self._normalize_name(raw)
-            cmd = (
-                cmd_dispatcher.listeners_and_aliases.get(name)
-                if cmd_dispatcher is not None and name else None
-            )
+            cmd = None
+            if name:
+                for dispatcher in self._command_dispatchers():
+                    found = dispatcher.listeners_and_aliases.get(name)
+                    if found is not None and not found.hidden:
+                        cmd = found
+                        break
             if cmd is None or cmd.hidden:
                 lookups[name or str(raw)] = {"error": "No such command"}
                 continue
@@ -222,7 +252,7 @@ class BotHelpStore:
             lookups[name] = {
                 "category": category_display_name(cog_name),
                 "name": cmd.name,
-                "help": format_command_block(self.prefix, cmd),
+                "help": format_command_block(self._command_prefixes(), cmd),
             }
         return lookups
 
@@ -280,7 +310,7 @@ class BotHelpStore:
         used = 0
         truncated = False
         for cmd in commands:
-            block = format_command_block(self.prefix, cmd)
+            block = format_command_block(self._command_prefixes(), cmd)
             extra = len(block) + (2 if blocks else 0)
             if used + extra > MAX_CATEGORY_READ_CHARS:
                 truncated = True

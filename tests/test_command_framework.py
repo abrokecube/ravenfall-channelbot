@@ -4,11 +4,15 @@ import unittest
 from unittest import mock
 
 from bot.commands.checks import HasRole, TwitchOnly
+from bot.commands.cog import Cog
 from bot.commands.cooldown import Cooldown
-from bot.commands.decorators import checks, parameter
-from bot.commands.enums import BucketType, UserRole
+from bot.commands.decorators import checks, command, parameter
+from bot.commands.dispatchers import CommandDispatcher
+from bot.commands.enums import BucketType, Dispatcher, Prefixes, UserRole
+from bot.commands.event_manager import EventManager
 from bot.commands.events import CommandEvent, MessageEvent, TwitchMessageEvent
 from bot.commands.exceptions import ArgumentConversionError, UnknownFlagError
+from bot.commands.global_context import GlobalContext
 from bot.commands.listeners import CommandListener
 from bot.commands.command_parser import CommandArgs
 from tests.async_case import AsyncTestCase
@@ -176,6 +180,285 @@ ASK_COMPUTE = (
     "best = max(min_value, 1*max_value); f'Damage reduction enchant roll: 1-6%, "
     "max hit = {best}% (guaranteed max on ~1.5% of rolls)'"
 )
+
+
+class CommandPrefixes(AsyncTestCase):
+    """The `!` and `?` command dispatchers, and cog-level defaults."""
+
+    async def asyncSetUp(self) -> None:
+        self.g_ctx = GlobalContext()
+        self.event_manager = EventManager(self.g_ctx)
+        self.bot_dispatcher = CommandDispatcher(prefix="!", dispatcher_id=Dispatcher.Command)
+        self.helper_dispatcher = CommandDispatcher(prefix="?", dispatcher_id=Dispatcher.HelperCommand)
+        self.event_manager.add_dispatcher(self.bot_dispatcher)
+        self.event_manager.add_dispatcher(self.helper_dispatcher)
+
+    def message(self, text: str) -> MessageEvent:
+        event = make_message()
+        event.text = text
+        event.reply = mock.AsyncMock()
+        return event
+
+    async def test_same_name_on_both_dispatchers_does_not_clash(self) -> None:
+        calls: list[str] = []
+
+        class ClashCog(Cog):
+            @command(name="character")
+            async def character(self, ctx: CommandEvent) -> None:
+                calls.append("bot")
+
+            @command(name="character", prefixes=Prefixes.HELPER)
+            async def helper_character(self, ctx: CommandEvent) -> None:
+                calls.append("helper")
+
+        await self.event_manager.add_cog(ClashCog)
+
+        self.assertEqual(self.bot_dispatcher.listeners["character"]._id, "character")
+        self.assertEqual(self.helper_dispatcher.listeners["character"]._id, "character")
+
+        await self.event_manager.process_event(self.message("!character"))
+        await self.event_manager.process_event(self.message("?character"))
+        self.assertEqual(calls, ["bot", "helper"])
+
+    async def test_prefixes_do_not_cross_over(self) -> None:
+        calls: list[str] = []
+
+        class PrefixCog(Cog):
+            @command(name="onlybot")
+            async def onlybot(self, ctx: CommandEvent) -> None:
+                calls.append("bot")
+
+            @command(name="onlyhelper", prefixes=Prefixes.HELPER)
+            async def onlyhelper(self, ctx: CommandEvent) -> None:
+                calls.append("helper")
+
+        await self.event_manager.add_cog(PrefixCog)
+
+        await self.event_manager.process_event(self.message("?onlybot"))
+        await self.event_manager.process_event(self.message("!onlyhelper"))
+        self.assertEqual(calls, [])
+
+        await self.event_manager.process_event(self.message("!onlybot"))
+        await self.event_manager.process_event(self.message("?onlyhelper"))
+        self.assertEqual(calls, ["bot", "helper"])
+
+    async def test_both_prefix_command_runs_once_per_message(self) -> None:
+        calls: list[str] = []
+
+        class BothCog(Cog):
+            @command(name="remind", prefixes=Prefixes.BOTH)
+            async def remind(self, ctx: CommandEvent) -> None:
+                calls.append(ctx.prefix)
+
+        await self.event_manager.add_cog(BothCog)
+
+        # Same listener, so the cooldown state is shared.
+        bot_listener = self.bot_dispatcher.listeners["remind"]
+        helper_listener = self.helper_dispatcher.listeners["remind"]
+        self.assertIs(bot_listener, helper_listener)
+
+        await self.event_manager.process_event(self.message("!remind"))
+        self.assertEqual(calls, ["!"])
+
+        await self.event_manager.process_event(self.message("?remind"))
+        self.assertEqual(calls, ["!", "?"])
+
+    async def test_default_dispatcher_keeps_commands_on_bot_prefix(self) -> None:
+        class DefaultCog(Cog):
+            @command(name="plain")
+            async def plain(self, ctx: CommandEvent) -> None:
+                pass
+
+        await self.event_manager.add_cog(DefaultCog)
+
+        self.assertIn("plain", self.bot_dispatcher.listeners)
+        self.assertNotIn("plain", self.helper_dispatcher.listeners)
+
+    async def test_cog_level_default_dispatchers(self) -> None:
+        calls: list[str] = []
+
+        class HelperCog(Cog):
+            default_dispatchers = Prefixes.HELPER
+
+            @command(name="ported")
+            async def ported(self, ctx: CommandEvent) -> None:
+                calls.append(ctx.prefix)
+
+            @command(name="shared", prefixes=Prefixes.BOTH)
+            async def shared(self, ctx: CommandEvent) -> None:
+                calls.append("shared" + ctx.prefix)
+
+        await self.event_manager.add_cog(HelperCog)
+
+        self.assertIn("ported", self.helper_dispatcher.listeners)
+        self.assertNotIn("ported", self.bot_dispatcher.listeners)
+        self.assertIn("shared", self.bot_dispatcher.listeners)
+        self.assertIn("shared", self.helper_dispatcher.listeners)
+
+        await self.event_manager.process_event(self.message("?ported"))
+        self.assertEqual(calls, ["?"])
+
+    async def test_cog_level_both_default_dispatchers(self) -> None:
+        class BothCog(Cog):
+            default_dispatchers = Prefixes.BOTH
+
+            @command(name="everywhere")
+            async def everywhere(self, ctx: CommandEvent) -> None:
+                pass
+
+        await self.event_manager.add_cog(BothCog)
+
+        self.assertIn("everywhere", self.bot_dispatcher.listeners)
+        self.assertIn("everywhere", self.helper_dispatcher.listeners)
+
+    async def test_usage_text_shows_the_prefix_actually_used(self) -> None:
+        class PrefixCog(Cog):
+            @command(name="witharg", prefixes=Prefixes.BOTH)
+            @parameter("target")
+            async def witharg(self, ctx: CommandEvent, target: str) -> None:
+                raise NotImplementedError("boom")
+
+        await self.event_manager.add_cog(PrefixCog)
+
+        # A missing argument's usage text shows the prefix the message used.
+        event = self.message("?witharg")
+        await self.helper_dispatcher.dispatch(self.g_ctx, event)
+        reply = event.reply.await_args.args[0]
+        self.assertIn("Usage: ?witharg", reply)
+        self.assertNotIn("!witharg", reply)
+
+        event = self.message("!witharg")
+        await self.bot_dispatcher.dispatch(self.g_ctx, event)
+        reply = event.reply.await_args.args[0]
+        self.assertIn("Usage: !witharg", reply)
+
+
+class HelpAcrossPrefixes(AsyncTestCase):
+    """`!help` and `?help` produce identical output that lists both prefixes."""
+
+    async def asyncSetUp(self) -> None:
+        from bot.cogs.help import HelpCog
+
+        self.g_ctx = GlobalContext()
+        self.event_manager = EventManager(self.g_ctx)
+        self.event_manager.add_dispatcher(CommandDispatcher(prefix="!", dispatcher_id=Dispatcher.Command))
+        self.event_manager.add_dispatcher(
+            CommandDispatcher(prefix="?", dispatcher_id=Dispatcher.HelperCommand)
+        )
+
+        class BotOnlyCog(Cog):
+            @command(name="alpha")
+            async def alpha(self, ctx: CommandEvent) -> None:
+                pass
+
+        class HelperOnlyCog(Cog):
+            default_dispatchers = Prefixes.HELPER
+
+            @command(name="beta")
+            async def beta(self, ctx: CommandEvent) -> None:
+                pass
+
+        class BothCog(Cog):
+            @command(name="gamma", prefixes=Prefixes.BOTH)
+            async def gamma(self, ctx: CommandEvent) -> None:
+                pass
+
+        await self.event_manager.add_cog(HelpCog)
+        await self.event_manager.add_cog(BotOnlyCog)
+        await self.event_manager.add_cog(HelperOnlyCog)
+        await self.event_manager.add_cog(BothCog)
+        self.help_cog = self.event_manager.cogs["HelpCog"]
+
+    def command_event(self, prefix: str) -> CommandEvent:
+        message = make_message()
+        message.text = f"{prefix}help"
+        message.reply = mock.AsyncMock()
+        return CommandEvent(
+            message=message, prefix=prefix, invoked_with="help",
+            parsed_args=None, parameters_text="",
+        )
+
+    async def upload(self, ctx: CommandEvent) -> str:
+        uploaded: list[str] = []
+
+        async def fake_upload(text: str, **kwargs) -> str:
+            uploaded.append(text)
+            return "https://borkedbin.example/abc123"
+
+        with mock.patch("bot.cogs.help.upload_to_bin", side_effect=fake_upload):
+            await self.help_cog.help(ctx)
+
+        self.assertEqual(len(uploaded), 1)
+        return uploaded[0]
+
+    async def test_help_on_both_prefixes_is_identical(self) -> None:
+        bot_paste = await self.upload(self.command_event("!"))
+        helper_paste = await self.upload(self.command_event("?"))
+        self.assertEqual(bot_paste, helper_paste)
+
+    async def test_help_lists_commands_from_both_dispatchers(self) -> None:
+        paste = await self.upload(self.command_event("!"))
+
+        self.assertIn("`!alpha`", paste)
+        self.assertIn("`?beta`", paste)
+        self.assertIn("`!gamma/?gamma`", paste)
+
+    async def test_help_with_name_finds_commands_on_either_prefix(self) -> None:
+        for prefix, name in (("!", "beta"), ("?", "alpha")):
+            ctx = self.command_event(prefix)
+            await self.help_cog.help(ctx, command_name=name)
+            reply = ctx.message.reply.await_args.args[0]
+            self.assertIn(f"Usage: ", reply)
+            self.assertIn(name, reply)
+
+            ctx = self.command_event(prefix)
+            await self.help_cog.help(ctx, command_name="gamma")
+            reply = ctx.message.reply.await_args.args[0]
+            self.assertIn("!gamma/?gamma", reply)
+
+    async def test_help_lists_every_match_for_a_shared_name(self) -> None:
+        class SharedCog(Cog):
+            default_dispatchers = Prefixes.BOTH
+
+            @command(name="omega")
+            async def omega(self, ctx: CommandEvent) -> None:
+                pass
+
+        await self.event_manager.add_cog(SharedCog)
+        ctx = self.command_event("!")
+        await self.help_cog.help(ctx, command_name="omega")
+        # The same listener, so it shows once with both prefixes.
+        self.assertEqual(ctx.message.reply.await_count, 1)
+        self.assertIn("!omega/?omega", ctx.message.reply.await_args.args[0])
+
+    async def test_help_shows_both_implementations_of_a_shared_name(self) -> None:
+        class ClashCog(Cog):
+            @command(name="character")
+            async def character(self, ctx: CommandEvent) -> None:
+                """Bot-side character."""
+
+            @command(name="character", prefixes=Prefixes.HELPER)
+            async def helper_character(self, ctx: CommandEvent) -> None:
+                """Helper-side character."""
+
+        await self.event_manager.add_cog(ClashCog)
+        ctx = self.command_event("?")
+        await self.help_cog.help(ctx, command_name="character")
+
+        replies = [call.args[0] for call in ctx.message.reply.await_args_list]
+        self.assertEqual(len(replies), 2)
+        self.assertIn("Usage: !character", replies[0])
+        self.assertIn("Usage: ?character", replies[1])
+
+    async def test_dispatch_of_helper_help_answers(self) -> None:
+        ctx = self.command_event("?")
+        ctx.message.text = "?help gamma"
+        result = await self.event_manager.dispatchers[Dispatcher.HelperCommand].dispatch(
+            self.g_ctx, ctx.message, respond_to_errors=False
+        )
+        self.assertIsNone(result.error)
+        reply = ctx.message.reply.await_args.args[0]
+        self.assertIn("!gamma/?gamma", reply)
 
 
 class RawParameters(AsyncTestCase):

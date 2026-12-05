@@ -16,6 +16,7 @@ class SettingsFromEnv(unittest.TestCase):
     def test_defaults_match_the_old_getenv_calls(self):
         settings = Settings.from_env({})
         self.assertEqual(settings.bot_command_prefix, "!")
+        self.assertEqual(settings.helper_command_prefix, "?")
         self.assertEqual(settings.owner_twitch_username, "abrokecube")
         self.assertEqual(settings.private_server_port, 8080)
         self.assertEqual(settings.watcher_urls, ("http://127.0.0.1:8110",))
@@ -88,6 +89,17 @@ class SettingsFromEnv(unittest.TestCase):
         self.assertEqual(settings.ai_help_researcher_steps_per_steer, 6)
         self.assertEqual(settings.ai_help_invalidator_max_steps, 9)
         self.assertEqual(Settings.from_env({"AI_HELP_UPDATE_NUDGE_SECONDS": "0"}).ai_help_update_nudge_seconds, 0.0)
+
+    def test_command_prefixes_have_their_own_env_names(self):
+        settings = Settings.from_env({
+            "BOT_COMMAND_PREFIX": "!",
+            "HELPER_COMMAND_PREFIX": "?",
+        })
+        self.assertEqual(settings.bot_command_prefix, "!")
+        self.assertEqual(settings.helper_command_prefix, "?")
+        self.assertEqual(
+            Settings.from_env({"HELPER_COMMAND_PREFIX": ";"}).helper_command_prefix, ";"
+        )
 
     def test_flags(self):
         for value, expected in (("1", True), ("true", True), ("TRUE", True), ("0", False), ("", False)):

@@ -116,7 +116,7 @@ class HelpCogTests(AsyncTestCase):
         self.assertEqual(upload_kwargs, {"markdown": True, "title": "Bot Commands"})
 
         # Top command list appears before the separator and detailed sections
-        list_idx = paste.index("- **SamplePublic:** `alpha`")
+        list_idx = paste.index("- **SamplePublic:** `!alpha`")
         sep_idx = paste.index("\n---\n")
         detail_idx = paste.index("## SamplePublic")
         doc_idx = paste.index("Sample feature documentation for public commands.")
@@ -152,7 +152,7 @@ class HelpCogTests(AsyncTestCase):
         reply.assert_awaited_once()
         paste, upload_kwargs = uploaded[0]
         self.assertEqual(upload_kwargs, {"markdown": True, "title": "Bot Commands (All)"})
-        self.assertIn("- **SampleAdmin:** `nuke`", paste)
+        self.assertIn("- **SampleAdmin:** `!nuke`", paste)
         self.assertIn("## SampleAdmin", paste)
         self.assertIn("- **Limited to:** Administrator", paste)
         self.assertIn("aliases: `y`", paste)

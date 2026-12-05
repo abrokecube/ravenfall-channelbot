@@ -57,22 +57,43 @@ class EventManager:
         self.dispatchers.pop(dispatcher._id)
     
     def add_listener(self, listener: BaseListener | Callable[[GlobalContext, BaseEvent], None | Awaitable[None]]):
-        if isinstance(listener, BaseListener):
-            expd_dispatcher = listener.expected_dispatcher
-        else:
-            expd_dispatcher = getattr(listener, "_listener_dispatcher", Dispatcher.Generic)
-        if not expd_dispatcher in self.dispatchers:
+        expected_dispatchers = self._listener_dispatchers(listener)
+        available = [d for d in expected_dispatchers if d in self.dispatchers]
+        if not available:
             raise ValueError(f"No dispatcher exists for listener {listener}")
-        self.dispatchers[expd_dispatcher].add_listener(listener)
-    
+        for dispatcher_id in available:
+            self.dispatchers[dispatcher_id].add_listener(listener)
+
     def remove_listener(self, listener: BaseListener | Callable[[GlobalContext, BaseEvent], None | Awaitable[None]]):
-        if isinstance(listener, BaseListener):
-            expd_dispatcher = listener.expected_dispatcher
-        else:
-            expd_dispatcher = getattr(listener, "_listener_dispatcher", Dispatcher.Generic)
-        if not expd_dispatcher in self.dispatchers:
+        expected_dispatchers = self._listener_dispatchers(listener)
+        available = [d for d in expected_dispatchers if d in self.dispatchers]
+        if not available:
             raise ValueError(f"No dispatcher exists for listener {listener}")
-        self.dispatchers[expd_dispatcher].remove_listener(listener)
+        for dispatcher_id in available:
+            self.dispatchers[dispatcher_id].remove_listener(listener)
+
+    @staticmethod
+    def _listener_dispatchers(listener: BaseListener | Callable) -> tuple[Dispatcher, ...]:
+        """Every dispatcher id a listener wants to be registered on."""
+        if isinstance(listener, BaseListener):
+            return tuple(listener.expected_dispatchers)
+        declared = getattr(listener, "_listener_dispatchers", None)
+        if declared is not None:
+            return tuple(declared)
+        return (getattr(listener, "_listener_dispatcher", Dispatcher.Generic),)
+
+    def command_dispatchers(self) -> List[CommandDispatcher]:
+        """The registered command dispatchers, `!` first, then `?`."""
+        from .enums import COMMAND_DISPATCHER_ORDER
+        return [
+            self.dispatchers[d] for d in COMMAND_DISPATCHER_ORDER
+            if d in self.dispatchers and isinstance(self.dispatchers[d], CommandDispatcher)
+        ]
+
+    def command_prefixes(self) -> List[str]:
+        """The chat prefixes served by the registered command dispatchers."""
+        return [d.prefix for d in self.command_dispatchers()]
+
         
     async def add_cog(self, cog_cls: Type[Cog], **kwargs):
         if cog_cls in self.cogs:
@@ -184,9 +205,18 @@ class EventManager:
         
     async def execute_text(
         self, text: str, event: Optional[MessageEvent] = None,
-        roles: Sequence[UserRole] = [UserRole.USER], capture_responses: bool = False
+        roles: Sequence[UserRole] = [UserRole.USER], capture_responses: bool = False,
+        prefix: str | None = None,
         ) -> CommandExecutionResult:
-        if not Dispatcher.Command in self.dispatchers:
+        dispatcher_id = Dispatcher.Command
+        if prefix is not None:
+            for d in self.command_dispatchers():
+                if d.prefix == prefix:
+                    dispatcher_id = d._id
+                    break
+            else:
+                raise Exception(f"The event manager doesn't have a command dispatcher for the prefix '{prefix}'.")
+        if not dispatcher_id in self.dispatchers:
             raise Exception("The event manager doesn't have a Command dispatcher registered.")
         if event:
             event = dataclasses.replace(event, text=text, author_roles=set(roles))
@@ -211,7 +241,7 @@ class EventManager:
                 responses.append(CommandResponse(text, args, kwargs))
             event.reply = MethodType(message, event)
             event.send = MethodType(message, event)
-        d: CommandDispatcher = self.dispatchers[Dispatcher.Command]
+        d: CommandDispatcher = self.dispatchers[dispatcher_id]
         command_exception = None
         try:
             result = await d.dispatch(
