@@ -22,7 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any, Iterator
 
-from bot.ai_help.client import EXTEND_DEADLINE, TOOL_RESULTS, ToolError
+from bot.ai_help.client import TOOL_RESULTS, ToolError
 from bot.ai_help.scripting import lang
 from bot.ai_help.scripting.pool import ComputeError, ComputePool, game_data, get_pool
 from bot.ai_help.types import Tool
@@ -419,8 +419,7 @@ def make_compute_tool(*, results: bool = False, pool: ComputePool | None = None)
 
     It is the closest thing to a script tool any agent gets, and it still runs no Python:
     `scripting/lang.py` interprets the AST itself, in a worker process from
-    `scripting/pool.py`, so a long script never blocks the bot. Before it runs, the tool
-    extends the `!ask` deadline (`EXTEND_DEADLINE`) so a long script isn't cut off.
+    `scripting/pool.py`, so a long script never blocks the bot.
 
     Args:
         results: Whether the calling agent's loop names its tool results (`r1`, ...), so
@@ -437,9 +436,6 @@ def make_compute_tool(*, results: bool = False, pool: ComputePool | None = None)
         if results:
             store = TOOL_RESULTS.get() or {}
             named = {name: store[name] for name in set(_RESULT_REF.findall(str(expression))) if name in store}
-        extend = EXTEND_DEADLINE.get()
-        if extend is not None:
-            extend(runner.timeout + 30)
         try:
             return await runner.run(expression, named or None)
         except ComputeError as e:

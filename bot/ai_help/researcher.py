@@ -985,7 +985,6 @@ class CodeResearcher:
         paste: Uploads a paste and returns its URL.
         max_steps: Tool-calling turns allowed.
         steps_per_steer: Extra turns granted per caller steer.
-        timeout: Seconds a job may take in all.
         transcripts_dir: Where research transcripts go.
         data_agent: Optional DataAgent whose read-only live-data tools the
             researcher also gets (for hybrid live-state + code-mechanic jobs).
@@ -1004,7 +1003,6 @@ class CodeResearcher:
         wiki: WikiStore | None = None,
         max_steps: int = 20,
         steps_per_steer: int = RESEARCHER_STEPS_PER_STEER,
-        timeout: float = 1200,
         transcripts_dir: str | None = None,
         data_agent: DataAgent | None = None,
     ):
@@ -1018,7 +1016,6 @@ class CodeResearcher:
         self.wiki = wiki
         self.max_steps = max_steps
         self.steps_per_steer = steps_per_steer
-        self.timeout = timeout
         self.transcripts_dir = transcripts_dir
         self.data_agent = data_agent
 
@@ -1342,81 +1339,76 @@ class CodeResearcher:
         answer = ""
         outcome = "answered"
         try:
-            async with asyncio.timeout(self.timeout):
-                answer = await run_agent_loop(
-                    self.client,
-                    model=self.model,
-                    messages=messages,
-                    tools=tools,
-                    max_steps=self.max_steps,
-                    session_id=f"research-{job.id}",
-                    transcript=transcript,
-                    agent="researcher",
-                    drain_steer=job.drain_steers,
-                    steps_per_steer=self.steps_per_steer,
-                )
-                has_code_read = any(f.startswith(CODE_SOURCE_PREFIXES) for f in session.read_files)
-                if answer and not state["notes_written"] and has_code_read:
-                    write_tools = [t for t in tools if t.name in ("kb_write_note", "kb_edit_note")]
-                    if job.mode == "audit":
-                        wrap_prompt = (
-                            "You finished auditing without updating a knowledge base note. "
-                            "If you found any inaccuracy or missing detail in the existing note, "
-                            "call kb_edit_note (or kb_write_note for a rewrite) now, citing only files you read with src_read, to fix it. "
-                            "If the existing note was already accurate and needs no changes, reply 'no changes needed'."
-                        )
-                    else:
-                        wrap_prompt = (
-                            "You answered the question without saving a knowledge base note. "
-                            "Call kb_write_note now (or kb_edit_note to add to an existing note) to save your verified "
-                            "findings, citing only files you read with src_read, so future questions can use it."
-                        )
-                    messages.append({"role": "user", "content": wrap_prompt})
-                    try:
-                        __ = await run_agent_loop(
-                            self.client,
-                            model=self.model,
-                            messages=messages,
-                            tools=write_tools,
-                            max_steps=2,
-                            session_id=f"research-{job.id}",
-                            transcript=transcript,
-                            agent="researcher",
-                        )
-                    except Exception:
-                        logger.warning("Researcher wrap-up kb_write_note failed for job %s", job.id, exc_info=True)
-                first_budget = reply_budget(first.context.caller_username) if first else 450
-                if doc is not None and not doc.is_empty() and job.live_subscribers():
-                    job.draft_title = normalize_title(doc.title) or normalize_title(job.label) or "Document"
-                    job.draft_content = doc.content
-                    answer = strip_document_placeholder(answer)
-                    transcript.event(
-                        "document_handoff",
-                        title=job.draft_title,
-                        bytes=doc.byte_size(),
-                        to_subscribers=len(job.live_subscribers()),
+            answer = await run_agent_loop(
+                self.client,
+                model=self.model,
+                messages=messages,
+                tools=tools,
+                max_steps=self.max_steps,
+                session_id=f"research-{job.id}",
+                transcript=transcript,
+                agent="researcher",
+                drain_steer=job.drain_steers,
+                steps_per_steer=self.steps_per_steer,
+            )
+            has_code_read = any(f.startswith(CODE_SOURCE_PREFIXES) for f in session.read_files)
+            if answer and not state["notes_written"] and has_code_read:
+                write_tools = [t for t in tools if t.name in ("kb_write_note", "kb_edit_note")]
+                if job.mode == "audit":
+                    wrap_prompt = (
+                        "You finished auditing without updating a knowledge base note. "
+                        "If you found any inaccuracy or missing detail in the existing note, "
+                        "call kb_edit_note (or kb_write_note for a rewrite) now, citing only files you read with src_read, to fix it. "
+                        "If the existing note was already accurate and needs no changes, reply 'no changes needed'."
                     )
                 else:
-                    answer, paste_url = await finalize_document_reply(
-                        doc=doc,
-                        reply=answer,
-                        paste=self.paste,
-                        fallback_title=f"Research: {job.label}",
-                        budget=first_budget,
-                        client=self.client,
+                    wrap_prompt = (
+                        "You answered the question without saving a knowledge base note. "
+                        "Call kb_write_note now (or kb_edit_note to add to an existing note) to save your verified "
+                        "findings, citing only files you read with src_read, so future questions can use it."
+                    )
+                messages.append({"role": "user", "content": wrap_prompt})
+                try:
+                    __ = await run_agent_loop(
+                        self.client,
                         model=self.model,
                         messages=messages,
-                        tools=tools,
+                        tools=write_tools,
+                        max_steps=2,
                         session_id=f"research-{job.id}",
                         transcript=transcript,
                         agent="researcher",
                     )
-                    if paste_url:
-                        state["pastes"] += 1
-        except TimeoutError:
-            outcome = "timeout"
-            transcript.error("research timed out")
-            raise
+                except Exception:
+                    logger.warning("Researcher wrap-up kb_write_note failed for job %s", job.id, exc_info=True)
+            first_budget = reply_budget(first.context.caller_username) if first else 450
+            if doc is not None and not doc.is_empty() and job.live_subscribers():
+                job.draft_title = normalize_title(doc.title) or normalize_title(job.label) or "Document"
+                job.draft_content = doc.content
+                answer = strip_document_placeholder(answer)
+                transcript.event(
+                    "document_handoff",
+                    title=job.draft_title,
+                    bytes=doc.byte_size(),
+                    to_subscribers=len(job.live_subscribers()),
+                )
+            else:
+                answer, paste_url = await finalize_document_reply(
+                    doc=doc,
+                    reply=answer,
+                    paste=self.paste,
+                    fallback_title=f"Research: {job.label}",
+                    budget=first_budget,
+                    client=self.client,
+                    model=self.model,
+                    messages=messages,
+                    tools=tools,
+                    session_id=f"research-{job.id}",
+                    transcript=transcript,
+                    agent="researcher",
+                )
+                if paste_url:
+                    state["pastes"] += 1
         except asyncio.CancelledError:
             outcome = "cancelled"
             raise

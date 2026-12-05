@@ -1671,7 +1671,7 @@ class CodeResearcherTests(AsyncTestCase):
             return {"game_version": "v1.2", "ravennest_sha": "abc1234", "ravenbot_sha": None}
 
         return CodeResearcher(client, "big", self.kb, self.sandbox, versions=versions, max_steps=6,
-                              timeout=30, transcripts_dir=str(self.logs), data_agent=data_agent)
+                              transcripts_dir=str(self.logs), data_agent=data_agent)
 
     def job(self) -> ResearchJob:
         return ResearchJob("job1", "sailing exp formula", "kb miss", None, [requester("alice", "1")], "k", 0.0)
@@ -1721,7 +1721,7 @@ class CodeResearcherTests(AsyncTestCase):
             })),
             text("Saved."),
         ])
-        researcher = CodeResearcher(client, "big", self.kb, self.sandbox, max_steps=1, timeout=30)
+        researcher = CodeResearcher(client, "big", self.kb, self.sandbox, max_steps=1)
         answer = await researcher.run(self.job())
         self.assertEqual(answer, "Sailing exp is level x 25.")
         note = await self.kb.read_note("game/sailing-exp.md")
@@ -2851,14 +2851,13 @@ class CogTests(AsyncTestCase):
         bot_entries = [e for e in self.service.history.snapshot("100") if e.is_bot]
         self.assertEqual([e.text for e in bot_entries], ["Each boss rolls loot 3 times."])
 
-    async def test_ask_defers_past_frontend_timeout_and_finishes_followup_calls(self):
+    async def test_ask_posts_still_working_notice_and_finishes_followup_calls(self):
         from bot.ai_help.service import DEFERRED_REPLY
 
         self.service.settings = dataclasses.replace(
             self.service.settings,
             ai_help_update_nudge_seconds=0.0,
             ai_help_frontend_timeout_seconds=0.03,
-            ai_help_deferred_timeout_seconds=5.0,
         )
         release_data = asyncio.Event()
 
@@ -2890,24 +2889,32 @@ class CogTests(AsyncTestCase):
         bot_entries = [e for e in self.service.history.snapshot("100") if e.is_bot]
         self.assertEqual([e.text for e in bot_entries], ["None of the new headwear has a built-in Mining bonus."])
 
-    async def test_ask_hits_hard_timeout_past_deferred_limit(self):
-        from bot.ai_help.service import DEFERRED_REPLY, TIMEOUT_REPLY
+    async def test_slow_ask_has_no_time_limit(self):
+        # Only tools time out: a slow model turn keeps the ask open until it answers.
+        from bot.ai_help.service import DEFERRED_REPLY
 
         self.service.settings = dataclasses.replace(
             self.service.settings,
             ai_help_update_nudge_seconds=0.0,
             ai_help_frontend_timeout_seconds=0.02,
-            ai_help_deferred_timeout_seconds=0.06,
         )
-        never = asyncio.Event()
+        release = asyncio.Event()
 
-        async def stuck(_messages: list[dict]) -> object:
-            await never.wait()
-            return text("never")
+        async def slow(_messages: list[dict]) -> object:
+            await release.wait()
+            return text("Finally answered.")
 
-        self.client.script["small"] += [stuck]
-        replies = await self.dispatch("!ask stuck question?", msg_id="a-stuck")
-        self.assertEqual(replies, [DEFERRED_REPLY, TIMEOUT_REPLY])
+        async def release_later() -> None:
+            await asyncio.sleep(0.3)
+            release.set()
+
+        self.client.script["small"] += [slow]
+        releaser = asyncio.create_task(release_later())
+        try:
+            replies = await self.dispatch("!ask slow question?", msg_id="a-slow")
+        finally:
+            await releaser
+        self.assertEqual(replies, [DEFERRED_REPLY, "Finally answered."])
 
     async def test_cog_steers_active_user_session_silently_and_isolates_other_users(self):
         self.service.settings = dataclasses.replace(

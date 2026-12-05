@@ -453,11 +453,6 @@ def _serialize_result(result: Any) -> str:
 # subagent's loop, which runs in its own task, never sees or changes its parent's results.
 TOOL_RESULTS: ContextVar[dict[str, Any] | None] = ContextVar("ai_help_tool_results", default=None)
 
-# Set by the `!ask` service while it runs a question: called with a number of seconds, it
-# pushes the ask's deadline to at least that far from now (never earlier). The compute tool
-# calls it before a script so a long script isn't cut off by the ask's timeout.
-EXTEND_DEADLINE: ContextVar[Callable[[float], None] | None] = ContextVar("ai_help_extend_deadline", default=None)
-
 # Tools whose results are not data to compute on: they get no name.
 UNNAMED_TOOLS = frozenset({
     "compute", "eval_math", "document", "get_current_time", "leave_feedback", "send_chat_update",

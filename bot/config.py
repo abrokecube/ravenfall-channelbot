@@ -104,9 +104,7 @@ class Settings:
     ai_help_ravennest_sync_interval_minutes: int = 180
     ai_help_ravenbot_sync_interval_minutes: int = 180
     ai_help_frontend_timeout_seconds: int = 60
-    ai_help_deferred_timeout_seconds: int = 240
     ai_help_update_nudge_seconds: float = 5.0
-    ai_help_researcher_timeout_seconds: int = 1200
     ai_help_compute_timeout_seconds: int = 60
     ai_help_compute_memory_mb: int = 512
     ai_help_compute_workers: int = 2
@@ -230,8 +228,6 @@ _AI_HELP_INT_FIELDS = (
     ("ai_help_ravennest_sync_interval_minutes", "AI_HELP_RAVENNEST_SYNC_INTERVAL_MINUTES"),
     ("ai_help_ravenbot_sync_interval_minutes", "AI_HELP_RAVENBOT_SYNC_INTERVAL_MINUTES"),
     ("ai_help_frontend_timeout_seconds", "AI_HELP_FRONTEND_TIMEOUT_SECONDS"),
-    ("ai_help_deferred_timeout_seconds", "AI_HELP_DEFERRED_TIMEOUT_SECONDS"),
-    ("ai_help_researcher_timeout_seconds", "AI_HELP_RESEARCHER_TIMEOUT_SECONDS"),
     ("ai_help_compute_timeout_seconds", "AI_HELP_COMPUTE_TIMEOUT_SECONDS"),
     ("ai_help_compute_memory_mb", "AI_HELP_COMPUTE_MEMORY_MB"),
     ("ai_help_compute_workers", "AI_HELP_COMPUTE_WORKERS"),

@@ -351,7 +351,7 @@ class ChildSessionTests(AsyncTestCase):
             return text("Sailing exp is level x 25.")
 
         researcher = CodeResearcher(
-            ScriptedClient([gated]), "big", self.kb, self.sandbox, max_steps=3, timeout=30,
+            ScriptedClient([gated]), "big", self.kb, self.sandbox, max_steps=3,
             transcripts_dir=str(self.logs),
         )
         queue = ResearchQueue(researcher.run)
@@ -403,7 +403,7 @@ class ChildSessionTests(AsyncTestCase):
 
     async def test_live_parent_gets_the_answer_and_research_records_delivery(self) -> None:
         researcher = CodeResearcher(
-            ScriptedClient([text("Verified.")]), "big", self.kb, self.sandbox, max_steps=3, timeout=30,
+            ScriptedClient([text("Verified.")]), "big", self.kb, self.sandbox, max_steps=3,
             transcripts_dir=str(self.logs),
         )
         queue = ResearchQueue(researcher.run)

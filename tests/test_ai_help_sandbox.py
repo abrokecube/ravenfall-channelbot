@@ -17,7 +17,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from bot.ai_help.client import EXTEND_DEADLINE, TOOL_RESULTS
+from bot.ai_help.client import TOOL_RESULTS
 from bot.ai_help.scripting import lang
 from bot.ai_help.scripting.pool import ComputeError, ComputePool, game_data
 from bot.ai_help.sandbox import (
@@ -979,15 +979,9 @@ class ComputePoolTests(AsyncTestCase):
         self.pool._checkin(worker, healthy=True)
         self.assertEqual(await self.pool.run("5"), {"result": "5"})
 
-    async def test_compute_tool_extends_the_ask_deadline(self):
-        calls = []
-        token = EXTEND_DEADLINE.set(calls.append)
-        try:
-            tool = make_compute_tool(pool=self.pool)
-            self.assertEqual(await tool.handler(expression="1 + 1"), {"result": "2"})
-        finally:
-            EXTEND_DEADLINE.reset(token)
-        self.assertEqual(calls, [self.pool.timeout + 30])
+    async def test_compute_tool_runs_and_states_its_timeout(self):
+        tool = make_compute_tool(pool=self.pool)
+        self.assertEqual(await tool.handler(expression="1 + 1"), {"result": "2"})
         self.assertIn("2 seconds", tool.description)
 
     async def test_compute_tool_sends_only_referenced_results(self):

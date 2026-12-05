@@ -21,7 +21,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Coroutine, TypeVar
 
 from bot.ai_help.client import (
-    EXTEND_DEADLINE,
     AiClientError,
     AiUnavailableError,
     CircuitBreaker,
@@ -84,12 +83,10 @@ CLEANUP_INTERVAL_SECONDS = 6 * 3600
 MAX_STEERS_PER_SESSION = 3
 MAX_CONCURRENT_SESSIONS_PER_USER = 3
 MAX_WAITING_SESSIONS_PER_USER = 3
-PARKED_TIMEOUT_SLACK_SECONDS = 60
 STEER_LIMIT_REPLY = "Still finishing your earlier question — wait a moment before adding more."
 SESSION_LIMIT_REPLY = "You already have several questions running — wait for one to finish first."
 COOLDOWN_REPLY = "AI help is on a short break (usage limit). Try again in a few minutes."
 ERROR_REPLY = "Sorry, I couldn't answer that right now."
-TIMEOUT_REPLY = "Sorry, that took too long. Try a simpler question."
 DEFERRED_REPLY = "This is taking a bit longer than usual — still looking into it, I'll reply as soon as I have the answer."
 RESEARCH_DEFAULT_REPLY = "I don't have up-to-date notes on that, so I'm checking the game code. I'll ping you shortly."
 
@@ -264,7 +261,6 @@ class AiHelpService:
                 versions=self.syncer.stamps, paste=self.paste, memory=self.memory, wiki=self.wiki,
                 max_steps=s.ai_help_researcher_max_steps,
                 steps_per_steer=s.ai_help_researcher_steps_per_steer,
-                timeout=s.ai_help_researcher_timeout_seconds,
                 transcripts_dir=self.transcripts_dir,
                 data_agent=self.data_agent,
             )
@@ -984,9 +980,9 @@ class AiHelpService:
             question: The chatter's question.
             on_update: Posts a sanitized mid-work chat update when there is no
                 session reply channel (the session's latest reply wins).
-            on_deferred: Optional callback invoked with a sanitized defer notice if
-                the orchestrator is still working past `ai_help_frontend_timeout_seconds`,
-                allowing the ask to continue up to `ai_help_deferred_timeout_seconds`.
+            on_deferred: Optional callback invoked with a sanitized "still working" notice
+                if the orchestrator is still working after `ai_help_frontend_timeout_seconds`
+                and isn't parked on a background check. The ask itself has no time limit.
             session: Optional `AskSession` registered via `try_open_if_idle()` or `route_or_begin()`.
             route_decision: Optional `RouteDecision` recorded on the new session's transcript.
 
@@ -1043,34 +1039,26 @@ class AiHelpService:
             if not recent_sessions:
                 recent_sessions = None
 
-        soft_timeout = float(self.settings.ai_help_frontend_timeout_seconds)
-        hard_timeout = float(self.settings.ai_help_deferred_timeout_seconds)
-        can_defer = on_deferred is not None and soft_timeout > 0 and hard_timeout > soft_timeout
-        effective_timeout = hard_timeout if can_defer else soft_timeout
+        # No time limit on the ask: only tools time out. The "still working" notice
+        # goes out once after `ai_help_frontend_timeout_seconds`, unless parked on a
+        # background check (that park already told the chatter they'll be pinged).
+        notice_after = float(self.settings.ai_help_frontend_timeout_seconds)
+        can_defer = on_deferred is not None and notice_after > 0
         ask_done = False
         sending_defer = False
         parked = False
         defer_task: asyncio.Task[None] | None = None
 
         def _on_park(children: list[str]) -> None:
-            """Suspend the frontend timeouts while parked on background code checks."""
+            """Suppress the "still working" notice while parked on background code checks."""
             nonlocal parked
             parked = True
             logger.debug("!ask parked on background checks: %s", ", ".join(children))
-            try:
-                loop_time = asyncio.get_running_loop().time()
-                timeout_cm.reschedule(
-                    loop_time
-                    + float(self.settings.ai_help_researcher_timeout_seconds)
-                    + PARKED_TIMEOUT_SLACK_SECONDS
-                )
-            except (RuntimeError, ValueError):
-                pass
 
         async def _send_deferred() -> None:
             nonlocal sending_defer
             try:
-                await asyncio.sleep(soft_timeout)
+                await asyncio.sleep(notice_after)
                 if ask_done or parked:
                     return
                 notice = sanitize(DEFERRED_REPLY, budget)
@@ -1078,7 +1066,7 @@ class AiHelpService:
                     return
                 sending_defer = True
                 outcome.deferred_reply = notice
-                transcript.event("deferred", after_s=soft_timeout, text=notice)
+                transcript.event("deferred", after_s=notice_after, text=notice)
                 await transcript.flush()
                 reply_fn = (session.latest_reply() if session is not None else None) or on_deferred
                 assert reply_fn is not None
@@ -1092,32 +1080,19 @@ class AiHelpService:
         if can_defer:
             defer_task = asyncio.create_task(_send_deferred(), name="ai-help-deferred")
 
-        def _extend_deadline(seconds: float) -> None:
-            """Let a long compute script finish: push the deadline to at least `seconds` from now."""
-            try:
-                target = asyncio.get_running_loop().time() + seconds
-                when = timeout_cm.when()
-                if when is not None and when < target:
-                    timeout_cm.reschedule(target)
-            except (RuntimeError, ValueError):
-                pass
-
-        timeout_cm = asyncio.timeout(effective_timeout)
         result: AskResult | None = None
-        deadline_token = EXTEND_DEADLINE.set(_extend_deadline)
         try:
-            async with timeout_cm:
-                result = await self.orchestrator.ask(
-                    ctx,
-                    question,
-                    transcript,
-                    history=history,
-                    on_update=on_update,
-                    update_nudge=self.settings.ai_help_update_nudge_seconds,
-                    session=session,
-                    on_park=_on_park,
-                    recent_sessions=recent_sessions,
-                )
+            result = await self.orchestrator.ask(
+                ctx,
+                question,
+                transcript,
+                history=history,
+                on_update=on_update,
+                update_nudge=self.settings.ai_help_update_nudge_seconds,
+                session=session,
+                on_park=_on_park,
+                recent_sessions=recent_sessions,
+            )
             outcome.research = result.research
             outcome.paste_url = result.paste_url
             text = result.reply.strip()
@@ -1134,10 +1109,6 @@ class AiHelpService:
             transcript.error(repr(e))
             outcome.reason = "quota"
             reply = sanitize(COOLDOWN_REPLY, budget)
-        except TimeoutError:
-            transcript.error("timeout")
-            outcome.reason = "timeout"
-            reply = sanitize(TIMEOUT_REPLY, budget)
         except AiClientError as e:
             transcript.error(repr(e))
             outcome.reason = "error"
@@ -1148,7 +1119,6 @@ class AiHelpService:
             outcome.reason = "error"
             reply = sanitize(ERROR_REPLY, budget)
         finally:
-            EXTEND_DEADLINE.reset(deadline_token)
             ask_done = True
             self.release_session(ctx, session)
             if defer_task is not None and not defer_task.done():
