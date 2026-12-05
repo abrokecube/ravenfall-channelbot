@@ -13,6 +13,10 @@ from math import inf
 import aiohttp
 
 from bot.config import get_settings
+from bot.clients.session import get_session
+import logging
+
+logger = logging.getLogger(__name__)
 
 
 
@@ -347,16 +351,82 @@ async def upload_to_bin(
         markdown: When True and using borkedbin, upload as rendered Markdown.
         title: Optional paste title (supported by borkedbin).
 
+    When the provider fails (no URL or an error), the text goes to rentry.co, and
+    when rentry fails too, to pastes.dev, as raw text even for Markdown. Each
+    pastebin is tried once.
+
     Returns:
-        The URL of the uploaded paste, or None if the upload failed.
+        The URL of the uploaded paste, or None if every upload failed.
     """
     provider = get_settings().pastebin_provider
-    if provider == "pastes":
-        return await upload_to_pastes(text)
-    elif provider == "borkedbin":
-        return await upload_to_borkedbin(text, markdown=markdown, title=title)
-    else:
+    uploaders = {
+        "pastes": lambda: upload_to_pastes(text),
+        "borkedbin": lambda: upload_to_borkedbin(text, markdown=markdown, title=title),
+        "rentry": lambda: upload_to_rentry(text, markdown=markdown, title=title),
+    }
+    if provider not in uploaders:
         raise ValueError(f"Invalid pastebin provider: {provider}")
+    order = [provider] + [p for p in ("rentry", "pastes") if p != provider]
+    for name in order:
+        try:
+            url = await uploaders[name]()
+        except Exception:
+            logger.warning("Upload to %s failed", name, exc_info=True)
+            continue
+        if url:
+            if name != provider:
+                logger.info("Uploaded to %s after %s failed", name, provider)
+            return url
+        logger.warning("Upload to %s returned no URL", name)
+    return None
+
+
+RENTRY_URL = "https://rentry.co"
+
+
+async def upload_to_rentry(
+    text: str,
+    *,
+    markdown: bool = False,
+    title: str | None = None,
+) -> str | None:
+    """Upload text or markdown to rentry.co, which always renders Markdown.
+
+    Plain text goes in a code block so its lines stay as they are. Rentry has no
+    title field, so a Markdown paste that doesn't start with a heading gets the
+    title as one.
+
+    Returns:
+        The URL of the created paste, or None if rentry refused it.
+    """
+    if markdown:
+        if title and not text.lstrip().startswith("#"):
+            text = f"# {title}\n\n{text}"
+    else:
+        longest = max((len(m) for m in re.findall(r"`+", text)), default=0)
+        fence = "`" * max(3, longest + 1)
+        text = f"{fence}\n{text}\n{fence}"
+    session = get_session()
+    # The session keeps no cookies, so the CSRF cookie is passed by hand.
+    async with session.get(RENTRY_URL) as r:
+        await r.read()
+        cookie = r.cookies.get("csrftoken")
+    if cookie is None:
+        return None
+    token = cookie.value
+    async with session.post(
+        f"{RENTRY_URL}/api/new",
+        headers={"Referer": RENTRY_URL, "Cookie": f"csrftoken={token}"},
+        data={"csrfmiddlewaretoken": token, "text": text},
+    ) as r:
+        if r.status != 200:
+            await r.read()
+            return None
+        body = await r.json(content_type=None)
+    if str(body.get("status")) != "200":
+        logger.warning("Rentry refused the paste: %s", body.get("content"))
+        return None
+    return body.get("url")
 
 async def upload_to_pastes(text: str):
     async with aiohttp.ClientSession() as s:

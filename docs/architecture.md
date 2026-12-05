@@ -170,8 +170,9 @@ event loop, because twitchAPI runs chat and each EventSub websocket on its own
 thread and loop, and commands run on those loops. Each request still
 opens its own connection, because the game's query server hasn't been tested with
 reused connections, and there's no connection limit, so the middleman isn't
-throttled. `utils/utils.py` (pastebins), `utils/websocket_client.py` and `ravenpy/`
-keep their own sessions.
+throttled. `utils/utils.py` (the pastes.dev and borkedbin uploads), `utils/websocket_client.py`
+and `ravenpy/` keep their own sessions. `upload_to_bin` falls back to rentry.co (on the
+shared session), then to pastes.dev, when the configured pastebin fails.
 
 ## Town state
 

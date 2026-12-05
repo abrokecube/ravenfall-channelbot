@@ -15,6 +15,7 @@ from bot.commands.enums import BucketType, UserRole
 from bot.commands.event_manager import EventManager
 from bot.commands.events import CommandEvent, MessageEvent
 from bot.commands.global_context import GlobalContext
+from utils import utils
 from utils.utils import upload_to_borkedbin
 from tests.async_case import AsyncTestCase
 
@@ -228,6 +229,110 @@ class BorkedBinUploadTests(AsyncTestCase):
             headers={"X-Api-Key": "secret-key"},
             json={"content": "# Hello", "title": "Bot Commands"},
         )
+
+
+def _response(status: int = 200, json_body=None, cookies=None):
+    response = mock.MagicMock()
+    response.status = status
+    response.json = mock.AsyncMock(return_value=json_body)
+    response.read = mock.AsyncMock(return_value=b"")
+    response.cookies = cookies or {}
+    cm = mock.MagicMock()
+    cm.__aenter__ = mock.AsyncMock(return_value=response)
+    cm.__aexit__ = mock.AsyncMock(return_value=False)
+    return cm
+
+
+class RentryUploadTests(AsyncTestCase):
+    def _session(self, post_body=None, token="tok123"):
+        cookie = mock.Mock(value=token)
+        session = mock.MagicMock()
+        session.get.return_value = _response(cookies={"csrftoken": cookie} if token else {})
+        session.post.return_value = _response(
+            json_body=post_body or {"status": "200", "content": "OK", "url": "https://rentry.co/abc"}
+        )
+        return session
+
+    async def test_rentry_posts_text_with_the_csrf_token(self) -> None:
+        session = self._session()
+        with mock.patch("utils.utils.get_session", return_value=session):
+            url = await utils.upload_to_rentry("a\nb", markdown=False)
+
+        self.assertEqual(url, "https://rentry.co/abc")
+        kwargs = session.post.call_args.kwargs
+        self.assertEqual(kwargs["data"]["csrfmiddlewaretoken"], "tok123")
+        self.assertEqual(kwargs["data"]["text"], "```\na\nb\n```")
+        self.assertEqual(kwargs["headers"]["Cookie"], "csrftoken=tok123")
+
+    async def test_rentry_markdown_gets_title_heading(self) -> None:
+        session = self._session()
+        with mock.patch("utils.utils.get_session", return_value=session):
+            await utils.upload_to_rentry("body", markdown=True, title="Bot Commands")
+            await utils.upload_to_rentry("# Own heading", markdown=True, title="Bot Commands")
+
+        texts = [c.kwargs["data"]["text"] for c in session.post.call_args_list]
+        self.assertEqual(texts, ["# Bot Commands\n\nbody", "# Own heading"])
+
+    async def test_rentry_refusal_returns_none(self) -> None:
+        session = self._session(post_body={"status": "400", "content": "bad"})
+        with mock.patch("utils.utils.get_session", return_value=session):
+            self.assertIsNone(await utils.upload_to_rentry("x"))
+
+    async def test_upload_to_bin_falls_back_to_rentry(self) -> None:
+        settings = mock.Mock(pastebin_provider="borkedbin")
+        for primary in (mock.AsyncMock(return_value=None), mock.AsyncMock(side_effect=RuntimeError("down"))):
+            rentry = mock.AsyncMock(return_value="https://rentry.co/abc")
+            with (
+                mock.patch("utils.utils.get_settings", return_value=settings),
+                mock.patch("utils.utils.upload_to_borkedbin", primary),
+                mock.patch("utils.utils.upload_to_rentry", rentry),
+            ):
+                url = await utils.upload_to_bin("# Hi", markdown=True, title="T")
+            self.assertEqual(url, "https://rentry.co/abc")
+            rentry.assert_awaited_once_with("# Hi", markdown=True, title="T")
+
+    async def test_upload_to_bin_skips_rentry_when_primary_works(self) -> None:
+        settings = mock.Mock(pastebin_provider="pastes")
+        rentry = mock.AsyncMock()
+        with (
+            mock.patch("utils.utils.get_settings", return_value=settings),
+            mock.patch("utils.utils.upload_to_pastes", mock.AsyncMock(return_value="https://pastes.dev/x")),
+            mock.patch("utils.utils.upload_to_rentry", rentry),
+        ):
+            self.assertEqual(await utils.upload_to_bin("x"), "https://pastes.dev/x")
+        rentry.assert_not_awaited()
+
+    async def test_upload_to_bin_falls_back_to_pastes_after_rentry(self) -> None:
+        for provider in ("borkedbin", "rentry"):
+            pastes = mock.AsyncMock(return_value="https://pastes.dev/x")
+            with (
+                mock.patch("utils.utils.get_settings", return_value=mock.Mock(pastebin_provider=provider)),
+                mock.patch("utils.utils.upload_to_borkedbin", mock.AsyncMock(return_value=None)),
+                mock.patch("utils.utils.upload_to_rentry", mock.AsyncMock(side_effect=RuntimeError("down"))),
+                mock.patch("utils.utils.upload_to_pastes", pastes),
+            ):
+                url = await utils.upload_to_bin("# Hi", markdown=True, title="T")
+            self.assertEqual(url, "https://pastes.dev/x")
+            pastes.assert_awaited_once_with("# Hi")
+
+    async def test_upload_to_bin_tries_pastes_once(self) -> None:
+        pastes = mock.AsyncMock(return_value=None)
+        with (
+            mock.patch("utils.utils.get_settings", return_value=mock.Mock(pastebin_provider="pastes")),
+            mock.patch("utils.utils.upload_to_rentry", mock.AsyncMock(return_value=None)),
+            mock.patch("utils.utils.upload_to_pastes", pastes),
+        ):
+            self.assertIsNone(await utils.upload_to_bin("x"))
+        pastes.assert_awaited_once()
+
+    async def test_upload_to_bin_returns_none_when_both_fail(self) -> None:
+        settings = mock.Mock(pastebin_provider="pastes")
+        with (
+            mock.patch("utils.utils.get_settings", return_value=settings),
+            mock.patch("utils.utils.upload_to_pastes", mock.AsyncMock(return_value=None)),
+            mock.patch("utils.utils.upload_to_rentry", mock.AsyncMock(side_effect=RuntimeError("down"))),
+        ):
+            self.assertIsNone(await utils.upload_to_bin("x"))
 
 
 if __name__ == "__main__":
