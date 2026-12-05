@@ -4,6 +4,7 @@ from collections import defaultdict
 from typing import Sequence
 import inspect
 import logging
+from utils.strutils import strip_markdown
 
 from ..commands.cog import Cog
 from ..commands.decorators import command, parameter
@@ -328,7 +329,7 @@ class HelpCog(Cog):
 
         sections: list[str] = [
             "# Commands",
-            f"Use {self._help_invocations()} <command> [arg] in chat for details on a specific command.",
+            f"Use `{self._help_invocations()}` <command> [arg] in chat for details on a specific command.",
         ]
 
         # Top section: categorized command list
@@ -361,7 +362,7 @@ class HelpCog(Cog):
         """Build a single-line usage and help summary for one command."""
         prefixes = _command_prefixes(command, ctx.prefix)
         command_name = invoked_name
-        return f"Usage: {command.get_help_text(prefixes, command_name)}"
+        return strip_markdown(f"Usage: {command.get_help_text(prefixes, command_name)}")
 
     def build_arg_info_single_line(
         self,
@@ -376,12 +377,12 @@ class HelpCog(Cog):
         param_data = command.parameters_map.get(matched_arg_name)
         if not param_data:
             return f"Argument '{arg_name}' not found in command '{command.name}'."
-        return param_data.get_help_text(arg_name)
+        return strip_markdown(param_data.get_help_text(arg_name))
 
     def _help_invocations(self) -> str:
-        """`!help`/`?help` for every command dispatcher, identical from either."""
+        """!help/?help for every command dispatcher, identical from either. Plain text, for chat."""
         prefixes = self.event_manager.command_prefixes() or ["!"]
-        return f"`{'/'.join(f'{p}help' for p in prefixes)}`"
+        return "/".join(f"{p}help" for p in prefixes)
 
     def _find_commands(self, command_name: str) -> list[tuple[CommandDispatcher, str, str]]:
         """Look a command up in every command dispatcher; one entry per match."""

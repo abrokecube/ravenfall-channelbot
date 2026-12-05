@@ -1,3 +1,12 @@
+import re
+
+_CODE_FENCE = re.compile(r"^[ \t]*(```|~~~)[^\n]*$", re.MULTILINE)
+_MD_LINK = re.compile(r"\[([^\]\n]+)\]\((https?://[^)\s]+)\)")
+_BOLD = re.compile(r"(\*\*|__)(?=\S)(.+?)(?<=\S)\1")
+_ITALIC = re.compile(r"(?<![\w*])(\*|_)(?=[^\s*_])(.+?)(?<=[^\s*_])\1(?![\w*])")
+_LINE_MARKER = re.compile(r"^[ \t]*(?:#{1,6}[ \t]+|>[ \t]?|[-*+][ \t]+)", re.MULTILINE)
+
+
 def strjoin(connecting_char: str, *strings: str, before_end: str | None=None, include_conn_char_before_end=False):
     str_list = [str(x) for x in strings if x]
     if len(str_list) > 1 and before_end is not None:
@@ -187,3 +196,14 @@ def truncate_by_bytes(s: str, max_bytes: int, start_byte: int = 0, encoding: str
     
     return truncated.decode(encoding, errors='ignore')
 
+
+def strip_markdown(text: str) -> str:
+    """Removes the Markdown Twitch would show as-is: code marks, bold, italics,
+    headings, list markers, quotes and `[text](url)` links (kept as `text (url)`)."""
+    text = _CODE_FENCE.sub("", text)
+    text = text.replace("`", "")
+    text = _MD_LINK.sub(r"\1 (\2)", text)
+    text = _BOLD.sub(r"\2", text)
+    text = _ITALIC.sub(r"\2", text)
+    text = _LINE_MARKER.sub("", text)
+    return text

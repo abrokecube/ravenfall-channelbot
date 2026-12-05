@@ -34,8 +34,8 @@ class SamplePublicCog(Cog):
         Extra detail about alpha.
 
         Args:
-            target: Target name to act on.
-            verbose: Show extra output.
+            target: Target name to act on, such as `bob`.
+            verbose: Show **extra** output.
         """
 
     @command(name="secret", hidden=True)
@@ -111,6 +111,8 @@ class HelpCogTests(AsyncTestCase):
         reply.assert_awaited_once()
         reply_text = reply.await_args.args[0]
         self.assertIn("https://borkedbin.example/abc123", reply_text)
+        self.assertIn("(Use !help <command>", reply_text)
+        self.assertNotIn("`", reply_text)
         self.assertEqual(len(uploaded), 1)
 
         paste, upload_kwargs = uploaded[0]
@@ -132,8 +134,9 @@ class HelpCogTests(AsyncTestCase):
         self.assertIn("Extra detail about alpha.", paste)
         self.assertIn("- **Aliases:** `a`", paste)
         self.assertIn("- **Cooldown:** 30s (user)", paste)
-        self.assertIn("Target name to act on.", paste)
-        self.assertIn("Show extra output.", paste)
+        self.assertIn("Target name to act on, such as `bob`.", paste)
+        self.assertIn("Show **extra** output.", paste)
+        self.assertIn("Use `!help` <command> [arg] in chat", paste)
 
         # Admin-only and hidden commands are excluded for regular user
         self.assertNotIn("nuke", paste)
@@ -168,7 +171,10 @@ class HelpCogTests(AsyncTestCase):
         upload_mock.assert_not_called()
         self.assertEqual(reply.await_count, 2)
         self.assertIn("Usage: !alpha", reply.await_args_list[0].args[0])
-        self.assertIn("Target name to act on.", reply.await_args_list[1].args[0])
+        self.assertIn("Target name to act on, such as bob.", reply.await_args_list[1].args[0])
+        for call in reply.await_args_list:
+            self.assertNotIn("`", call.args[0])
+            self.assertNotIn("**", call.args[0])
 
     async def test_help_dispatch_parses_optional_union_argument(self) -> None:
         ctx, reply = make_command_event(roles={UserRole.USER})

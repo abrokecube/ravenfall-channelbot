@@ -94,6 +94,13 @@ class SanitizeTests(unittest.TestCase):
     def test_plain_text_is_left_alone(self):
         self.assertEqual(sanitize("Dungeons drop loot."), "Dungeons drop loot.")
 
+    def test_markdown_is_stripped(self):
+        self.assertEqual(
+            sanitize("## Tip\n- Use `!train mining` for **faster** _exp_.\n- See [wiki](https://w.example/x) or 2*3*4 my_var"),
+            "Tip Use !train mining for faster exp. See wiki (https://w.example/x) or 2*3*4 my_var",
+        )
+        self.assertEqual(sanitize("```\ncode\n```"), "code")
+
     def test_slash_and_dot_commands_are_stripped(self):
         self.assertEqual(sanitize("/ban someone"), "ban someone")
         self.assertEqual(sanitize(" ./me dances\n\nhere"), "me dances here")

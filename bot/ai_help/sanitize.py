@@ -6,7 +6,8 @@ of them, so every budget here is in UTF-16 units, as in `utils/strutils.py`.
 
 `sanitize()`:
 
-1. Collapses whitespace and strips leading `/` and `.`, so the text can't be a
+1. Strips Markdown (`utils/strutils.py:strip_markdown`), collapses whitespace
+   and strips leading `/` and `.`, so the text can't be a
    Twitch slash command.
 2. Puts `\\U000e0000` inside every `@word`, so the model can't ping anyone.
 3. If the text starts with a symbol (`!`, `#`, `>`...), wraps that symbol in
@@ -20,7 +21,7 @@ from __future__ import annotations
 import random
 import re
 
-from utils.strutils import truncate_by_bytes
+from utils.strutils import strip_markdown, truncate_by_bytes
 
 INVISIBLE = "\U000e0000"
 TWITCH_MAX_MESSAGE = 500
@@ -40,7 +41,7 @@ def reply_budget(username: str) -> int:
 
 
 def _clean(text: str) -> str:
-    text = " ".join(text.split())
+    text = " ".join(strip_markdown(text).split())
     return _LEADING_JUNK.sub("", text)
 
 
