@@ -166,6 +166,13 @@ class Channels(unittest.TestCase):
         self.assertIs(config.channel_points_redeems, False)
         self.assertIsNone(config.ravenfall_loc_strings_path)
         self.assertEqual(config.command_prefix, "!")
+        self.assertEqual(config.clan_name, "hexahedrons")
+
+    def test_clan_name(self):
+        config = ChannelConfig.from_dict({
+            "channel_id": "1", "channel_name": "town", "rf_query_url": "http://a", "clan_name": "cubes",
+        })
+        self.assertEqual(config.clan_name, "cubes")
 
     def test_missing_required_key(self):
         with self.assertRaises(KeyError):

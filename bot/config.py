@@ -325,6 +325,7 @@ class ChannelConfig:
     pause_monitoring: bool = False
     command_prefix: str = "!"
     resend_dropped_ravenbot_messages: bool = True
+    clan_name: str = "hexahedrons"
 
     @classmethod
     def from_dict(cls, raw: Mapping[str, Any]) -> ChannelConfig:
@@ -355,6 +356,7 @@ class ChannelConfig:
             command_prefix=raw.get("command_prefix", defaults.command_prefix),
             resend_dropped_ravenbot_messages=bool(raw.get(
                 "resend_dropped_ravenbot_messages", defaults.resend_dropped_ravenbot_messages)),
+            clan_name=raw.get("clan_name", defaults.clan_name),
         )
 
 

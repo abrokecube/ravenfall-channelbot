@@ -95,6 +95,7 @@ SCALE_COMMANDS = ("big", "small")
 RAVENBOT_SHOW_ISLANDS = frozenset(("home", "away", "ironhill", "heim", "kyo", "atria", "eldara"))
 SCALE_COMMAND_TTL = 30  # Seconds a !big/!small chat message is remembered
 SCALE_CHAT_WAIT = 1.5  # Seconds RavenBot's scale message waits for its chat message
+CLAN_SUGGEST_DELAY = 2  # Seconds after a failed !clan join before suggesting the town's clan
 MAX_SCROLL_QUEUE_FAILURES = 5  # Consecutive failed scroll uses before the whole queue is refunded
 
 STREAM_QUEST_LEVEL_WINDOW_SECONDS = 60 * 60
@@ -132,6 +133,7 @@ class RFChannel:
             - restart_period (int, optional): Restart period in seconds. Defaults to 3600
             - sandboxie_box (str, optional): Sandboxie box name. Defaults to ''
             - ravenfall_start_script (str, optional): Path to Ravenfall start script. Defaults to ''
+            - clan_name (str, optional): The clan a failed !clan join points to. Defaults to 'hexahedrons'
     """
 
     @property
@@ -175,6 +177,7 @@ class RFChannel:
         self.auto_restore_raids: bool = config.auto_restore_raids
         self.restart_timeout: int = config.restart_timeout
         self.town_level_notifications: bool = config.town_level_notifications
+        self.clan_name: str = config.clan_name
 
         # Correlation ids of observes and !big/!small aimed at a name, whose not_playing reply is wrong
         self.named_observes: deque[str] = deque(maxlen=50)
@@ -587,6 +590,8 @@ class RFChannel:
             #     # Auto raid is already handled in process_auto_raid_sessionless
             #     asyncio.create_task(self.restore_sailor(message['Recipent']['PlatformUserName']))
                 asyncio.create_task(self.fetch_training(message['Recipent']['PlatformUserName'], wait_first=True))
+            elif key == "clan_join_fail":
+                asyncio.create_task(self.suggest_clan(message['CorrelationId']))
             elif key in ("village_boost", "village_boost_no_boost"):
                 town_level, exp_left = message_args[0], message_args[1]
                 level_exp = experience_for_level(town_level+1)
@@ -643,6 +648,22 @@ class RFChannel:
             message['Args'] = []
         return message
     
+    async def suggest_clan(self, correlation_id: str):
+        """Point a chatter whose !clan join failed at this town's clan.
+
+        Waits so the reply follows the game's failure message, which RavenBot
+        (or the fallback, after 1.5 s) posts first.
+        """
+        clan_name = getattr(self, "clan_name", "hexahedrons")
+        if not clan_name:
+            return
+        await asyncio.sleep(CLAN_SUGGEST_DELAY)
+        await self.send_chat_message(
+            f"Join my clan with {self.ravenbot_prefixes[0]}clan join {clan_name}",
+            reply_id=correlation_id,
+            ignore_error=True,
+        )
+
     def _bursts(self) -> ChatBursts:
         bursts = getattr(self, "chat_bursts", None)
         if bursts is None:
