@@ -741,6 +741,86 @@ class ParkingAndFallbackTests(OrchestratorBase):
         self.assertEqual(session.state, "working", "state restored after the wake")
         self.assertIn("Sailing exp is level x 25", client.requests[2]["messages"][-1]["content"])
 
+    async def _ask_with_audit(
+        self, force_total: int | None = None, **limits: int,
+    ) -> tuple[Any, Transcript, list[str], ScriptedClient]:
+        """Delegates an audit in the first turn's second step, as live asks do.
+
+        `force_total` sets `max_total_steps` after construction, past the clamp.
+        """
+        sent: list[str] = []
+
+        async def reply_fn(msg: str) -> None:
+            sent.append(msg)
+
+        session = AskSession(CTX, reply_fn=reply_fn, max_steers=3)
+        gate = asyncio.Event()
+
+        async def runner(job: ResearchJob) -> str:
+            await gate.wait()
+            return "Corrected: the ring has Melee Power 35."
+
+        queue = ResearchQueue(runner)
+
+        def submit(topic, issue, existing, ctx, question, parent, requester=None, **_kwargs):
+            return queue.submit(
+                topic, "knowledge audit", existing, requester or Requester(ctx, question, None, parent),
+                mode="audit", suspected_issue=issue,
+            )
+
+        client = ScriptedClient([
+            calls(("kb_search", {"query": "ring power"})),
+            calls(("delegate_task", {"agent": "audit", "title": "Ring power", "task": "check the ring's power",
+                                     "suspected_issue": "it has 38 power"})),
+            text("Checking the item stats now, will ping you."),
+            text("The ring has Melee Power 35, so Power +18% adds 6."),
+        ])
+
+        async def release_soon() -> None:
+            await asyncio.sleep(0.05)
+            gate.set()
+
+        queue.start()
+        releaser = asyncio.create_task(release_soon())
+        transcript = Transcript(None, "ask")
+        try:
+            orch = Orchestrator(
+                client, "small", self.kb, audit=submit, research_queue=queue, update_nudge=5.0, **limits,
+            )
+            if force_total is not None:
+                orch.max_total_steps = force_total
+            result = await orch.ask(CTX, "the ring has 38 power", transcript, session=session, on_park=lambda _c: None)
+        finally:
+            await releaser
+            await queue.stop()
+        return result, transcript, sent, client
+
+    async def test_exhausted_budget_still_parks_on_an_audit_and_answers_its_result(self) -> None:
+        # Live had max_steps >= max_total_steps: the first turn used the whole budget,
+        # the ask ended without parking, and the audit's answer went straight to chat.
+        # The clamp is bypassed so the first turn really spends everything.
+        result, transcript, sent, client = await self._ask_with_audit(
+            force_total=5, max_steps=5, steps_per_wake=3,
+        )
+        kinds = [e["kind"] for e in transcript.events]
+        self.assertIn("waiting_for_children", kinds)
+        self.assertNotIn("fallback_post", kinds)
+        self.assertEqual(sent, ["Checking the item stats now, will ping you."])
+        self.assertEqual(result.reply, "The ring has Melee Power 35, so Power +18% adds 6.")
+        self.assertIn("Melee Power 35", client.requests[-1]["messages"][-1]["content"])
+
+    async def test_audit_result_answers_in_session_with_default_limits(self) -> None:
+        result, transcript, sent, _client = await self._ask_with_audit(max_steps=5, steps_per_wake=3)
+        self.assertIn("waiting_for_children", [e["kind"] for e in transcript.events])
+        self.assertEqual(sent, ["Checking the item stats now, will ping you."])
+        self.assertEqual(result.reply, "The ring has Melee Power 35, so Power +18% adds 6.")
+
+    def test_total_steps_below_first_turn_plus_a_wake_is_raised(self) -> None:
+        orch = Orchestrator(ScriptedClient([]), "small", self.kb, max_steps=5, steps_per_wake=3, max_total_steps=5)
+        self.assertEqual(orch.max_total_steps, 8)
+        orch = Orchestrator(ScriptedClient([]), "small", self.kb, max_steps=5, steps_per_wake=3, max_total_steps=16)
+        self.assertEqual(orch.max_total_steps, 16)
+
     async def test_researcher_multi_user_dedup_wakes_both_parents(self) -> None:
         gate = asyncio.Event()
 

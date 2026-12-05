@@ -609,6 +609,16 @@ class Orchestrator:
         self.max_steps = max_steps
         self.steps_per_wake = steps_per_wake
         self.steps_per_steer = steps_per_steer
+        # The first turn is charged its full `max_steps`: a total no bigger than
+        # that leaves nothing for a single wake.
+        min_total = max_steps + max(1, steps_per_wake)
+        if max_total_steps < min_total:
+            logger.warning(
+                "AI help orchestrator max_total_steps=%d leaves no room after the first turn "
+                "(max_steps=%d, steps_per_wake=%d); using %d",
+                max_total_steps, max_steps, steps_per_wake, min_total,
+            )
+            max_total_steps = min_total
         self.max_total_steps = max_total_steps
         self.session_history = session_history
         self.help_store = help_store
@@ -962,6 +972,11 @@ class Orchestrator:
         nudge falls due and runs a nudge turn, which doesn't count against
         `max_total_steps`.
 
+        An exhausted budget ends the ask only when no researcher/audit child is
+        still running: otherwise it keeps parking, and the child's result (or a
+        steer meanwhile) gets a `steps_per_wake` turn outside the budget, so the
+        result comes back here instead of going straight to chat.
+
         The first turn always reaches chat: its first step's tool results get
         the opening reminder when nothing was posted, and its first park posts
         the turn text (as the opening update) when nothing was posted yet. With
@@ -1008,10 +1023,12 @@ class Orchestrator:
                     ),
                 })
             remaining = self.max_total_steps - used_budget
+            long_running = [r for r in live if r.agent in ("researcher", "audit")]
             if not first_turn and not pending and wake_reason not in ("steer", "nudge"):
-                if not live or remaining <= 0:
+                # An exhausted budget still parks on researcher/audit children: they
+                # report back to this session, not straight to chat.
+                if not live or (remaining <= 0 and not long_running):
                     break
-                long_running = [r for r in live if r.agent in ("researcher", "audit")]
                 if long_running and not interim_acked:
                     interim_acked = True
                     child_labels = [f"{r.task_id} [{r.agent}]: {r.title}" for r in long_running]
@@ -1059,13 +1076,27 @@ class Orchestrator:
                     wake_reason = "nudge" if parked_nudge else None
                 continue
             nudge_turn = wake_reason == "nudge"
-            if remaining <= 0 and not nudge_turn:
+            # Past the budget, a researcher/audit result (or a steer while one is
+            # still running) gets one wake's worth of steps outside the budget.
+            bonus_turn = (
+                not nudge_turn
+                and not first_turn
+                and remaining <= 0
+                and (
+                    any(r.agent in ("researcher", "audit") for r in pending)
+                    or (wake_reason == "steer" and bool(long_running))
+                )
+            )
+            if remaining <= 0 and not nudge_turn and not bonus_turn:
                 break
             inject_notices: Callable[[], str | None]
             if nudge_turn:
                 step_budget = max(1, self.steps_per_wake)
                 inject_notices = _once(parked_nudge)
                 parked_nudge = None
+            elif bonus_turn:
+                step_budget = max(1, self.steps_per_wake)
+                inject_notices = updates.take_nudge
             else:
                 step_budget = min(self.max_steps if first_turn else self.steps_per_wake, remaining)
                 inject_notices = _first_turn_notices(updates) if first_turn else updates.take_nudge
@@ -1087,7 +1118,7 @@ class Orchestrator:
                 name_results=True,
                 inject_notices=inject_notices,
             )
-            if not nudge_turn:
+            if not nudge_turn and not bonus_turn:
                 used_budget += step_budget
             first_turn = False
             last_turn_nudged = nudge_turn
