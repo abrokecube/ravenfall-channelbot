@@ -166,6 +166,16 @@ sets `event`, `sub_event` and `event_text`. `RFChannelEvent` and `RFChannelSubEv
 in `bot/models.py` are the values. The restart task and the scroll queue both act on
 them.
 
+v0.9.8 gates (dungeons) and breaks (raids) are not described by those queries:
+their boss columns read 0, and there are no columns for a gate's rank, goal or
+wave or a break's stage or island. `process_ravenfall_message` passes the game's
+own announcements (`dungeon_spawned`, `gate_*`, `raid_start`, `break_*`) to
+`RFChannel.event_info` (`bot/eventinfo.py`), which keeps the current gate and
+break, and the `GATE:` and `BREAK:` event text and notifications are built from
+it and the query rows. A gate's `DUNGEON_BOSS` comes from its guardian
+announcement, since nothing is alive between waves either. Without the
+announcements (the bot restarted during the event) the text uses the query alone.
+
 `update_middleman_connection_status_routine` keeps the town's middleman connection
 state current. `RFChannelManager` tracks whether the processor has any connection
 (`middleman_connected`) and whether the middleman is in power saving

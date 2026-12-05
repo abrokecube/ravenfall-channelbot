@@ -1,0 +1,338 @@
+"""v0.9.8 gates and breaks: what the bot learns from the game's announcements
+and the event text and notifications it builds from them."""
+import asyncio
+import unittest
+from collections import deque
+from unittest import mock
+
+from async_case import AsyncTestCase
+from shared_loc import shared_localization
+
+from bot import eventinfo
+from bot.eventinfo import EventInfo, parse_goal
+from bot.models import RFChannelSubEvent
+from bot.ravenfallchannel import RFChannel
+
+LOC = shared_localization()
+
+GATE_OPEN = "{gate} has opened (floor {floor}): {goal}. Its guardian is {boss}, level {level}. Type !dungeon to join."
+GATE_OPEN_CODE = "{gate} has opened (floor {floor}): {goal}. Its guardian is {boss}, level {level}. Type '!dungeon code' to join. Find the code on the stream."
+GATE_RED = "It is a red gate: nobody leaves until {boss} falls. Knocked out players get back up inside."
+GATE_WAVE = "Wave {wave} of {waves}!"
+GATE_GUARDIAN = "{boss} (level {level}) steps out to guard the gate. Bring it down!"
+GATE_RACE_LOST = "The race clock ran out. {boss} still waits, but the race's extra treasure is gone."
+GATE_RACE_WON = "Raced through in {time}! The race's extra treasure is yours."
+GATE_VAULT_DONE = "Every chest in the vault is open! {boss} comes out to guard what is left."
+GATE_ESCORT_START = "{name}, a villager from {town}, is lost in the gate. Bring them out alive!"
+GATE_ESCORT_DOWN = "{name} fell! The gate goes on, but the rescue is lost."
+BREAK_START = "{name} (level {level}) has broken out on {island}! Its horde goes for anyone there. Type !raid to fight it."
+BREAK_FROM_GATE = "Nobody went into {gate}. It breaks!"
+BREAK_GROWS = "{boss} grows stronger (stage {stage}). The village's bonus stays lost while it stands!"
+BREAK_SPREADS = "The break spreads! {boss}'s horde breaks out on {island} too."
+BREAK_GONE = "{boss} went back through its gate, and its horde with it."
+CLASSIC_DUNGEON = "{dungeonName} is available. Type !dungeon to join."
+CLASSIC_RAID = "A level {raidLevel} raid boss has appeared! Help fight him by typing !raid"
+
+GATE = "A red C-rank gate to the Crypt"
+WAVES_GOAL = "hold out against 3 waves, then its guardian"
+BREAK = "A C-rank break: Jarl Rimebeard"
+
+
+def feed(info: EventInfo, fmt: str, *args):
+    """Runs one game message through the definitions, as the channel does."""
+    match = LOC.identify_string(fmt)
+    assert match is not None, fmt
+    assert match.key in eventinfo.EVENT_INFO_KEYS, match.key
+    info.update(match.key, match.extract_args(fmt, list(args)))
+
+
+def boss(health=0, maxhealth=0, level=0):
+    return {"health": health, "maxhealth": maxhealth, "healthpercent": 0, "combatlevel": level}
+
+
+def dungeon_row(**values):
+    row = {
+        "started": False, "secondsuntilstart": 80, "name": GATE, "room": 0,
+        "players": 13, "playersalive": 13, "enemies": 9, "enemiesalive": 8,
+        "elapsed": 0.0, "count": 1, "boss": boss(),
+    }
+    row.update(values)
+    return row
+
+
+def raid_row(**values):
+    row = {"started": True, "players": 12, "timeleft": 840.0, "count": 1, "boss": boss()}
+    row.update(values)
+    return row
+
+
+def opened_gate(goal=WAVES_GOAL, red=False) -> EventInfo:
+    info = EventInfo()
+    feed(info, GATE_OPEN, GATE, "12", goal, "Jarl Rimebeard", "340")
+    if red:
+        feed(info, GATE_RED, "Jarl Rimebeard")
+    return info
+
+
+class Goals(unittest.TestCase):
+    def test_each_goal_text(self):
+        self.assertEqual(parse_goal("fight through to its guardian"), ("boss", None, None))
+        self.assertEqual(parse_goal(WAVES_GOAL), ("waves", 3, None))
+        self.assertEqual(parse_goal("race the clock to its guardian (4:05)"), ("race", None, 245))
+        self.assertEqual(parse_goal("a vault: open its chests, then face a small guardian"), ("vault", None, None))
+        self.assertEqual(parse_goal("bring a lost villager out alive, then face its guardian"), ("escort", None, None))
+
+
+class Gates(unittest.TestCase):
+    def test_announcement(self):
+        info = opened_gate(red=True)
+        gate = info.gate
+        self.assertEqual(gate.name, GATE)
+        self.assertEqual(gate.floor, 12)
+        self.assertEqual(gate.goal_kind, "waves")
+        self.assertEqual(gate.waves, 3)
+        self.assertEqual((gate.guardian, gate.guardian_level), ("Jarl Rimebeard", 340))
+        self.assertTrue(gate.red)
+
+    def test_code_announcement(self):
+        info = EventInfo()
+        feed(info, GATE_OPEN_CODE, GATE, "3", "fight through to its guardian", "Ogre", "50")
+        self.assertEqual(info.gate.floor, 3)
+
+    def test_waiting_text(self):
+        info = opened_gate(red=True)
+        self.assertEqual(
+            eventinfo.gate_waiting_text(info.gate, dungeon_row()),
+            f"GATE: {GATE} (floor 12) starting in 1m20s – Hold out against 3 waves, then its guardian"
+            " – Guardian: Jarl Rimebeard (lvl 340) – Players: 13",
+        )
+
+    def test_waves_then_guardian(self):
+        info = opened_gate()
+        row = dungeon_row(started=True, elapsed=65)
+        feed(info, GATE_WAVE, 1, 3)
+        feed(info, GATE_WAVE, 2, 3)
+        self.assertEqual(
+            eventinfo.gate_running_text(info.gate, row, 900),
+            f"GATE: {GATE} – Wave 2/3 – Enemies: 8 – Players: 13/13 – Elapsed time: 1m5s – Time limit: 15m0s",
+        )
+        feed(info, GATE_GUARDIAN, "Jarl Rimebeard", 340)
+        self.assertTrue(info.gate.guardian_phase)
+        self.assertIn("– Guardian: Jarl Rimebeard –", eventinfo.gate_running_text(info.gate, row, 900))
+
+    def test_red_gate_counts_down(self):
+        info = opened_gate(red=True)
+        text = eventinfo.gate_running_text(info.gate, dungeon_row(started=True, elapsed=300), 900)
+        self.assertTrue(text.endswith("Time left: 10m0s"), text)
+
+    def test_race(self):
+        info = opened_gate(goal="race the clock to its guardian (4:00)")
+        row = dungeon_row(started=True, elapsed=60)
+        text = eventinfo.gate_running_text(info.gate, row, 900)
+        self.assertIn("– Clearing the way – Race: 3m0s left –", text)
+        feed(info, GATE_RACE_LOST, "Jarl Rimebeard")
+        self.assertIn("Race: lost", eventinfo.gate_running_text(info.gate, row, 900))
+        info = opened_gate(goal="race the clock to its guardian (4:00)")
+        feed(info, GATE_RACE_WON, "3:10")
+        self.assertIn("Race: won", eventinfo.gate_running_text(info.gate, row, 900))
+
+    def test_vault(self):
+        info = opened_gate(goal="a vault: open its chests, then face a small guardian")
+        feed(info, GATE_VAULT_DONE, "Jarl Rimebeard")
+        text = eventinfo.gate_running_text(info.gate, dungeon_row(started=True), 900)
+        self.assertIn("– Guardian: Jarl Rimebeard – Vault: open –", text)
+
+    def test_escort(self):
+        info = opened_gate(goal="bring a lost villager out alive, then face its guardian")
+        feed(info, GATE_ESCORT_START, "Bob", "Kyo")
+        row = dungeon_row(started=True)
+        self.assertIn("Escort: Bob alive", eventinfo.gate_running_text(info.gate, row, 900))
+        feed(info, GATE_ESCORT_DOWN, "Bob")
+        self.assertIn("Escort: Bob lost", eventinfo.gate_running_text(info.gate, row, 900))
+
+    def test_without_the_announcement(self):
+        row = dungeon_row(started=True)
+        self.assertTrue(EventInfo().is_gate(row))
+        self.assertEqual(
+            eventinfo.gate_running_text(None, row, 900),
+            f"GATE: {GATE} – Enemies: 8 – Players: 13/13 – Elapsed time: 0s – Time limit: 15m0s",
+        )
+        info = EventInfo()
+        feed(info, GATE_WAVE, 2, 4)
+        self.assertIn("– Wave 2/4 –", eventinfo.gate_running_text(info.gate, row, 900))
+
+    def test_classic_dungeon_forgets_the_gate(self):
+        info = opened_gate()
+        feed(info, CLASSIC_DUNGEON, "Basement")
+        self.assertIsNone(info.gate)
+        self.assertFalse(info.is_gate(dungeon_row(name="Basement")))
+
+    def test_notifications(self):
+        info = opened_gate()
+        self.assertEqual(
+            eventinfo.gate_start_notification(info.gate, dungeon_row(started=True)),
+            f"GATE – {GATE} – Guardian: Jarl Rimebeard (lvl 340) – Enemies: 8 – Players: 13",
+        )
+        self.assertEqual(
+            eventinfo.gate_available_message(info.gate, dungeon_row()),
+            f"{GATE} (floor 12) is available! Guardian: Jarl Rimebeard, level 340. Type !dungeon to join."
+            " 13 players have joined.",
+        )
+
+
+class Breaks(unittest.TestCase):
+    def test_grows_and_spreads(self):
+        info = EventInfo()
+        feed(info, BREAK_START, BREAK, "340", "Kyo")
+        raid = raid_row()
+        self.assertTrue(info.is_break(raid))
+        self.assertEqual(
+            eventinfo.break_running_text(info.brk, raid),
+            f"BREAK: {BREAK} (lvl 340) on Kyo – Stage 1 – Players: 12 – Time left: 14m0s",
+        )
+        feed(info, BREAK_GROWS, "Jarl Rimebeard", 2)
+        self.assertEqual(info.brk.stage, 2)
+        feed(info, BREAK_SPREADS, "Jarl Rimebeard", "Heim")
+        self.assertIn("on Kyo (+Heim) – Stage 3", eventinfo.break_running_text(info.brk, raid))
+        feed(info, BREAK_GONE, "Jarl Rimebeard")
+        self.assertIsNone(info.brk)
+
+    def test_from_a_gate_either_order(self):
+        info = EventInfo()
+        feed(info, BREAK_START, BREAK, "340", "Kyo")
+        feed(info, BREAK_FROM_GATE, GATE)
+        self.assertEqual((info.brk.name, info.brk.from_gate), (BREAK, GATE))
+        info = EventInfo()
+        feed(info, BREAK_FROM_GATE, GATE)
+        feed(info, BREAK_START, BREAK, "340", "Kyo")
+        self.assertEqual((info.brk.name, info.brk.from_gate), (BREAK, GATE))
+
+    def test_classic_raid(self):
+        info = EventInfo()
+        feed(info, BREAK_START, BREAK, "340", "Kyo")
+        feed(info, CLASSIC_RAID, "200")
+        self.assertIsNone(info.brk)
+        self.assertFalse(info.is_break(raid_row(boss=boss(100, 200, 200))))
+
+    def test_notifications(self):
+        info = EventInfo()
+        feed(info, BREAK_START, BREAK, "340", "Kyo")
+        raid = raid_row()
+        self.assertEqual(
+            eventinfo.break_start_notification(info.brk, raid),
+            f"BREAK – {BREAK} (lvl 340) on Kyo – 12 players have joined",
+        )
+        self.assertEqual(
+            eventinfo.break_available_message(info.brk, raid_row(players=0)),
+            f"{BREAK} (level 340) has broken out on Kyo! Type !raid to fight it.",
+        )
+        self.assertEqual(
+            eventinfo.break_start_notification(None, raid),
+            "BREAK – a break is loose – 12 players have joined",
+        )
+
+
+def make_town(dungeon=None, raid=None) -> RFChannel:
+    town = RFChannel.__new__(RFChannel)
+    town.channel_name = "town"
+    town.rfloc = LOC
+    town.named_observes = deque()
+    town.auto_end_ravebridge = False
+    town.ravenfall_loc_strings_path = "strings.yaml"
+    town.scroll_uses = deque()
+    town.channel_restart_lock = asyncio.Lock()
+    town.sub_event = RFChannelSubEvent.NONE
+    town.max_dungeon_hp = 0
+    town.update_events_routine_first_iteration = False
+    town.event_notifications = True
+    town.send_chat_message = mock.AsyncMock()
+    town.rows = {"dungeon": dungeon, "raid": raid}
+    town.get_query = mock.AsyncMock(side_effect=lambda q, *a, **k: town.rows[q.rsplit(" ", 1)[1]])
+    for name in ("game_event_notification", "game_event_muted_ravenbot_notification",
+                 "game_event_wake_ravenbot", "game_event_fetch_auto_raids"):
+        setattr(town, name, mock.AsyncMock())
+    return town
+
+
+def system_message(fmt: str, *args):
+    return {
+        "Identifier": "message",
+        "Format": fmt,
+        "Args": list(args),
+        "CorrelationId": "",
+        "Recipent": {"Platform": "system", "PlatformUserName": "", "PlatformId": "", "CharacterId": ""},
+    }
+
+
+class Channel(AsyncTestCase):
+    async def tick(self, town):
+        await town.update_events_routine._coro(town)
+
+    async def test_announcement_is_read_and_still_blocked(self):
+        town = make_town()
+        out = await town.process_ravenfall_message(
+            system_message(GATE_OPEN, GATE, "12", WAVES_GOAL, "Jarl Rimebeard", "340"), None)
+        self.assertEqual(out, {"block": True})
+        self.assertEqual(town.event_info.gate.guardian, "Jarl Rimebeard")
+        out = await town.process_ravenfall_message(system_message(BREAK_START, BREAK, "340", "Kyo"), None)
+        self.assertEqual(out, {"block": True})
+        self.assertEqual(town.event_info.brk.island, "Kyo")
+
+    async def test_gate_sub_events_follow_the_guardian(self):
+        town = make_town(dungeon_row())
+        await town.process_ravenfall_message(
+            system_message(GATE_OPEN, GATE, "12", WAVES_GOAL, "Jarl Rimebeard", "340"), None)
+        await self.tick(town)
+        self.assertEqual(town.sub_event, RFChannelSubEvent.DUNGEON_READY)
+        self.assertTrue(town.event_text.startswith(f"GATE: {GATE} (floor 12) starting in"))
+
+        # Between waves nothing is alive, but the guardian isn't out yet.
+        town.rows["dungeon"] = dungeon_row(started=True, enemiesalive=0)
+        await self.tick(town)
+        self.assertEqual(town.sub_event, RFChannelSubEvent.DUNGEON_STARTED)
+
+        await town.process_ravenfall_message(system_message(GATE_GUARDIAN, "Jarl Rimebeard", 340), None)
+        await self.tick(town)
+        self.assertEqual(town.sub_event, RFChannelSubEvent.DUNGEON_BOSS)
+
+        town.rows["dungeon"] = dungeon_row(enemies=0, name="")
+        await self.tick(town)
+        self.assertEqual(town.event_text, "No active event.")
+        self.assertIsNone(town.event_info.gate)
+
+    async def test_break_is_forgotten_when_it_ends(self):
+        town = make_town(raid=raid_row())
+        await town.process_ravenfall_message(system_message(BREAK_START, BREAK, "340", "Kyo"), None)
+        await self.tick(town)
+        self.assertEqual(town.event_text, f"BREAK: {BREAK} (lvl 340) on Kyo – Stage 1 – Players: 12 – Time left: 14m0s")
+        town.rows["raid"] = raid_row(started=False)
+        await self.tick(town)
+        self.assertIsNone(town.event_info.brk)
+
+    async def test_classic_dungeon_and_raid_are_unchanged(self):
+        town = make_town(dungeon_row(name="Basement", started=True, enemiesalive=0, boss=boss(500, 1000)))
+        town.max_dungeon_hp = 1000
+        await self.tick(town)
+        self.assertEqual(
+            town.event_text,
+            "DUNGEON: Basement – Boss HP: 500/1,000 (50.0%) – Enemies: 0/9 – Players: 13/13"
+            " – Elapsed time: 0s – Time limit: 15m0s",
+        )
+        town = make_town(raid=raid_row(boss=boss(100, 200, 200)))
+        await self.tick(town)
+        self.assertEqual(town.event_text, "RAID – Boss HP: 100/200 (50.0%) – Players: 12 – Time left: 14m0s")
+
+    async def test_start_notifications(self):
+        town = make_town(dungeon_row(started=True))
+        town.dungeon = town.rows["dungeon"]
+        await town.process_ravenfall_message(
+            system_message(GATE_OPEN, GATE, "12", WAVES_GOAL, "Jarl Rimebeard", "340"), None)
+        with mock.patch("asyncio.sleep", mock.AsyncMock()):
+            await RFChannel.game_event_notification(
+                town, RFChannelSubEvent.DUNGEON_STARTED, RFChannelSubEvent.DUNGEON_READY)
+        town.send_chat_message.assert_awaited_once_with(
+            f"GATE – {GATE} – Guardian: Jarl Rimebeard (lvl 340) – Enemies: 8 – Players: 13")
+
+
+if __name__ == "__main__":
+    unittest.main()
