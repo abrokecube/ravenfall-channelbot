@@ -347,6 +347,15 @@ async def run():
     await event_manager.add_cog(ReminderCog)
     from bot.cogs.helper.smalltalk import SmallTalkCog
     await event_manager.add_cog(SmallTalkCog)
+    # ravenhelper-bot: text, info, items, market
+    from bot.cogs.helper.text import HelperTextCog
+    await event_manager.add_cog(HelperTextCog)
+    from bot.cogs.helper.raveninfo import HelperRavenInfoCog
+    await event_manager.add_cog(HelperRavenInfoCog)
+    from bot.cogs.helper.items import HelperItemsCog
+    await event_manager.add_cog(HelperItemsCog)
+    from bot.cogs.helper.market import HelperMarketCog
+    await event_manager.add_cog(HelperMarketCog)
 
     await setup_twitch(global_ctx, event_manager)
 

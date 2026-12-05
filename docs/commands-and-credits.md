@@ -118,6 +118,15 @@ Added in this order in `main.py`:
 | `DebugCog` | `bot/cogs/debug.py` | `debug`, `eval`, `translate` |
 | `ReminderCog` | `bot/cogs/helper/reminders.py` | `remind` (`rem`, `r`) and `remind status` (`remind list`, `rem list`, ...), on both prefixes |
 | `SmallTalkCog` | `bot/cogs/helper/smalltalk.py` | `hello` (`hi`), `goodbye` (`bye`) and owner-only `rf_reauth`, on `?` |
+| `HelperTextCog` | `bot/cogs/helper/text.py` | `?materials` (and every gear-form alias), `?ematerials`, `?skills`, `?islands`, `?otherskills`, `?combatskills`, `?sailing`, `?enchanting`, `?slayer`, `?sourcecode` |
+| `HelperRavenInfoCog` | `bot/cogs/helper/raveninfo.py` | `?multiplier`, `?ravenresponsetime` (owner) |
+| `HelperItemsCog` | `bot/cogs/helper/items.py` | `?wood`, `?fish`, `?crops`, `?forage`, `?ores`, `?item`, `?req`, `?uses`, `?search`, `?value`, `?fetchitems` (owner) |
+| `HelperMarketCog` | `bot/cogs/helper/market.py` | `?market <item>` and `?market list` (newest, oldest, cheapest, expensive) |
+
+The `helper/` cogs are ravenhelper-bot components ported onto `?`: each sets
+`Cog.default_dispatchers = Prefixes.HELPER`, `ctx.send` becomes
+`ctx.message.send`, and `helper/itemsearch.py` does the fuzzy item lookup with
+`get_item_split_query`.
 
 `GameCog` also takes `?`-prefixed aliases of its commands, through an `on_message`
 listener that calls `execute_text`.

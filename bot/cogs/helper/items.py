@@ -1,0 +1,438 @@
+"""Item answers carried over from ravenhelper-bot's ``components/items.py``.
+
+Gathering-level lists, item lookup, crafting requirements, recipe uses, a plain
+name search and the vendor value. ``?fetchitems`` refetches RavenNest's item
+table and stays restricted to the bot owner.
+"""
+
+from __future__ import annotations
+
+import random
+import time
+from datetime import timedelta
+
+import ravenpy
+from ravenpy import Skills
+
+from ...commands.cog import Cog
+from ...commands.checks import FunctionCheck
+from ...commands.decorators import checks, command, parameter
+from ...commands.enums import Prefixes
+from ...commands.events import CommandEvent
+from utils import langstuff
+from utils.helper_utils import (
+    TimeSize,
+    clear_item_split_query,
+    format_seconds,
+    is_bot_owner,
+    pl,
+    strenclose,
+    strextend,
+    strjoin,
+    strjoin_len,
+)
+from utils.routines import routine
+from .itemsearch import search_item
+
+MIN_SEARCH_THRESHOLD = 10
+MAX_MSG_LENGTH = 485
+
+# Owner-only, hidden from the help listing for everyone else.
+_OWNER_ONLY = FunctionCheck(is_bot_owner())
+_OWNER_ONLY.hide_in_help = True
+
+# Seconds the gathering lists stay cached, as with the helper's 15 s TTLCache.
+LIST_TTL_SECONDS = 15
+_list_cache: dict[str, tuple[float, str]] = {}
+
+
+def clear_item_list_cache() -> None:
+    """Drop the cached gathering lists, so that the next call rebuilds them."""
+    _list_cache.clear()
+
+
+def _cached_list(key: str, build) -> str:
+    now = time.monotonic()
+    cached = _list_cache.get(key)
+    if cached is not None and now < cached[0]:
+        return cached[1]
+    value = build()
+    _list_cache[key] = (now + LIST_TTL_SECONDS, value)
+    return value
+
+
+def get_wood() -> str:
+    def build() -> str:
+        wood_stuff = sorted(
+            (x for x in ravenpy.get_all_items() if x.drop_skill == Skills.Woodcutting),
+            key=lambda x: x.drop_level,
+        )
+        return ' • '.join(
+            f"{x.name.replace(' Logs', '')} - {x.drop_level}" for x in wood_stuff
+        )
+
+    return _cached_list("wood", build)
+
+
+def get_fish() -> str:
+    def build() -> str:
+        fish_stuff = sorted(
+            (x for x in ravenpy.get_all_items() if x.drop_skill == Skills.Fishing),
+            key=lambda x: x.drop_level,
+        )
+        return ' • '.join(
+            f"{x.name.replace('Raw ', '')} - {x.drop_level}" for x in fish_stuff
+        )
+
+    return _cached_list("fish", build)
+
+
+def get_crops() -> str:
+    def build() -> str:
+        farm_stuff = sorted(
+            (x for x in ravenpy.get_all_items() if x.drop_skill == Skills.Farming),
+            key=lambda x: x.drop_level,
+        )
+        return ' • '.join(f"{x.name} - {x.drop_level}" for x in farm_stuff)
+
+    return _cached_list("crops", build)
+
+
+def get_forage() -> str:
+    def build() -> str:
+        gather_stuff = sorted(
+            (x for x in ravenpy.get_all_items() if x.drop_skill == Skills.Gathering),
+            key=lambda x: x.drop_level,
+        )
+        return ' • '.join(f"{x.name} - {x.drop_level}" for x in gather_stuff)
+
+    return _cached_list("forage", build)
+
+
+def get_ores() -> str:
+    def build() -> str:
+        mining_stuff = sorted(
+            (x for x in ravenpy.get_all_items() if x.drop_skill == Skills.Mining),
+            key=lambda x: x.drop_level,
+        )
+        return ' • '.join(
+            f"{x.name.replace(' Ore', '')} - {x.drop_level}" for x in mining_stuff
+        )
+
+    return _cached_list("ores", build)
+
+
+class HelperItemsCog(Cog):
+    """Item lookups: gathering levels, details, requirements, uses and value."""
+
+    default_dispatchers = Prefixes.HELPER
+
+    async def setup(self):
+        self.refresh_items_task.start()
+
+    async def stop(self):
+        self.refresh_items_task.cancel()
+
+    @routine(delta=timedelta(hours=2), wait_first=True, max_attempts=None)
+    async def refresh_items_task(self):
+        """Refetch RavenNest's item table every two hours, as the helper did."""
+        await self.g_ctx.ravennest.refresh_items()
+        clear_item_split_query()
+        clear_item_list_cache()
+
+    async def search_item(self, ctx: CommandEvent, query: str) -> ravenpy.Item | None:
+        """The item a fuzzy name query means, or a reply saying why not."""
+        return await search_item(ctx, query)
+
+    def _item_from_args(self, args: tuple[str, ...]) -> tuple[str, int]:
+        """Split ``<item name> [count]``, with a trailing number as the count."""
+        if args and args[-1].isdigit():
+            return " ".join(args[:-1]), int(args[-1])
+        return " ".join(args), 1
+
+    @command(aliases=["woodcuttingitems", "chop"])
+    async def wood(self, ctx: CommandEvent):
+        """Show the Woodcutting level required to obtain each log."""
+        await ctx.message.send(
+            f"🌳 Woodcutting level required to obtain logs: {get_wood()}", me=True
+        )
+
+    @command(aliases=["fishes", "fishingitems"])
+    async def fish(self, ctx: CommandEvent):
+        """Show the Fishing level required to obtain each fish."""
+        await ctx.message.send(
+            f"🎣 Fishing level required to obtain fish: {get_fish()}", me=True
+        )
+
+    @command(aliases=["crop", "farmingitems", "farm"])
+    async def crops(self, ctx: CommandEvent):
+        """Show the Farming level required to obtain each crop."""
+        await ctx.message.send(
+            f"🌾 Farming level required to obtain crops: {get_crops()}", me=True
+        )
+
+    @command(aliases=["foraging", "gatheringitems", "gather"])
+    async def forage(self, ctx: CommandEvent):
+        """Show the Gathering level required to obtain each item."""
+        await ctx.message.send(
+            f"🧺 Gathering level required to obtain items: {get_forage()}", me=True
+        )
+
+    @command(aliases=["ore", "bar", "bars", "miningitems", "mine"])
+    async def ores(self, ctx: CommandEvent):
+        """Show the Mining level required to obtain each ore."""
+        await ctx.message.send(
+            f"⛏️ Mining level required to obtain ores: {get_ores()}", me=True
+        )
+
+    @command(aliases=["info"])
+    @parameter("item_name", greedy=True)
+    async def item(self, ctx: CommandEvent, item_name: str = ""):
+        """Show an item's stats, requirements, drops, recipe and value.
+
+        Args:
+            item_name: Name of the item to look up. `rand` picks a random item.
+        """
+        if item_name.strip().lower() in ('rand', 'random'):
+            item = ravenpy.get_item(random.choice(ravenpy.get_all_item_names()))
+        else:
+            item = await self.search_item(ctx, item_name)
+        if not item:
+            return
+
+        item_category = item.category.name
+        name_desc = strjoin(
+            " – ", item.name, item_category, strenclose("\"", "\"", " ", item.description),
+        )
+
+        stats_awdf = []
+        for thing in item.stats:
+            stats_awdf.append(f"{langstuff.stat_names[thing.stat]} {thing.level}")
+        stats = ", ".join(stats_awdf)
+
+        effects_asdf = []
+        for thing in item.effects:
+            stat_name = langstuff.status_effect_names_short[thing.effect]
+            stat_duration = ""
+            if thing.duration > 0:
+                stat_duration = f"for {format_seconds(thing.duration, TimeSize.MEDIUM)}"
+            stat_percent = ""
+            if thing.percentage > 0:
+                stat_percent = f"+{('%.1f' % (thing.percentage*100)).rstrip('0').rstrip('.')}%"
+            stat_min = ""
+            if thing.min_amount > 0:
+                stat_min = f"(Min: {thing.min_amount})"
+            effects_asdf.append(strjoin(' ', stat_name, stat_percent, stat_min, stat_duration))
+        effects = ", ".join(effects_asdf)
+
+        level_asdf = []
+        level = ""
+        if item.equip_requirements:
+            for thing in item.equip_requirements:
+                level_asdf.append(f"{thing.skill.name} {thing.level}")
+            level = ", ".join(level_asdf) + " to equip"
+
+        crafting_level = ""
+        crafting = ""
+        if item.craft_skill:
+            crafting_level = f"{item.craft_skill.name} {item.craft_level} to create"
+            ingredients = []
+            for thing in item.craft_ingredients:
+                ingredients.append(f"{thing.item.name} ×{thing.amount:,}")
+            crafting = "Ingredients: " + ", ".join(ingredients)
+
+        craft_fail_item = ""
+        if item.craft_fail_item:
+            craft_fail_item = f"May create {item.craft_fail_item.name} instead"
+
+        drop_level = ""
+        if item.drop_skill:
+            drop_level = f"From {item.drop_skill.name} level {item.drop_level}"
+        value = f"Sells for {pl(item.sell_price, 'coin')}"
+
+        cooldown_time = ""
+        if item.drop_cooldown:
+            cooldown_time = f"Can be obtained every {format_seconds(item.drop_cooldown, TimeSize.MEDIUM)}"
+
+        enchants = ""
+        if item.enchantments:
+            enchants = f"Up to {pl(item.enchantments, 'enchantment')}"
+
+        item_level = ""
+        if item.level > 0:
+            item_level = f"Item level {item.level}"
+
+        raid_drop = ""
+        if item.raid_min_drop > 0:
+            raid_drop = "Can drop in raids/dungeons"
+            if item.raid_drop_month_length > 0:
+                raid_drop += f" on {langstuff.month_names[item.raid_drop_month_start-1]}"
+                if item.raid_drop_month_length > 1:
+                    end_month = (item.raid_drop_month_start+item.raid_drop_month_length-1) % 12 + 1
+                    raid_drop += f"-{langstuff.month_names[end_month]}"
+            if item.drop_slayer_requirement > 1:
+                raid_drop += f" with Slayer {item.drop_slayer_requirement}"
+
+        soulbound = ""
+        if item.soulbound:
+            soulbound = "Cannot be gifted"
+
+        if (len(crafting) + len(effects)) > 250:
+            out_strs = strjoin_len(
+                ' • ', MAX_MSG_LENGTH, name_desc, stats, effects, level, drop_level, item_level,
+                enchants, raid_drop, soulbound, value
+            )
+            out_strs = strextend(out_strs, MAX_MSG_LENGTH, f" | Use {ctx.prefix}req to see crafting info")
+        else:
+            out_strs = strjoin_len(
+                ' • ', MAX_MSG_LENGTH, name_desc, stats, effects, level, drop_level, item_level, cooldown_time,
+                crafting_level, craft_fail_item, crafting, enchants, raid_drop, soulbound, value
+            )
+        for out_str in out_strs:
+            await ctx.message.send(out_str, me=True)
+
+    @command(aliases=["requirements", "craft", "reqs"])
+    @parameter("item_name", greedy=True)
+    async def req(self, ctx: CommandEvent, item_name: str = ""):
+        """Show the levels and ingredients needed to make or obtain an item.
+
+        Add a trailing count to see the ingredients for that many
+        (`?req rune sword 5`).
+
+        Args:
+            item_name: Name of the item to look up, optionally followed by a count.
+        """
+        args = tuple(item_name.split())
+        if not args:
+            await ctx.message.send("Please include an item name.")
+            return
+        item_query_name, count = self._item_from_args(args)
+        item = await self.search_item(ctx, item_query_name)
+        if not item:
+            return
+
+        level_asdf = []
+        level = ""
+        if item.equip_requirements:
+            for thing in item.equip_requirements:
+                level_asdf.append(f"{thing.skill.name} {thing.level}")
+            level = ", ".join(level_asdf) + " to equip"
+
+        crafting_level = ""
+        crafting = ""
+        if item.craft_skill:
+            crafting_level = f"{item.craft_skill.name} {item.craft_level} to create"
+            ingredients = []
+            for thing in item.craft_ingredients:
+                ingredients.append(
+                    f"{thing.amount*count:,}× {pl(thing.amount*count, thing.item.name, False)}"
+                )
+
+            crafting = f"To create {count:,}, you will need " + ", ".join(ingredients[:-1])
+            if len(ingredients) > 1:
+                crafting += f" and {ingredients[-1]}"
+            else:
+                crafting += ingredients[-1]
+        else:
+            crafting = "Uncraftable"
+
+        craft_fail_item = ""
+        if item.craft_fail_item:
+            craft_fail_item = f"May create {item.craft_fail_item.name} instead"
+
+        drop_level = ""
+        if item.drop_skill:
+            drop_level = f"From {item.drop_skill.name} level {item.drop_level}"
+
+        value = f"Sells for {pl(item.sell_price, 'coin')}"
+
+        raid_drop = ""
+        if item.raid_min_drop > 0:
+            raid_drop = "Can drop in raids/dungeons"
+            if item.raid_drop_month_length > 0:
+                raid_drop += f" on {langstuff.month_names[item.raid_drop_month_start-1]}"
+                if item.raid_drop_month_length > 1:
+                    end_month = (item.raid_drop_month_start+item.raid_drop_month_length-1) % 12 + 1
+                    raid_drop += f"-{langstuff.month_names[end_month]}"
+            if item.raid_drop_month_length > 1:
+                raid_drop += f" with Slayer {item.drop_slayer_requirement}"
+
+        cooldown_time = ""
+        if item.drop_cooldown:
+            cooldown_time = f"Can be obtained every {format_seconds(item.drop_cooldown, TimeSize.LONG)}"
+
+        out_str = strjoin(
+            ' • ', item.name, level, drop_level, cooldown_time, crafting_level,
+            crafting, craft_fail_item, raid_drop, value
+        )
+        await ctx.message.send(out_str, me=True)
+
+    @command(aliases=["usage", "use"])
+    @parameter("item_name", greedy=True)
+    async def uses(self, ctx: CommandEvent, item_name: str = ""):
+        """Show the recipes an item is an ingredient of.
+
+        Args:
+            item_name: Name of the item to look up.
+        """
+        item = await self.search_item(ctx, item_name)
+        if not item:
+            return
+
+        if len(item.used_in) == 0:
+            await ctx.message.send(f"{item.name} isn't used in any recipes.", me=True)
+            return
+        item_list = sorted([x.name for x in item.used_in])
+        out_str = ', '.join(item_list[:-1])
+        if len(item_list) > 1:
+            out_str += f" and {item_list[-1]}"
+        else:
+            out_str += item_list[-1]
+        await ctx.message.send(f"{item.name} is used in creating {out_str}", me=True)
+
+    @command(aliases=["itemsearch", "find"])
+    @parameter("item_name", greedy=True)
+    async def search(self, ctx: CommandEvent, item_name: str = ""):
+        """Search item names, showing every close match.
+
+        Args:
+            item_name: Text to search item names for.
+        """
+        item_name_full = item_name.strip()
+        search_result = ravenpy.search_item(item_name_full, limit=25)
+        results = ", ".join(
+            item.name for item, score in search_result if score > MIN_SEARCH_THRESHOLD
+        )
+        if len(results) == 0:
+            await ctx.message.send(f"No results for '{item_name_full}.'")
+            return
+        await ctx.message.send(f"Search results for '{item_name_full}': {results}")
+
+    @command(aliases=["worth", "vendor"])
+    @parameter("item_name", greedy=True)
+    async def value(self, ctx: CommandEvent, item_name: str = ""):
+        """Show what an item sells to a vendor for.
+
+        Args:
+            item_name: Name of the item to look up. `rand` picks a random item.
+        """
+        if item_name.strip().lower() in ('rand', 'random'):
+            item = ravenpy.get_item(random.choice(ravenpy.get_all_item_names()))
+        else:
+            item = await self.search_item(ctx, item_name)
+        if not item:
+            return
+        await ctx.message.send(
+            f"{item.name} can be vendored for {item.sell_price} coins.", me=True
+        )
+
+    @command(aliases=["reloaditems", "refreshitems"])
+    @checks(_OWNER_ONLY)
+    async def fetchitems(self, ctx: CommandEvent):
+        """Refetch RavenNest's item table."""
+        await ctx.message.send("Fetching items...", me=True)
+        await self.g_ctx.ravennest.refresh_items()
+        clear_item_split_query()
+        await ctx.message.send(
+            f"Successfully refetched {len(ravenpy.get_all_items())} items", me=True
+        )
