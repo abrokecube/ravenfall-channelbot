@@ -1397,6 +1397,20 @@ class ResearchQueueTests(AsyncTestCase):
         self.assertEqual(again.status, "already_in_progress")
         self.assertEqual(queue.budget()["hourly_remaining"], 7, "joining a job costs no budget")
 
+    async def test_long_brief_reason_and_issue_are_kept_whole(self):
+        queue, _ = self.make_queue()
+        brief = "Verify the gem mechanics.\n" + "\n".join(f"{i}. Ruby gem question {i} " + "x" * 80 for i in range(1, 30))
+        reason = "!ask: " + "why " * 200
+        ticket = queue.submit(brief, reason, None, requester("alice", "1"))
+        job = queue.get_job(ticket.job_id)
+        self.assertEqual(job.topic, brief)
+        self.assertEqual(job.reason, reason.strip())
+        self.assertLessEqual(len(job.label), 120)
+        self.assertEqual(queue.snapshot()["queued"], [job.label])
+        issue = "wrong " * 300
+        audit = queue.submit(brief + " audit", "miss", None, requester("bob", "2"), mode="audit", suspected_issue=issue)
+        self.assertEqual(queue.get_job(audit.job_id).suspected_issue, issue.strip())
+
     async def test_personalized_dedup_scopes_to_the_same_caller(self):
         queue, _ = self.make_queue(max_queue_depth=8, hourly_limit=20)
         a1 = queue.submit("my cooldowns and gear", "miss", None, requester("alice", "1"), target_user="alice")

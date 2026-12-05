@@ -373,7 +373,7 @@ class SubagentManager:
         """One `subagent_spawn` line, with the ids that link to the child's own transcript."""
         self._transcript.event(
             "subagent_spawn", task_id=record.task_id, agent=record.agent, title=record.title,
-            brief=_compact(record.task, 300), child_session_id=record.session_id,
+            brief=record.task, child_session_id=record.session_id,
             **{k: v for k, v in extra.items() if v is not None},
         )
 
@@ -688,7 +688,7 @@ class SubagentManager:
         question = self._combined_question()
         send = self._make_send(eff_ctx) if self._make_send is not None else None
         requester = Requester(eff_ctx, question, send, self._session_id)
-        reason = f"!ask: {self._question[:200]}"
+        reason = f"!ask: {self._question}"
         if agent == "researcher":
             ticket = submit(
                 brief, reason, existing_note_path, eff_ctx, question, self._session_id,
@@ -929,7 +929,7 @@ class SubagentManager:
         if not msg:
             raise ToolError("Pass a non-empty message for the child.")
         self._transcript.event(
-            "subagent_message", task_id=record.task_id, agent=record.agent, text=_compact(msg, 300),
+            "subagent_message", task_id=record.task_id, agent=record.agent, text=msg,
         )
         if record.state in ("cancelled", "failed"):
             raise ToolError(

@@ -143,6 +143,15 @@ LIVE_DATA_RESEARCHER_PROMPT = """Live game data (read-only tools, when they are 
   metadata below; the live-data tools resolve them the same way."""
 
 
+TOPIC_LABEL_CHARS = 120
+
+
+def topic_label(topic: str) -> str:
+    """A one-line, shortened topic for listings, messages and titles (never for prompts)."""
+    flat = " ".join(str(topic or "").split())
+    return flat if len(flat) <= TOPIC_LABEL_CHARS else flat[: TOPIC_LABEL_CHARS - 1] + "…"
+
+
 def topic_key(topic: str) -> str:
     """The topic's significant words, sorted, for spotting duplicate requests."""
     words = {w for w in re.findall(r"[a-z0-9]+", topic.lower()) if w not in _STOPWORDS}
@@ -208,6 +217,11 @@ class ResearchJob:
     enqueued_at: float = field(default_factory=time.time)
     started_at: float | None = None
     parent_task_id: str | None = None
+
+    @property
+    def label(self) -> str:
+        """The topic shortened to one line, for listings and titles. The prompt gets `topic`."""
+        return topic_label(self.topic)
 
     @property
     def queue_wait_s(self) -> float | None:
@@ -413,7 +427,8 @@ class ResearchQueue:
         Returns:
             The admission ticket.
         """
-        topic = " ".join(str(topic).split())[:300]
+        # The topic is the parent's brief for the researcher: pass it whole, never cut.
+        topic = str(topic or "").strip()
         if not topic:
             raise ToolError("Pass a topic")
         key = topic_key(topic)
@@ -441,11 +456,11 @@ class ResearchQueue:
                 return ResearchTicket("budget_exhausted", retry_after_s=retry)
             if len(self._queue) >= self.max_queue_depth:
                 return ResearchTicket("busy")
-            clean_issue = " ".join(str(suspected_issue).split())[:400] if suspected_issue else None
+            clean_issue = str(suspected_issue).strip() or None if suspected_issue else None
             job = ResearchJob(
                 id=uuid.uuid4().hex[:8],
                 topic=topic,
-                reason=" ".join(str(reason).split())[:300],
+                reason=str(reason or "").strip(),
                 existing_note_path=existing_note_path,
                 requesters=[requester],
                 key=key,
@@ -509,7 +524,7 @@ class ResearchQueue:
                     continue
                 out.append({
                     "job_id": job.id,
-                    "topic": job.topic,
+                    "topic": job.label,
                     "mode": job.mode,
                     "status": job.status,
                     "position": pos,
@@ -600,7 +615,7 @@ class ResearchQueue:
                         "cancelled": False,
                         "message": "Multiple pending tasks exist; specify job_id to pick one.",
                         "jobs": [
-                            {"job_id": j.id, "topic": j.topic, "mode": j.mode, "status": j.status}
+                            {"job_id": j.id, "topic": j.label, "mode": j.mode, "status": j.status}
                             for j in candidates
                         ],
                     }
@@ -619,9 +634,9 @@ class ResearchQueue:
                     "status": "unsubscribed",
                     "cancelled": True,
                     "job_id": target.id,
-                    "topic": target.topic,
+                    "topic": target.label,
                     "message": (
-                        f"Removed you from the pending {target.mode} task '{target.topic}' "
+                        f"Removed you from the pending {target.mode} task '{target.label}' "
                         "(it stays running for other viewers who also requested it)."
                     ),
                 }
@@ -668,15 +683,15 @@ class ResearchQueue:
             "cancelled": True,
             "was_running": was_running,
             "job_id": target.id,
-            "topic": target.topic,
-            "message": f"Cancelled {state_word} {target.mode} task '{target.topic}'.",
+            "topic": target.label,
+            "message": f"Cancelled {state_word} {target.mode} task '{target.label}'.",
         }
 
     def snapshot(self) -> dict[str, Any]:
         """The running jobs, the waiting ones and the budget, for `!aistatus`."""
         with self._lock:
-            active_jobs = [job.topic for job in self._active.values() if job.status != "cancelled"]
-            queued = [job.topic for job in self._queue if job.status != "cancelled"]
+            active_jobs = [job.label for job in self._active.values() if job.status != "cancelled"]
+            queued = [job.label for job in self._queue if job.status != "cancelled"]
         return {
             "active": active_jobs[0] if active_jobs else None,
             "active_jobs": active_jobs,
@@ -1285,7 +1300,7 @@ class CodeResearcher:
                         logger.warning("Researcher wrap-up kb_write_note failed for job %s", job.id, exc_info=True)
                 first_budget = reply_budget(first.context.caller_username) if first else 450
                 if doc is not None and not doc.is_empty() and job.live_subscribers():
-                    job.draft_title = normalize_title(doc.title) or normalize_title(job.topic) or "Document"
+                    job.draft_title = normalize_title(doc.title) or normalize_title(job.label) or "Document"
                     job.draft_content = doc.content
                     answer = strip_document_placeholder(answer)
                     transcript.event(
@@ -1299,7 +1314,7 @@ class CodeResearcher:
                         doc=doc,
                         reply=answer,
                         paste=self.paste,
-                        fallback_title=f"Research: {job.topic}",
+                        fallback_title=f"Research: {job.label}",
                         budget=first_budget,
                         client=self.client,
                         model=self.model,
