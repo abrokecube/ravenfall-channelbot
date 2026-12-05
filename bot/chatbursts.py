@@ -21,7 +21,8 @@ Messages with their own group are in `GROUP_OF_KEY`. Any other announcement
 (a message to no player) that comes 3 times within `REPEAT_WINDOW` seconds is
 held from the 3rd on, and those are combined the same way.
 
-Player names in chat lines go through `unping`. The pastes keep them as they are.
+Player names in chat lines go through `unping`, except in ferry arrivals, which
+ping each player as `@name`. The pastes keep names as they are.
 """
 from __future__ import annotations
 
@@ -250,8 +251,10 @@ def format_arrivals(entries: List[BurstEntry]) -> Combined:
     by_island: Dict[str, List[str]] = defaultdict(list)
     for e in entries:
         by_island[_arg(e, "islandName")].append(e.recipient)
+    # Arrivals ping their players, so each knows the ferry dropped them off.
     clauses = [
-        f"{join_names(players)} {'has' if len(players) == 1 else 'have'} arrived at {island}"
+        f"{join_names(['@' + p for p in players], ping=True)} "
+        f"{'has' if len(players) == 1 else 'have'} arrived at {island}"
         for island, players in by_island.items()
     ]
     islands = ", ".join(by_island)

@@ -116,13 +116,13 @@ class Bursts(AsyncTestCase):
             f"{unping('aaaaaa')}, Achievement: Raider (Gold)! New title: the Raider. Wear it with !title."
         ])
 
-    async def test_arrivals_are_grouped_and_unpinged(self):
+    async def test_arrivals_are_grouped_and_pinged(self):
         town = self.make_town()
         await self.feed(town, reply("aaaaaa", ARRIVED, "Kyo"), reply("bbbbbb", ARRIVED, "Kyo"),
                         reply("cccccc", ARRIVED, "Heim"))
         await town.chat_bursts.flush()
         self.assertEqual(self.sent, [
-            f"{unping('aaaaaa')} and {unping('bbbbbb')} have arrived at Kyo; {unping('cccccc')} has arrived at Heim."
+            "@aaaaaa and @bbbbbb have arrived at Kyo; @cccccc has arrived at Heim."
         ])
 
     async def test_drops_join_the_victory_line(self):
