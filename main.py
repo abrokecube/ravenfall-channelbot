@@ -339,6 +339,10 @@ async def run():
     from bot.cogs.debug import DebugCog
     await event_manager.add_cog(DebugCog)
 
+    # ravenhelper-bot: characters
+    from bot.cogs.helper.characters import HelperCharactersCog
+    await event_manager.add_cog(HelperCharactersCog)
+
     await setup_twitch(global_ctx, event_manager)
 
     rf_manager = RFChannelManager(channels, global_ctx.twitch_chat, rf, global_ctx.channel_twitches)

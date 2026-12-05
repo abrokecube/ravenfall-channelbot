@@ -113,6 +113,7 @@ Added in this order in `main.py`:
 | `ControlCog` | `bot/cogs/control.py` | `control` (chatter control of owner characters) and admin kill switch |
 | `GameCog` | `bot/cogs/game.py` | Restarts, `rfupdate`, `rfshutdown`, `rfstart`, scroll admin, backups |
 | `InfoCog` | `bot/cogs/info.py` | Towns, events, uptime, system info, character stats |
+| `HelperCharactersCog` | `bot/cogs/helper/characters.py` | Ported ravenhelper-bot `?` character lookups (see below) |
 | `BotStuffCog` | `bot/cogs/bot.py` | `reload_strings`, `pausemon`, `resumemon`, watchdog process control |
 | `DebugCog` | `bot/cogs/debug.py` | `debug`, `eval`, `translate` |
 
