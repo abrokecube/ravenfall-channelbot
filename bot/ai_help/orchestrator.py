@@ -10,19 +10,24 @@ When the orchestrator ends a turn while subagents are still live, it parks
 reactively (zero polling): silent for fast `data` children, or with an immediate
 interim chat ack when a long-running `researcher`/`audit` child is pending. A
 completion or a caller steer wakes it to continue the same conversation; a steer
-wake injects the caller's message before the next completion, and when the
-model acknowledges the steer in its own turn text (without calling
-`send_chat_update`) that text is posted to chat once before it re-parks.
+wake injects the caller's message before the next completion.
+
+Every mid-work chat message goes through `ChatUpdates`: one budget of one
+message, granted when the ask starts (the opening update) and again by each
+steer. The model spends it with `send_chat_update`, or with its turn text when
+it re-parks after a steer or a nudge. Once the chatter has waited
+`update_nudge` seconds without hearing back, the next step boundary gets a
+notice telling the model to post; while parked on `data` children the park
+times out at that moment and a short nudge turn runs.
 """
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 import time
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Awaitable, Callable
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Literal
 
 from bot.ai_help.client import OpenCodeGoClient, ToolError, run_agent_loop
 from bot.ai_help.chatlog import CHAT_LOG_PROMPT_SECTION, ChatLogReader, make_chat_log_tool
@@ -65,7 +70,6 @@ MAX_STEPS = 5
 STEPS_PER_STEER = 3
 STEPS_PER_WAKE = 3
 MAX_TOTAL_STEPS = 16
-PRELIMINARY_TIMEOUT_SECONDS = 20.0
 ORCHESTRATOR_FINAL_TURN_PROMPT = (
     "You have used all your tool calls. Do not call any more tools. "
     "Write your final answer now from what you already have. "
@@ -75,13 +79,24 @@ ORCHESTRATOR_FINAL_TURN_PROMPT = (
     "report back/follow up — no background job is running. Just state what you found or couldn't "
     "confirm, and invite them to ask you to check the code if needed."
 )
-PRELIMINARY_REPLY_PROMPT = (
-    "System notice (from the bot, not the chatter): Your full answer is still being prepared in the background. "
-    "Write a single very short preliminary reply (1 short sentence, under 140 characters) letting the chatter know "
-    "you are still working on their question and will follow up shortly with the full answer. "
-    "Do NOT answer the question yet, do NOT guess facts or numbers, and do NOT call any tools. "
-    "Keep the same Twitch chat style rules (plain text, no Markdown, no @mentions, never starting with '/' or '.', "
-    "no internal tech terms)."
+NUDGE_PROMPT = (
+    "About {seconds} seconds have passed and the chatter hasn't heard from you. Unless your next "
+    "message is your final answer, call send_chat_update now (alongside your next tool calls) with "
+    "one short line about what you're checking. Don't answer the question or guess numbers in it."
+)
+PARKED_NUDGE_PROMPT = (
+    "About {seconds} seconds have passed, your lookups are still running, and the chatter hasn't "
+    "heard from you. Call send_chat_update now with one short line about what you're checking "
+    "(don't answer the question or guess numbers in it), then end your turn; you'll be woken when "
+    "the results are in."
+)
+UPDATE_SPENT_ERROR = (
+    "send_chat_update is only allowed once at the start and once after each follow-up from the "
+    "caller; you already sent one. Keep working, or wait for another follow-up."
+)
+UPDATE_RESEARCH_ERROR = (
+    "A background code check is running and your end-of-turn message already tells the chatter; "
+    "don't send a separate update now."
 )
 
 SYSTEM_PROMPT = """You are this Ravenfall Twitch channel bot, answering through its `!ask` command. You answer
@@ -159,10 +174,13 @@ How to answer:
   keep working or end your turn and you'll be woken. A steer arriving mid-work ("Additional message
   from the caller while you were working") means the caller changed something: read it, acknowledge
   the caller, then steer or cancel the affected child with task_message/task_cancel, task_wait for
-  a backgrounded child, or answer directly. If send_chat_update is available, you may call it AT
-  MOST ONCE after each steer message to briefly acknowledge the pivot in chat — ONLY when you still
-  need more tool calls or are still waiting on background tasks, never when you are ready to give
-  your final answer.
+  a backgrounded child, or answer directly (see Chat updates for acknowledging it in chat).
+- Chat updates (send_chat_update): one short plain-text progress line to the caller, so they know
+  you're on it. You get one at the start and one after each follow-up from the caller. If you can
+  already tell the answer needs lookups (data, wiki, notes, compute), call it in your first step
+  alongside those tool calls; if not, call it when the bot tells you time has passed. Say what
+  you're checking; never answer or guess numbers in it. Skip it when your next message is the
+  answer, and when you delegate a researcher/audit child (your end-of-turn ack covers that).
 - Cancelling pending checks: if trusted metadata lists pending_tasks (queued or running background
   code checks) and the caller asks to cancel, stop, or change what is being checked, call
   task_cancel (passing the job id from other_pending_tasks if several are listed) before queuing a
@@ -278,8 +296,8 @@ class AskResult:
         research: The first researcher/audit ticket queued by a subagent.
         notes_read: KB note paths read during the session.
         wiki_read: Wiki pages (as `wiki:<slug>.md`) read during the session.
-        preliminary_reply: The preliminary reply sent mid-work, if any.
-        interim_replies: Interim acks posted when parking on long-running children.
+        interim_replies: Every mid-work chat update posted, in order (opening and
+            steer updates, nudged updates, and park acks).
         subagents: Compact digest entries for the session's subagents.
         document_title: The shared draft document's title, when it has content.
         document_content: The shared draft document's full Markdown, when it has content.
@@ -290,46 +308,135 @@ class AskResult:
     research: ResearchTicket | None = None
     notes_read: list[str] = field(default_factory=list)
     wiki_read: list[str] = field(default_factory=list)
-    preliminary_reply: str | None = None
     interim_replies: list[str] = field(default_factory=list)
     subagents: list[dict[str, Any]] = field(default_factory=list)
     document_title: str | None = None
     document_content: str | None = None
 
 
-def _build_preliminary_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Build a valid branched message snapshot for a preliminary reply.
+UpdateKind = Literal["opening", "steer", "park"]
 
-    Preserves the full prefix of `messages` for KV prompt caching without
-    mutating the live orchestrator conversation. Handles in-flight tool calls
-    by inserting synthetic `"in_progress"` tool responses before the user turn.
+
+def _once(text: str | None) -> Callable[[], str | None]:
+    """A notice source that returns `text` the first time and None after."""
+    items = [text] if text else []
+    return lambda: items.pop() if items else None
+
+
+class ChatUpdates:
+    """The mid-work chat updates of one ask: one budget, one place that posts.
+
+    The budget is one message. The ask starts with an opening grant, and each
+    steer delivered to the model replaces whatever is left with a steer grant
+    and restarts the waiting clock. `send_chat_update` and the turn text posted
+    when re-parking after a steer or a nudge spend it. The researcher park ack
+    doesn't spend it, but it stays quiet when an update already went out in the
+    same turn, and once posted it counts as the nudge for the current grant (it
+    already told the chatter they'll be pinged, so the wake after a finished
+    code check isn't nudged).
 
     Args:
-        messages: The live orchestrator message list.
-
-    Returns:
-        A shallow-copied message list ending with the preliminary prompt.
+        result: The ask result; every posted update is appended to `interim_replies`.
+        transcript: The session transcript.
+        budget: The chat reply budget in characters.
+        reply_fn: Returns the current chat reply coroutine, or None if there is none.
+        research_live: Whether a researcher/audit child is still pending.
+        nudge_after: Seconds without an update before the model is nudged (<= 0 disables).
+        clock: Monotonic clock, replaceable in tests.
     """
-    branch = list(messages)
-    if not branch:
-        return [{"role": "user", "content": PRELIMINARY_REPLY_PROMPT}]
-    last = branch[-1]
-    role = last.get("role")
-    if role == "assistant" and last.get("tool_calls"):
-        for i, raw_call in enumerate(last["tool_calls"]):
-            call_id = str(raw_call.get("id") or f"call_{i}")
-            branch.append({
-                "role": "tool",
-                "tool_call_id": call_id,
-                "content": json.dumps({"status": "in_progress"}),
-            })
-        branch.append({"role": "user", "content": PRELIMINARY_REPLY_PROMPT})
-        return branch
-    if role == "user" and isinstance(last.get("content"), str):
-        branch[-1] = {**last, "content": f"{last['content']}\n\n{PRELIMINARY_REPLY_PROMPT}"}
-        return branch
-    branch.append({"role": "user", "content": PRELIMINARY_REPLY_PROMPT})
-    return branch
+
+    def __init__(
+        self,
+        *,
+        result: AskResult,
+        transcript: Transcript,
+        budget: int,
+        reply_fn: Callable[[], Callable[[str], Awaitable[None]] | None],
+        research_live: Callable[[], bool],
+        nudge_after: float = 0.0,
+        clock: Callable[[], float] = time.monotonic,
+    ):
+        self._result = result
+        self._transcript = transcript
+        self._budget_chars = budget
+        self._reply_fn = reply_fn
+        self._research_live = research_live
+        self.nudge_after = nudge_after
+        self._clock = clock
+        self.budget = 1
+        self.kind: Literal["opening", "steer"] = "opening"
+        self.nudged = False
+        self.waiting_since = clock()
+        self.turn = 0
+        self.last_sent_turn: int | None = None
+
+    def available(self) -> bool:
+        """Whether there is a chat channel to post updates to."""
+        return self._reply_fn() is not None
+
+    @property
+    def sent_this_turn(self) -> bool:
+        """Whether an update went out during the current turn."""
+        return self.last_sent_turn == self.turn
+
+    def grant_steer(self) -> None:
+        """A steer reached the model: one fresh update, and the clock restarts."""
+        self.budget = 1
+        self.kind = "steer"
+        self.nudged = False
+        self.waiting_since = self._clock()
+
+    def refusal(self) -> str | None:
+        """Why `send_chat_update` can't post right now, or None if it can."""
+        if self.budget <= 0:
+            return UPDATE_SPENT_ERROR
+        if self.kind == "opening" and self._research_live():
+            return UPDATE_RESEARCH_ERROR
+        return None
+
+    def consume(self) -> bool:
+        """Spend the budget if it is allowed now."""
+        if self.refusal() is not None:
+            return False
+        self.budget = 0
+        return True
+
+    def seconds_until_nudge(self) -> float | None:
+        """Seconds until the model should be nudged, or None if it won't be."""
+        if (
+            self.nudge_after <= 0
+            or self.budget <= 0
+            or self.nudged
+            or not self.available()
+            or self._research_live()
+        ):
+            return None
+        return max(0.0, self.nudge_after - (self._clock() - self.waiting_since))
+
+    def take_nudge(self, *, parked: bool = False) -> str | None:
+        """The nudge notice if one is due now (each grant is nudged once)."""
+        wait = self.seconds_until_nudge()
+        if wait is None or wait > 0:
+            return None
+        self.nudged = True
+        waited = max(1, round(self._clock() - self.waiting_since))
+        self._transcript.event("update_nudge", grant=self.kind, waited_s=waited, parked=parked)
+        return (PARKED_NUDGE_PROMPT if parked else NUDGE_PROMPT).format(seconds=waited)
+
+    async def post(self, text: str, kind: UpdateKind) -> str | None:
+        """Sanitize and post one update; returns the posted text, or None if empty."""
+        cleaned = sanitize(str(text or "").strip(), self._budget_chars)
+        if not cleaned:
+            return None
+        self.last_sent_turn = self.turn
+        if kind == "park":
+            self.nudged = True
+        self._transcript.event("chat_update", via=kind, text=cleaned)
+        self._result.interim_replies.append(cleaned)
+        reply_fn = self._reply_fn()
+        if reply_fn is not None:
+            await reply_fn(cleaned)
+        return cleaned
 
 
 def user_message(question: str, history: list[ChatEntry] | None, now: float) -> str:
@@ -370,7 +477,8 @@ class Orchestrator:
         memory: Trusted stream memory store, or None if disabled.
         wiki: Read-only Ravenfall wiki store, or None if disabled.
         paste: Uploads a paste and returns its URL.
-        preliminary_delay: Seconds before branching a preliminary reply (0 disables).
+        update_nudge: Seconds the chatter may wait without an update before the
+            model is nudged to post one (0 disables).
         max_steps: Tool-calling turns in the first orchestrator turn.
         steps_per_wake: Tool-calling turns granted each time a subagent wakes the orchestrator.
         steps_per_steer: Extra tool-calling turns granted per caller steer.
@@ -395,7 +503,7 @@ class Orchestrator:
         memory: MemoryStore | None = None,
         wiki: WikiStore | None = None,
         paste: Callable[[str, str, bool], Awaitable[str | None]] | None = None,
-        preliminary_delay: float = 0.0,
+        update_nudge: float = 0.0,
         max_steps: int = MAX_STEPS,
         steps_per_wake: int = STEPS_PER_WAKE,
         steps_per_steer: int = STEPS_PER_STEER,
@@ -417,7 +525,7 @@ class Orchestrator:
         self.memory = memory
         self.wiki = wiki
         self.paste = paste
-        self.preliminary_delay = preliminary_delay
+        self.update_nudge = update_nudge
         self.max_steps = max_steps
         self.steps_per_wake = steps_per_wake
         self.steps_per_steer = steps_per_steer
@@ -437,6 +545,7 @@ class Orchestrator:
         budget: int = 400,
         doc: DraftDocument | None = None,
         manager: SubagentManager | None = None,
+        updates: ChatUpdates | None = None,
     ) -> list[Tool]:
         """The orchestrator's tools for one question."""
         string = {"type": "string"}
@@ -464,21 +573,16 @@ class Orchestrator:
             return res
 
         async def send_chat_update(message: str) -> Any:
-            if session is None:
-                raise ToolError("Interim chat updates are not available in this session.")
-            if not session.consume_update_budget():
-                raise ToolError(
-                    "send_chat_update is only allowed once after the caller sends a follow-up/steer message while you are working."
-                )
-            cleaned = sanitize(str(message or "").strip(), budget)
-            if not cleaned:
+            if updates is None or not updates.available():
+                raise ToolError("Chat updates are not available in this session.")
+            refusal = updates.refusal()
+            if refusal is not None:
+                raise ToolError(refusal)
+            if not sanitize(str(message or "").strip(), budget):
                 raise ToolError("Provide a non-empty plain-text message.")
-            reply_fn = session.latest_reply()
-            if reply_fn is None:
-                raise ToolError("No chat reply channel available.")
-            session.mark_update_sent()
-            transcript.event("steer_update", text=cleaned)
-            await reply_fn(cleaned)
+            kind = updates.kind
+            __ = updates.consume()
+            cleaned = await updates.post(message, kind)
             return {"sent": True, "text": cleaned}
 
         tools = [
@@ -555,13 +659,13 @@ class Orchestrator:
             tools.extend(make_session_history_tools(self.session_history, ctx))
         if self.chat_log is not None:
             tools.append(make_chat_log_tool(self.chat_log, ctx))
-        if session is not None and session.latest_reply() is not None:
+        if updates is not None and updates.available():
             tools.append(Tool(
                 "send_chat_update",
-                "Send one brief plain-text progress update to Twitch chat ONLY after the caller sent a "
-                "mid-work follow-up/steer message AND you are still working (making more tool calls) "
-                "or continuing to wait on background tasks. Allowed at most once per steer; never when "
-                "your final answer is ready to send.",
+                "Send one short plain-text progress line to Twitch chat about what you're checking: in "
+                "your first step when the answer needs lookups, when the bot tells you time has passed, "
+                "or once after each follow-up from the caller while you're still working. Never when "
+                "your answer is ready, and never with the answer or guessed numbers in it.",
                 {"type": "object", "properties": {"message": string}, "required": ["message"]},
                 send_chat_update,
             ))
@@ -584,8 +688,8 @@ class Orchestrator:
         *,
         history: list[ChatEntry] | None = None,
         now: float | None = None,
-        on_preliminary: Callable[[str], Awaitable[None]] | None = None,
-        preliminary_delay: float | None = None,
+        on_update: Callable[[str], Awaitable[None]] | None = None,
+        update_nudge: float | None = None,
         session: AskSession | None = None,
         on_park: Callable[[list[str]], None] | None = None,
         recent_sessions: list[dict[str, Any]] | None = None,
@@ -597,6 +701,7 @@ class Orchestrator:
         the loop parks (optionally posting an interim ack for long-running
         researcher/audit children) until a child completes or the caller steers,
         then continues the same conversation with the completion notices injected.
+        Mid-work chat updates go through one `ChatUpdates` per ask.
 
         Args:
             ctx: Trusted facts about the caller.
@@ -604,9 +709,9 @@ class Orchestrator:
             transcript: The session transcript.
             history: Recent chat in the channel, oldest first, without this question.
             now: Wall-clock time for the history's ages; now if None.
-            on_preliminary: Optional callback invoked with a sanitized preliminary
-                reply if the orchestrator is still working after `preliminary_delay`.
-            preliminary_delay: Overrides `self.preliminary_delay` (seconds; <= 0 disables).
+            on_update: Posts a mid-work chat update when there is no session
+                reply channel (the session's latest reply wins when there is one).
+            update_nudge: Overrides `self.update_nudge` (seconds; <= 0 disables).
             session: Optional live steering session for mid-work follow-ups and updates.
             on_park: Optional callback invoked with the live long-running children
                 when the orchestrator parks on a researcher/audit child, so the
@@ -668,74 +773,28 @@ class Orchestrator:
         manager = self._make_manager(ctx, question, transcript, session=session, doc=doc)
         if session is not None and manager is not None:
             session.children_provider = manager.children_summary
+        updates = ChatUpdates(
+            result=result,
+            transcript=transcript,
+            budget=budget,
+            reply_fn=lambda: (session.latest_reply() if session is not None else None) or on_update,
+            research_live=lambda: manager is not None and manager.has_live_research_children(),
+            nudge_after=self.update_nudge if update_nudge is None else update_nudge,
+        )
         tools = self.tools(
             ctx, question, transcript, result, session=session, budget=budget, doc=doc, manager=manager,
+            updates=updates,
         )
-        delay = self.preliminary_delay if preliminary_delay is None else preliminary_delay
-        done = False
-        sending_prelim = False
-        prelim_task: asyncio.Task[None] | None = None
-
-        async def _send_preliminary() -> None:
-            nonlocal sending_prelim
-            try:
-                await asyncio.sleep(delay)
-                if done:
-                    return
-                if session is not None and session.update_sent:
-                    return
-                if result.interim_replies:
-                    return
-                if manager is not None and manager.has_live_research_children():
-                    return
-                if self.client.breaker.retry_after() > 0:
-                    return
-                branch = _build_preliminary_messages(messages)
-                completion = await self.client.complete(
-                    model=self.model,
-                    messages=branch,
-                    tools=tools,
-                    tool_choice="none",
-                    session_id=transcript.session_id,
-                    request_timeout=PRELIMINARY_TIMEOUT_SECONDS,
-                    max_retries=0,
-                )
-                transcript.add_usage(completion.usage, count_step=False)
-                if done:
-                    return
-                if session is not None and session.update_sent:
-                    return
-                if result.interim_replies:
-                    return
-                if manager is not None and manager.has_live_research_children():
-                    return
-                raw = (completion.content or "").strip()
-                if not raw:
-                    return
-                cleaned = sanitize(raw, budget)
-                if not cleaned or done:
-                    return
-                sending_prelim = True
-                result.preliminary_reply = cleaned
-                transcript.event("preliminary_reply", text=cleaned)
-                reply_fn = (session.latest_reply() if session is not None else None) or on_preliminary
-                assert reply_fn is not None
-                await reply_fn(cleaned)
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                logger.debug("Preliminary reply failed: %r", exc)
-                transcript.event("preliminary_reply_error", error=repr(exc))
-
-        if on_preliminary is not None and delay > 0:
-            prelim_task = asyncio.create_task(_send_preliminary(), name="ai-help-preliminary")
         drain_steer = (lambda: [s.text for s in session.drain_steers()]) if session is not None else None
-        on_steer_delivered = (lambda _steers: session.grant_update_budget()) if session is not None else None
+
+        def on_steer_delivered(_steers: list[str]) -> None:
+            updates.grant_steer()
+
         try:
             raw_reply = await self._run_reactive_loop(
-                transcript, session=session, manager=manager, result=result,
+                transcript, session=session, manager=manager, updates=updates,
                 messages=messages, tools=tools, drain_steer=drain_steer,
-                on_steer_delivered=on_steer_delivered, budget=budget, on_park=on_park,
+                on_steer_delivered=on_steer_delivered, on_park=on_park,
             )
             final_reply, paste_url = await finalize_document_reply(
                 doc=doc,
@@ -760,23 +819,10 @@ class Orchestrator:
                 result.document_title = doc.title
                 result.document_content = doc.content
         finally:
-            done = True
             if manager is not None:
                 await manager.close()
             if session is not None:
                 session.children_provider = None
-            if prelim_task is not None and not prelim_task.done():
-                if sending_prelim:
-                    try:
-                        await asyncio.wait_for(prelim_task, timeout=5.0)
-                    except (asyncio.CancelledError, TimeoutError, Exception):
-                        __ = prelim_task.cancel()
-                else:
-                    __ = prelim_task.cancel()
-                    try:
-                        await prelim_task
-                    except asyncio.CancelledError:
-                        pass
         return result
 
     def _make_manager(
@@ -813,34 +859,37 @@ class Orchestrator:
         *,
         session: AskSession | None,
         manager: SubagentManager | None,
-        result: AskResult,
+        updates: ChatUpdates,
         messages: list[dict[str, Any]],
         tools: list[Tool],
         drain_steer: Callable[[], list[str]] | None,
         on_steer_delivered: Callable[[list[str]], None] | None,
-        budget: int,
         on_park: Callable[[list[str]], None] | None,
     ) -> str:
         """Run orchestrator turns until the answer is ready, parking on subagents.
 
         Each iteration either runs one bounded agent turn (injecting any new
         subagent completion notices first) or parks reactively until a child
-        finishes or the caller steers. The same `messages` list and tool set are
-        reused across turns, so the KV prompt cache prefix stays stable. Parking
-        posts the model's turn text to chat once per steer when it acknowledged
-        a steer without calling `send_chat_update` (the steer wake injected the
-        caller's message before the turn's first completion).
+        finishes, the caller steers, or a progress nudge falls due. The same
+        `messages` list and tool set are reused across turns, so the KV prompt
+        cache prefix stays stable.
+
+        Chat updates on parking: the first park on a researcher/audit child posts
+        the turn text as its ack (unless an update already went out that turn).
+        Otherwise the turn text is posted when it follows a steer or a nudge and
+        the update budget allows it. A park on `data` children times out when the
+        nudge falls due and runs a nudge turn, which doesn't count against
+        `max_total_steps`.
 
         Args:
             transcript: The session transcript.
             session: The live steering session, when there is one.
             manager: The session's subagent manager, when delegation is available.
-            result: The ask result (interim acks are recorded on it).
+            updates: The ask's chat updates.
             messages: The live conversation (appended in place).
             tools: The fixed tool set for every turn.
             drain_steer: Drains caller steers into the conversation.
-            on_steer_delivered: Grants the send_chat_update budget per steer.
-            budget: The chat reply budget for interim acks.
+            on_steer_delivered: Grants a fresh update budget per steer.
             on_park: Called with live long-running children when parking on them.
 
         Returns:
@@ -850,6 +899,8 @@ class Orchestrator:
         used_budget = 0
         first_turn = True
         interim_acked = False
+        last_turn_nudged = False
+        parked_nudge: str | None = None
         wake_reason: str | None = None
         while True:
             live = manager.live_records() if manager is not None else []
@@ -866,7 +917,7 @@ class Orchestrator:
                     ),
                 })
             remaining = self.max_total_steps - used_budget
-            if not first_turn and not pending and wake_reason != "steer":
+            if not first_turn and not pending and wake_reason not in ("steer", "nudge"):
                 if not live or remaining <= 0:
                     break
                 long_running = [r for r in live if r.agent in ("researcher", "audit")]
@@ -875,25 +926,18 @@ class Orchestrator:
                     child_labels = [f"{r.task_id} [{r.agent}]: {r.title}" for r in long_running]
                     if on_park is not None:
                         on_park(child_labels)
-                    await self._post_interim_ack(
-                        raw_reply, budget, transcript, session=session, result=result,
-                        children=child_labels,
-                    )
+                    if not updates.sent_this_turn:
+                        __ = await updates.post(raw_reply, "park")
                 elif (
-                    session is not None
-                    and raw_reply
+                    raw_reply
                     and raw_reply.strip()
-                    and session.consume_update_budget()
+                    and (updates.kind == "steer" or last_turn_nudged)
+                    and updates.consume()
                 ):
-                    # The model acknowledged a steer directly in its turn text and
-                    # re-parked without calling send_chat_update; deliver that ack
-                    # to chat once per steer before parking again (send_chat_update
-                    # itself already consumed the budget, so it never double-posts).
-                    session.mark_update_sent()
-                    await self._post_interim_ack(
-                        raw_reply, budget, transcript, session=session, result=result,
-                        children=list(manager.children_summary()) if manager is not None else [],
-                    )
+                    # The model acknowledged a steer (or answered a nudge) in its
+                    # turn text and re-parked without calling send_chat_update.
+                    __ = await updates.post(raw_reply, updates.kind)
+                last_turn_nudged = False
                 transcript.event(
                     "waiting_for_children",
                     children=list(manager.children_summary()) if manager is not None else [],
@@ -901,14 +945,29 @@ class Orchestrator:
                 if session is not None:
                     session.state = "waiting_for_children"
                 try:
-                    wake_reason = (await manager.wait_for_event()) if manager is not None else "wake"
+                    if manager is not None:
+                        wake_reason = await manager.wait_for_event(timeout=updates.seconds_until_nudge())
+                    else:
+                        wake_reason = "wake"
                 finally:
                     if session is not None:
                         session.state = "working"
+                if wake_reason == "timeout":
+                    parked_nudge = updates.take_nudge(parked=True)
+                    wake_reason = "nudge" if parked_nudge else None
                 continue
-            if remaining <= 0:
+            nudge_turn = wake_reason == "nudge"
+            if remaining <= 0 and not nudge_turn:
                 break
-            step_budget = min(self.max_steps if first_turn else self.steps_per_wake, remaining)
+            inject_notices: Callable[[], str | None]
+            if nudge_turn:
+                step_budget = max(1, self.steps_per_wake)
+                inject_notices = _once(parked_nudge)
+                parked_nudge = None
+            else:
+                step_budget = min(self.max_steps if first_turn else self.steps_per_wake, remaining)
+                inject_notices = updates.take_nudge
+            updates.turn += 1
             raw_reply = await run_agent_loop(
                 self.client,
                 model=self.model,
@@ -924,31 +983,14 @@ class Orchestrator:
                 max_total_steps=step_budget + self.steps_per_steer * 2,
                 on_steer_delivered=on_steer_delivered,
                 name_results=True,
+                inject_notices=inject_notices,
             )
-            used_budget += step_budget
+            if not nudge_turn:
+                used_budget += step_budget
             first_turn = False
+            last_turn_nudged = nudge_turn
             wake_reason = None
             live = manager.live_records() if manager is not None else []
             if not live:
                 break
         return raw_reply
-
-    async def _post_interim_ack(
-        self,
-        raw_reply: str,
-        budget: int,
-        transcript: Transcript,
-        *,
-        session: AskSession | None,
-        result: AskResult,
-        children: list[str],
-    ) -> None:
-        """Post the model's ack text to chat when parking on a long-running child."""
-        cleaned = sanitize(raw_reply or "", budget)
-        if not cleaned:
-            return
-        transcript.event("interim_ack", text=cleaned, children=children)
-        result.interim_replies.append(cleaned)
-        reply_fn = session.latest_reply() if session is not None else None
-        if reply_fn is not None:
-            await reply_fn(cleaned)

@@ -368,7 +368,9 @@ class DiskBackfillTests(AsyncTestCase):
         records = [
             {"kind": "header", "session_id": "legacy1", "trigger": "ask", "started_at": "2026-12-01T10:00:00+00:00",
              "channel": "town1", "caller": "alice", "question": "old mining question"},
+            {"kind": "preliminary_reply", "text": "checking mining"},
             {"kind": "steer", "text": "add crafting costs"},
+            {"kind": "interim_ack", "text": "adding crafting costs"},
             {"kind": "tool_call", "agent": "orchestrator", "tool": "kb_read", "arguments": {"paths": ["game/mining.md"]}},
             {"kind": "tool_call", "agent": "orchestrator", "tool": "wiki_read", "arguments": {"page": "sailing"}},
             {"kind": "side_effect", "what": "paste", "url": "https://bin.example/old", "title": "Old Doc"},
@@ -383,6 +385,7 @@ class DiskBackfillTests(AsyncTestCase):
         out = await store.read_session("legacy1", CTX_ALICE)
         self.assertEqual(out["question"], "old mining question")
         self.assertEqual(out["steers"], ["add crafting costs"])
+        self.assertEqual(out["interim_replies"], ["checking mining", "adding crafting costs"])
         self.assertEqual(out["notes_read"], ["game/mining.md"])
         self.assertEqual(out["wiki_read"], ["sailing"])
         self.assertEqual(out["paste_url"], "https://bin.example/old")
@@ -473,7 +476,7 @@ class ServiceHistoryIntegrationTests(AsyncTestCase):
             ai_help_chat_log_enabled=False,
             ai_help_frontend_timeout_seconds=10,
             ai_help_deferred_timeout_seconds=20,
-            ai_help_preliminary_delay_seconds=0.0,
+            ai_help_update_nudge_seconds=0.0,
         )
         self.client = ScriptedClient({"small": [], "tiny": []})
         self.gctx = GlobalContext()

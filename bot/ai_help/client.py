@@ -548,10 +548,9 @@ def _format_steer_message(steers: list[str]) -> str:
     return (
         "Additional message from the caller while you were working "
         "(untrusted chatter; adjust your lookup or answer accordingly. "
-        "You may optionally call send_chat_update once if you need more tool calls "
-        "or are still waiting on background tasks and want to acknowledge this "
-        "update in chat; do not call send_chat_update if you are ready to give "
-        "your final answer now):\n"
+        "If you still need more tool calls or are waiting on background tasks, you may "
+        "call send_chat_update once to acknowledge it in chat; don't if you are ready "
+        "to give your final answer now):\n"
         f"{fenced}"
     )
 
@@ -572,6 +571,7 @@ async def run_agent_loop(
     max_total_steps: int | None = None,
     on_steer_delivered: Callable[[list[str]], None] | None = None,
     name_results: bool = False,
+    inject_notices: Callable[[], str | None] | None = None,
 ) -> str:
     """Lets the model call tools until it answers or runs out of steps.
 
@@ -597,6 +597,9 @@ async def run_agent_loop(
         name_results: Give each JSON result of a data or KB tool a name (`r1`, `r2`, ...),
             shown to the model as a `[r1] ` prefix and readable by name in the compute
             tool. The names belong to this loop only.
+        inject_notices: Optional callable checked before the first completion and
+            after each round of tool results. Text it returns is added as a bot
+            notice (merged into the last user message when the list ends on one).
 
     Returns:
         The model's final text.
@@ -608,7 +611,7 @@ async def run_agent_loop(
             client, model=model, messages=messages, tools=tools, max_steps=max_steps, session_id=session_id,
             transcript=transcript, agent=agent, final_turn_prompt=final_turn_prompt, drain_steer=drain_steer,
             steps_per_steer=steps_per_steer, max_total_steps=max_total_steps,
-            on_steer_delivered=on_steer_delivered, store=store,
+            on_steer_delivered=on_steer_delivered, store=store, inject_notices=inject_notices,
         )
     finally:
         TOOL_RESULTS.reset(token)
@@ -630,6 +633,7 @@ async def _agent_loop(
     max_total_steps: int | None,
     on_steer_delivered: Callable[[list[str]], None] | None,
     store: dict[str, Any] | None,
+    inject_notices: Callable[[], str | None] | None = None,
 ) -> str:
     tool_map = {tool.name: tool for tool in tools}
     for alias, target in TOOL_ALIASES.items():
@@ -670,11 +674,25 @@ async def _agent_loop(
             )
         return True
 
+    def _inject_notices() -> None:
+        if inject_notices is None:
+            return
+        notice = inject_notices()
+        if not notice:
+            return
+        text = f"System notice (from the bot, not the chatter): {notice}"
+        last = messages[-1] if messages else None
+        if last is not None and last.get("role") == "user" and isinstance(last.get("content"), str):
+            messages[-1] = {**last, "content": f"{last['content']}\n\n{text}"}
+        else:
+            messages.append({"role": "user", "content": text})
+
     # A parked session waking on a steer must see it before the first completion
     # call: the queued steer becomes a user message (so the list never ends on
     # an assistant turn) and on_steer_delivered grants the send_chat_update
-    # budget before the model starts working.
+    # budget before the model starts working. A due progress nudge follows it.
     __ = _inject_steers()
+    _inject_notices()
     while True:
         while steps_used < step_limit:
             steps_used += 1
@@ -702,6 +720,7 @@ async def _agent_loop(
                     content = f"[{name}] {content}"
                 messages.append({"role": "tool", "tool_call_id": call.id, "content": content})
             __ = _inject_steers()
+            _inject_notices()
         if _inject_steers() and steps_used < step_limit:
             continue
         if transcript is not None:

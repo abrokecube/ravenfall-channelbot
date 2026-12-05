@@ -104,7 +104,7 @@ class Settings:
     ai_help_ravenbot_sync_interval_minutes: int = 180
     ai_help_frontend_timeout_seconds: int = 60
     ai_help_deferred_timeout_seconds: int = 240
-    ai_help_preliminary_delay_seconds: float = 5.0
+    ai_help_update_nudge_seconds: float = 5.0
     ai_help_researcher_timeout_seconds: int = 1200
     ai_help_compute_timeout_seconds: int = 60
     ai_help_compute_memory_mb: int = 512
@@ -264,7 +264,7 @@ _AI_HELP_INT_FIELDS = (
 
 
 _AI_HELP_FLOAT_FIELDS = (
-    ("ai_help_preliminary_delay_seconds", "AI_HELP_PRELIMINARY_DELAY_SECONDS"),
+    ("ai_help_update_nudge_seconds", "AI_HELP_UPDATE_NUDGE_SECONDS"),
 )
 
 

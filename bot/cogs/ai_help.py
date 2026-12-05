@@ -258,7 +258,7 @@ class AiHelpCog(Cog):
             outcome = await self.service.ask(
                 ask_ctx,
                 question,
-                on_preliminary=ctx.message.reply,
+                on_update=ctx.message.reply,
                 on_deferred=ctx.message.reply,
                 session=session,
                 route_decision=route_decision,

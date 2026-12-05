@@ -1229,12 +1229,16 @@ class SubagentManager:
                 record.delivered = True
             return fresh
 
-    async def wait_for_event(self) -> Literal["wake", "steer"]:
+    async def wait_for_event(self, timeout: float | None = None) -> Literal["wake", "steer", "timeout"]:
         """Suspend until a child finishes or the caller steers. Zero polling.
+
+        Args:
+            timeout: Seconds to wait at most, or None to wait without a limit.
 
         Returns:
             `"wake"` when a child finished (or the wake event fired), `"steer"`
-            when the caller sent a new follow-up. Children keep running either way.
+            when the caller sent a new follow-up, `"timeout"` when `timeout`
+            passed first. Children keep running either way.
         """
         if self._wake_event is None:
             self._wake_event = asyncio.Event()
@@ -1245,7 +1249,10 @@ class SubagentManager:
         )
         try:
             pending = {wake_task, steer_task} if steer_task is not None else {wake_task}
-            done, _pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+            done, _pending = await asyncio.wait(
+                pending, timeout=None if timeout is None else max(0.0, timeout),
+                return_when=asyncio.FIRST_COMPLETED,
+            )
         finally:
             for task in (wake_task, steer_task):
                 if task is not None and not task.done():
@@ -1254,6 +1261,8 @@ class SubagentManager:
         if self._wake_event.is_set():
             self._wake_event.clear()
             return "wake"
+        if not done and not (self._session is not None and self._session.has_pending_steer()):
+            return "timeout"
         return "steer"
 
     def children_summary(self) -> tuple[str, ...]:

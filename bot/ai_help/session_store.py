@@ -45,6 +45,9 @@ RECENT_SESSION_MAX_AGE_S = 7200.0
 QUESTION_PREVIEW_CHARS = 200
 REPLY_PREVIEW_CHARS = 160
 RECENT_REPLY_PREVIEW_CHARS = 120
+# Transcript events that carry a mid-work chat update: `chat_update` now, the rest from
+# older transcripts.
+INTERIM_EVENT_KINDS = frozenset({"chat_update", "preliminary_reply", "steer_update", "interim_ack"})
 DOCUMENT_CONTENT_CAP = 64 * 1024
 REDACTED_PRIVATE_NOTE = "[omitted: that exchange included the original caller's private data]"
 HISTORY_NOTE = (
@@ -131,7 +134,7 @@ class SessionDigest:
         document_title: Title of the session's published Markdown document.
         document_content: Full document Markdown (capped at 64 KB).
         paste_url: The document's paste URL, when published.
-        interim_replies: Preliminary/interim chat replies sent during the session.
+        interim_replies: Mid-work chat updates sent during the session.
         final_reply: The final chat reply.
         outcome_reason: Why the session ended (`answered`, `timeout`, `error`, ...).
         has_private_caller_data: Whether the session read the caller's private data.
@@ -657,7 +660,7 @@ class SessionHistoryStore:
             elif kind == "steer":
                 if isinstance(record.get("text"), str):
                     steers.append(record["text"])
-            elif kind == "preliminary_reply" and isinstance(record.get("text"), str):
+            elif kind in INTERIM_EVENT_KINDS and isinstance(record.get("text"), str):
                 interim_replies.append(record["text"])
             elif kind == "tool_call" and record.get("agent") == "orchestrator":
                 tool = record.get("tool")

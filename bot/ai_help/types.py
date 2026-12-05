@@ -267,7 +267,7 @@ class RouteDecision:
 
 
 class AskSession:
-    """Thread-safe steering and mid-work update state for one active `!ask` session.
+    """Thread-safe steering state for one active `!ask` session.
 
     Args:
         ctx: Initial trusted context for the caller.
@@ -295,9 +295,7 @@ class AskSession:
         self._inbox: deque[SteerMessage] = deque()
         self._steered_texts: list[str] = []
         self._closing = False
-        self._update_budget = 0
         self.steer_count = 0
-        self.update_sent = False
         self.latest_message_id: str | None = ctx.message_id
         self.latest_reply_fn: Callable[[str], Awaitable[None]] | None = reply_fn
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -405,24 +403,6 @@ class AskSession:
                     return
         assert event is not None
         __ = await event.wait()
-
-    def grant_update_budget(self) -> None:
-        """Allow the orchestrator to send at most one mid-work update for the latest steer."""
-        with self._lock:
-            self._update_budget = 1
-
-    def consume_update_budget(self) -> bool:
-        """Consume one mid-work update slot, returning False if none is available."""
-        with self._lock:
-            if self._update_budget <= 0:
-                return False
-            self._update_budget -= 1
-            return True
-
-    def mark_update_sent(self) -> None:
-        """Record that a mid-work chat update was sent."""
-        with self._lock:
-            self.update_sent = True
 
     def latest_context(self) -> AskContext:
         """Return the caller context updated with the newest message id."""

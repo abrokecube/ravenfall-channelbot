@@ -128,7 +128,6 @@ class AskOutcome:
     session_id: str | None = None
     extra: dict[str, Any] = field(default_factory=dict)
     replies: tuple[str, ...] = ()
-    preliminary_reply: str | None = None
     deferred_reply: str | None = None
 
     def messages(self) -> tuple[str, ...]:
@@ -294,7 +293,7 @@ class AiHelpService:
                 memory=self.memory,
                 wiki=self.wiki,
                 paste=self.paste,
-                preliminary_delay=s.ai_help_preliminary_delay_seconds,
+                update_nudge=s.ai_help_update_nudge_seconds,
                 max_steps=s.ai_help_orchestrator_max_steps,
                 steps_per_wake=s.ai_help_orchestrator_steps_per_wake,
                 steps_per_steer=s.ai_help_orchestrator_steps_per_steer,
@@ -968,7 +967,7 @@ class AiHelpService:
         ctx: AskContext,
         question: str,
         *,
-        on_preliminary: Callable[[str], Awaitable[None]] | None = None,
+        on_update: Callable[[str], Awaitable[None]] | None = None,
         on_deferred: Callable[[str], Awaitable[None]] | None = None,
         session: AskSession | None = None,
         route_decision: RouteDecision | None = None,
@@ -978,8 +977,8 @@ class AiHelpService:
         Args:
             ctx: Trusted facts about who asked and where.
             question: The chatter's question.
-            on_preliminary: Optional callback invoked with a sanitized preliminary
-                reply if the orchestrator is still working past the delay threshold.
+            on_update: Posts a sanitized mid-work chat update when there is no
+                session reply channel (the session's latest reply wins).
             on_deferred: Optional callback invoked with a sanitized defer notice if
                 the orchestrator is still working past `ai_help_frontend_timeout_seconds`,
                 allowing the ask to continue up to `ai_help_deferred_timeout_seconds`.
@@ -1030,15 +1029,6 @@ class AiHelpService:
 
         reply: str | None = None
         outcome = AskOutcome(None, "answered", session_id=transcript.session_id)
-
-        prelim_callback: Callable[[str], Awaitable[None]] | None = None
-        if on_preliminary is not None:
-            async def _prelim_callback(text: str) -> None:
-                outcome.preliminary_reply = text
-                reply_fn = (session.latest_reply() if session is not None else None) or on_preliminary
-                await reply_fn(text)
-
-            prelim_callback = _prelim_callback
 
         recent_sessions: list[dict[str, Any]] | None = None
         if self.session_history is not None:
@@ -1117,16 +1107,14 @@ class AiHelpService:
                     question,
                     transcript,
                     history=history,
-                    on_preliminary=prelim_callback,
-                    preliminary_delay=self.settings.ai_help_preliminary_delay_seconds,
+                    on_update=on_update,
+                    update_nudge=self.settings.ai_help_update_nudge_seconds,
                     session=session,
                     on_park=_on_park,
                     recent_sessions=recent_sessions,
                 )
             outcome.research = result.research
             outcome.paste_url = result.paste_url
-            if result.preliminary_reply is not None:
-                outcome.preliminary_reply = result.preliminary_reply
             text = result.reply.strip()
             if not text and result.research is not None and result.research.status in ("queued", "already_in_progress"):
                 text = RESEARCH_DEFAULT_REPLY
@@ -1203,7 +1191,7 @@ class AiHelpService:
             question: The chatter's original question.
             session: The live steering session, when there was one.
             result: The orchestrator's `AskResult`.
-            outcome: The service-level outcome (reason, preliminary/deferred notices).
+            outcome: The service-level outcome (reason, deferred notice).
             reply: The sanitized final reply, if any.
             transcript: The session transcript.
 
@@ -1211,8 +1199,6 @@ class AiHelpService:
             The recorded `SessionDigest`.
         """
         interim = list(result.interim_replies)
-        if result.preliminary_reply is not None:
-            interim.insert(0, result.preliminary_reply)
         if outcome.deferred_reply is not None:
             interim.append(outcome.deferred_reply)
         subagents = list(result.subagents)

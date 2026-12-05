@@ -24,7 +24,7 @@ class SettingsFromEnv(unittest.TestCase):
         self.assertEqual(settings.max_ravenfall_total_mib, 10240)
         self.assertEqual(settings.max_ravenfall_mib, 5120)
         self.assertIsNone(settings.state_data_backup_retention_count)
-        self.assertEqual(settings.ai_help_preliminary_delay_seconds, 5.0)
+        self.assertEqual(settings.ai_help_update_nudge_seconds, 5.0)
         self.assertEqual(settings.ai_help_router_model, "")
         self.assertEqual(settings.ai_help_session_history_days, 7)
         self.assertEqual(settings.ai_help_history_max_messages, 200)
@@ -50,7 +50,7 @@ class SettingsFromEnv(unittest.TestCase):
             "WATCHER_URLS": "http://a:1,http://b:2",
             "PASTEBIN_PROVIDER": "BorkedBin",
             "BORKEDBIN_HOST": "https://bin.example/",
-            "AI_HELP_PRELIMINARY_DELAY_SECONDS": "7.5",
+            "AI_HELP_UPDATE_NUDGE_SECONDS": "7.5",
             "AI_HELP_ROUTER_MODEL": "tiny-router#low",
             "AI_HELP_SESSION_HISTORY_DAYS": "14",
             "AI_HELP_HISTORY_MAX_MESSAGES": "80",
@@ -72,7 +72,7 @@ class SettingsFromEnv(unittest.TestCase):
         self.assertEqual(settings.watcher_urls, ("http://a:1", "http://b:2"))
         self.assertEqual(settings.pastebin_provider, "borkedbin")
         self.assertEqual(settings.borkedbin_host, "https://bin.example")
-        self.assertEqual(settings.ai_help_preliminary_delay_seconds, 7.5)
+        self.assertEqual(settings.ai_help_update_nudge_seconds, 7.5)
         self.assertEqual(settings.ai_help_router_model, "tiny-router#low")
         self.assertEqual(settings.ai_help_session_history_days, 14)
         self.assertEqual(settings.ai_help_history_max_messages, 80)
@@ -87,7 +87,7 @@ class SettingsFromEnv(unittest.TestCase):
         self.assertEqual(settings.ai_help_researcher_max_steps, 25)
         self.assertEqual(settings.ai_help_researcher_steps_per_steer, 6)
         self.assertEqual(settings.ai_help_invalidator_max_steps, 9)
-        self.assertEqual(Settings.from_env({"AI_HELP_PRELIMINARY_DELAY_SECONDS": "0"}).ai_help_preliminary_delay_seconds, 0.0)
+        self.assertEqual(Settings.from_env({"AI_HELP_UPDATE_NUDGE_SECONDS": "0"}).ai_help_update_nudge_seconds, 0.0)
 
     def test_flags(self):
         for value, expected in (("1", True), ("true", True), ("TRUE", True), ("0", False), ("", False)):

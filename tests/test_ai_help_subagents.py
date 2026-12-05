@@ -1068,7 +1068,7 @@ class SteerBackgroundingTests(OrchestratorBase):
         self.assertTrue(client.tool_results(3)[0]["sent"])
         # Exactly one chat post: the end-of-turn text was not re-posted (budget consumed).
         self.assertEqual(sent, ["m2:Got it, adding woodcutting too."])
-        self.assertEqual(result.interim_replies, [])
+        self.assertEqual(result.interim_replies, ["Got it, adding woodcutting too."])
         self.assertEqual(result.reply, "Your Mining is 82 and Woodcutting is 50.")
         self.assertFalse(agent.cancelled, "the parked child kept running through the steer wake")
         parks = [e for e in transcript.events if e["kind"] == "waiting_for_children"]
@@ -1119,8 +1119,8 @@ class SteerBackgroundingTests(OrchestratorBase):
         self.assertEqual(sent, [f"m2:{expected_ack}"])
         self.assertEqual(result.interim_replies, [expected_ack])
         self.assertTrue(any(
-            e["kind"] == "interim_ack" and e.get("text") == expected_ack
-            for e in transcript.events
+            e["kind"] == "chat_update" and e.get("via") == "steer" and e.get("text") == expected_ack
+            for e in transcript.iter_events()
         ))
         self.assertEqual(result.reply, "Your Mining is 82 and Woodcutting is 50.")
         self.assertFalse(agent.cancelled, "the parked child kept running through the steer wake")
@@ -1128,6 +1128,112 @@ class SteerBackgroundingTests(OrchestratorBase):
         self.assertEqual(len(parks), 2, "silent park before the steer, posted ack park after")
         self.assertIn("[Subagent t1 (data", client.requests[3]["messages"][-1]["content"])
         self.assertEqual(session.state, "working", "state restored after the final wake")
+
+
+class NudgeParkingTests(OrchestratorBase):
+    """A park on data children times out into a nudge turn when the chatter has waited."""
+
+    async def _ask(self, steps: list[Any], *, nudge: float, release: asyncio.Event) -> tuple[Any, list[str], Transcript]:
+        sent: list[str] = []
+
+        async def on_update(msg: str) -> None:
+            sent.append(msg)
+
+        client = ScriptedClient(steps)
+        self.client = client
+        agent = StubDataAgent(blocker=release, answer="Mining is 82.")
+        orch = Orchestrator(client, "small", self.kb, data_agent=agent, update_nudge=nudge)
+        transcript = Transcript(None, "ask")
+        result = await orch.ask(CTX, "my mining level?", transcript, on_update=on_update)
+        return result, sent, transcript
+
+    async def test_parked_data_child_times_out_into_a_nudge_turn(self) -> None:
+        release = asyncio.Event()
+
+        def release_and_end_turn(_messages: list[dict]) -> object:
+            # The child finishes after the nudge turn ends, so the ask parks once more.
+            release.set()
+            return text("Waiting on the lookup.")
+
+        result, sent, transcript = await self._ask([
+            calls(("delegate_task", {"agent": "data", "title": "Mining level", "task": "my mining level"})),
+            text("Looking that up."),
+            calls(("send_chat_update", {"message": "Still checking your mining level!"})),
+            release_and_end_turn,
+            text("Your Mining is 82."),
+        ], nudge=0.05, release=release)
+
+        self.assertEqual(sent, ["Still checking your mining level!"], "the first-turn text stays quiet")
+        self.assertEqual(result.reply, "Your Mining is 82.")
+        nudge = self.client.requests[2]["messages"][-1]
+        self.assertEqual(nudge["role"], "user")
+        self.assertIn("your lookups are still running", nudge["content"])
+        self.assertIn("then end your turn", nudge["content"])
+        self.assertEqual(self.client.requests[2]["messages"][-2]["content"], "Looking that up.")
+        self.assertIn("[Subagent t1 (data", self.client.requests[4]["messages"][-1]["content"])
+        nudges = [e for e in transcript.iter_events() if e["kind"] == "update_nudge"]
+        self.assertEqual([(e["grant"], e["parked"]) for e in nudges], [("opening", True)])
+        parks = [e for e in transcript.events if e["kind"] == "waiting_for_children"]
+        self.assertEqual(len(parks), 2, "parked, nudged, parked again")
+
+    async def test_nudge_turn_text_is_posted_when_the_model_skips_the_tool(self) -> None:
+        release = asyncio.Event()
+
+        def text_then_release(_messages: list[dict]) -> object:
+            release.set()
+            return text("Still checking your mining level!")
+
+        result, sent, transcript = await self._ask([
+            calls(("delegate_task", {"agent": "data", "title": "Mining level", "task": "my mining level"})),
+            text(""),
+            text_then_release,
+            text("Your Mining is 82."),
+        ], nudge=0.05, release=release)
+
+        self.assertEqual(sent, ["Still checking your mining level!"])
+        self.assertEqual(result.interim_replies, sent)
+        self.assertTrue(any(
+            e["kind"] == "chat_update" and e.get("via") == "opening" for e in transcript.iter_events()
+        ))
+        self.assertEqual(result.reply, "Your Mining is 82.")
+
+    async def test_no_timer_wake_when_the_child_finishes_first(self) -> None:
+        release = asyncio.Event()
+
+        def park_and_release(_messages: list[dict]) -> object:
+            release.set()
+            return text("Looking that up.")
+
+        result, sent, transcript = await self._ask([
+            calls(("delegate_task", {"agent": "data", "title": "Mining level", "task": "my mining level"})),
+            park_and_release,
+            text("Your Mining is 82."),
+        ], nudge=5.0, release=release)
+
+        self.assertEqual(sent, [])
+        self.assertEqual(len(self.client.requests), 3)
+        self.assertEqual(result.reply, "Your Mining is 82.")
+        self.assertFalse(any(e["kind"] == "update_nudge" for e in transcript.iter_events()))
+
+    async def test_nudge_turns_are_off_when_the_setting_is_zero(self) -> None:
+        release = asyncio.Event()
+
+        async def release_later() -> None:
+            await asyncio.sleep(0.1)
+            release.set()
+
+        releaser = asyncio.create_task(release_later())
+        try:
+            result, sent, transcript = await self._ask([
+                calls(("delegate_task", {"agent": "data", "title": "Mining level", "task": "my mining level"})),
+                text("Looking that up."),
+                text("Your Mining is 82."),
+            ], nudge=0.0, release=release)
+        finally:
+            await releaser
+        self.assertEqual(sent, [])
+        self.assertEqual(len(self.client.requests), 3)
+        self.assertFalse(any(e["kind"] == "update_nudge" for e in transcript.iter_events()))
 
 
 class RouterParkingTests(AsyncTestCase):
