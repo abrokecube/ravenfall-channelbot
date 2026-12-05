@@ -11,6 +11,7 @@ class CommandArgs:
         self.args: list[str | Flag] = []  # args are in order of appearance
         self.flags: list[Flag] = []  # flags are in order of appearance
         self.grouped_args: list[str] = []  # consecutive non-flag args joined by space
+        self.arg_starts: list[int] = []  # index in text where each item of args starts
         self._parse()
 
     def _parse(self):
@@ -20,12 +21,16 @@ class CommandArgs:
         in_quotes = None  # None if not in quotes, otherwise the quote char (' or ")
         current = []
         args: list[str] = []
+        starts: list[int] = []
         i = 0
         n = len(self.text)
         
         while i < n:
             char = self.text[i]
             
+            if not current and not (char.isspace() and in_quotes is None):
+                starts.append(i)
+
             # Handle quotes
             if char in ('"', "'"):
                 if i > 0 and self.text[i-1] == '\\':
@@ -54,6 +59,7 @@ class CommandArgs:
         if current:
             args.append(''.join(current))
         
+        self.arg_starts = starts
         for arg in args:
             delimiter_char = None
             has_delimiter = False

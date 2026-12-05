@@ -5,10 +5,10 @@ from unittest import mock
 
 from bot.commands.checks import HasRole, TwitchOnly
 from bot.commands.cooldown import Cooldown
-from bot.commands.decorators import checks
+from bot.commands.decorators import checks, parameter
 from bot.commands.enums import BucketType, UserRole
 from bot.commands.events import CommandEvent, MessageEvent, TwitchMessageEvent
-from bot.commands.exceptions import ArgumentConversionError
+from bot.commands.exceptions import ArgumentConversionError, UnknownFlagError
 from bot.commands.listeners import CommandListener
 from bot.commands.command_parser import CommandArgs
 from tests.async_case import AsyncTestCase
@@ -169,6 +169,58 @@ class UnionAnnotationParsing(AsyncTestCase):
             await listener.invoke(None, event)
 
         self.assertIn("int | str", str(ctx_err.exception))
+
+
+ASK_COMPUTE = (
+    "compute min_value=1; max_value=6; forced = 0.015; # ran>0.985 -> ran=1\\n# max possible roll:\\n"
+    "best = max(min_value, 1*max_value); f'Damage reduction enchant roll: 1-6%, "
+    "max hit = {best}% (guaranteed max on ~1.5% of rolls)'"
+)
+
+
+class RawParameters(AsyncTestCase):
+    async def invoke(self, func, text: str) -> None:
+        event = make_command()
+        event.parsed_args = CommandArgs(text)
+        await CommandListener(func).invoke(None, event)
+
+    async def test_raw_parameter_takes_text_verbatim(self) -> None:
+        received = {}
+
+        @parameter("question", raw=True)
+        async def sample(g_ctx, ctx: CommandEvent, question: str | None = None) -> None:
+            received["question"] = question
+
+        await self.invoke(sample, ASK_COMPUTE)
+        self.assertEqual(received["question"], ASK_COMPUTE)
+
+    async def test_greedy_parameter_still_rejects_unknown_flags(self) -> None:
+        @parameter("question", greedy=True)
+        async def sample(g_ctx, ctx: CommandEvent, question: str | None = None) -> None:
+            pass
+
+        with self.assertRaises(UnknownFlagError):
+            await self.invoke(sample, ASK_COMPUTE)
+
+    async def test_flags_before_raw_parameter_still_bind(self) -> None:
+        received = {}
+
+        @parameter("text", raw=True)
+        async def sample(g_ctx, ctx: CommandEvent, first: str, text: str, *, channel: str = "this") -> None:
+            received.update(first=first, text=text, channel=channel)
+
+        await self.invoke(sample, "channel=town1 one  two \"x\" c=d")
+        self.assertEqual(received, {"first": "one", "text": "two \"x\" c=d", "channel": "town1"})
+
+    async def test_raw_parameter_keeps_its_own_name_literally(self) -> None:
+        received = {}
+
+        @parameter("text", raw=True)
+        async def sample(g_ctx, ctx: CommandEvent, text: str) -> None:
+            received["text"] = text
+
+        await self.invoke(sample, 'text="hello there"')
+        self.assertEqual(received["text"], 'text="hello there"')
 
 
 if __name__ == "__main__":

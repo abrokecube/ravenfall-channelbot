@@ -27,6 +27,7 @@ class Parameter:
     default: Any = inspect.Parameter.empty
     aliases: List[str] = field(default_factory=list)
     greedy: bool = False
+    raw: bool = False
     hidden: bool = False
     kind: ParameterKind = ParameterKind.POSITIONAL_OR_KEYWORD
     converter: Any = field(default=None)

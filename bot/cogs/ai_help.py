@@ -304,7 +304,7 @@ class AiHelpCog(Cog):
             await asyncio.gather(*list(self._tasks), return_exceptions=True)
 
     @command(name="ask")
-    @parameter("question", greedy=True)
+    @parameter("question", raw=True)
     async def ask(self, ctx: CommandEvent, question: Optional[str] = None):
         """Ask the AI helper about the bot, Ravenfall, or the stream.
 
@@ -704,7 +704,7 @@ class AiHelpCog(Cog):
         await msg.reply(f"Forgot memory #{memory_id}.")
 
     @command(name="aiaudit")
-    @parameter("topic", greedy=True)
+    @parameter("topic", raw=True)
     async def aiaudit(self, ctx: CommandEvent, topic: Optional[str] = None):
         """Audit the bot's knowledge on a topic against the game/bot source code (trusted users only).
 

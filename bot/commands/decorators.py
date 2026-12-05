@@ -100,7 +100,8 @@ def parameter(
     name: str, aliases: str | List[str] = [],
     greedy: bool = False, hidden: bool = False,
     help: str = None, regex: str = None,
-    display_name: str = None, converter: BaseConverter | type[BaseConverter] | None = None
+    display_name: str = None, converter: BaseConverter | type[BaseConverter] | None = None,
+    raw: bool = False,
     ):
     """Decorator to configure a command parameter.
     
@@ -111,13 +112,17 @@ def parameter(
         hidden: If True, the parameter will be hidden from help documentation.
         help: Help text for the parameter.
         regex: Regex pattern to match for this parameter.
+        raw: If True, the parameter takes the rest of the message exactly as
+            typed (quotes and spacing kept), and nothing after its start is
+            parsed as a flag. Implies greedy.
     """
     def decorator(func):
         if not hasattr(func, '_listener_command_params'):
             func._listener_command_params = {}
         func._listener_command_params[name] = {
             'aliases': aliases,
-            'greedy': greedy,
+            'greedy': greedy or raw,
+            'raw': raw,
             'hidden': hidden,
             'help': help,
             'regex': regex,

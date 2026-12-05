@@ -243,6 +243,7 @@ class CommandListener(GenericListener):
                 default=param.default,
                 aliases=aliases,
                 greedy=param_config.get('greedy', False),
+                raw=param_config.get('raw', False),
                 hidden=param_config.get('hidden', False),
                 kind=kind_mapping[param.kind],
                 help=param_help,
@@ -394,7 +395,26 @@ class CommandListener(GenericListener):
         # Check if we have a VAR_KEYWORD parameter
         has_var_keyword = any(p.kind == ParameterKind.VAR_KEYWORD for p in self.parameters)
 
-        for item in parsed_args.args:
+        # A raw parameter takes the message verbatim from its first word on,
+        # so flag parsing stops there.
+        raw_param = next((p for p in self.parameters if p.raw), None)
+        positional_before_raw: list[str] = []
+        if raw_param is not None:
+            for p in self.parameters:
+                if p is raw_param:
+                    break
+                if p.kind in (ParameterKind.POSITIONAL_ONLY, ParameterKind.POSITIONAL_OR_KEYWORD):
+                    positional_before_raw.append(p.name)
+
+        for index, item in enumerate(parsed_args.args):
+            if (
+                raw_param is not None
+                and raw_param.name not in named_args
+                and len(positional_args) >= sum(1 for n in positional_before_raw if n not in named_args)
+                and index < len(parsed_args.arg_starts)
+            ):
+                positional_args.append(parsed_args.text[parsed_args.arg_starts[index]:].rstrip())
+                break
             if isinstance(item, Flag):
                 if item.name in self.arg_mappings:
                     param_name = self.arg_mappings[item.name]
