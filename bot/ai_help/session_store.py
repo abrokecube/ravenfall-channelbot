@@ -39,12 +39,10 @@ logger = logging.getLogger(__name__)
 
 MAX_HOT_SESSIONS_PER_CHANNEL = 50
 MAX_DISK_FILES_SCANNED = 200
+DEFAULT_LIST_LIMIT = 8
 MAX_LIST_LIMIT = 15
 RECENT_SESSIONS_LIMIT = 3
 RECENT_SESSION_MAX_AGE_S = 7200.0
-QUESTION_PREVIEW_CHARS = 200
-REPLY_PREVIEW_CHARS = 160
-RECENT_REPLY_PREVIEW_CHARS = 120
 # Transcript events that carry a mid-work chat update: `chat_update` now, the rest from
 # older transcripts.
 INTERIM_EVENT_KINDS = frozenset({"chat_update", "preliminary_reply", "steer_update", "interim_ack"})
@@ -71,9 +69,9 @@ def _parse_ts(value: str | None) -> float:
         return 0.0
 
 
-def _preview(text: str | None, limit: int) -> str:
-    clean = " ".join(str(text or "").split())
-    return clean if len(clean) <= limit else clean[: limit - 1] + "…"
+def _flat(text: str | None) -> str:
+    """The text on one line, whitespace collapsed, never shortened."""
+    return " ".join(str(text or "").split())
 
 
 def _age_text(seconds: float) -> str:
@@ -298,7 +296,7 @@ class SessionHistoryStore:
             return False
         return digest.channel_name.lower() == channel_name.lower()
 
-    def recent_sessions(
+    async def recent_sessions(
         self,
         channel_id: str,
         channel_name: str,
@@ -308,6 +306,8 @@ class SessionHistoryStore:
         max_age_s: float = RECENT_SESSION_MAX_AGE_S,
     ) -> list[dict[str, Any]]:
         """Compact hints about this channel's newest sessions, caller's own first.
+
+        Reads the disk backfill too, so the hint survives a bot restart.
 
         Args:
             channel_id: The current channel's id.
@@ -320,15 +320,19 @@ class SessionHistoryStore:
             Newest-first `[{session_id, caller, age_s, question, reply, has_document,
             paste_url}]`; `reply` is redacted for other viewers of private sessions.
         """
+        await self._ensure_disk_loaded()
         key = self._channel_key(channel_id, channel_name)
         now = self._now()
         with self._lock:
             hot = list(self._hot.get(key, ()))
+            hot_ids = {d.session_id for d in hot}
+            disk = [d for d in self._disk_cache.values() if d.session_id not in hot_ids]
         fresh = [
-            d for d in reversed(hot)
+            d for d in (*hot, *disk)
             if self._matches_channel(d, channel_id, channel_name)
             and now - _parse_ts(d.finished_at) <= max_age_s
         ]
+        fresh.sort(key=lambda d: _parse_ts(d.finished_at), reverse=True)
         own = [
             d for d in fresh
             if caller_user_id and d.caller_user_id and str(d.caller_user_id) == str(caller_user_id)
@@ -340,8 +344,8 @@ class SessionHistoryStore:
                 "session_id": d.session_id,
                 "caller": d.caller_username,
                 "age_s": max(0, int(now - _parse_ts(d.finished_at))),
-                "question": _preview(d.question, 80),
-                "reply": _preview(d.redacted_for(caller_user_id).final_reply, RECENT_REPLY_PREVIEW_CHARS),
+                "question": _flat(d.question),
+                "reply": _flat(d.redacted_for(caller_user_id).final_reply),
                 "has_document": bool(d.document_content),
                 "paste_url": d.paste_url,
             }
@@ -358,7 +362,7 @@ class SessionHistoryStore:
         query: str | None = None,
         caller: str | None = None,
         reader_user_id: str | None = None,
-        limit: int = 8,
+        limit: int = DEFAULT_LIST_LIMIT,
     ) -> list[dict[str, Any]]:
         """List this channel's earlier sessions, newest first, with optional filters.
 
@@ -414,8 +418,8 @@ class SessionHistoryStore:
             "trigger": digest.trigger,
             "age_s": max(0, int(now - _parse_ts(digest.finished_at))),
             "caller": digest.caller_username,
-            "question": _preview(digest.question, QUESTION_PREVIEW_CHARS),
-            "reply_preview": _preview(digest.final_reply, REPLY_PREVIEW_CHARS),
+            "question": _flat(digest.question),
+            "reply": _flat(digest.final_reply),
             "subagent_count": len(digest.subagents),
         }
         if digest.document_title:
@@ -723,8 +727,10 @@ def make_session_history_tools(store: SessionHistoryStore, ctx: AskContext) -> l
     """
     string = {"type": "string"}
 
-    async def session_list(query: str | None = None, caller: str | None = None, limit: int = 8) -> dict[str, Any]:
-        cap = max(1, min(int(limit or 8), MAX_LIST_LIMIT))
+    async def session_list(
+        query: str | None = None, caller: str | None = None, limit: int = DEFAULT_LIST_LIMIT,
+    ) -> dict[str, Any]:
+        cap = max(1, min(int(limit or DEFAULT_LIST_LIMIT), MAX_LIST_LIMIT))
         caller_filter: str | None = None
         if caller and str(caller).strip():
             raw = str(caller).strip().lstrip("@").lower()
@@ -764,7 +770,7 @@ def make_session_history_tools(store: SessionHistoryStore, ctx: AskContext) -> l
             "session_list",
             "List earlier !ask sessions in this channel (newest first), optional keyword `query` "
             "(matches question/replies/document title/subagent answers) and `caller` filter ('me' or a "
-            "Twitch username). Each entry has session_id, caller, age, question and reply previews, and "
+            "Twitch username). Each entry has session_id, caller, age, the full question and final reply, and "
             "document info.",
             {"type": "object", "properties": {
                 "query": string,

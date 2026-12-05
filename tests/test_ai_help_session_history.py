@@ -201,10 +201,9 @@ class RichDigestTests(AsyncTestCase):
     async def test_recent_sessions_reply_is_redacted_for_other_viewers(self) -> None:
         store = SessionHistoryStore(None)
         __ = store.record(make_digest(has_private_caller_data=True, final_reply="You have 12,345 credits. " * 10))
-        alice = store.recent_sessions("100", "town1", "1001")[0]
-        self.assertTrue(alice["reply"].startswith("You have 12,345 credits."))
-        self.assertLessEqual(len(alice["reply"]), 120)
-        bob = store.recent_sessions("100", "town1", "2002")[0]
+        alice = (await store.recent_sessions("100", "town1", "1001"))[0]
+        self.assertEqual(alice["reply"], " ".join(("You have 12,345 credits. " * 10).split()))
+        bob = (await store.recent_sessions("100", "town1", "2002"))[0]
         self.assertEqual(bob["reply"], REDACTED_PRIVATE_NOTE)
 
 
@@ -247,7 +246,7 @@ class StoreBufferTests(AsyncTestCase):
         __ = store.record(make_digest(question="bob asks", caller_username="bob", caller_user_id="2002"))
         __ = store.record(make_digest(question="alice asks"))
         __ = store.record(make_digest(question="alice asks again"))
-        recent = store.recent_sessions("100", "town1", "1001")
+        recent = await store.recent_sessions("100", "town1", "1001")
         self.assertEqual(len(recent), 3)
         self.assertEqual(recent[0]["question"], "alice asks again", "caller's own sessions come first")
         self.assertEqual(recent[1]["question"], "alice asks")
@@ -261,7 +260,7 @@ class StoreBufferTests(AsyncTestCase):
         __ = store.record(make_digest(finished_at=datetime.now(UTC).isoformat()))
         stale = (datetime.now(UTC) - timedelta(hours=3)).isoformat()
         __ = store.record(make_digest(question="stale question", finished_at=stale))
-        recent = store.recent_sessions("100", "town1", "1001", max_age_s=7200)
+        recent = await store.recent_sessions("100", "town1", "1001", max_age_s=7200)
         self.assertEqual([r["question"] for r in recent], ["best mining gear?"])
 
     async def test_read_session_full_digest_with_paginated_document(self) -> None:
@@ -295,7 +294,7 @@ class StoreBufferTests(AsyncTestCase):
         __ = store.record(digest)
         # Other viewers cannot see or query-probe the private reply via session_list.
         bob_list = await store.list_sessions("100", "town1", reader_user_id=CTX_BOB.caller_user_id)
-        self.assertEqual(bob_list[0]["reply_preview"], REDACTED_PRIVATE_NOTE)
+        self.assertEqual(bob_list[0]["reply"], REDACTED_PRIVATE_NOTE)
         self.assertEqual(
             await store.list_sessions("100", "town1", query="12,345", reader_user_id=CTX_BOB.caller_user_id),
             [],
@@ -362,6 +361,28 @@ class DiskBackfillTests(AsyncTestCase):
         out = await fresh.read_session(transcript.session_id, CTX_ALICE)
         self.assertEqual(out["final_reply"], "Dragon Pick.")
         self.assertEqual(out["document"]["content"], "# Gear\n\n| a |\n| --- |\n| 1 |")
+
+    async def test_recent_sessions_hint_survives_store_restart(self) -> None:
+        transcript = Transcript(
+            self.base / "logs", "ask",
+            channel="town1", caller="alice", channel_id="100", caller_user_id="1001",
+            question="best mining gear?",
+        )
+        digest = SessionDigest(
+            session_id=transcript.session_id, trigger="ask",
+            started_at=transcript.started.isoformat(), finished_at=datetime.now(UTC).isoformat(),
+            channel_name="town1", channel_id="100", caller_username="alice", caller_user_id="1001",
+            question="best mining gear?", final_reply="Dragon Pick.", outcome_reason="answered",
+        )
+        transcript.event("session_digest", **digest.to_event())
+        await transcript.close("Dragon Pick.")
+
+        fresh = SessionHistoryStore(self.base / "logs")
+        __ = fresh.record(make_digest(question="newer hot question", caller_username="bob", caller_user_id="2002"))
+        recent = await fresh.recent_sessions("100", "town1", "2002")
+        self.assertEqual([r["question"] for r in recent], ["newer hot question", "best mining gear?"])
+        self.assertEqual(recent[1]["session_id"], transcript.session_id)
+        self.assertEqual(recent[1]["reply"], "Dragon Pick.")
 
     async def test_legacy_transcript_without_digest_is_reconstructed(self) -> None:
         day = self.day_dir()

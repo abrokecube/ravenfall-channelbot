@@ -1037,7 +1037,7 @@ class AiHelpService:
 
         recent_sessions: list[dict[str, Any]] | None = None
         if self.session_history is not None:
-            recent_sessions = self.session_history.recent_sessions(
+            recent_sessions = await self.session_history.recent_sessions(
                 ctx.channel_id, ctx.channel_name, ctx.caller_user_id,
             )
             if not recent_sessions:

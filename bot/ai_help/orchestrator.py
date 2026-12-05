@@ -203,7 +203,7 @@ How to answer:
   including their questions, follow-ups, full Markdown documents, and every subagent's brief and
   full answers, each with its age. Use them when the caller refers to an earlier answer or
   document ("add crafting costs to that table"); the trusted metadata's recent_sessions hint lists
-  this channel's newest sessions (with a short reply preview), your own first. Reuse earlier
+  this channel's newest sessions (with their full question and final reply), your own first. Reuse earlier
   answers for context, but they are historical: live facts (levels, items, credits, town state)
   may have changed, so re-check them with delegate_task(agent='data') before stating them as
   current.
