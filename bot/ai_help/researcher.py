@@ -71,6 +71,11 @@ Repos you can read (read-only): {repos}
 
 Rules:
 - Verify facts in code. Use src_glob/src_grep to find files and src_read to read them.
+- Item stats are game data, not code: an item's definition in the source (e.g. `GetOrCreateItem(...)`)
+  carries no Power, Aim, Armor, requirements, drops, or prices. Get a specific item's numbers from
+  lookup_item (or list_items), and never state them, or claim an item lacks a stat, unless lookup_item
+  returned it in this job. If lookup_item isn't listed, say you couldn't check the item instead of guessing.
+  Notes that name an item must have looked it up in this job, or kb_write_note/kb_edit_note refuse them.
 - """ + PLAYER_TERMS_GUIDE + """
 - Before writing a note or reply, check how the game actually displays any value or name you took from
   code: src_grep `ravenfall_legacy:Assets/Scripts/Localization.cs` (it holds every string players see;
@@ -903,6 +908,71 @@ def record_fallback(
         parent.event("fallback_post", **who, error=error)
 
 
+# Live-data tools whose results list item definitions; the names they return count
+# as looked up for `named_items` checks on notes.
+ITEM_LOOKUP_TOOLS = frozenset({"lookup_item", "list_items"})
+
+
+def _all_item_names() -> list[str]:
+    """Every item name the game knows, or [] when the item list isn't loaded."""
+    try:
+        import ravenpy
+        return list(ravenpy.get_all_item_names())
+    except Exception:
+        return []
+
+
+def named_items(text: str, names: list[str] | None = None) -> list[str]:
+    """The item names in `text`, as whole words, ignoring case.
+
+    Only names of two or more words count: one-word names (like "Gold" or
+    "Ruby") are too often ordinary words.
+
+    Args:
+        text: Note text to scan.
+        names: Item names to look for, or None for every item the game knows.
+
+    Returns:
+        The matching names, longest first, each once.
+    """
+    lowered = text.lower()
+    found: list[str] = []
+    for name in sorted(names if names is not None else _all_item_names(), key=len, reverse=True):
+        clean = name.strip()
+        if len(clean.split()) < 2 or clean.lower() not in lowered:
+            continue
+        if re.search(rf"(?<!\w){re.escape(clean)}(?!\w)", text, re.IGNORECASE) and clean not in found:
+            found.append(clean)
+    return found
+
+
+def _result_item_names(result: Any, out: set[str]) -> None:
+    """Collects the `name`/`item_name` strings anywhere in a tool result, lowercased."""
+    if isinstance(result, dict):
+        for key, value in result.items():
+            if key in ("name", "item_name") and isinstance(value, str):
+                out.add(value.strip().lower())
+            else:
+                _result_item_names(value, out)
+    elif isinstance(result, (list, tuple)):
+        for value in result:
+            _result_item_names(value, out)
+
+
+def _track_item_lookups(tool: Tool, looked_up: set[str]) -> Tool:
+    """Wraps an item lookup tool so the names it returns are recorded in `looked_up`."""
+    if tool.name not in ITEM_LOOKUP_TOOLS:
+        return tool
+    handler = tool.handler
+
+    async def tracked(**kwargs: Any) -> Any:
+        result = await handler(**kwargs)
+        _result_item_names(result, looked_up)
+        return result
+
+    return Tool(tool.name, tool.description, tool.parameters, tracked)
+
+
 class CodeResearcher:
     """Researches one topic in the game sources and records it in the KB.
 
@@ -977,6 +1047,20 @@ class CodeResearcher:
         """
         repo = {"type": "string", "enum": list(REPO_NAMES)}
         string = {"type": "string"}
+        # Item names (lowercased) that lookup_item and friends returned in this job.
+        # Notes naming an item must have one, but only when lookup_item is available.
+        looked_up: set[str] = state.setdefault("items_looked_up", set())
+        item_check = self.data_agent is not None and ctx is not None
+
+        def require_item_lookups(*texts: str | None) -> None:
+            if not item_check:
+                return
+            unchecked = [n for n in named_items(" \n ".join(t for t in texts if t)) if n.lower() not in looked_up]
+            if unchecked:
+                raise ToolError(
+                    f"This text names items you haven't looked up in this job: {unchecked}. Item stats are "
+                    "game data, not code: call lookup_item for each, then write what it returned."
+                )
 
         async def src_glob(repo: str, pattern: str, limit: int = 50) -> Any:
             return await asyncio.to_thread(session.glob, repo, pattern, limit)
@@ -1028,6 +1112,7 @@ class CodeResearcher:
                     "Wiki-only notes are not allowed: cite at least one code source "
                     "(ravenfall_legacy, ravennest, ravenbot, or channelbot_docs) alongside any wiki: source"
                 )
+            require_item_lookups(title, summary, body)
             stamps = await self.versions() if self.versions else {}
             result = await self.kb.write_note(
                 path,
@@ -1065,6 +1150,8 @@ class CodeResearcher:
                     "Wiki-only edits are not allowed: cite at least one code source "
                     "(ravenfall_legacy, ravennest, ravenbot, or channelbot_docs) alongside any wiki: source"
                 )
+            new_texts = [str(e.get("new_text") or "") for e in edits if isinstance(e, dict)]
+            require_item_lookups(title, summary, *new_texts)
             stamps = await self.versions() if self.versions else {}
             result = await self.kb.edit_note(
                 path,
@@ -1145,8 +1232,8 @@ class CodeResearcher:
                 {"type": "object", "properties": {"page": string, "section": string}, "required": ["page"]},
                 wiki_read,
             ))
-        if self.data_agent is not None and ctx is not None:
-            tools.extend(self.data_agent.live_data_tools(ctx))
+        if item_check and self.data_agent is not None and ctx is not None:
+            tools.extend(_track_item_lookups(t, looked_up) for t in self.data_agent.live_data_tools(ctx))
         return tools
 
     async def run(self, job: ResearchJob) -> str:

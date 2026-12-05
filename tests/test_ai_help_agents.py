@@ -38,7 +38,10 @@ from bot.ai_help.document import PLAYER_TERMS_GUIDE, DraftDocument
 from bot.ai_help.history import ChatEntry, ChatHistory, clean_text, format_history
 from bot.ai_help.kb import PLAYER_TERMS_HEADING, KBStore, dump_note
 from bot.ai_help.orchestrator import FALLBACK_RESEARCH_UPDATE, Orchestrator
-from bot.ai_help.researcher import FAILED_REPLY, CodeResearcher, ResearchJob, ResearchQueue, topic_key
+from bot.ai_help import researcher as researcher_module
+from bot.ai_help.researcher import (
+    FAILED_REPLY, CodeResearcher, ResearchJob, ResearchQueue, named_items, topic_key,
+)
 from bot.ai_help.sandbox import SourceSandbox, make_compute_tool
 from bot.ai_help.sanitize import INVISIBLE, reply_budget, sanitize, unping_mentions, utf16_len, with_mention
 from bot.ai_help.service import SESSION_LIMIT_REPLY, AiHelpService
@@ -1847,6 +1850,56 @@ class CodeResearcherTests(AsyncTestCase):
         __ = await self.researcher(client).run(self.job())
         index_block = client.requests[0]["messages"][1]["content"]
         self.assertNotIn(PLAYER_TERMS_HEADING, index_block)
+
+    def test_named_items_matches_whole_multi_word_names(self):
+        names = ["Warriors Might Ring", "Ruby", "Iron Sword", "Iron Sword of Doom"]
+        text = "Warriors might ring has Melee Power 35. A Ruby helps. Iron Swordfish is a fish."
+        self.assertEqual(named_items(text, names), ["Warriors Might Ring"])
+        self.assertEqual(named_items("Iron Sword of Doom hits hard.", names), ["Iron Sword of Doom", "Iron Sword"])
+
+    async def test_note_naming_an_item_needs_a_lookup_in_the_job(self):
+        # The first live research said Warriors Might Ring had no Power without ever
+        # calling lookup_item: item stats aren't in the code.
+        town = FakeTown("town1", "100", [player("bob", "c-bob")])
+        gctx = GlobalContext()
+        gctx.ravenfall_manager = FakeManager(town)
+        data_agent = DataAgent(None, "data", gctx)
+        data_agent.lookup_item = mock.AsyncMock(return_value=[  # type: ignore[method-assign]
+            {"name": "Warriors Might Ring", "stats": {"MeleePower": 35}},
+        ])
+        note = {
+            "path": "game/power-enchant.md", "title": "Power enchants", "summary": "Per item.",
+            "body": "Warriors Might Ring has Melee Power 35, so Power +18% adds 6.",
+            "sources": ["ravennest:src/Sailing.cs"], "commit_message": "kb: power enchant",
+        }
+        client = ScriptedClient([
+            calls(("src_read", {"repo": "ravennest", "path": "src/Sailing.cs"})),
+            calls(("kb_write_note", note)),
+            calls(("lookup_item", {"query": "Warriors Might Ring"})),
+            calls(("kb_write_note", note)),
+            text("Power +18% on that ring adds 6 Melee Power."),
+        ])
+        with mock.patch.object(researcher_module, "_all_item_names", return_value=["Warriors Might Ring", "Ruby"]):
+            __ = await self.researcher(client, data_agent=data_agent).run(self.job())
+        refused = client.tool_results(2)[0]
+        self.assertIn("Warriors Might Ring", str(refused))
+        self.assertIn("lookup_item", str(refused))
+        self.assertTrue(client.tool_results(4)[0]["created"])
+        self.assertIsNotNone(await self.kb.read_note("game/power-enchant.md"))
+
+    async def test_item_check_is_off_without_lookup_item(self):
+        client = ScriptedClient([
+            calls(("src_read", {"repo": "ravennest", "path": "src/Sailing.cs"})),
+            calls(("kb_write_note", {
+                "path": "game/sailing-exp.md", "title": "Sailing Exp", "summary": "Exp per level.",
+                "body": "Exp = level x 25, same with a Warriors Might Ring on.",
+                "sources": ["ravennest:src/Sailing.cs"], "commit_message": "kb: sailing exp",
+            })),
+            text("Sailing exp is level x 25."),
+        ])
+        with mock.patch.object(researcher_module, "_all_item_names", return_value=["Warriors Might Ring"]):
+            __ = await self.researcher(client).run(self.job())
+        self.assertTrue(client.tool_results(2)[0]["created"])
 
     async def test_live_data_tools_and_metadata_when_data_agent_wired(self):
         town = FakeTown("town1", "100", [player("bob", "c-bob")])
