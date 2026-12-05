@@ -1135,7 +1135,7 @@ class SubagentManager:
         cancelled_ids: list[str] = []
         for record in targets:
             if record.agent == "data":
-                self._cancel_data_child(record)
+                self._cancel_data_child(record, "the orchestrator cancelled this task")
                 cancelled_ids.append(record.task_id)
             else:
                 res = self._cancel_research_child(record, reason)
@@ -1162,17 +1162,22 @@ class SubagentManager:
         res = self._cancel_research(job_id, self._effective_ctx(), reason)
         return res
 
-    def _cancel_data_child(self, record: SubagentRecord) -> None:
-        """Cancel a data child's task and roll back its partial document edits."""
+    def _cancel_data_child(self, record: SubagentRecord, reason: str) -> None:
+        """Cancel a data child's task and roll back its partial document edits.
+
+        `reason` goes into the cancellation, so the child's interrupted tool calls
+        say why in its transcript.
+        """
         task = record.asyncio_task
         if task is not None and not task.done():
-            __ = task.cancel()
+            __ = task.cancel(reason)
         record.state = "cancelled"
         record.finished_at = time.monotonic()
         if self._doc is not None and record.doc_snapshot is not None and record.edit_token is not None:
             __ = self._doc.restore_if_token(record.doc_snapshot, record.edit_token)
         self._transcript.event(
             "subagent_cancel", task_id=record.task_id, agent="data", child_session_id=record.session_id,
+            reason=reason,
         )
         self._wake()
 
@@ -1346,7 +1351,7 @@ class SubagentManager:
             if record.agent != "data":
                 continue
             if record.state == "running":
-                self._cancel_data_child(record)
+                self._cancel_data_child(record, "the ask ended before this task finished")
             task = record.asyncio_task
             if task is not None and not task.done():
                 tasks.append(task)

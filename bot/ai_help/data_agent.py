@@ -22,7 +22,7 @@ import ravenpy
 from sqlalchemy import func, select
 
 from bot import multichat_command
-from bot.ai_help.client import OpenCodeGoClient, ToolError, run_agent_loop
+from bot.ai_help.client import OpenCodeGoClient, ToolError, describe_tool_exception, run_agent_loop
 from bot.ai_help.document import BORKEDBIN_MARKDOWN_GUIDE, DraftDocument, make_document_tool
 from bot.ai_help.kb import KBStore, make_feedback_tool
 from bot.ai_help.sandbox import make_compute_tool
@@ -737,6 +737,24 @@ def _format_character_dict(character: Any, now: datetime, *, detailed: bool = Tr
     return out
 
 
+def _restarting_note(town: Any) -> str:
+    """Why a town's game may not be answering, for an error message."""
+    try:
+        if town.is_restarting():
+            return ": the town is restarting. Try again in a few minutes."
+    except Exception:
+        pass
+    return ": it may be offline, restarting, or busy. Try again later."
+
+
+def _unanswered_message(name: str, unanswered: list[str]) -> str:
+    """Error text for a player lookup some towns didn't answer."""
+    towns = ", ".join(unanswered)
+    return (
+        f"Couldn't tell whether {name} is playing: the game didn't answer in {towns} "
+        "(it may be offline, restarting, or busy). Try again later."
+    )
+
 class DataAgent:
     """Answers questions about live town and character state.
 
@@ -791,6 +809,7 @@ class DataAgent:
         raise ToolError(f"{channel!r} is not a managed town. Towns: {known}")
 
     async def _query(self, town: RFChannel, query: str) -> Any:
+        """Run a game query. None means the game didn't answer (offline, restarting, or slow)."""
         try:
             return await asyncio.wait_for(town.get_query(query, QUERY_TIMEOUT, True), QUERY_TIMEOUT + 1)
         except asyncio.TimeoutError:
@@ -954,7 +973,12 @@ class DataAgent:
             chosen = TOWN_TABLES
 
         results = await asyncio.gather(*(self._query(town, f"select * from {table}") for table in chosen))
+        if all(value is None for value in results):
+            raise ToolError(f"{town.channel_name}'s game didn't answer{_restarting_note(town)}")
         state: dict[str, Any] = {"channel": town.channel_name, "event": town.event_text}
+        missing = [table for table, value in zip(chosen, results) if value is None]
+        if missing:
+            state["unanswered_tables"] = missing
         for table, value in zip(chosen, results):
             if table == "islands":
                 state[table] = _format_town_islands(value)
@@ -996,7 +1020,7 @@ class DataAgent:
         town = self._town(channel)
         players = await town.get_players()
         if players is None:
-            raise ToolError("The town did not answer")
+            raise ToolError(f"{town.channel_name}'s game didn't answer{_restarting_note(town)}")
         if name_filter:
             needle = str(name_filter).lower()
             players = [p for p in players if needle in str(p.get("name", "")).lower()]
@@ -1224,7 +1248,14 @@ class DataAgent:
             out["caller_credits"] = caller_credits
         return out
 
-    async def _find_player(self, name: str, channel: str | None, prefer: str | None) -> tuple[RFChannel, dict[str, Any]] | None:
+    async def _find_player(
+        self, name: str, channel: str | None, prefer: str | None, unanswered: list[str] | None = None,
+    ) -> tuple[RFChannel, dict[str, Any]] | None:
+        """Find a player in the towns, the preferred town first.
+
+        Towns whose game didn't answer are appended to `unanswered`, so a caller
+        can tell "not playing" from "couldn't ask".
+        """
         if channel:
             towns = [self._town(channel)]
         else:
@@ -1233,6 +1264,8 @@ class DataAgent:
                 towns.sort(key=lambda t: t.channel_name.lower() != prefer.lower())
         for town in towns:
             player = await self._query(town, f"select * from players where name = '{name}'")
+            if player is None and unanswered is not None:
+                unanswered.append(town.channel_name)
             if isinstance(player, list):
                 player = player[0] if player else None
             if isinstance(player, dict) and player:
@@ -1240,10 +1273,17 @@ class DataAgent:
         return None
 
     async def get_player_in_town(self, username: str, channel: str | None = None, *, _prefer: str | None = None) -> dict[str, Any] | None:
-        """A player's live state in a town, searching the caller's town first."""
+        """A player's live state in a town, searching the caller's town first.
+
+        Returns None when the player isn't in any town; raises ToolError when a
+        town that might have them didn't answer.
+        """
         name = _clean_name(username)
-        found = await self._find_player(name, channel, _prefer)
+        unanswered: list[str] = []
+        found = await self._find_player(name, channel, _prefer, unanswered)
         if found is None:
+            if unanswered:
+                raise ToolError(_unanswered_message(name, unanswered))
             return None
         town, player = found
         return {"channel": town.channel_name, **_player_snapshot(player)}
@@ -1864,7 +1904,7 @@ class DataAgent:
         try:
             out["global_multiplier"] = await self.get_global_multiplier()
         except Exception as exc:
-            out["global_multiplier_error"] = repr(exc)
+            out["global_multiplier_error"] = describe_tool_exception(exc)
 
         if hasattr(rf, "get_latest_game_version"):
             try:
@@ -1905,7 +1945,7 @@ class DataAgent:
                     ],
                 }
             except Exception as exc:
-                out["hero_leaderboard_error"] = repr(exc)
+                out["hero_leaderboard_error"] = describe_tool_exception(exc)
         return out
 
     async def get_highscore(
@@ -1979,20 +2019,31 @@ class DataAgent:
         caller_uid = ctx.caller_user_id
 
         async def player_in_town(username: str, channel: str | None = None) -> Any:
-            return await self.get_player_in_town(username, channel, _prefer=prefer)
+            found = await self.get_player_in_town(username, channel, _prefer=prefer)
+            if found is None:
+                where = f"in {channel}" if channel else "in any town"
+                return {"found": False, "message": f"{username} isn't playing {where} right now."}
+            return found
 
         async def town_bot_state(channel: str, item_filter: str | None = None) -> Any:
             return await self.get_town_bot_state(channel, item_filter, _caller_user_id=caller_uid)
 
         async def character_profile(username: str, char_index: int | None = None) -> Any:
-            return await self.get_character_profile(
+            profile = await self.get_character_profile(
                 username, char_index, _prefer=prefer, _caller_username=caller_user, _caller_user_id=caller_uid,
             )
+            if profile is None:
+                slot = f" in slot {char_index}" if char_index else ""
+                return {"found": False, "message": f"RavenNest has no character{slot} for {username}."}
+            return profile
 
         async def user_characters(username: str) -> Any:
-            return await self.get_user_characters(
+            chars = await self.get_user_characters(
                 username, _prefer=prefer, _caller_username=caller_user, _caller_user_id=caller_uid,
             )
+            if chars is None:
+                return {"found": False, "message": f"RavenNest has no characters for {username}."}
+            return chars
 
         async def character_items(username: str, item_query: str, char_index: int | None = None) -> Any:
             return await self.check_character_items(

@@ -18,6 +18,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+import aiohttp
 from aiohttp import web
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.pool import StaticPool
@@ -372,6 +373,52 @@ class AgentLoopTests(AsyncTestCase):
         results = client.tool_results(1)
         self.assertIn("Unknown tool", results[0]["error"])
         self.assertIn("Bad arguments", results[1]["error"])
+
+    async def test_network_failures_say_the_server_may_be_offline(self):
+        async def refused():
+            raise ConnectionRefusedError("refused")
+
+        async def slow():
+            raise asyncio.TimeoutError()
+
+        async def http_503():
+            raise aiohttp.ClientResponseError(mock.Mock(real_url="x"), (), status=503, message="Service Unavailable")
+
+        async def broken():
+            raise ValueError("bad   page\nnumber")
+
+        empty = {"type": "object", "properties": {}}
+        client = ScriptedClient([calls(("refused", {}), ("slow", {}), ("http_503", {}), ("broken", {})), text("ok")])
+        await run_agent_loop(
+            client, model="m", messages=[], max_steps=3,
+            tools=[Tool(fn.__name__, "", empty, fn) for fn in (refused, slow, http_503, broken)],
+        )
+        errors = [r["error"] for r in client.tool_results(1)]
+        self.assertIn("Couldn't connect to the server", errors[0])
+        self.assertIn("offline", errors[0])
+        self.assertIn("didn't answer in time", errors[1])
+        self.assertIn("HTTP 503", errors[2])
+        self.assertEqual(errors[3], "Tool failed: ValueError: bad page number")
+
+    async def test_cancelled_tool_calls_record_why(self):
+        started = asyncio.Event()
+
+        async def hang():
+            started.set()
+            await asyncio.Event().wait()
+
+        transcript = Transcript(None, "data")
+        client = ScriptedClient([calls(("hang", {})), text("never")])
+        task = asyncio.create_task(run_agent_loop(
+            client, model="m", messages=[], max_steps=2, transcript=transcript, agent="data",
+            tools=[Tool("hang", "", {"type": "object", "properties": {}}, hang)],
+        ))
+        await started.wait()
+        task.cancel("the ask ended before this task finished")
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        call = next(e for e in transcript.events if e["kind"] == "tool_call")
+        self.assertEqual(call["error"], "interrupted: the ask ended before this task finished")
 
     async def test_steering_expands_step_budget_and_reenters_from_text_turn(self):
         pending: list[str] = []
@@ -2151,6 +2198,35 @@ class DataAgentTests(AsyncTestCase):
         with self.assertRaises(Exception):
             await agent.get_player_in_town("x' or name like '%")
         self.assertFalse(any("like" in q for q in self.town1.queries + self.town2.queries))
+
+    async def test_towns_that_dont_answer_are_errors_not_misses(self):
+        async def silent(*_args, **_kwargs):
+            return None
+
+        self.town2.get_query = silent
+        agent = self.agent()
+        with self.assertRaisesRegex(ToolError, "didn't answer in town2"):
+            await agent.get_player_in_town("nobody")
+        # Found in a town that answered: no error.
+        self.assertEqual((await agent.get_player_in_town("bob", _prefer="town1"))["channel"], "town1")
+        with self.assertRaisesRegex(ToolError, "town2's game didn't answer: it may be offline"):
+            await agent.get_town_state("town2")
+
+        async def partial(query: str, *_args, **_kwargs):
+            return None if query.endswith("raid") else {"table": query.rsplit(" ", 1)[-1]}
+
+        self.town2.get_query = partial
+        state = await agent.get_town_state("town2")
+        self.assertEqual(state["unanswered_tables"], ["raid"])
+
+    async def test_missing_players_and_characters_return_a_message(self):
+        self.rf.get_character = mock.AsyncMock(return_value=None)
+        tools = {t.name: t for t in self.agent().live_data_tools(CTX)}
+        result = await tools["get_player_in_town"].handler(username="nobody")
+        self.assertEqual(result, {"found": False, "message": "nobody isn't playing in any town right now."})
+        result = await tools["get_character_profile"].handler(username="nobody")
+        self.assertFalse(result["found"])
+        self.assertIn("no character", result["message"])
 
     async def test_character_profile_by_town_id_then_user_table(self):
         agent = self.agent()

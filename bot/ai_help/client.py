@@ -490,6 +490,7 @@ async def _run_tool(
     scope = ToolCallScope(transcript) if transcript is not None else None
     token = CURRENT_TOOL_CALL.set(scope)
     recorded = False
+    interrupted = "interrupted"
     try:
         result, error = await _call_tool(tool, call)
         if transcript is not None:
@@ -497,11 +498,19 @@ async def _run_tool(
                 agent, call.name, call.arguments, result, time.monotonic() - started, error, scope=scope,
             )
         recorded = True
+    except asyncio.CancelledError as e:
+        # `Task.cancel(msg)` carries why the agent was stopped (see subagents.py).
+        reason = " ".join(str(arg) for arg in e.args if arg)
+        interrupted = f"interrupted: {reason}" if reason else "interrupted: cancelled"
+        raise
+    except BaseException as e:
+        interrupted = f"interrupted: {type(e).__name__}"
+        raise
     finally:
         CURRENT_TOOL_CALL.reset(token)
         if transcript is not None and not recorded:
             transcript.tool_call(
-                agent, call.name, call.arguments, None, time.monotonic() - started, "interrupted", scope=scope,
+                agent, call.name, call.arguments, None, time.monotonic() - started, interrupted, scope=scope,
             )
     value = _json_value(result) if error is None and call.name not in UNNAMED_TOOLS else None
     return _serialize_result(result), value
@@ -529,9 +538,33 @@ async def _call_tool(tool: Tool | None, call: ToolCall) -> tuple[Any, str | None
             raise
         except Exception as e:
             logger.warning("AI help tool %s failed", call.name, exc_info=True)
-            result = {"error": f"Tool failed: {type(e).__name__}"}
+            result = {"error": describe_tool_exception(e)}
             error = repr(e)
     return result, error
+
+
+def describe_tool_exception(e: BaseException) -> str:
+    """A short error message for the model, saying what failed and whether to retry.
+
+    Network failures say the server is unreachable or slow, so the agent can tell
+    an outage from a missing player or item and report it instead of guessing.
+    """
+    if isinstance(e, aiohttp.ClientResponseError):
+        return (
+            f"The server answered with HTTP {e.status}"
+            + (f" ({e.message})" if e.message else "")
+            + ". It may be having problems; try again later."
+        )
+    if isinstance(e, (aiohttp.ClientConnectorError, aiohttp.ServerDisconnectedError, ConnectionError)):
+        return "Couldn't connect to the server: it may be offline or restarting. Try again later."
+    if isinstance(e, (asyncio.TimeoutError, aiohttp.ServerTimeoutError)):
+        return "The server didn't answer in time: it may be offline or overloaded. Try again later."
+    if isinstance(e, aiohttp.ClientError):
+        return f"Network error talking to the server ({type(e).__name__}). Try again later."
+    detail = " ".join(str(e).split())
+    if len(detail) > 200:
+        detail = detail[:200] + "…"
+    return f"Tool failed: {type(e).__name__}" + (f": {detail}" if detail else "")
 
 
 def _format_steer_message(steers: list[str]) -> str:
