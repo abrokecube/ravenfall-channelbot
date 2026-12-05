@@ -560,18 +560,30 @@ class WhereTest(CommandHarness):
         replies, _ = await self.call("where")
         self.assertIn("in a dungeon", " ".join(replies))
 
-    async def test_on_the_ferry(self):
-        # ravenpy's Islands.Ferry is falsy (its __bool__ is False for Ferry), so
-        # the helper's `destination == Islands.Ferry` branch never fires and a
-        # ferry destination reads as sailing. Kept identical to the helper.
-        self.single_user(make_char(state_extra={"island": "None", "destination": "Ferry"}))
+    # RavenNest stores a player aboard the ferry with no island (it never stores
+    # its Ferry island), and the island the ferry takes them to as destination.
+    async def test_on_the_ferry_to_an_island(self):
+        self.single_user(make_char(state_extra={"island": "None", "destination": "Heim"}))
         replies, _ = await self.call("where")
-        self.assertIn("sailing the seas", " ".join(replies))
+        self.assertIn("on the ferry to Heim", " ".join(replies))
+        self.assertNotIn("sailing the seas", " ".join(replies))
 
-    async def test_sailing(self):
+    async def test_on_the_ferry_without_destination(self):
         self.single_user(make_char(state_extra={"island": "None", "destination": "None"}))
         replies, _ = await self.call("where")
-        self.assertIn("sailing the seas", " ".join(replies))
+        self.assertIn("on the ferry", " ".join(replies))
+        self.assertNotIn("on the ferry to", " ".join(replies))
+
+    async def test_null_island_is_the_ferry(self):
+        self.single_user(make_char(state_extra={"island": None, "destination": None}))
+        replies, _ = await self.call("where")
+        self.assertIn("on the ferry", " ".join(replies))
+
+    async def test_own_boat_is_out_at_sea(self):
+        self.single_user(make_char(state_extra={"island": "Sea", "destination": "None"}))
+        replies, _ = await self.call("where")
+        self.assertIn("out at sea", " ".join(replies))
+        self.assertNotIn("ferry", " ".join(replies))
 
     async def test_unknown_user_is_refused(self):
         self.build({}, [])

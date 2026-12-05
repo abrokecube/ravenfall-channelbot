@@ -48,6 +48,7 @@ from .character_format import (
     MAX_MSG_LENGTH,
     character_recommendation,
     character_summary,
+    where_island_text,
 )
 
 skill_map = {
@@ -316,13 +317,7 @@ class HelperCharactersCog(Cog):
             if char.has_joined_dungeon and not char.in_dungeon:
                 entering_dungeon = "entering the dungeon"
 
-            where_island = ""
-            if char.island:
-                where_island = f"at {char.island.name.capitalize()}"
-            elif char.destination == ravenpy.Islands.Ferry:
-                where_island = f"on the ferry"
-            else:
-                where_island = "sailing the seas"
+            where_island = where_island_text(char)
 
             captain = ""
             if char.is_captain:

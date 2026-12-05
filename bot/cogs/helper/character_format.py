@@ -29,6 +29,28 @@ from utils.helper_utils import (
 MAX_MSG_LENGTH = 485
 
 
+def on_ferry(char: ravenpy.Character) -> bool:
+    """Whether the character is aboard the ferry.
+
+    RavenNest never stores its ``Ferry`` island: a player aboard the ferry has no
+    island (``Sailing``, or ``Unknown`` when the API sends null), and their
+    destination is the island the ferry takes them to, if any. ``Sea`` is a
+    player out on their own boat, not the ferry.
+    """
+    return char.island in (ravenpy.Islands.Sailing, ravenpy.Islands.Unknown, ravenpy.Islands.Ferry)
+
+
+def where_island_text(char: ravenpy.Character) -> str:
+    """Where the character is: "at Kyo", "on the ferry to Heim", "out at sea"."""
+    if char.island:
+        return f"at {char.island.name.capitalize()}"
+    if on_ferry(char):
+        if char.destination:
+            return f"on the ferry to {char.destination.name.capitalize()}"
+        return "on the ferry"
+    return "out at sea"
+
+
 def character_summary(char: ravenpy.Character, is_single_char: bool) -> str:
     """One line describing a character for `?character`.
 
@@ -76,20 +98,14 @@ def character_summary(char: ravenpy.Character, is_single_char: bool) -> str:
 
     if char.in_onsen:
         what = "resting"
-    if char.destination == ravenpy.Islands.Ferry:
+    if on_ferry(char):
         what = ""
 
     target_item = ""
     if char.target_item and what and not char.in_onsen:
         target_item = f"{char.target_item.amount}× {char.target_item.item.name}"
 
-    where_island = ""
-    if char.island:
-        where_island = f"at {char.island.name.capitalize()}"
-    elif char.destination == ravenpy.Islands.Ferry:
-        where_island = "on the ferry"
-    else:
-        where_island = "sailing the seas"
+    where_island = where_island_text(char)
 
     rested = ""
     if char.rested_time.total_seconds() > 0:

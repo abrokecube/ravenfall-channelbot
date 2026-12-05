@@ -1035,17 +1035,16 @@ class Character:
             self.exp_per_hour = 0
 
         self.training: Skills | None = None
+        # Not `... or Islands.Unknown`: Sea, Sailing and Ferry are falsy, and that
+        # turned a player out at sea on their own boat into Unknown.
         self.island: Islands = Islands.Sailing
         if state["island"] != "None":
-            self.island = (
-                _getenum_or_none(cast("str", state["island"]), Islands) or Islands.Unknown
-            )
+            island = _getenum_or_none(cast("str", state["island"]), Islands)
+            self.island = Islands.Unknown if island is None else island
         self.destination: Islands = Islands.Unknown
         if state["destination"] != "None":
-            self.destination = (
-                _getenum_or_none(cast("str", state["destination"]), Islands)
-                or Islands.Unknown
-            )
+            destination = _getenum_or_none(cast("str", state["destination"]), Islands)
+            self.destination = Islands.Unknown if destination is None else destination
         self.waiting_for_ferry: bool = False
         self.estimated_level_time: datetime = _call_or_none(
             cast("str", state["estimatedTimeForLevelUp"]), _parse_time
