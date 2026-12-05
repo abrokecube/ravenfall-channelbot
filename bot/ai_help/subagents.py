@@ -1218,6 +1218,13 @@ class SubagentManager:
         with self._lock:
             return any(r.agent in ("researcher", "audit") and r.state in ("queued", "running") for r in self._records)
 
+    def has_new_completions(self) -> bool:
+        """Whether a finished child is waiting to be delivered, without delivering it."""
+        with self._lock:
+            return any(
+                r.state in ("completed", "failed", "cancelled") and not r.delivered for r in self._records
+            )
+
     def drain_new_completions(self) -> list[SubagentRecord]:
         """Return finished children the model hasn't seen, marking them delivered."""
         with self._lock:

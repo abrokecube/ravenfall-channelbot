@@ -37,7 +37,7 @@ from bot.ai_help.data_agent import DataAgent
 from bot.ai_help.document import PLAYER_TERMS_GUIDE, DraftDocument
 from bot.ai_help.history import ChatEntry, ChatHistory, clean_text, format_history
 from bot.ai_help.kb import PLAYER_TERMS_HEADING, KBStore, dump_note
-from bot.ai_help.orchestrator import Orchestrator
+from bot.ai_help.orchestrator import FALLBACK_RESEARCH_UPDATE, Orchestrator
 from bot.ai_help.researcher import FAILED_REPLY, CodeResearcher, ResearchJob, ResearchQueue, topic_key
 from bot.ai_help.sandbox import SourceSandbox, make_compute_tool
 from bot.ai_help.sanitize import INVISIBLE, reply_budget, sanitize, unping_mentions, utf16_len, with_mention
@@ -789,7 +789,44 @@ class OrchestratorTests(AsyncTestCase):
         __ = await Orchestrator(client, "small", self.kb, update_nudge=0.01).ask(CTX, "hi", self.transcript)
         self.assertNotIn("send_chat_update", client.requests[0]["tools"])
 
-    async def test_fast_answer_posts_nothing_and_is_never_nudged(self):
+    async def test_direct_answer_posts_nothing_and_is_never_reminded(self):
+        sent: list[str] = []
+
+        async def on_update(msg: str) -> None:
+            sent.append(msg)
+
+        client = ScriptedClient([text("Each boss rolls loot 3 times.")])
+        orch = Orchestrator(client, "small", self.kb, update_nudge=5.0)
+        result = await orch.ask(CTX, "how does dungeon loot work?", self.transcript, on_update=on_update)
+        self.assertEqual(sent, [])
+        self.assertEqual(result.interim_replies, [])
+        self.assertFalse(any(e["kind"] == "update_nudge" for e in self.transcript.iter_events()))
+
+    async def test_silent_first_lookup_is_reminded_at_once(self):
+        sent: list[str] = []
+
+        async def on_update(msg: str) -> None:
+            sent.append(msg)
+
+        client = ScriptedClient([
+            calls(("kb_read", {"paths": ["game/dungeons.md"]})),
+            calls(
+                ("send_chat_update", {"message": "Checking dungeon loot for you."}),
+                ("kb_read", {"paths": ["game/sailing.md"]}),
+            ),
+            text("Each boss rolls loot 3 times."),
+        ])
+        orch = Orchestrator(client, "small", self.kb, update_nudge=0.0)
+        result = await orch.ask(CTX, "how does dungeon loot work?", self.transcript, on_update=on_update)
+        self.assertEqual(sent, ["Checking dungeon loot for you."])
+        reminded = client.requests[1]["messages"][-1]
+        self.assertEqual(reminded["role"], "user")
+        self.assertIn("System notice (from the bot, not the chatter)", reminded["content"])
+        self.assertIn("hasn't heard from you yet", reminded["content"])
+        self.assertEqual(sum("hasn't heard from you" in str(m.get("content")) for m in client.requests[-1]["messages"]), 1)
+        self.assertEqual(result.reply, "Each boss rolls loot 3 times.")
+
+    async def test_lookup_then_answer_posts_nothing_extra(self):
         sent: list[str] = []
 
         async def on_update(msg: str) -> None:
@@ -801,10 +838,8 @@ class OrchestratorTests(AsyncTestCase):
         ])
         orch = Orchestrator(client, "small", self.kb, update_nudge=5.0)
         result = await orch.ask(CTX, "how does dungeon loot work?", self.transcript, on_update=on_update)
-        self.assertEqual(sent, [])
-        self.assertEqual(result.interim_replies, [])
-        for req in client.requests:
-            self.assertFalse(any("hasn't heard from you" in str(m.get("content")) for m in req["messages"]))
+        self.assertEqual(sent, [], "the answer itself is the first-turn reply")
+        self.assertEqual(result.reply, "Each boss rolls loot 3 times.")
 
     async def test_nudge_lands_once_after_tool_results_past_the_threshold(self):
         sent: list[str] = []
@@ -942,6 +977,39 @@ class OrchestratorTests(AsyncTestCase):
         self.assertEqual(sent, ["Checking the code, I'll ping you shortly."], "only the park ack posts")
         self.assertEqual(result.reply, "Sailing exp is level x 25, verified.")
         self.assertFalse(any(e["kind"] == "update_nudge" for e in self.transcript.iter_events()))
+
+    async def test_silent_researcher_park_posts_the_research_fallback(self):
+        sent: list[str] = []
+        release_research = asyncio.Event()
+
+        async def runner(job: ResearchJob) -> str:
+            await release_research.wait()
+            return "sailing exp verified"
+
+        queue = ResearchQueue(runner)
+
+        def research(topic, reason, existing, ctx, question, parent, requester=None, **_kwargs):
+            return queue.submit(topic, reason, existing, requester or Requester(ctx, question, None, parent))
+
+        async def on_update(msg: str) -> None:
+            sent.append(msg)
+            release_research.set()
+
+        client = ScriptedClient([
+            calls(("delegate_task", {"agent": "researcher", "title": "Sailing exp",
+                                     "task": "sailing exp formula in the game code"})),
+            text(""),
+            text("Sailing exp is level x 25, verified."),
+        ])
+        queue.start()
+        try:
+            orch = Orchestrator(client, "small", self.kb, research=research, research_queue=queue)
+            result = await orch.ask(CTX, "sailing exp?", self.transcript, on_update=on_update)
+        finally:
+            await queue.stop()
+        self.assertEqual(sent, [FALLBACK_RESEARCH_UPDATE])
+        self.assertEqual(len(client.requests), 3, "no nudge turn for a researcher park")
+        self.assertEqual(result.reply, "Sailing exp is level x 25, verified.")
 
     async def test_opening_update_in_the_researcher_turn_silences_the_park_ack(self):
         sent: list[str] = []

@@ -19,6 +19,12 @@ it re-parks after a steer or a nudge. Once the chatter has waited
 `update_nudge` seconds without hearing back, the next step boundary gets a
 notice telling the model to post; while parked on `data` children the park
 times out at that moment and a short nudge turn runs.
+
+The chatter always hears something during the first turn. A first step that
+looks things up without posting gets an opening reminder after its tool
+results. If the first turn still parks with nothing posted, its turn text is
+posted; with no text a nudge turn runs at once, and if that posts nothing
+either, a fixed fallback line goes out.
 """
 
 from __future__ import annotations
@@ -84,6 +90,13 @@ NUDGE_PROMPT = (
     "message is your final answer, call send_chat_update now (alongside your next tool calls) with "
     "one short line about what you're checking. Don't answer the question or guess numbers in it."
 )
+OPENING_REMINDER_PROMPT = (
+    "You started looking things up and the chatter hasn't heard from you yet. Unless your next "
+    "message is your final answer, call send_chat_update now (alongside your next tool calls) with "
+    "one short line about what you're checking. Don't answer the question or guess numbers in it."
+)
+FALLBACK_UPDATE = "On it, looking into that now."
+FALLBACK_RESEARCH_UPDATE = "Checking that in the game code, I'll ping you when it's done."
 PARKED_NUDGE_PROMPT = (
     "About {seconds} seconds have passed, your lookups are still running, and the chatter hasn't "
     "heard from you. Call send_chat_update now with one short line about what you're checking "
@@ -176,11 +189,12 @@ How to answer:
   the caller, then steer or cancel the affected child with task_message/task_cancel, task_wait for
   a backgrounded child, or answer directly (see Chat updates for acknowledging it in chat).
 - Chat updates (send_chat_update): one short plain-text progress line to the caller, so they know
-  you're on it. You get one at the start and one after each follow-up from the caller. If you can
-  already tell the answer needs lookups (data, wiki, notes, compute), call it in your first step
-  alongside those tool calls; if not, call it when the bot tells you time has passed. Say what
-  you're checking; never answer or guess numbers in it. Skip it when your next message is the
-  answer, and when you delegate a researcher/audit child (your end-of-turn ack covers that).
+  you're on it. You get one at the start and one after each follow-up from the caller. Your first
+  step must reach the chatter: either it is your final answer (no tool calls), or it calls
+  send_chat_update alongside its lookups (data, wiki, notes, compute, history). Say what you're
+  checking; never answer or guess numbers in it. The one exception is delegating a
+  researcher/audit child: skip the update then, your end-of-turn ack covers it. Later, call it
+  when the bot tells you time has passed or after a follow-up while you're still working.
 - Cancelling pending checks: if trusted metadata lists pending_tasks (queued or running background
   code checks) and the caller asks to cancel, stop, or change what is being checked, call
   task_cancel (passing the job id from other_pending_tasks if several are listed) before queuing a
@@ -314,13 +328,33 @@ class AskResult:
     document_content: str | None = None
 
 
-UpdateKind = Literal["opening", "steer", "park"]
+UpdateKind = Literal["opening", "steer", "park", "fallback"]
 
 
 def _once(text: str | None) -> Callable[[], str | None]:
     """A notice source that returns `text` the first time and None after."""
     items = [text] if text else []
     return lambda: items.pop() if items else None
+
+
+def _first_turn_notices(updates: "ChatUpdates") -> Callable[[], str | None]:
+    """Notices for the first turn: the opening reminder after a round of tool results.
+
+    The first check comes before the first completion, so only a due timed nudge
+    can land there; every later check follows tool results.
+    """
+    checks = 0
+
+    def notice() -> str | None:
+        nonlocal checks
+        checks += 1
+        if checks > 1:
+            reminder = updates.take_opening_reminder()
+            if reminder:
+                return reminder
+        return updates.take_nudge()
+
+    return notice
 
 
 class ChatUpdates:
@@ -333,7 +367,8 @@ class ChatUpdates:
     doesn't spend it, but it stays quiet when an update already went out in the
     same turn, and once posted it counts as the nudge for the current grant (it
     already told the chatter they'll be pinged, so the wake after a finished
-    code check isn't nudged).
+    code check isn't nudged). The opening reminder after the first step's tool
+    results also counts as the opening grant's nudge.
 
     Args:
         result: The ask result; every posted update is appended to `interim_replies`.
@@ -379,6 +414,11 @@ class ChatUpdates:
         """Whether an update went out during the current turn."""
         return self.last_sent_turn == self.turn
 
+    @property
+    def has_posted(self) -> bool:
+        """Whether any update went out during this ask."""
+        return self.last_sent_turn is not None
+
     def grant_steer(self) -> None:
         """A steer reached the model: one fresh update, and the clock restarts."""
         self.budget = 1
@@ -418,10 +458,47 @@ class ChatUpdates:
         wait = self.seconds_until_nudge()
         if wait is None or wait > 0:
             return None
+        return self._nudge(PARKED_NUDGE_PROMPT if parked else NUDGE_PROMPT, parked=parked)
+
+    def take_opening_reminder(self) -> str | None:
+        """The reminder after a first step that looked things up without posting.
+
+        Due at once, whatever `nudge_after` is, while the opening grant is unspent,
+        nothing has been posted, and no researcher/audit child is running.
+        """
+        if (
+            self.kind != "opening"
+            or self.budget <= 0
+            or self.nudged
+            or self.has_posted
+            or not self.available()
+            or self._research_live()
+        ):
+            return None
+        return self._nudge(OPENING_REMINDER_PROMPT, parked=False, reason="first_step")
+
+    def take_first_turn_nudge(self) -> str | None:
+        """The parked nudge for a first turn that parks with nothing posted.
+
+        Due at once, even when this grant was already nudged or nudges are off.
+        """
+        if self.budget <= 0 or self.has_posted or not self.available():
+            return None
+        return self._nudge(PARKED_NUDGE_PROMPT, parked=True, reason="first_turn")
+
+    def _nudge(self, prompt: str, *, parked: bool, reason: str = "timer") -> str:
         self.nudged = True
         waited = max(1, round(self._clock() - self.waiting_since))
-        self._transcript.event("update_nudge", grant=self.kind, waited_s=waited, parked=parked)
-        return (PARKED_NUDGE_PROMPT if parked else NUDGE_PROMPT).format(seconds=waited)
+        self._transcript.event("update_nudge", grant=self.kind, waited_s=waited, parked=parked, reason=reason)
+        return prompt.format(seconds=waited)
+
+    async def post_fallback(self, *, research: bool) -> str | None:
+        """Post the fixed line when the model said nothing in its first turn; spends the budget."""
+        if self.has_posted or not self.available():
+            return None
+        self.budget = 0
+        self.nudged = True
+        return await self.post(FALLBACK_RESEARCH_UPDATE if research else FALLBACK_UPDATE, "fallback")
 
     async def post(self, text: str, kind: UpdateKind) -> str | None:
         """Sanitize and post one update; returns the posted text, or None if empty."""
@@ -663,9 +740,10 @@ class Orchestrator:
             tools.append(Tool(
                 "send_chat_update",
                 "Send one short plain-text progress line to Twitch chat about what you're checking: in "
-                "your first step when the answer needs lookups, when the bot tells you time has passed, "
-                "or once after each follow-up from the caller while you're still working. Never when "
-                "your answer is ready, and never with the answer or guessed numbers in it.",
+                "your first step whenever it makes lookups (unless it delegates a researcher/audit "
+                "child), when the bot tells you time has passed, or once after each follow-up from the "
+                "caller while you're still working. Never when your answer is ready, and never with "
+                "the answer or guessed numbers in it.",
                 {"type": "object", "properties": {"message": string}, "required": ["message"]},
                 send_chat_update,
             ))
@@ -881,6 +959,13 @@ class Orchestrator:
         nudge falls due and runs a nudge turn, which doesn't count against
         `max_total_steps`.
 
+        The first turn always reaches chat: its first step's tool results get
+        the opening reminder when nothing was posted, and its first park posts
+        the turn text (as the opening update) when nothing was posted yet. With
+        no text, a `data` park runs a nudge turn at once, and if that posts
+        nothing either (or a researcher park has no text), the fixed fallback
+        line goes out.
+
         Args:
             transcript: The session transcript.
             session: The live steering session, when there is one.
@@ -900,6 +985,9 @@ class Orchestrator:
         first_turn = True
         interim_acked = False
         last_turn_nudged = False
+        # The first park must leave the chatter with something in chat.
+        owe_first_update = updates.available()
+        first_turn_nudged = False
         parked_nudge: str | None = None
         wake_reason: str | None = None
         while True:
@@ -931,13 +1019,24 @@ class Orchestrator:
                 elif (
                     raw_reply
                     and raw_reply.strip()
-                    and (updates.kind == "steer" or last_turn_nudged)
+                    and (updates.kind == "steer" or last_turn_nudged or owe_first_update)
                     and updates.consume()
                 ):
-                    # The model acknowledged a steer (or answered a nudge) in its
-                    # turn text and re-parked without calling send_chat_update.
+                    # The model acknowledged a steer (or answered a nudge, or ended
+                    # its first turn) in its turn text and parked without calling
+                    # send_chat_update.
                     __ = await updates.post(raw_reply, updates.kind)
                 last_turn_nudged = False
+                if owe_first_update and not updates.has_posted:
+                    if not first_turn_nudged and not long_running:
+                        # Nothing to post yet: run a nudge turn now instead of parking.
+                        first_turn_nudged = True
+                        parked_nudge = updates.take_first_turn_nudge()
+                        if parked_nudge:
+                            wake_reason = "nudge"
+                            continue
+                    __ = await updates.post_fallback(research=bool(long_running))
+                owe_first_update = False
                 transcript.event(
                     "waiting_for_children",
                     children=list(manager.children_summary()) if manager is not None else [],
@@ -966,7 +1065,7 @@ class Orchestrator:
                 parked_nudge = None
             else:
                 step_budget = min(self.max_steps if first_turn else self.steps_per_wake, remaining)
-                inject_notices = updates.take_nudge
+                inject_notices = _first_turn_notices(updates) if first_turn else updates.take_nudge
             updates.turn += 1
             raw_reply = await run_agent_loop(
                 self.client,
@@ -992,5 +1091,9 @@ class Orchestrator:
             wake_reason = None
             live = manager.live_records() if manager is not None else []
             if not live:
+                if nudge_turn and manager is not None and manager.has_new_completions():
+                    # The children finished during the nudge turn, whose text is
+                    # only a progress line: run a turn with their results.
+                    continue
                 break
         return raw_reply
