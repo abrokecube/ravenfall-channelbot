@@ -110,7 +110,11 @@ pets, hero titles, ferry arrivals, and item drops with their dungeon or raid vic
 line. A burst is held until 0.5 s after its last message (3 s at most) and goes out
 from the bot as one line, with player names through `unping`. A line too long for
 one message becomes a summary and a Markdown paste. Any other announcement that comes
-3 times within 2 s is held from the 3rd on and combined the same way. The item drop
+3 times within 2 s is held from the 3rd on and combined the same way. Item drops
+stream in one message per item about 150 ms apart (186 took 25 s on 2026-12-04), so
+a drop burst with a victory line waits for the number of drops that line announced
+(15 s of quiet or 120 s at most if some never come), one without waits for 3 s of
+quiet, and each victory line starts a new burst. The item drop
 text has no arguments, so `item_drops` and `item_drop_you_found` in
 `definitions.yaml` are regexes, and the drops are parsed back out of the text.
 

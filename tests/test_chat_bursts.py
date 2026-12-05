@@ -55,7 +55,8 @@ class Bursts(AsyncTestCase):
         async def send(text):
             self.sent.append(text)
 
-        town.chat_bursts = ChatBursts(send, town="town", quiet=0.05, max_hold=0.5)
+        town.chat_bursts = ChatBursts(send, town="town", quiet=0.05, max_hold=0.5,
+                                      drop_quiet=0.05, drop_quiet_with_header=0.4, drop_max_hold=3)
         return town
 
     async def feed(self, town, *messages):
@@ -207,6 +208,47 @@ class Bursts(AsyncTestCase):
         await asyncio.sleep(0.2)
         self.assertEqual(len(self.sent), 1)
         self.assertEqual(town.chat_bursts.bursts, {})
+
+    async def test_slow_drops_wait_for_the_announced_count(self):
+        town = self.make_town()
+        await self.feed(town, system(RAID_WON, "4"), system("Rune Sword was found by aaaaaa and bbbbbb."))
+        await asyncio.sleep(0.2)  # a stall longer than the quiet time without a victory line
+        await self.feed(town, system("Ruby was found by cccccc."))
+        await asyncio.sleep(0.2)
+        self.assertEqual(self.sent, [])
+        await self.feed(town, system("Gold Nugget was found by dddddd."))
+        await asyncio.sleep(0.05)  # the 4th drop completes it, well before the quiet time
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn("yielded 4 item treasures! Found: Rune Sword", self.sent[0])
+        self.assertIn(f"Gold Nugget ({unping('dddddd')})", self.sent[0])
+
+    async def test_missing_drops_go_out_after_the_long_quiet(self):
+        town = self.make_town()
+        await self.feed(town, system(RAID_WON, "9"), system("Ruby was found by cccccc."))
+        await asyncio.sleep(0.2)
+        self.assertEqual(self.sent, [])
+        await asyncio.sleep(0.4)
+        self.assertEqual(len(self.sent), 1)
+
+    async def test_a_new_victory_starts_a_new_burst(self):
+        town = self.make_town()
+        await self.feed(town, system(RAID_WON, "5"), system("Ruby was found by cccccc."),
+                        system(RAID_WON, "1"), system("Rune Sword was found by aaaaaa."))
+        await asyncio.sleep(0.05)
+        self.assertEqual(self.sent, [
+            f"Victorious!! The raid boss was slain and yielded 5 item treasures! Found: Ruby ({unping('cccccc')}).",
+            f"Victorious!! The raid boss was slain and yielded 1 item treasures! Found: Rune Sword ({unping('aaaaaa')}).",
+        ])
+
+    async def test_drops_without_a_victory_line_wait_for_quiet(self):
+        town = self.make_town()
+        await self.feed(town, system("Ruby was found by cccccc."))
+        await asyncio.sleep(0.02)
+        await self.feed(town, system("Rune Sword was found by aaaaaa."))
+        await asyncio.sleep(0.2)
+        self.assertEqual(self.sent, [
+            f"Item drops for 2 players! Found: Ruby ({unping('cccccc')}), Rune Sword ({unping('aaaaaa')})."
+        ])
 
     async def test_cancel_drops_what_is_held(self):
         town = self.make_town()

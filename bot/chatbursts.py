@@ -8,6 +8,15 @@ burst is held for a moment (`QUIET_SECONDS` after its last message, at most
 that line wouldn't fit in one chat message, a short summary goes out with a
 link to a Markdown paste of the whole thing.
 
+Item drops take much longer. With the game's default "One item per message"
+style each item is a message, and they reach the bot about 150 ms apart: a
+dungeon's 186 drops took 25 s on 2026-12-04, with a 10 s stall in the middle.
+The dungeon or raid victory line says how many drops are coming (one per player
+per item, as the game counts them), so a burst with that line goes out as soon
+as that many have arrived, and otherwise after `DROP_QUIET_WITH_HEADER` seconds
+of quiet. Drops without the line (tower chests, hero waves) wait for
+`DROP_QUIET_SECONDS` of quiet. A new victory line always starts a new burst.
+
 Messages with their own group are in `GROUP_OF_KEY`. Any other announcement
 (a message to no player) that comes 3 times within `REPEAT_WINDOW` seconds is
 held from the 3rd on, and those are combined the same way.
@@ -36,6 +45,9 @@ QUIET_SECONDS = 0.5  # the game sends drop messages 100 ms apart
 MAX_HOLD_SECONDS = 3.0
 REPEAT_WINDOW = 2.0
 REPEAT_THRESHOLD = 3  # an announcement's 3rd copy in the window starts holding
+DROP_QUIET_SECONDS = 3.0
+DROP_QUIET_WITH_HEADER = 15.0  # longer than the stall seen when a dungeon ends
+DROP_MAX_HOLD_SECONDS = 120.0
 
 # Arguments that hold player names, unpinged in the bot's own chat lines.
 NAME_ARGS = frozenset((
@@ -94,6 +106,9 @@ class _Burst:
     first: float = 0.0
     last: float = 0.0
     task: Optional[asyncio.Task] = None
+    expected: Optional[int] = None  # drops the victory line announced
+    count: int = 0  # drops so far
+    ready: asyncio.Event = field(default_factory=asyncio.Event)
 
 
 def chat_length(text: str) -> int:
@@ -248,6 +263,18 @@ def format_arrivals(entries: List[BurstEntry]) -> Combined:
     )
 
 
+def drop_count(entry: BurstEntry) -> int:
+    """How many drops a message lists, counted as the game counts them: one per player per item."""
+    return sum(len(players) for players in parse_drops([entry]).values())
+
+
+def announced_drops(entry: BurstEntry) -> Optional[int]:
+    try:
+        return int(str(entry.args.get("itemCount", "")).replace(",", ""))
+    except ValueError:
+        return None
+
+
 def parse_drops(entries: List[BurstEntry]) -> Dict[str, List[str]]:
     """Item name -> the players who found it, in the order the game listed them."""
     drops: Dict[str, List[str]] = {}
@@ -332,11 +359,17 @@ class ChatBursts:
         quiet: float = QUIET_SECONDS,
         max_hold: float = MAX_HOLD_SECONDS,
         clock: Callable[[], float] = time.monotonic,
+        drop_quiet: float = DROP_QUIET_SECONDS,
+        drop_quiet_with_header: float = DROP_QUIET_WITH_HEADER,
+        drop_max_hold: float = DROP_MAX_HOLD_SECONDS,
     ):
         self.send = send
         self.town = town
         self.quiet = quiet
         self.max_hold = max_hold
+        self.drop_quiet = drop_quiet
+        self.drop_quiet_with_header = drop_quiet_with_header
+        self.drop_max_hold = drop_max_hold
         self.clock = clock
         self.bursts: Dict[str, _Burst] = {}
         self.recent: Dict[str, deque] = defaultdict(deque)
@@ -366,20 +399,44 @@ class ChatBursts:
     def add(self, group: str, entry: BurstEntry):
         now = self.clock()
         burst = self.bursts.get(group)
+        if burst is not None and group == DROPS and entry.key in DROP_HEADER_KEYS:
+            # another dungeon or raid: what is held belongs to the one before
+            del self.bursts[group]
+            burst.ready.set()
+            burst = None
         if burst is None:
             burst = self.bursts[group] = _Burst(first=now)
             burst.task = asyncio.create_task(self._hold(group, burst))
         burst.entries.append(entry)
         burst.last = now
+        if group == DROPS:
+            if entry.key in DROP_HEADER_KEYS:
+                burst.expected = announced_drops(entry)
+            else:
+                burst.count += drop_count(entry)
+            if burst.expected is not None and burst.count >= burst.expected:
+                burst.ready.set()
+
+    def _timing(self, group: str, burst: _Burst) -> tuple[float, float]:
+        """How long a burst waits after its last message, and at most after its first."""
+        if group != DROPS:
+            return self.quiet, self.max_hold
+        if burst.expected is not None:
+            return self.drop_quiet_with_header, self.drop_max_hold
+        return self.drop_quiet, self.drop_max_hold
 
     async def _hold(self, group: str, burst: _Burst):
         try:
-            while True:
-                deadline = min(burst.last + self.quiet, burst.first + self.max_hold)
+            while not burst.ready.is_set():
+                quiet, max_hold = self._timing(group, burst)
+                deadline = min(burst.last + quiet, burst.first + max_hold)
                 wait = deadline - self.clock()
                 if wait <= 0:
                     break
-                await asyncio.sleep(wait)
+                try:
+                    await asyncio.wait_for(burst.ready.wait(), wait)
+                except asyncio.TimeoutError:
+                    pass
         except asyncio.CancelledError:
             if self.bursts.get(group) is burst:
                 del self.bursts[group]
