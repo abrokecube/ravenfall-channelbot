@@ -23,6 +23,11 @@ QUEST_EXP_KEYS = frozenset({
 })
 EXP_PERCENT_ARG = "expPercent"
 
+
+def no_exp_key(key: str) -> str:
+    """The translation key for a message in `QUEST_EXP_KEYS` whose reward has no exp, such as `quest_event_today_no_exp`."""
+    return f"{key}_no_exp"
+
 # Anchored on "coins and" so the task of an exp quest, "Gain 28,402,852 Strength exp", isn't read as the reward.
 REWARD_EXP: re.Pattern = re.compile(r"coins and ([\d,]+) ([A-Za-z]+) exp\b")
 

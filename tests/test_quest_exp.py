@@ -44,7 +44,7 @@ class ExpPercent(unittest.TestCase):
 
 
 class Translation(AsyncTestCase):
-    def make_town(self, translation: str, found) -> RFChannel:
+    def make_town(self, translation: str, found, extra: dict | None = None) -> RFChannel:
         town = RFChannel.__new__(RFChannel)
         town.rfloc = shared_localization()
         town.named_observes = deque()
@@ -54,16 +54,19 @@ class Translation(AsyncTestCase):
         town.record_character = mock.AsyncMock()
         town.process_auto_raid_sessionless = mock.AsyncMock()
         town.get_player = mock.AsyncMock(return_value=found)
-        patch = mock.patch.dict(town.rfloc.translated_strings, {"quest_taken": TranslatedString("quest_taken", [translation])})
+        strings = {"quest_taken": TranslatedString("quest_taken", [translation])}
+        for key, text in (extra or {}).items():
+            strings[key] = TranslatedString(key, [text])
+        patch = mock.patch.dict(town.rfloc.translated_strings, strings)
         patch.start()
         self.addCleanup(patch.stop)
         return town
 
-    async def translate(self, town: RFChannel) -> str:
+    async def translate(self, town: RFChannel, reward: str = REWARD) -> str:
         message = {
             "Identifier": "message",
             "Format": QUEST_TAKEN,
-            "Args": ["Gather 1,680 times", REWARD],
+            "Args": ["Gather 1,680 times", reward],
             "CorrelationId": "",
             "Recipent": {"Platform": "twitch", "PlatformUserName": "a", "PlatformId": "1", "CharacterId": "c"},
         }
@@ -84,6 +87,20 @@ class Translation(AsyncTestCase):
         town = self.make_town("Reward: {reward}", player(100))
         self.assertEqual(await self.translate(town), f"Reward: {REWARD}")
         town.get_player.assert_not_awaited()
+
+    async def test_no_exp_translation_when_the_reward_has_no_exp(self):
+        town = self.make_town("Reward: {reward} ({expPercent})", player(100), {"quest_taken_no_exp": "Reward: {reward}!"})
+        books = "22,240 coins and a stack of 2 Small Gathering Books"
+        self.assertEqual(await self.translate(town, books), f"Reward: {books}!")
+        town.get_player.assert_not_awaited()
+
+    async def test_no_exp_translation_not_used_when_the_reward_has_exp(self):
+        town = self.make_town("Reward: {reward} ({expPercent})", None, {"quest_taken_no_exp": "Reward: {reward}!"})
+        self.assertEqual(await self.translate(town), f"Reward: {REWARD} (?%)")
+
+    async def test_plain_translation_without_a_no_exp_one(self):
+        town = self.make_town("Reward: {reward}.", player(100))
+        self.assertEqual(await self.translate(town, "500 coins"), "Reward: 500 coins.")
 
 
 if __name__ == "__main__":

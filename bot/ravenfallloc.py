@@ -245,17 +245,19 @@ class RavenfallLocalization:
                     return m
         return None
 
-    def translate_string(self, in_str: str, in_args: List, match: 'Match' = None, additional_args: Dict[str, str] = {}) -> str:
+    def translate_string(self, in_str: str, in_args: List, match: 'Match' = None, additional_args: Dict[str, str] = {}, key: str | None = None) -> str:
         """
         Translate a string using the loaded definitions and translations.
-        
+
         Args:
             in_str: The input string to translate
             in_args: List of arguments to use for formatting
-            
+            key: The translation key to use instead of the matched one, with the matched string's arguments
+
         Returns:
             str: The translated string
         """
+        override_key = key
         if match is None:
             matched = self.identify_string(in_str)
             if matched:
@@ -268,6 +270,8 @@ class RavenfallLocalization:
             logger.debug(f"Using key {match.key}")
             matched = match
             key = match.key
+        if override_key:
+            key = override_key
 
         translation = None
         if key in self.translated_strings:

@@ -25,7 +25,7 @@ from .chatbursts import ChatBursts, BurstEntry, NAME_ARGS, ARRIVALS, DROPS
 from .ravenbotfallback import RavenBotChatFallback
 from . import eventinfo
 from .eventinfo import EventInfo, EVENT_INFO_KEYS
-from .questexp import QUEST_EXP_KEYS, EXP_PERCENT_ARG, find_reward_exp, exp_percent
+from .questexp import QUEST_EXP_KEYS, EXP_PERCENT_ARG, find_reward_exp, exp_percent, no_exp_key
 from .message_templates import RavenBotTemplates
 from .message_builders import SenderBuilder
 from .streamquests import (
@@ -475,6 +475,7 @@ class RFChannel:
                 logger.exception(f"{self.channel_name}: could not read event message {message['Format']!r}")
         message_args = message['Args']
         additional_args = {}
+        translation_key = None
         is_ravebridge_start = key == "ravebridge_start" or (
             (message.get('Category') or '').lower() == 'ravebridge'
             and any(tag.lower() == 'start' for tag in message.get('Tags') or [])
@@ -524,9 +525,13 @@ class RFChannel:
                 return {'block': True}
             elif key == "item_use" and len(message_args) >= 2 and isinstance(message_args[1], str):
                 message_args[1] = await self._shorten_item_uses(message_args[0], message_args[1])
-            elif key in QUEST_EXP_KEYS and self._translation_uses(key, EXP_PERCENT_ARG):
+            elif key in QUEST_EXP_KEYS:
                 reward = find_reward_exp(message_args)
-                if reward is not None:
+                if reward is None:
+                    # a reward with no exp (coins, or books at the top level) can have its own translation
+                    if no_exp_key(key) in self.rfloc.translated_strings:
+                        translation_key = no_exp_key(key)
+                elif self._translation_uses(key, EXP_PERCENT_ARG):
                     player = await self.get_player(message['Recipent']['PlatformUserName'])
                     additional_args[EXP_PERCENT_ARG] = exp_percent(reward, player) or "?%"
         if match is not None:
@@ -540,7 +545,9 @@ class RFChannel:
                         self._bursts().add(group, entry)
                     return {'block': True}
         if self.ravenfall_loc_strings_path:
-            trans_str = self.rfloc.translate_string(message['Format'], message['Args'], match, additional_args).strip()
+            trans_str = self.rfloc.translate_string(
+                message['Format'], message['Args'], match, additional_args, key=translation_key
+            ).strip()
             if len(trans_str) == 0:
                 return {'block': True}
             max_length = 500

@@ -98,8 +98,10 @@ Sibling repos in the parent folder: `ravenfall-middleman` (Go), `ravenfall-multi
   in progress, so `bot/messageprocessor.py` accepts both key styles
   (`correlation_id` and `correlationId`). Keep both until that's finished. The HEAD
   of the middleman repo isn't what's live.
-- The `-master` game sources in `C:\Users\borkedcube\sof ware\ravenfall src` are stale. Use the snapshots
-  beside them (`Ravenfall-Legacy`, `RavenBot`, `RavenNest`, no git history) or upstream `zerratar/Ravenfall-Legacy`.
+- The game sources are git clones in `C:\Users\borkedcube\sof ware\ravenfall src`: `Ravenfall-Legacy-git`,
+  `RavenBot-git` and `RavenNest-git` (upstream `zerratar/*`). Pull the latest changes before reading them.
+  `Ravenfall-Legacy-git` must be at the latest release of the game: `git fetch --tags`, then check out the
+  newest release tag (like `v0.9.8.2a-alpha`), not `master`, which can be ahead of what towns run.
 - `bot/ravenfallchannel.py` is very large and due to be split. Search it rather
   than reading it whole.
 - Middleman "client" means RavenBot and "server" means Ravenfall.
