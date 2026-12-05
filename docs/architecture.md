@@ -99,10 +99,20 @@ means the target there, but the text speaks to whoever asked.
 
 `process_ravenfall_message` (game to RavenBot) rounds skill bonuses, identifies the
 string with `RavenfallLocalization.identify_string`, ends Ravebridge when configured,
-blocks certain system-platform keys, records characters, tracks auto raids, groups
-ferry arrivals, turns loot lists into pastes with `utils.utils.upload_to_bin`, and
-translates text with `translate_string`, splitting long results across several
-messages with `send_split_msgs`.
+blocks certain system-platform keys, records characters, tracks auto raids, turns
+loot lists into pastes with `utils.utils.upload_to_bin`, hands bursts of similar
+messages to `ChatBursts`, and translates text with `translate_string`, splitting long
+results across several messages with `send_split_msgs`.
+
+`bot/chatbursts.py` combines messages the game sends once per player at the same
+moment: pet eggs (the play streak egg at the day's rollover), achievements, battle
+pets, hero titles, ferry arrivals, and item drops with their dungeon or raid victory
+line. A burst is held until 0.5 s after its last message (3 s at most) and goes out
+from the bot as one line, with player names through `unping`. A line too long for
+one message becomes a summary and a Markdown paste. Any other announcement that comes
+3 times within 2 s is held from the 3rd on and combined the same way. The item drop
+text has no arguments, so `item_drops` and `item_drop_you_found` in
+`definitions.yaml` are regexes, and the drops are parsed back out of the text.
 
 String keys live in `data/definitions.yaml`. Per-town translations are at the
 `ravenfall_loc_strings_path` channel config key, and

@@ -1,0 +1,220 @@
+import asyncio
+import unittest
+from collections import deque
+from unittest import mock
+
+from bot import chatbursts
+from bot.chatbursts import CHAT_LIMIT, ChatBursts, chat_length
+from bot.ravenfallchannel import RFChannel
+from shared_loc import shared_localization
+from tests.async_case import AsyncTestCase
+from utils.utils import unping
+
+STREAK_EGG = "{player} has played {days} days in a row and found a {egg}! !pets hatch puts it in the stable to warm."
+NEST_EGG = "{player} came across a {egg} while gathering (Nest Finder)! !pets hatch puts it in the stable to warm."
+ACHIEVEMENT = "Achievement: {achievement} ({medal})! New title: {title}. Wear it with !title."
+SECRET = "Secret achievement: {achievement}! New title: {title}. Wear it with pride (!title)."
+ARRIVED = "You have arrived at your destination, {islandName}!"
+RAID_WON = "Victorious!! The raid boss was slain and yielded {itemCount} item treasures!"
+DIG = "{player} found {thing}! ({progress}/{amount})"
+
+TRANSCRIPT = [
+    ("knoxdiver", "Penguin Egg"), ("shinedcube", "Goose Egg"), ("lcddem", "Wolf Pup Egg"),
+    ("glorpedcube", "Boar Egg"), ("fiddledcube", "Bomb Egg"), ("danonamission", "Lion Egg"),
+    ("earthedcube", "Wolf Pup Egg"), ("numbedcube", "Wolf Pup Egg"), ("puffedcube", "Lamb Egg"),
+]
+
+
+def system(fmt, *args):
+    return {
+        "Identifier": "message", "Format": fmt, "Args": list(args), "CorrelationId": "",
+        "Recipent": {"Platform": "system", "PlatformUserName": "", "PlatformId": "", "CharacterId": ""},
+    }
+
+
+def reply(user, fmt, *args):
+    return {
+        "Identifier": "message", "Format": fmt, "Args": list(args), "CorrelationId": "",
+        "Recipent": {"Platform": "twitch", "PlatformUserName": user, "PlatformId": "1", "CharacterId": "c"},
+    }
+
+
+class Bursts(AsyncTestCase):
+    def make_town(self) -> RFChannel:
+        town = RFChannel.__new__(RFChannel)
+        town.channel_name = "town"
+        town.rfloc = shared_localization()
+        town.named_observes = deque()
+        town.auto_end_ravebridge = False
+        town.ravenfall_loc_strings_path = "strings.yaml"
+        town.scroll_uses = deque()
+        town.record_character = mock.AsyncMock()
+        town.process_auto_raid_sessionless = mock.AsyncMock()
+        self.sent = []
+
+        async def send(text):
+            self.sent.append(text)
+
+        town.chat_bursts = ChatBursts(send, town="town", quiet=0.05, max_hold=0.5)
+        return town
+
+    async def feed(self, town, *messages):
+        return [await town.process_ravenfall_message(m, None) for m in messages]
+
+    def upload(self, url="https://paste/x"):
+        return mock.patch.object(chatbursts.utils, "upload_to_bin", mock.AsyncMock(return_value=url))
+
+    async def test_transcript_becomes_one_line(self):
+        town = self.make_town()
+        outs = await self.feed(town, *[system(STREAK_EGG, p, 7, egg) for p, egg in TRANSCRIPT])
+        self.assertTrue(all(o == {"block": True} for o in outs))
+        await town.chat_bursts.flush()
+        finds = ", ".join(f"{unping(p)} ({egg})" for p, egg in TRANSCRIPT)
+        self.assertEqual(self.sent, [
+            f"Pet eggs! 7 days in a row: {finds}. !pets hatch puts them in the stable to warm."
+        ])
+        self.assertNotIn("knoxdiver", self.sent[0])
+
+    async def test_streaks_and_nest_finder_get_their_own_clauses(self):
+        town = self.make_town()
+        await self.feed(town, system(STREAK_EGG, "aaaaaa", 7, "Goose Egg"),
+                        system(STREAK_EGG, "bbbbbb", 21, "Lamb Egg"),
+                        system(NEST_EGG, "cccccc", "Boar Egg"))
+        await town.chat_bursts.flush()
+        self.assertEqual(self.sent, [
+            f"Pet eggs! 7 days in a row: {unping('aaaaaa')} (Goose Egg); 21 days in a row: {unping('bbbbbb')} "
+            f"(Lamb Egg); Nest Finder: {unping('cccccc')} (Boar Egg). !pets hatch puts them in the stable to warm."
+        ])
+
+    async def test_one_egg_goes_out_as_it_is_with_the_name_unpinged(self):
+        town = self.make_town()
+        await self.feed(town, system(STREAK_EGG, "knoxdiver", 7, "Penguin Egg"))
+        await town.chat_bursts.flush()
+        self.assertEqual(self.sent, [
+            f"{unping('knoxdiver')} has played 7 days in a row and found a Penguin Egg! "
+            "!pets hatch puts it in the stable to warm."
+        ])
+
+    async def test_achievements_group_by_achievement(self):
+        town = self.make_town()
+        await self.feed(town,
+                        reply("aaaaaa", ACHIEVEMENT, "Raider", "Gold", "the Raider"),
+                        reply("bbbbbb", ACHIEVEMENT, "Raider", "Gold", "the Raider"),
+                        reply("cccccc", SECRET, "Nibbled", "the Nibbled"))
+        await town.chat_bursts.flush()
+        self.assertEqual(self.sent, [
+            f'Achievements! Raider (Gold), title "the Raider": {unping("aaaaaa")} and {unping("bbbbbb")}; '
+            f'secret achievement Nibbled, title "the Nibbled": {unping("cccccc")}. Wear new titles with !title.'
+        ])
+
+    async def test_one_achievement_names_its_player(self):
+        town = self.make_town()
+        await self.feed(town, reply("aaaaaa", ACHIEVEMENT, "Raider", "Gold", "the Raider"))
+        await town.chat_bursts.flush()
+        self.assertEqual(self.sent, [
+            f"{unping('aaaaaa')}, Achievement: Raider (Gold)! New title: the Raider. Wear it with !title."
+        ])
+
+    async def test_arrivals_are_grouped_and_unpinged(self):
+        town = self.make_town()
+        await self.feed(town, reply("aaaaaa", ARRIVED, "Kyo"), reply("bbbbbb", ARRIVED, "Kyo"),
+                        reply("cccccc", ARRIVED, "Heim"))
+        await town.chat_bursts.flush()
+        self.assertEqual(self.sent, [
+            f"{unping('aaaaaa')} and {unping('bbbbbb')} have arrived at Kyo; {unping('cccccc')} has arrived at Heim."
+        ])
+
+    async def test_drops_join_the_victory_line(self):
+        town = self.make_town()
+        await self.feed(town, system(RAID_WON, "3"),
+                        system("Rune Sword was found by aaaaaa and bbbbbb. "),
+                        system("Dragon Scale was found by cccccc."))
+        await town.chat_bursts.flush()
+        self.assertEqual(self.sent, [
+            "Victorious!! The raid boss was slain and yielded 3 item treasures! Found: Rune Sword "
+            f"({unping('aaaaaa')} and {unping('bbbbbb')}), Dragon Scale ({unping('cccccc')})."
+        ])
+
+    async def test_a_victory_with_no_drops_is_sent_alone(self):
+        town = self.make_town()
+        await self.feed(town, system(RAID_WON, "3"))
+        await town.chat_bursts.flush()
+        self.assertEqual(self.sent, ["Victorious!! The raid boss was slain and yielded 3 item treasures!"])
+
+    def raid_drops(self):
+        players = [f"player{i:03}" for i in range(120)]
+        items = ["Rune Sword", "Dragon Scale", "Gold Nugget", "Ruby"]
+        messages, line = [], ""
+        for n, item in enumerate(items):
+            part = f"{item} was found by {', '.join(players[n * 30:n * 30 + 29])} and {players[n * 30 + 29]}. "
+            if line and len(line) + len(part) >= 475:
+                messages.append(line.strip())
+                line = ""
+            line += part
+        messages.append(line)
+        return messages, players
+
+    async def test_a_big_drop_list_goes_to_a_paste(self):
+        town = self.make_town()
+        messages, players = self.raid_drops()
+        with self.upload() as upload:
+            await self.feed(town, system(RAID_WON, "120"), *[system(m) for m in messages])
+            await town.chat_bursts.flush()
+        self.assertEqual(self.sent, [
+            "Victorious!! The raid boss was slain and yielded 120 item treasures! Who got what: https://paste/x"
+        ])
+        pasted = upload.await_args.args[0]
+        self.assertTrue(upload.await_args.kwargs["markdown"])
+        self.assertIn("## By item", pasted)
+        self.assertIn("| Rune Sword | 30 |", pasted)
+        self.assertIn("| player119 | Ruby |", pasted)
+        self.assertNotIn("\U000e0000", pasted)
+
+    async def test_a_failed_paste_splits_the_line(self):
+        town = self.make_town()
+        messages, players = self.raid_drops()
+        with self.upload(None):
+            await self.feed(town, system(RAID_WON, "120"), *[system(m) for m in messages])
+            await town.chat_bursts.flush()
+        self.assertGreater(len(self.sent), 1)
+        self.assertTrue(all(chat_length(s) <= CHAT_LIMIT for s in self.sent))
+        self.assertIn(unping("player119"), " ".join(self.sent))
+
+    async def test_repeated_announcements_are_held_from_the_third(self):
+        town = self.make_town()
+        outs = await self.feed(town, *[system(DIG, f"digger{i}", "a coin", i, 9) for i in range(5)])
+        self.assertNotEqual(outs[0], {"block": True})
+        self.assertNotEqual(outs[1], {"block": True})
+        self.assertEqual(outs[2:], [{"block": True}] * 3)
+        await town.chat_bursts.flush()
+        self.assertEqual(self.sent, [" ✦ ".join(f"{unping(f'digger{i}')} found a coin! ({i}/9)" for i in range(2, 5))])
+
+    async def test_identical_repeats_are_counted(self):
+        town = self.make_town()
+        await self.feed(town, *[system(DIG, "digger", "a coin", 1, 9) for _ in range(4)])
+        await town.chat_bursts.flush()
+        self.assertEqual(self.sent, [f"{unping('digger')} found a coin! (1/9) (×2)"])
+
+    async def test_replies_are_never_held_as_repeats(self):
+        town = self.make_town()
+        outs = await self.feed(town, *[reply(f"u{i}", DIG, "x", "a coin", 1, 9) for i in range(5)])
+        self.assertFalse(any(o == {"block": True} for o in outs))
+
+    async def test_a_burst_goes_out_after_a_quiet_moment(self):
+        town = self.make_town()
+        await self.feed(town, system(STREAK_EGG, "aaaaaa", 7, "Goose Egg"), system(STREAK_EGG, "bbbbbb", 7, "Lamb Egg"))
+        self.assertEqual(self.sent, [])
+        await asyncio.sleep(0.2)
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(town.chat_bursts.bursts, {})
+
+    async def test_cancel_drops_what_is_held(self):
+        town = self.make_town()
+        await self.feed(town, system(STREAK_EGG, "aaaaaa", 7, "Goose Egg"))
+        town.chat_bursts.cancel()
+        await asyncio.sleep(0.1)
+        self.assertEqual(self.sent, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -694,6 +694,10 @@ ferry_info_destination_players_boost: "The ferry is currently sailing towards {d
 ferry_info_destination_players_captain: "The ferry is currently sailing towards {destination} with {playerCount} players on board. {captainName} is the captain with {sailingLevel} sailing."
 ferry_info_destination_players_captain_boost: "The ferry is currently sailing towards {destination} with {playerCount} players on board. {captainName} is the captain with {sailingLevel} sailing. There is an active ferry boost giving 5x the speed, boost ends in {timeLeft}."
 loot: "{{loot:([0-9a-zA-Z ]+ - from (raid|dungeon) ([0-9]+[dhms] )+ago\\.)+}} "
+# Item drops after a dungeon, raid, gate, hero wave or tower chest. The game sends them as finished
+# text (PlayerItemDropText, MSG_DROP_FOUND_BY and MSG_DROP_YOU_FOUND_A/AN); bot/chatbursts.py combines them.
+item_drops: "{{drops:(?:.+? was found by .+?\\.\\s?)+}}"
+item_drop_you_found: "{{player:\\S+}} you found {{article:an?}} {{item:.+}}"
 stream_quest_info: "Stream quest: {quest} ({progress}/{amount}), {minutes} minutes left, {helpers} helping so far. Reward: {reward}."
 stream_quest_done: "Stream quest done: {quest}! The village got {village}, and {helpers} helpers shared {coins} coins. Top helpers: {top}."
 stream_quest_out_of_time: "Time ran out for the stream quest: {quest} ({progress}/{amount}). So close! Next time."

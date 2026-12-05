@@ -20,7 +20,8 @@ from .ravenfallrestarttask import RFRestartTask, RestartReason, WARNING_MSG_TIME
 from .cooldown import Cooldown, CooldownBucket
 from .multichat_command import send_multichat_command, get_scroll_counts
 from .messageprocessor import RavenMessage, MessageMetadata
-from .ravenfallloc import RavenfallLocalization, decode_obscured, round_skill_bonuses
+from .ravenfallloc import RavenfallLocalization, decode_obscured, round_skill_bonuses, FSTRINGS
+from .chatbursts import ChatBursts, BurstEntry, NAME_ARGS, ARRIVALS, DROPS
 from .ravenbotfallback import RavenBotChatFallback
 from . import eventinfo
 from .eventinfo import EventInfo, EVENT_INFO_KEYS
@@ -223,8 +224,7 @@ class RFChannel:
 
         self.middleman_connection_status: middleman.ConnectionStatus = middleman.ConnectionStatus()
         
-        self.island_arrivals = defaultdict(list)  # island name -> list of names
-        self.island_last_arrival_time = defaultdict(lambda: 0)  # island name -> last arrival timestamp
+        self.chat_bursts = ChatBursts(self.send_burst_line, town=self.channel_name)
         
         self.update_events_routine_first_iteration = True
         self.scroll_queue: deque[QueuedScroll] = deque()
@@ -279,7 +279,6 @@ class RFChannel:
         self.dungeon_killswitch_routine.start()
         self.update_middleman_connection_status_routine.start()
         self.town_level_notification_routine.start()
-        self.island_arrival_grouping_routine.start()
         self.scroll_queue_routine.start()
         self.stream_quest_routine.start()
         if self.ravenbot_fallback is not None:
@@ -293,7 +292,7 @@ class RFChannel:
         self.dungeon_killswitch_routine.cancel()
         self.update_middleman_connection_status_routine.cancel()
         self.town_level_notification_routine.cancel()
-        self.island_arrival_grouping_routine.cancel()
+        self._bursts().cancel()
         self.scroll_queue_routine.cancel()
         self.stream_quest_routine.cancel()
         self.ravenbot_fallback_routine.cancel()
@@ -511,13 +510,6 @@ class RFChannel:
                 additional_args['requiredExp'] = level_exp
                 additional_args['currentExp'] = (level_exp - exp_left)
                 additional_args['levelPercent'] = f"{(level_exp - exp_left) / level_exp:.2%}"
-            elif key == "ferry_arrived":
-                user = message['Recipent']['PlatformUserName']
-                destination = message_args[0]
-                t = time.monotonic()
-                self.island_arrivals[destination].append(user)
-                self.island_last_arrival_time[destination] = t
-                return {'block': True}
             elif key == "loot":
                 loots = [x.strip() for x in message['Format'].split(". ")]
                 if len(loots) > 3:
@@ -537,6 +529,16 @@ class RFChannel:
                 if reward is not None:
                     player = await self.get_player(message['Recipent']['PlatformUserName'])
                     additional_args[EXP_PERCENT_ARG] = exp_percent(reward, player) or "?%"
+        if match is not None:
+            platform = message['Recipent']['Platform'].lower()
+            group = self._bursts().group_for(key, announcement=platform == 'system')
+            if group is not None:
+                entry = self._burst_entry(message, match, key, additional_args)
+                if entry is not None:
+                    # an empty translation silences the message, alone or in a burst
+                    if entry.text or group in (ARRIVALS, DROPS):
+                        self._bursts().add(group, entry)
+                    return {'block': True}
         if self.ravenfall_loc_strings_path:
             trans_str = self.rfloc.translate_string(message['Format'], message['Args'], match, additional_args).strip()
             if len(trans_str) == 0:
@@ -552,6 +554,37 @@ class RFChannel:
             message['Args'] = []
         return message
     
+    def _bursts(self) -> ChatBursts:
+        bursts = getattr(self, "chat_bursts", None)
+        if bursts is None:
+            bursts = self.chat_bursts = ChatBursts(self.send_burst_line, town=getattr(self, "channel_name", ""))
+        return bursts
+
+    async def send_burst_line(self, text: str):
+        await self.send_chat_message(text, ignore_error=True)
+
+    def _burst_entry(self, message: RavenfallMessage, match, key: str, additional_args: dict) -> BurstEntry | None:
+        """A game message for `ChatBursts`, with the text it would go out with alone, names unpinged."""
+        fmt = message['Format']
+        args = list(message['Args'] or [])
+        try:
+            named = match.extract_args(fmt, args)
+        except Exception:
+            logger.warning(f"{self.channel_name}: could not read the arguments of {fmt!r}", exc_info=True)
+            return None
+        arg_names = list(dict.fromkeys(FSTRINGS.findall(fmt)))
+        shown = [
+            utils.unping(a) if i < len(arg_names) and arg_names[i] in NAME_ARGS and isinstance(a, str) else a
+            for i, a in enumerate(args)
+        ]
+        text = self.rfloc.translate_string(fmt, shown, match, additional_args).strip()
+        recipient = ""
+        if message['Recipent']['Platform'].lower() == 'twitch':
+            recipient = message['Recipent']['PlatformUserName'] or ""
+            if text and recipient:
+                text = f"{utils.unping(recipient)}, {text}"
+        return BurstEntry(key=key, args=named, text=text, recipient=recipient, raw=fmt)
+
     async def _shorten_item_uses(self, item_name, uses: str, shown: int = 5) -> str:
         """Cut the `!uses` recipe list to a few names and a paste link to the rest."""
         recipes = [x.strip() for x in uses.split(", ") if x.strip()]
@@ -1800,20 +1833,6 @@ class RFChannel:
         self.restart_task.cancel()  # _restart_ravenfall releases its locks as it unwinds
         return True
     
-    @routine(delta=timedelta(seconds=0.5), max_attempts=99999)
-    async def island_arrival_grouping_routine(self):
-        t = time.monotonic()
-        for island, timestamp in self.island_last_arrival_time.items():
-            if timestamp > 0 and t - timestamp >= 0.25:
-                players = self.island_arrivals[island]
-                if len(players) > 1:
-                    player_names = utils.strjoin(', ', *[f'@{a}' for a in players], before_end=' and ')
-                    await self.send_chat_message(f"{player_names} have arrived at {island}.")
-                elif len(players) == 1:
-                    await self.send_chat_message(f"@{players[0]} has arrived at {island}.")
-                self.island_arrivals[island] = []
-                self.island_last_arrival_time[island] = 0
-
     # --- [ AUTO RAID ] ---------------------------------------
 
     async def game_event_fetch_auto_raids(self, old_sub_event: RFChannelSubEvent, sub_event: RFChannelSubEvent):
