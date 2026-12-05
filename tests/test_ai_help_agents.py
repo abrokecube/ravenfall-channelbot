@@ -1710,7 +1710,46 @@ class CodeResearcherTests(AsyncTestCase):
         note = await self.kb.read_note("game/sailing-exp.md")
         self.assertIsNotNone(note)
         self.assertEqual(note.sources, ["ravennest:src/Sailing.cs"])
-        self.assertEqual(client.requests[2]["tools"], ["kb_write_note"])
+        self.assertEqual(client.requests[2]["tools"], ["kb_write_note", "kb_edit_note"])
+
+    async def test_edit_note_changes_part_of_a_note_and_adds_sources(self):
+        write_note(
+            self.kb.root, "game/player-terms.md", "Player Terms", "Code names vs. what players see.",
+            "- tower step -> floor-part\n- old line\n",
+            sources=["ravenfall_legacy:Assets/Scripts/Localization.cs"],
+        )
+        client = ScriptedClient([
+            calls(("src_read", {"repo": "ravennest", "path": "src/Sailing.cs"})),
+            calls(("kb_edit_note", {
+                "path": "game/player-terms.md",
+                "edits": [{"old_text": "- old line\n", "new_text": "- sail level -> Sailing\n"}],
+                "sources": ["ravennest:src/Sailing.cs"], "commit_message": "kb: sailing term",
+            })),
+            text("Sailing is the sail level."),
+        ])
+        __ = await self.researcher(client).run(self.job())
+        self.assertEqual(client.tool_results(2)[0]["path"], "game/player-terms.md")
+        note = await self.kb.read_note("game/player-terms.md")
+        assert note is not None
+        self.assertEqual(note.body, "- tower step -> floor-part\n- sail level -> Sailing\n")
+        self.assertEqual(note.meta["title"], "Player Terms")
+        self.assertEqual(note.sources, ["ravenfall_legacy:Assets/Scripts/Localization.cs", "ravennest:src/Sailing.cs"])
+
+    async def test_edit_note_requires_read_code_sources(self):
+        write_note(self.kb.root, "game/sailing.md", "Sailing", "Sailing exp.", "Old formula.\n",
+                   sources=["ravennest:src/Old.cs"])
+        client = ScriptedClient([
+            calls(("kb_edit_note", {
+                "path": "game/sailing.md", "edits": [{"old_text": "Old", "new_text": "New"}],
+                "sources": ["ravennest:src/Sailing.cs"], "commit_message": "kb: sailing",
+            })),
+            text("Not sure."),
+        ])
+        __ = await self.researcher(client).run(self.job())
+        self.assertIn("not read in this job", json.dumps(client.tool_results(1)))
+        note = await self.kb.read_note("game/sailing.md")
+        assert note is not None
+        self.assertEqual(note.body, "Old formula.\n")
 
     async def test_citations_must_be_files_read_in_this_job(self):
         client = ScriptedClient([
@@ -1821,7 +1860,7 @@ class CodeResearcherTests(AsyncTestCase):
 
         first = client.requests[0]
         base_tools = ["src_glob", "src_grep", "src_read", "compute", "kb_read", "kb_search",
-                      "kb_write_note", "kb_delete_note", "get_current_time", "leave_feedback"]
+                      "kb_write_note", "kb_edit_note", "kb_delete_note", "get_current_time", "leave_feedback"]
         live_tools = ["list_towns", "get_town_state", "get_stream_quests", "get_town_players",
                       "get_player_in_town", "get_town_bot_state", "get_character_profile",
                       "get_user_characters", "check_character_items", "lookup_item", "list_items",
@@ -1869,7 +1908,7 @@ class CodeResearcherTests(AsyncTestCase):
         first = client.requests[0]
         self.assertEqual(first["tools"], [
             "src_glob", "src_grep", "src_read", "compute", "kb_read", "kb_search",
-            "kb_write_note", "kb_delete_note", "get_current_time", "leave_feedback",
+            "kb_write_note", "kb_edit_note", "kb_delete_note", "get_current_time", "leave_feedback",
         ])
         system = first["messages"][0]["content"]
         self.assertNotIn("Live game data (read-only tools", system)

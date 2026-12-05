@@ -119,6 +119,72 @@ class KBStoreTests(AsyncTestCase):
         self.assertFalse(note.stale)
         self.assertNotIn("[STALE]", await self.kb.index_text())
 
+    async def edit(self, path="game/dungeons.md", **overrides):
+        kwargs = dict(
+            edits=[{"old_text": "once", "new_text": "twice"}],
+            add_sources=["ravenfall_legacy:Assets/Loot.cs"],
+            updated_by="researcher",
+            commit_message=f"kb: edit {path}",
+            stamps={"game_version": "v0.9.8"},
+        )
+        kwargs.update(overrides)
+        return await self.kb.edit_note(path, **kwargs)
+
+    async def test_edit_replaces_text_keeps_metadata_and_merges_sources(self):
+        await self.write(body="Loot rolls once per boss.\n\nPity after 10 runs.\n")
+        await self.kb.mark_stale([("game/dungeons.md", "source changed")], "kb(stale): flag {n}")
+        result = await self.edit(add_sources=["ravennest:src/DungeonTask.cs", "ravenfall_legacy:Assets/Loot.cs"])
+        self.assertFalse(result.created)
+        self.assertEqual(self.commits()[0], "kb: edit game/dungeons.md")
+        self.assertEqual(git(self.root, "status", "--porcelain"), "")
+        note = await self.kb.read_note("game/dungeons.md")
+        self.assertEqual(note.body, "Loot rolls twice per boss.\n\nPity after 10 runs.\n")
+        self.assertEqual(note.meta["title"], "Dungeon Loot")
+        self.assertEqual(note.meta["summary"], "How dungeon loot is rolled.")
+        self.assertEqual(note.meta["game_version"], "v0.9.8")
+        self.assertEqual(note.meta["ravennest_sha"], "a1b2c3d", "stamps not passed are kept")
+        self.assertEqual(note.sources, ["ravennest:src/DungeonTask.cs", "ravenfall_legacy:Assets/Loot.cs"])
+        self.assertFalse(note.stale)
+
+    async def test_edit_can_change_title_and_summary_and_applies_edits_in_order(self):
+        await self.write(body="a b a\n")
+        await self.edit(
+            edits=[{"old_text": "a", "new_text": "c", "replace_all": True}, {"old_text": "c b", "new_text": "d"}],
+            title="Dungeon Drops", summary="Drops.",
+        )
+        note = await self.kb.read_note("game/dungeons.md")
+        self.assertEqual(note.body, "d c\n")
+        self.assertEqual(note.meta["title"], "Dungeon Drops")
+        self.assertEqual(note.meta["summary"], "Drops.")
+        self.assertIn("**Dungeon Drops**: Drops.", await self.kb.index_text())
+
+    async def test_failed_edit_changes_nothing(self):
+        await self.write(body="one one two\n")
+        before = (self.root / "game" / "dungeons.md").read_text(encoding="utf-8")
+        head = git(self.root, "rev-parse", "HEAD")
+        bad = [
+            [{"old_text": "two", "new_text": "2"}, {"old_text": "missing", "new_text": "x"}],
+            [{"old_text": "one", "new_text": "1"}],
+            [{"old_text": "", "new_text": "x"}],
+            [{"old_text": "two"}],
+            [],
+        ]
+        for edits in bad:
+            with self.subTest(edits=edits), self.assertRaises(KBError):
+                await self.edit(edits=edits)
+        with self.assertRaises(KBError):
+            await self.edit(path="game/missing.md")
+        self.assertEqual((self.root / "game" / "dungeons.md").read_text(encoding="utf-8"), before)
+        self.assertEqual(git(self.root, "rev-parse", "HEAD"), head)
+
+    async def test_edit_refuses_locked_notes(self):
+        (self.root / "stream").mkdir(exist_ok=True)
+        (self.root / "stream" / "rules.md").write_text(
+            dump_note({"title": "Rules", "summary": "Be nice", "locked": True}, "Be nice."), encoding="utf-8",
+        )
+        with self.assertRaises(KBError):
+            await self.edit(path="stream/rules.md", edits=[{"old_text": "nice", "new_text": "mean"}])
+
     async def test_locked_notes_cannot_be_written_deleted_or_flagged(self):
         (self.root / "stream").mkdir(exist_ok=True)
         (self.root / "stream" / "rules.md").write_text(

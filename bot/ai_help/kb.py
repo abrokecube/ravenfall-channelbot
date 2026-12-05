@@ -530,6 +530,102 @@ class KBStore:
             self._write_note_sync, path, title, summary, body, sources, updated_by, stamps or {}, commit_message,
         )
 
+    def _edit_note_sync(
+        self,
+        path: str,
+        edits: list[dict[str, Any]],
+        add_sources: list[str],
+        title: str | None,
+        summary: str | None,
+        updated_by: str,
+        stamps: dict[str, Any],
+        commit_message: str,
+    ) -> WriteResult:
+        rel = str(path).replace("\\", "/").strip().lstrip("/")
+        if not NOTE_PATH_RE.match(rel):
+            raise KBError("Note paths look like game/some-topic.md (stream/, bot/ or game/, lowercase, a-z 0-9 - _)")
+        if not isinstance(edits, list) or not edits:
+            raise KBError("Pass at least one edit ({old_text, new_text})")
+        target = self._resolve(rel)
+        with self._lock:
+            if not target.is_file():
+                raise KBError(f"No such note {rel!r}; create it with kb_write_note")
+            existing = self._load(target)
+            if existing.locked:
+                raise KBError(f"{rel} is locked and can only be edited by hand")
+            body = existing.body
+            for i, edit in enumerate(edits, 1):
+                if not isinstance(edit, dict):
+                    raise KBError(f"Edit {i} must be an object with old_text and new_text")
+                old = str(edit.get("old_text") or "")
+                if not old:
+                    raise KBError(f"Edit {i}: old_text cannot be empty")
+                if edit.get("new_text") is None:
+                    raise KBError(f"Edit {i}: pass new_text (use '' to delete old_text)")
+                new = str(edit["new_text"])
+                count = body.count(old)
+                if count == 0:
+                    raise KBError(f"Edit {i}: old_text was not found in the note body; kb_read it and copy the text exactly")
+                if count > 1 and not edit.get("replace_all"):
+                    raise KBError(
+                        f"Edit {i}: old_text matched {count} times; include more surrounding text or pass replace_all=true"
+                    )
+                body = body.replace(old, new) if edit.get("replace_all") else body.replace(old, new, 1)
+            if body == existing.body and not add_sources and title is None and summary is None:
+                raise KBError("The edits leave the note unchanged")
+            meta: dict[str, Any] = dict(existing.meta)
+            meta.update({
+                "updated_at": _now(),
+                "updated_by": updated_by,
+                **stamps,
+                "sources": list(dict.fromkeys([*existing.sources, *(str(s) for s in add_sources)])),
+                "stale": False,
+                "stale_reason": None,
+                "locked": False,
+            })
+            if title is not None and title.strip():
+                meta["title"] = " ".join(str(title).split())[:120]
+            if summary is not None and summary.strip():
+                meta["summary"] = " ".join(str(summary).split())[:300]
+            content = dump_note(meta, body)
+            if len(content.encode("utf-8")) > MAX_NOTE_BYTES:
+                raise KBError(f"Note is too big (max {MAX_NOTE_BYTES // 1024} KB)")
+            target.write_text(content, encoding="utf-8")
+            self._write_index()
+            sha = self._commit(commit_message.strip()[:200] or f"kb: edit {rel}")
+            return WriteResult(rel, sha, False)
+
+    async def edit_note(
+        self,
+        path: str,
+        *,
+        edits: list[dict[str, Any]],
+        add_sources: list[str],
+        updated_by: str,
+        commit_message: str,
+        title: str | None = None,
+        summary: str | None = None,
+        stamps: dict[str, Any] | None = None,
+    ) -> WriteResult:
+        """Applies exact text replacements to an existing note's body and commits.
+
+        Every edit must match (exactly once, unless `replace_all`), or nothing is
+        written. The new sources are added to the note's existing ones, and the
+        rest of the frontmatter is kept. Like `write_note`, it clears the stale flag.
+
+        Args:
+            edits: `{"old_text", "new_text", "replace_all"?}` objects, applied in order.
+            add_sources: Sources to add to the note's list.
+            title: New title, or None to keep it.
+            summary: New summary, or None to keep it.
+
+        Raises:
+            KBError: The note is missing, locked or too big, or an edit doesn't match.
+        """
+        return await asyncio.to_thread(
+            self._edit_note_sync, path, edits, list(add_sources), title, summary, updated_by, stamps or {}, commit_message,
+        )
+
     def _delete_note_sync(self, path: str, reason: str) -> str | None:
         target = self._resolve(path)
         with self._lock:
