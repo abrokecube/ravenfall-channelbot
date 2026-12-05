@@ -15,7 +15,7 @@ from .models import (
     ScrollType, QueuedScroll, parse_boost
 )
 from .messagewaiter import MessageWaiter, RavenBotMessageWaiter, RavenfallMessageWaiter
-from .middleman import send_to_client, send_to_server_and_wait_response
+from .middleman import send_to_client, send_to_server, send_to_server_and_wait_response
 from .ravenfallrestarttask import RFRestartTask, RestartReason, WARNING_MSG_TIMES
 from .cooldown import Cooldown, CooldownBucket
 from .multichat_command import send_multichat_command, get_scroll_counts
@@ -87,6 +87,13 @@ DUNGEON_SUB_EVENTS = (
     RFChannelSubEvent.DUNGEON_STARTED,
     RFChannelSubEvent.DUNGEON_BOSS,
 )
+# RavenBot's !big and !small. A named player is scaled for any chatter, not
+# just moderators (see process_ravenbot_message).
+SCALE_COMMANDS = ("big", "small")
+# The islands RavenBot lets a VIP !show (ObserveCommandProcessor.IsIsland).
+RAVENBOT_SHOW_ISLANDS = frozenset(("home", "away", "ironhill", "heim", "kyo", "atria", "eldara"))
+SCALE_COMMAND_TTL = 30  # Seconds a !big/!small chat message is remembered
+SCALE_CHAT_WAIT = 1.5  # Seconds RavenBot's scale message waits for its chat message
 MAX_SCROLL_QUEUE_FAILURES = 5  # Consecutive failed scroll uses before the whole queue is refunded
 
 STREAM_QUEST_LEVEL_WINDOW_SECONDS = 60 * 60
@@ -170,6 +177,9 @@ class RFChannel:
 
         # Correlation ids of observes aimed at a name, whose not_playing reply is wrong
         self.named_observes: deque[str] = deque(maxlen=50)
+        # !big/!small chat messages by message ID (RavenBot's CorrelationId):
+        # (time seen, the named player or None). See scale_target().
+        self.scale_commands: dict[str, tuple[float, str | None]] = {}
 
         # Sends the game messages RavenBot drops at its chat limit. It needs RavenBot's own account to tell its messages apart
         self.ravenbot_fallback: RavenBotChatFallback | None = None
@@ -376,6 +386,10 @@ class RFChannel:
                 arguments = parts[1:]
         if message.first and command == "join":
             await self.first_time_joiner(message)
+        if command in SCALE_COMMANDS:
+            self.record_scale_command(message.id, arguments[0] if arguments else None)
+        if command == "show" and arguments and self.manager.middleman_connected:
+            await self.show_for_anyone(message, arguments[0])
         # Without the middleman, RavenBot gets the command and answers it by itself
         if command == "inspect" and self.manager.middleman_connected:
             response = await send_to_server_and_wait_response(
@@ -421,7 +435,7 @@ class RFChannel:
         if not platform_id:
             if message['Identifier'] == 'observe':
                 self.named_observes.append(message['CorrelationId'])
-            if message['Identifier'] in ('observe', 'travel'):
+            if message['Identifier'] in ('observe', 'travel', 'set_player_scale'):
                 message['Sender'] = await self.get_sender_data(message['Sender']['Username'].lower())
                 if message['Sender']['PlatformId'] is not None:
                     logger.info(f"Replaced sender data for {message['Sender']['Username']}")
@@ -445,8 +459,71 @@ class RFChannel:
             await self.fetch_training(message['Sender']['Username'])
         elif message['Identifier'] == 'inspect':
             return None
-            
+        elif message['Identifier'] == 'set_player_scale':
+            sender = message['Sender']
+            if not (sender.get('IsModerator') or sender.get('IsBroadcaster')):
+                # RavenBot only scales a named player for moderators and scales
+                # everyone else themselves; scale the named player for anyone.
+                target = await self.scale_target(message['CorrelationId'])
+                if target and target.lower() != sender['Username'].lower():
+                    message['Sender'] = await self.get_sender_data(target)
+                    logger.info(f"{self.channel_name}: {sender['Username']} scaled {target}")
+
         return message
+
+    async def show_for_anyone(self, message: ChatMessage, target: str):
+        """Point the camera at a named player or island for any chatter.
+
+        RavenBot refuses a named !show unless the chatter is a moderator (or a
+        VIP naming an island) and sends the game nothing, so the bot sends it.
+        RavenBot still posts its "no permission" reply.
+        """
+        target = target.lstrip('@').lower()
+        if not target:
+            return
+        user = message.user
+        badges = user.badges or {}
+        is_mod = user.mod or 'broadcaster' in badges or str(user.id) == str(self.channel_id)
+        is_vip = user.vip or 'vip' in badges
+        if is_mod or (is_vip and target in RAVENBOT_SHOW_ISLANDS):
+            return
+        self.named_observes.append(message.id)
+        await send_to_server(
+            self.middleman_connection_id,
+            RavenBotTemplates.observe(
+                username=target,
+                correlation_id=message.id,
+                sender=await self.get_sender_data(target),
+            ),
+        )
+        logger.info(f"{self.channel_name}: {user.name} pointed the camera at {target}")
+
+    def record_scale_command(self, message_id: str, target: str | None):
+        """Remember a !big/!small chat message and the player it names, if any."""
+        now = time.time()
+        for key, (seen, _) in list(self.scale_commands.items()):
+            if now - seen > SCALE_COMMAND_TTL:
+                self.scale_commands.pop(key, None)
+        if target:
+            target = target.lstrip('@').lower()
+        self.scale_commands[message_id] = (now, target or None)
+
+    async def scale_target(self, correlation_id: str) -> str | None:
+        """The player a !big/!small chat message named, or None.
+
+        Chat and RavenBot's message reach the bot separately, so this waits a
+        moment for the chat message if RavenBot's arrived first. Chat runs on
+        another event loop, so this polls rather than waiting on an Event.
+        """
+        deadline = time.monotonic() + SCALE_CHAT_WAIT
+        while True:
+            entry = self.scale_commands.pop(correlation_id, None)
+            if entry is not None:
+                return entry[1]
+            if time.monotonic() >= deadline:
+                return None
+            await asyncio.sleep(0.05)
+
 
     # Messages from ravenfall
     async def process_ravenfall_message(self, message: RavenfallMessage, metadata: MessageMetadata):

@@ -547,6 +547,7 @@ class ShowCommand(AsyncTestCase):
     async def run_character(self, invoked_with: str, target: str | None, player=None):
         town = make_town()
         town.get_player = mock.AsyncMock(return_value=player)
+        town.get_sender_data = mock.AsyncMock(side_effect=lambda name: {"PlatformId": None, "Username": name})
         ctx = SimpleNamespace(
             invoked_with=invoked_with,
             message=SimpleNamespace(author_login="viewer", reply=mock.AsyncMock()),
@@ -606,6 +607,147 @@ class ShowCommand(AsyncTestCase):
         town = self.show_town()
         message = self.game_reply("other")
         self.assertIs(await town.process_ravenfall_message(message, None), message)
+
+
+class ScaleCommands(AsyncTestCase):
+    """!big/!small name a player for anyone, not only moderators; ?big/?small do it from the bot."""
+
+    def town(self) -> RFChannel:
+        town = make_town()
+        town.scale_commands = {}
+        town.record_user = mock.AsyncMock()
+        town.record_sender_data = mock.AsyncMock()
+
+        async def sender_data(name):
+            return {"PlatformId": "42", "Username": name, "IsModerator": False, "IsBroadcaster": False}
+        town.get_sender_data = mock.AsyncMock(side_effect=sender_data)
+        return town
+
+    def ravenbot(self, correlation_id="msg1", **flags) -> dict:
+        sender = {"PlatformId": "7", "Username": "viewer", "DisplayName": "viewer", "Color": None}
+        sender.update(flags)
+        return {"Identifier": "set_player_scale", "CorrelationId": correlation_id, "Sender": sender, "Content": "3.0"}
+
+    async def test_named_player_is_scaled_for_a_viewer(self):
+        town = self.town()
+        town.record_scale_command("msg1", "@Someone")
+        out = await town.process_ravenbot_message(self.ravenbot(), None)
+        self.assertEqual(out["Sender"]["Username"], "someone")
+        self.assertEqual(town.scale_commands, {})
+
+    async def test_chat_arriving_after_ravenbot_still_counts(self):
+        town = self.town()
+        task = asyncio.create_task(town.process_ravenbot_message(self.ravenbot(), None))
+        await real_sleep(0.1)
+        town.record_scale_command("msg1", "someone")
+        out = await task
+        self.assertEqual(out["Sender"]["Username"], "someone")
+
+    async def test_bare_command_scales_the_viewer(self):
+        town = self.town()
+        town.record_scale_command("msg1", None)
+        out = await town.process_ravenbot_message(self.ravenbot(), None)
+        self.assertEqual(out["Sender"]["Username"], "viewer")
+        town.get_sender_data.assert_not_awaited()
+
+    async def test_moderators_are_left_to_ravenbot(self):
+        town = self.town()
+        town.record_scale_command("msg1", "someone")
+        out = await town.process_ravenbot_message(self.ravenbot(IsModerator=True), None)
+        self.assertEqual(out["Sender"]["Username"], "viewer")
+
+    async def test_no_chat_message_leaves_it_alone(self):
+        town = self.town()
+        with mock.patch.object(ravenfallchannel, "SCALE_CHAT_WAIT", 0.05):
+            out = await town.process_ravenbot_message(self.ravenbot(), None)
+        self.assertEqual(out["Sender"]["Username"], "viewer")
+
+    async def test_chat_records_big_and_small(self):
+        town = self.town()
+        town.twitch_message_waiter = SimpleNamespace(process_message=mock.AsyncMock())
+        town.ravenbot_fallback = None
+        town.monitoring_paused = True
+        for text, msg_id in (("!big someone", "a"), ("!SMALL", "b"), ("!join", "c")):
+            message = SimpleNamespace(text=text, id=msg_id, first=False, user=SimpleNamespace(id="9", name="viewer"))
+            await town.event_twitch_message(message)
+        self.assertEqual({k: v[1] for k, v in town.scale_commands.items()}, {"a": "someone", "b": None})
+
+    async def run_scale(self, command: str, target: str | None, player=None):
+        town = self.town()
+        town.get_player = mock.AsyncMock(return_value=player)
+        ctx = SimpleNamespace(message=SimpleNamespace(author_login="viewer", reply=mock.AsyncMock()))
+        cog = info.InfoCog.__new__(info.InfoCog)
+        with mock.patch.object(info, "send_to_server", mock.AsyncMock()) as to_server:
+            await getattr(info.InfoCog, command)(cog, ctx, target, channel=town)
+        return ctx.message.reply, to_server
+
+    async def test_question_big_scales_a_named_player(self):
+        _, to_server = await self.run_scale("big", "Someone", player={"name": "someone"})
+        sent = json.loads(to_server.await_args.args[1])
+        self.assertEqual(sent["Identifier"], "set_player_scale")
+        self.assertEqual(sent["Sender"]["Username"], "someone")
+        self.assertEqual(json.loads(sent["Content"]), 3.0)
+
+    async def test_question_small_defaults_to_the_caller(self):
+        _, to_server = await self.run_scale("small", None, player={"name": "viewer"})
+        sent = json.loads(to_server.await_args.args[1])
+        self.assertEqual(sent["Sender"]["Username"], "viewer")
+        self.assertEqual(json.loads(sent["Content"]), 0.25)
+
+    async def test_question_big_for_an_absent_player_replies(self):
+        reply, to_server = await self.run_scale("big", "someone")
+        to_server.assert_not_awaited()
+        reply.assert_awaited_once()
+
+
+class ShowForAnyone(AsyncTestCase):
+    """!show <name> points the camera for any chatter; RavenBot only does it for moderators."""
+
+    def town(self) -> RFChannel:
+        town = make_town()
+        town.named_observes = deque(maxlen=50)
+        town.scale_commands = {}
+        town.twitch_message_waiter = SimpleNamespace(process_message=mock.AsyncMock())
+        town.ravenbot_fallback = None
+        town.monitoring_paused = True
+        town.get_sender_data = mock.AsyncMock(side_effect=lambda name: {"PlatformId": "42", "Username": name})
+        return town
+
+    async def chat(self, text: str, **user):
+        town = self.town()
+        fields = dict(id="9", name="viewer", mod=False, vip=False, badges={})
+        fields.update(user)
+        message = SimpleNamespace(text=text, id="msg1", first=False, user=SimpleNamespace(**fields))
+        with mock.patch.object(ravenfallchannel, "send_to_server", mock.AsyncMock()) as to_server:
+            await town.event_twitch_message(message)
+        return town, to_server
+
+    async def test_viewer_shows_a_player(self):
+        town, to_server = await self.chat("!show @Someone")
+        sent = json.loads(to_server.await_args.args[1])
+        self.assertEqual(sent["Identifier"], "observe")
+        self.assertEqual(sent["CorrelationId"], "msg1")
+        self.assertEqual(sent["Sender"]["Username"], "someone")
+        self.assertIn("msg1", town.named_observes)
+
+    async def test_viewer_shows_an_island(self):
+        _, to_server = await self.chat("!show kyo")
+        self.assertEqual(json.loads(to_server.await_args.args[1])["Sender"]["Username"], "kyo")
+
+    async def test_bare_show_is_left_to_ravenbot(self):
+        _, to_server = await self.chat("!show")
+        to_server.assert_not_awaited()
+
+    async def test_moderators_and_broadcaster_are_left_to_ravenbot(self):
+        for user in ({"mod": True}, {"badges": {"broadcaster": "1"}}, {"id": "1"}):
+            _, to_server = await self.chat("!show someone", **user)
+            to_server.assert_not_awaited()
+
+    async def test_vip_island_is_left_to_ravenbot_but_not_a_player(self):
+        _, to_server = await self.chat("!show kyo", vip=True)
+        to_server.assert_not_awaited()
+        _, to_server = await self.chat("!show someone", vip=True)
+        to_server.assert_awaited_once()
 
 
 class TowerScrollCommand(AsyncTestCase):

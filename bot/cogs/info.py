@@ -299,11 +299,51 @@ class InfoCog(Cog):
             target_user = ctx.message.author_login        
         elif ctx.invoked_with.lower() == "show":
             # RavenBot only moves the camera to another player for moderators.
-            await send_to_server(channel.middleman_connection_id, RavenBotTemplates.observe(username=target_user))
+            await send_to_server(channel.middleman_connection_id, RavenBotTemplates.observe(
+                username=target_user, sender=await channel.get_sender_data(target_user.lower())
+            ))
 
         player_info = await channel.get_player(target_user)
         if not (isinstance(player_info, dict) and player_info):
             return
+        await self._character_status(ctx, channel, target_user, player_info)
+
+    async def _scale_player(self, ctx: CommandEvent, target_user: TwitchUsername | None, channel: RFChannel, scale: float):
+        if not target_user:
+            target_user = ctx.message.author_login
+        player_info = await channel.get_player(target_user)
+        if not (isinstance(player_info, dict) and player_info):
+            await ctx.message.reply(f"{target_user} is not in {channel.channel_name}'s town.")
+            return
+        # RavenBot only scales another player for the broadcaster or a moderator;
+        # the game scales whoever is the sender, so the target goes there.
+        await send_to_server(channel.middleman_connection_id, RavenBotTemplates.set_player_scale(
+            target_user, scale, sender=await channel.get_sender_data(target_user.lower())
+        ))
+
+    @command(name="big", aliases=["giant"])
+    @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
+    async def big(self, ctx: CommandEvent, target_user: TwitchUsername = None, *, channel: RFChannel = 'this'):
+        """Make a player's character big, like RavenBot's !big.
+
+        Args:
+            target_user: Twitch username to grow (defaults to the caller).
+            channel: Ravenfall channel the player is in.
+        """
+        await self._scale_player(ctx, target_user, channel, 3.0)
+
+    @command(name="small", aliases=["tiny"])
+    @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
+    async def small(self, ctx: CommandEvent, target_user: TwitchUsername = None, *, channel: RFChannel = 'this'):
+        """Make a player's character small, like RavenBot's !small.
+
+        Args:
+            target_user: Twitch username to shrink (defaults to the caller).
+            channel: Ravenfall channel the player is in.
+        """
+        await self._scale_player(ctx, target_user, channel, 0.25)
+
+    async def _character_status(self, ctx: CommandEvent, channel: RFChannel, target_user: str, player_info: dict):
         char = Character(player_info)
         ferry_info = await channel.get_query("select * from ferry")
 

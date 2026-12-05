@@ -148,19 +148,52 @@ class RavenBotTemplates:
     def observe(
         username: str,
         correlation_id: Optional[Union[str, UUID]] = None,
+        sender: Optional[Dict[str, Any]] = None,
     ):
-        sender = SenderBuilder(
-            username=username.lower(),
-            display_name=username.lower(),
-        )
+        """Point the camera at a player or island; the game reads the target from the sender.
+
+        Pass the player's recorded `sender` data when there is some: the game
+        copies the sender onto the player, so a bare one blanks their badges.
+        """
+        if sender is None:
+            sender = SenderBuilder(
+                username=username.lower(),
+                display_name=username.lower(),
+            ).build()
         a = RavenBotMessageBuilder(
-            sender=sender.build(),
+            sender=sender,
             identifier="observe",
             correlation_id=correlation_id,
         )
         return a.build()
-    
-    
+
+    @staticmethod
+    def set_player_scale(
+        username: str,
+        scale: float,
+        correlation_id: Optional[Union[str, UUID]] = None,
+        sender: Optional[Dict[str, Any]] = None,
+    ):
+        """Scale a player's character, as RavenBot's !big (3) and !small (0.25) do.
+
+        The game scales the message's sender, so the target goes there. Pass the
+        player's recorded `sender` data when there is some: the game copies the
+        sender onto the player, so a bare one blanks their badges and colour.
+        """
+        if sender is None:
+            sender = SenderBuilder(
+                username=username.lower(),
+                display_name=username.lower(),
+            ).build()
+        a = RavenBotMessageBuilder(
+            sender=sender,
+            identifier="set_player_scale",
+            content=float(scale),
+            correlation_id=correlation_id,
+        )
+        return a.build()
+
+
     @staticmethod
     def train(
         sender: Dict[str, Any],
