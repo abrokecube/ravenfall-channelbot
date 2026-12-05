@@ -329,6 +329,8 @@ class RedeemRFCog(Cog):
             "creditsval",
             "creditsv",
             "credit value",
+            "credit price",
+            "credits price",
             "credit val",
             "credit v",
             "creditval",
