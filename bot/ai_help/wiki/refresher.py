@@ -79,6 +79,13 @@ def _parse_iso(ts: str | None) -> datetime | None:
     return dt if dt.tzinfo is not None else dt.replace(tzinfo=UTC)
 
 
+def _reraise_if_cancelling(exc: BaseException) -> None:
+    """Raises CancelledError if this task was cancelled and `exc` replaced the cancel while unwinding."""
+    task = asyncio.current_task()
+    if task is not None and task.cancelling():
+        raise asyncio.CancelledError from exc
+
+
 class WikiRefresher:
     """Coordinates polite wiki scraping, KB git commits, and ``WikiStore`` reloads.
 
@@ -170,7 +177,9 @@ class WikiRefresher:
                 else WikiFetcher(base_url=self.base_url, user_agent=self.user_agent)
             )
             try:
-                with tempfile.TemporaryDirectory(prefix="ravenfall-wiki-") as tmp_dir:
+                # A cancel can land while a worker thread still writes into tmp_dir, and the
+                # cleanup error would then replace the CancelledError.
+                with tempfile.TemporaryDirectory(prefix="ravenfall-wiki-", ignore_cleanup_errors=True) as tmp_dir:
                     staged = Path(tmp_dir) / "wiki"
                     dump_result = await sync_wiki(
                         fetcher,
@@ -218,6 +227,7 @@ class WikiRefresher:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
+                _reraise_if_cancelling(exc)
                 self.last_refresh_mono = self.clock()
                 self.last_error = str(exc)
                 result = WikiRefreshResult(error=str(exc))

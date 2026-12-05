@@ -445,6 +445,11 @@ class AiHelpService:
                 raise
             except Exception:
                 logger.error("AI help background pass failed", exc_info=True)
+            # A cancel swallowed in the pass (an error raised while unwinding replaces it)
+            # is only delivered once, so stop here rather than sleep through it.
+            task = asyncio.current_task()
+            if task is not None and task.cancelling():
+                raise asyncio.CancelledError
             await asyncio.sleep(SYNC_TICK_SECONDS)
 
     async def run_on_main(self, coro: Coroutine[Any, Any, T]) -> T:
