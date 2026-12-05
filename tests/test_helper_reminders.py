@@ -58,10 +58,14 @@ def make_message(text: str, user: str = "viewer", room: str = "town1") -> Messag
 
 
 class FakeChat:
-    """Just enough of twitchAPI's Chat: the rooms and sending by name."""
+    """Just enough of twitchAPI's Chat: the channels to join, the joined rooms
+    and sending by name. ``rooms`` are the configured channels; ``joined``
+    defaults to all of them."""
 
-    def __init__(self, rooms=("town1",), fail=False):
-        self.room_cache = {name: SimpleNamespace(name=name) for name in rooms}
+    def __init__(self, rooms=("town1",), fail=False, joined=None):
+        self._join_target = [name.lower() for name in rooms]
+        joined = rooms if joined is None else joined
+        self.room_cache = {name: SimpleNamespace(name=name) for name in joined}
         self.sent: list[tuple[str, str]] = []
         self.fail = fail
 
@@ -383,6 +387,21 @@ class ReminderPersistence(ReminderTestCase):
         # Only once: a later tick doesn't redo the work.
         await second._prune_unjoined()
         self.assertEqual(len(second.active_reminders), 1)
+
+    async def test_a_town_still_joining_keeps_its_reminders(self):
+        """room_cache fills one room at a time; pruning goes by the configured list."""
+        await self.start_cog()
+        await self.run_command("!remind 30 town2 reminder", room="town2")
+        await self.event_manager.remove_cog(ReminderCog)
+
+        self.global_ctx.twitch_chat = FakeChat(rooms=("town1", "town2"), joined=("town1",))
+        second = await self.start_cog()
+        self.assertEqual(
+            [r.description for r in second.active_reminders], ["town2 reminder"]
+        )
+        self.assertEqual(
+            [r.description for r in await self.rows()], ["town2 reminder"]
+        )
 
     async def test_a_broken_database_does_not_stop_setup(self):
         broken = mock.patch.object(

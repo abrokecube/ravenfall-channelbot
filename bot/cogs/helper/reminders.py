@@ -120,12 +120,18 @@ class ReminderCog(Cog):
     # Channels and reminders in memory
 
     def _joined_channel_names(self) -> set[str] | None:
-        """The channels the bot is in, or ``None`` when it can't tell yet."""
+        """The channels the bot is in, or ``None`` when it can't tell yet.
+
+        Uses the channels chat was told to join, not ``room_cache``: the cache
+        fills one room at a time while chat connects (and empties on a
+        reconnect), so pruning against it could drop reminders for a town that
+        just hadn't joined yet.
+        """
         chat = self.g_ctx.twitch_chat
         if chat is not None:
-            room_cache = getattr(chat, "room_cache", None)
-            if room_cache:
-                return {name.lower() for name in room_cache}
+            join_target = getattr(chat, "_join_target", None)
+            if join_target:
+                return {name.lower() for name in join_target}
         manager = self.g_ctx.ravenfall_manager
         if manager is not None:
             names = {channel.channel_name.lower() for channel in manager.channels}
