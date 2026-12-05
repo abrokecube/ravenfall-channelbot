@@ -1298,7 +1298,9 @@ class CodeResearcher:
                     "target_user": job.target_user,
                 })
             )
-        system_content = SYSTEM_PROMPT.format(repos=", ".join(self.sandbox.available()) or "none")
+        # `replace`, not `format`: format would turn the prompt's `{{document_url}}` into
+        # `{document_url}`, which the model then copies into its reply.
+        system_content = SYSTEM_PROMPT.replace("{repos}", ", ".join(self.sandbox.available()) or "none")
         if self.wiki is not None:
             system_content += "\n\n" + WIKI_RESEARCHER_PROMPT
         if has_live_data:

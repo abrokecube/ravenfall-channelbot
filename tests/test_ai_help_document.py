@@ -189,6 +189,7 @@ class BorkedBinMarkdownLintTests(unittest.TestCase):
         self.assertEqual(strip_document_placeholder("Full list: {{document_url}}"), "Full list")
         self.assertEqual(strip_document_placeholder("See {{ DOCUMENT_URL }} for details."), "See for details.")
         self.assertEqual(strip_document_placeholder("Plain reply"), "Plain reply")
+        self.assertEqual(strip_document_placeholder("Full breakdown here {document_url}"), "Full breakdown here")
 
 
 class FinalizeDocumentReplyTests(AsyncTestCase):
@@ -218,6 +219,17 @@ class FinalizeDocumentReplyTests(AsyncTestCase):
         self.assertEqual(len(side_effects), 1)
         self.assertEqual(side_effects[0]["what"], "paste")
         self.assertEqual(side_effects[0]["url"], "https://bin.example/doc1")
+
+    async def test_substitutes_single_brace_placeholder(self) -> None:
+        doc = DraftDocument()
+        __ = doc.write("Details", title="Details", agent="researcher")
+        paste = mock.AsyncMock(return_value="https://bin.example/doc2")
+        reply, url = await finalize_document_reply(
+            doc=doc, reply="Keep the mace: full breakdown here {document_url}", paste=paste,
+            fallback_title="x", budget=480, client=ScriptedClient([]), model="small", messages=[],
+        )
+        self.assertEqual(url, "https://bin.example/doc2")
+        self.assertEqual(reply, "Keep the mace: full breakdown here https://bin.example/doc2")
 
     async def test_appends_url_when_placeholder_omitted(self) -> None:
         doc = DraftDocument()
@@ -501,6 +513,11 @@ class AgentDocumentIntegrationTests(AsyncTestCase):
         self.assertEqual(answer, "Each boss rolls 3 times. Full table: https://bin.example/res1")
         paste.assert_awaited_once()
         self.assertIn("| All | 3 |", paste.await_args.args[1])
+        # The prompt must show the placeholder as written: str.format once turned it into
+        # `{document_url}`, which the model copied into chat next to the link.
+        system_prompt = client.requests[0]["messages"][0]["content"]
+        self.assertIn("{{document_url}}", system_prompt)
+        self.assertNotIn("{repos}", system_prompt)
 
         # Cancelled researcher job never uploads even if it drafted a document.
         paste_cancel = mock.AsyncMock(return_value="https://bin.example/never")

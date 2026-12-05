@@ -36,7 +36,8 @@ MAX_TITLE_CHARS = 80
 MAX_READ_CHARS = 10_000
 DOCUMENT_URL_PLACEHOLDER = "{{document_url}}"
 
-_PLACEHOLDER_RE = re.compile(r"\{\{\s*document_url\s*\}\}", re.IGNORECASE)
+# Single braces too: models sometimes write `{document_url}`.
+_PLACEHOLDER_RE = re.compile(r"\{\{?\s*document_url\s*\}\}?", re.IGNORECASE)
 _INLINE_CODE_RE = re.compile(r"`+[^`]*`+")
 _FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
 _HTML_TAG_RE = re.compile(
