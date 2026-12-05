@@ -50,6 +50,7 @@ from .streamquests import logger as quest_logger
 from .exceptions import OutOfStockError
 from .commands.events import TwitchRedemptionEvent
 from .commands.enums import TwitchCustomRewardRedemptionStatus
+from .commands.middlewares import filter_text
 from bot import middleman
 from .clients.query import QueryClient
 from .config import ChannelConfig, get_settings
@@ -374,7 +375,8 @@ class RFChannel:
         await self.twitch_message_waiter.process_message(message)
         if not self.monitoring_paused:
             await self.monitor_ravenfall_command(message=message)
-        stripped_text = message.text.strip()
+        # Without the invisible characters chat clients add to repeat a message
+        stripped_text = filter_text(message.text)
         if not stripped_text:
             return
         command = None
@@ -811,7 +813,7 @@ class RFChannel:
         if message is None:
             content = content  # this is here because of typing yes
         else:
-            content = message.text
+            content = filter_text(message.text)
         prefix = next((p for p in self.ravenbot_prefixes if content.startswith(p)), None)
         if not prefix:
             return

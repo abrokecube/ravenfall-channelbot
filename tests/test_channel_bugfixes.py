@@ -756,6 +756,14 @@ class ShowForAnyone(AsyncTestCase):
         _, to_server = await self.chat("!show")
         to_server.assert_not_awaited()
 
+    async def test_invisible_characters_are_not_a_target(self):
+        _, to_server = await self.chat("!show ͏")
+        to_server.assert_not_awaited()
+        _, to_server = await self.chat("!show someone 󠀀")
+        self.assertEqual(json.loads(to_server.await_args.args[1])["Sender"]["Username"], "someone")
+        _, to_server = await self.chat("!show some͏one")
+        self.assertEqual(json.loads(to_server.await_args.args[1])["Sender"]["Username"], "someone")
+
     async def test_moderators_and_broadcaster_are_left_to_ravenbot(self):
         for user in ({"mod": True}, {"badges": {"broadcaster": "1"}}, {"id": "1"}):
             _, to_server = await self.chat("!show someone", **user)
