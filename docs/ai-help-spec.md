@@ -69,10 +69,10 @@ flowchart TD
 
 Kept separate from `!ask` so longest-first command matching never collides with viewer questions. Persistent switches and bans follow the same `data.db` pattern as `!control` (`bot/cogs/control.py`):
 
-- **`!aion` / `!aioff` (`-c <channel>` or `global`)** — Enables or disables `!ask` in the current channel, a specific channel, or globally. Persisted in `data.db` (`AiHelpSwitch`) so it survives restarts. Disabling immediately blocks new `!ask` requests in that scope.
+- **`!aion` / `!aioff` (aliases `!aienable` / `!aidisable`; `-c <channel>` or `global`)** — Enables or disables `!ask` in the current channel, a specific channel, or globally. Persisted in `data.db` (`AiHelpSwitch`) so it survives restarts. Disabling immediately blocks new `!ask` requests in that scope.
 - **`!aiban <username>` / `!aiunban <username>` / `!aibanlist`** — Bans or unbans a Twitch user from using `!ask`, or lists banned users (using a paste link if the list is long). Persisted in `data.db` (`AiHelpBannedUser`). Checked before any LLM call or cooldown is consumed.
 - **`!aisync [repo|wiki]`** — Forces an immediate sync of all tracked source repos (`ravenfall_legacy`, `ravennest`, `ravenbot`), a single named repo, or `wiki` (forces a Ravenfall wiki refresh on the main loop without marking KB notes stale). Replies with what updated (e.g. tag/commit changes or wiki pages changed) and how many KB notes were flagged stale.
-- **`!aistatus`** — Shows enabled/disabled state, current source versions/SHAs, Ravenfall wiki mirror status (page count, last refresh, last commit, last error), active/queued research jobs, and remaining hourly/daily deep-research budget.
+- **`!aistatus`** — Shows enabled/disabled state, open `!ask` conversations (total and in this channel), current source versions/SHAs, Ravenfall wiki mirror status (page count, last refresh, last commit, last error), active/queued research jobs, and remaining hourly/daily deep-research budget.
 
 ### Response Behaviour
 

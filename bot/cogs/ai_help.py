@@ -111,7 +111,7 @@ class AiHelpCog(Cog):
         **Limits & Controls**
 
         - **Rate limits:** Up to {user_rate} per user and {channel_rate} per channel (at most {MAX_CONCURRENT_SESSIONS_PER_USER} active questions per user at once, plus up to {MAX_WAITING_SESSIONS_PER_USER} waiting on code checks). Deep code checks also have {deep_text}.
-        - **Status & moderation:** Check `!aistatus` for on/off state and remaining budgets. Mods can toggle `!ask` (`!aion`/`!aioff`), ban users (`!aiban`), manage trusted users (`!aitrust`), and force source/wiki syncs (`!aisync`).
+        - **Status & moderation:** Check `!aistatus` for enabled/disabled state and remaining budgets. Mods can toggle `!ask` (`!aion`/`!aioff`, or `!aienable`/`!aidisable`), ban users (`!aiban`), manage trusted users (`!aitrust`), and force source/wiki syncs (`!aisync`).
 
         **Examples**
 
@@ -179,7 +179,7 @@ class AiHelpCog(Cog):
 
     async def _set_switch(self, ctx: CommandEvent, channel: RFChannel | None, enabled: bool) -> None:
         await self._ensure_loaded()
-        word = "on" if enabled else "off"
+        word = "enabled" if enabled else "disabled"
         async with get_async_session() as session:
             if channel is None:
                 await clear_town_ai_help_switches(session)
@@ -328,7 +328,7 @@ class AiHelpCog(Cog):
             await msg.reply("You can't use !ask.")
             return
         if not self.is_enabled(msg.room_id):
-            await msg.reply("!ask is turned off here.")
+            await msg.reply("!ask is disabled here.")
             return
         if not self.service.configured:
             await msg.reply("AI help isn't set up yet.")
@@ -354,7 +354,7 @@ class AiHelpCog(Cog):
 
     # Moderator commands
 
-    @command(name="aion")
+    @command(name="aion", aliases=["aienable"])
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
     @parameter("all_", display_name="global", aliases=["global", "g", "all", "a"])
     @checks(MinPermissionLevel(UserRole.MODERATOR))
@@ -367,13 +367,13 @@ class AiHelpCog(Cog):
         """
         await self._set_switch(ctx, None if all_ else channel, True)
 
-    @command(name="aion global", aliases=["aion all"])
+    @command(name="aion global", aliases=["aion all", "aienable global", "aienable all"])
     @checks(MinPermissionLevel(UserRole.MODERATOR))
     async def aion_global(self, ctx: CommandEvent):
         """Enable !ask globally and clear per-town overrides."""
         await self._set_switch(ctx, None, True)
 
-    @command(name="aioff")
+    @command(name="aioff", aliases=["aidisable"])
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
     @parameter("all_", display_name="global", aliases=["global", "g", "all", "a"])
     @checks(MinPermissionLevel(UserRole.MODERATOR))
@@ -386,7 +386,7 @@ class AiHelpCog(Cog):
         """
         await self._set_switch(ctx, None if all_ else channel, False)
 
-    @command(name="aioff global", aliases=["aioff all"])
+    @command(name="aioff global", aliases=["aioff all", "aidisable global", "aidisable all"])
     @checks(MinPermissionLevel(UserRole.MODERATOR))
     async def aioff_global(self, ctx: CommandEvent):
         """Disable !ask globally and clear per-town overrides."""
@@ -512,8 +512,8 @@ class AiHelpCog(Cog):
         """Show !ask on/off state, synced source versions, wiki status, research queue, and remaining budgets."""
         await self._ensure_loaded()
         status = await self.service.status()
-        here = "on" if self.is_enabled(ctx.message.room_id) else "off"
-        everywhere = "on" if self._global_enabled else "off"
+        here = "enabled" if self.is_enabled(ctx.message.room_id) else "disabled"
+        everywhere = "enabled" if self._global_enabled else "disabled"
         parts = [f"!ask {here} here (global {everywhere})"]
         if not status["configured"]:
             parts.append("not configured: " + ", ".join(status["missing"]))
@@ -521,6 +521,9 @@ class AiHelpCog(Cog):
             f"{name} {v.get('ref') or ''} {(v.get('sha') or '')[:7]}".replace("  ", " ").strip()
             for name, v in status["versions"].items() if v.get("sha")
         ]
+        sessions = status.get("sessions") or {}
+        here_count = sessions.get(str(ctx.message.room_id), 0)
+        parts.append(f"conversations {sum(sessions.values())} active ({here_count} here)")
         parts.append("sources: " + (", ".join(versions) if versions else "none synced"))
         wiki = status.get("wiki")
         if wiki is not None:

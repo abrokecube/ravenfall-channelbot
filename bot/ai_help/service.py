@@ -1219,8 +1219,18 @@ class AiHelpService:
 
     # !aistatus
 
+    def active_session_counts(self) -> dict[str, int]:
+        """Open `!ask` conversations per channel key (channel id, or name when there's no id)."""
+        counts: dict[str, int] = {}
+        with self._sessions_lock:
+            for (channel, _caller), entries in self._active_sessions.items():
+                n = sum(1 for session, _t in entries if session.snapshot_summary() is not None)
+                if n:
+                    counts[channel] = counts.get(channel, 0) + n
+        return counts
+
     async def status(self) -> dict[str, Any]:
-        """Source versions, wiki status, research jobs and budget."""
+        """Source versions, wiki status, research jobs, budget and open conversations."""
         versions = await self.syncer.state()
         wiki_status = await self.wiki_refresher.status() if self.wiki_refresher is not None else None
         research = self.research_queue.snapshot() if self.research_queue is not None else None
@@ -1231,4 +1241,5 @@ class AiHelpService:
             "wiki": wiki_status,
             "research": research,
             "cooldown_s": int(self.breaker.retry_after()),
+            "sessions": self.active_session_counts(),
         }

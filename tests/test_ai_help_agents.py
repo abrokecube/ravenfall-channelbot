@@ -2842,18 +2842,26 @@ class CogTests(AsyncTestCase):
         self.assertTrue(self.cog.is_enabled("100"))
         self.assertIn("permission", replies[0].lower())
         replies = await self.dispatch("!aioff", user="mod", roles={UserRole.MODERATOR})
-        self.assertEqual(replies, ["!ask is now off in town1."])
-        self.assertEqual(await self.dispatch("!ask hi"), ["!ask is turned off here."])
+        self.assertEqual(replies, ["!ask is now disabled in town1."])
+        self.assertEqual(await self.dispatch("!ask hi"), ["!ask is disabled here."])
         self.cog._loaded = False
         self.cog._town_enabled = {}
         await self.cog._ensure_loaded()
         self.assertFalse(self.cog.is_enabled("100"), "switch survives a reload from the database")
         self.assertTrue(self.cog.is_enabled("200"))
         replies = await self.dispatch("!aion global", user="mod", roles={UserRole.MODERATOR})
-        self.assertEqual(replies, ["!ask is now on everywhere."])
+        self.assertEqual(replies, ["!ask is now enabled everywhere."])
         self.assertTrue(self.cog.is_enabled("100"))
         await self.dispatch("!aioff -g", user="mod", roles={UserRole.MODERATOR})
         self.assertFalse(self.cog.is_enabled("200"))
+        replies = await self.dispatch("!aienable", user="mod", roles={UserRole.MODERATOR})
+        self.assertEqual(replies, ["!ask is now enabled in town1."])
+        replies = await self.dispatch("!aidisable global", user="mod", roles={UserRole.MODERATOR})
+        self.assertEqual(replies, ["!ask is now disabled everywhere."])
+        replies = await self.dispatch("!aienable all", user="mod", roles={UserRole.MODERATOR})
+        self.assertEqual(replies, ["!ask is now enabled everywhere."])
+        replies = await self.dispatch("!aidisable -g", user="mod", roles={UserRole.MODERATOR})
+        self.assertEqual(replies, ["!ask is now disabled everywhere."])
         self.assertEqual(self.client.requests, [])
 
     async def test_user_rate_limit(self):
@@ -2927,8 +2935,29 @@ class CogTests(AsyncTestCase):
 
     async def test_aistatus(self):
         replies = await self.dispatch("!aistatus", user="viewer", roles={UserRole.USER})
-        self.assertIn("!ask on here (global on)", replies[0])
+        self.assertIn("!ask enabled here (global enabled)", replies[0])
         self.assertIn("budget 10/h 50/day left", replies[0])
+        self.assertIn("conversations 0 active (0 here)", replies[0])
+
+    async def test_aistatus_counts_open_conversations(self):
+        from bot.ai_help.types import AskContext
+
+        def ctx(channel_id: str, user: str, user_id: str) -> AskContext:
+            return AskContext(
+                caller_username=user, caller_user_id=user_id, caller_role="user",
+                channel_name=f"town{channel_id}", channel_id=channel_id, is_managed_town=True,
+            )
+
+        contexts = [ctx("100", "bob", "1"), ctx("200", "amy", "2")]
+        opened = [self.service.try_open_if_idle(c, "q") for c in contexts]
+        try:
+            replies = await self.dispatch("!aistatus", user="viewer", roles={UserRole.USER})
+            self.assertIn("conversations 2 active (1 here)", replies[0])
+        finally:
+            for c, session in zip(contexts, opened):
+                self.service.release_session(c, session)
+        replies = await self.dispatch("!aistatus", user="viewer", roles={UserRole.USER})
+        self.assertIn("conversations 0 active (0 here)", replies[0])
 
     async def test_disabled_bot_and_empty_question(self):
         self.assertIn("e.g.", (await self.dispatch("!ask"))[0])
