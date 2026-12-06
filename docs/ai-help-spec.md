@@ -7,7 +7,7 @@ Add an AI-powered help system to `ravenfall-channelbot`, exposed to Twitch chat 
 - A **Markdown knowledge base (KB)** stored in its own dedicated git repository with automated commits.
 - An optional **Ravenfall wiki mirror** (`<AI_HELP_KB_DIR>/wiki/`) scraped politely from `https://www.ravenfall.stream/wiki`, refreshed incrementally and served read-only in memory via `WikiStore` as a secondary reference beneath code-verified KB notes.
 - **Live town and character data** from the game's HTTP query server (`QueryClient`) and `ravenpy` (`RavenNest`).
-- **Auto-updated game source repositories** (`Ravenfall-Legacy` pinned to the latest release tag; `RavenNest` and `RavenBot` tracking their latest upstream branches) so deeper questions — including exact chat command names and game mechanics — can be verified directly against code and persisted back into the KB.
+- **Auto-updated game source repositories** (`Ravenfall-Legacy` pinned to the latest release tag; `RavenBot` pinned to its last commit from before that release; `RavenNest` tracking its latest upstream branch) so deeper questions — including exact chat command names and game mechanics — can be verified directly against code and persisted back into the KB.
 - **OpenCode Go** as the inference provider, using fast/cheap models for chat orchestration, data interpretation, and staleness checks, and a larger model for code exploration and KB authoring.
 
 ### Design Principles
@@ -241,7 +241,7 @@ OpenCode Go enforces rolling **5-hour (20%)** and **weekly (50%)** allowance cap
 - **Source Update Policy:**
   - **`Ravenfall-Legacy`:** Checks for the latest GitHub Release tag (on a schedule, e.g. every 30–60 minutes, and/or triggered when `RFGameUpdater` detects a new game release or `GameSession["gameversion"]` changes). Fetches tags and checks out the latest release tag in detached HEAD.
   - **`RavenNest`:** Periodically (e.g. every 2–6 hours) fetches upstream and fast-forwards the local clone to the latest commit on the default branch.
-  - **`RavenBot`:** Periodically fetches upstream and fast-forwards the local clone to the latest commit on the default branch (or checks out a matching release tag if tagged), keeping exact chat command definitions up to date.
+  - **`RavenBot`:** RavenBot has no release tags, and its default branch runs ahead of the RavenBot that ships with the game. Periodically fetches upstream and checks out, in detached HEAD, the last first-parent commit of the default branch from before the game release `Ravenfall-Legacy` is on (that release's GitHub `published_at`, or the tag's commit date if GitHub can't be read). It re-syncs as soon as `Ravenfall-Legacy` moves to a new release, so its chat command definitions match the release towns run.
 - **Two-Step Hybrid Invalidation (runs whenever any tracked repo advances from `old_sha` → `new_sha`):**
   1. **Deterministic pass (0 tokens):**
      - Run `git diff --name-only <old_sha>..<new_sha>`.

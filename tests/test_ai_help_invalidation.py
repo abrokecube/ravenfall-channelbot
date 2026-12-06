@@ -95,6 +95,65 @@ class SyncTests(AsyncTestCase):
         self.assertEqual((clone / "Game.cs").read_text(encoding="utf-8"), "v2", "the newest tag, not the branch tip")
         self.assertEqual((await syncer.stamps())["game_version"], "v2.0")
 
+    async def test_release_date_mode_pins_to_the_followed_release(self):
+        legacy_up = self.base / "legacy"
+        make_repo(legacy_up, {"Game.cs": "v1"}, date="2026-01-10T00:00:00+00:00")
+        git(legacy_up, "tag", "v1.0")
+        commit(legacy_up, {"Game.cs": "v2"}, "v2", date="2026-02-10T00:00:00+00:00")
+        git(legacy_up, "tag", "v2.0")
+
+        bot_up = self.base / "bot"
+        __ = make_repo(bot_up, {"Commands.cs": "jan"}, date="2026-01-05T00:00:00+00:00")
+        # After v1.0's tag commit, but before GitHub published the release.
+        jan_late = commit(bot_up, {"Commands.cs": "jan late"}, "jan late", date="2026-01-11T00:00:00+00:00")
+        feb = commit(bot_up, {"Commands.cs": "feb"}, "feb", date="2026-02-05T00:00:00+00:00")
+        __ = commit(bot_up, {"Commands.cs": "unreleased"}, "wip", date="2026-03-01T00:00:00+00:00")
+
+        releases = {"tag": "v1.0"}
+        published = {"v1.0": "2026-01-12T00:00:00Z"}
+        lookups: list[str] = []
+
+        async def latest_release(_url):
+            return releases["tag"]
+
+        async def release_published(_url, tag):
+            lookups.append(tag)
+            return published.get(tag)
+
+        clone = self.base / "bot_clone"
+        syncer = SourceSyncer(
+            [
+                SourceRepoConfig("ravenfall_legacy", str(self.base / "legacy_clone"), str(legacy_up), "release_tag"),
+                SourceRepoConfig("ravenbot", str(clone), str(bot_up), "release_date", follows="ravenfall_legacy"),
+            ],
+            latest_release=latest_release,
+            release_published=release_published,
+        )
+        result = await syncer.sync("ravenbot")
+        self.assertIn("not on a release tag", result.error)
+
+        __ = await syncer.sync("ravenfall_legacy")
+        result = await syncer.sync("ravenbot")
+        self.assertIsNone(result.error)
+        self.assertEqual(result.new_sha, jan_late, "pinned to the publish time, not the tag's commit date")
+        self.assertEqual((clone / "Commands.cs").read_text(encoding="utf-8"), "jan late")
+
+        again = await syncer.sync("ravenbot")
+        self.assertFalse(again.changed)
+        self.assertEqual(lookups, ["v1.0"], "the publish time is looked up once per release")
+        self.assertEqual(syncer.due(), [])
+
+        # A new release with no GitHub publish time falls back to the tag's commit date,
+        # and makes ravenbot due straight away.
+        releases["tag"] = "v2.0"
+        result = await syncer.sync("ravenfall_legacy")
+        self.assertTrue(result.changed)
+        self.assertEqual(syncer.due(), ["ravenbot"])
+        result = await syncer.sync("ravenbot")
+        self.assertTrue(result.changed)
+        self.assertEqual((result.old_sha, result.new_sha), (jan_late, feb))
+        self.assertEqual((await syncer.stamps())["ravenbot_sha"], feb[:7])
+
     async def test_errors_are_returned_not_raised(self):
         (self.base / "busy").mkdir()
         (self.base / "busy" / "file.txt").write_text("x", encoding="utf-8")

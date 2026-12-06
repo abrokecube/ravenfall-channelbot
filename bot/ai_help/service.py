@@ -209,7 +209,8 @@ class AiHelpService:
             SourceRepoConfig("ravennest", s.ai_help_ravennest_dir, s.ai_help_ravennest_repo,
                              "branch", s.ai_help_ravennest_sync_interval_minutes),
             SourceRepoConfig("ravenbot", s.ai_help_ravenbot_dir, s.ai_help_ravenbot_repo,
-                             "branch", s.ai_help_ravenbot_sync_interval_minutes),
+                             "release_date", s.ai_help_ravenbot_sync_interval_minutes,
+                             follows="ravenfall_legacy"),
         ])
         self.user_limiter = SlidingWindowLimiter(s.ai_help_user_rate_limit, s.ai_help_user_rate_window_seconds)
         self.channel_limiter = SlidingWindowLimiter(s.ai_help_channel_rate_limit, s.ai_help_channel_rate_window_seconds)

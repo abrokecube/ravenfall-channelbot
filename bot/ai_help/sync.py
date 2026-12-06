@@ -2,7 +2,11 @@
 
 - `ravenfall_legacy` is pinned to the latest release tag (GitHub's latest release,
   or the newest tag if that can't be read), checked out as a detached HEAD.
-- `ravennest` and `ravenbot` fast-forward to the latest commit of the default branch.
+- `ravennest` fast-forwards to the latest commit of the default branch.
+- `ravenbot` is pinned to the last commit of its default branch from before the game
+  release `ravenfall_legacy` is on (when GitHub published that release, or the tag's
+  commit date if that can't be read), checked out as a detached HEAD. RavenBot has no
+  release tags of its own, and its branch runs ahead of what towns run.
 
 A missing clone is cloned on its first sync. Git runs in worker threads, one sync
 per repo at a time.
@@ -26,7 +30,7 @@ from bot.clients.session import get_session
 
 logger = logging.getLogger(__name__)
 
-SyncMode = Literal["release_tag", "branch"]
+SyncMode = Literal["release_tag", "branch", "release_date"]
 GITHUB_RE = re.compile(r"github\.com[:/]([^/]+)/([^/]+?)(?:\.git)?/?$")
 
 
@@ -38,8 +42,9 @@ class SourceRepoConfig:
         name: "ravenfall_legacy", "ravennest" or "ravenbot".
         path: The local clone.
         url: The upstream git URL.
-        mode: "release_tag" or "branch".
+        mode: "release_tag", "branch" or "release_date".
         interval_minutes: How often the background loop syncs it.
+        follows: For "release_date", the "release_tag" repo whose release date pins this one.
     """
 
     name: str
@@ -47,6 +52,7 @@ class SourceRepoConfig:
     url: str
     mode: SyncMode
     interval_minutes: int = 60
+    follows: str = ""
 
 
 @dataclass
@@ -106,6 +112,29 @@ async def github_latest_release(url: str) -> str | None:
     return str(tag) if tag else None
 
 
+async def github_release_published(url: str, tag: str) -> str | None:
+    """When the repo's GitHub release of `tag` was published (ISO 8601), or None."""
+    match = GITHUB_RE.search(url)
+    if not match:
+        return None
+    owner, repo = match.groups()
+    try:
+        request = get_session().get(
+            f"https://api.github.com/repos/{owner}/{repo}/releases/tags/{tag}",
+            headers={"Accept": "application/vnd.github+json", "User-Agent": "ravenfall-channelbot"},
+            timeout=aiohttp.ClientTimeout(total=15),
+        )
+        async with request as response:
+            if response.status != 200:
+                return None
+            data = await response.json()
+    except Exception:
+        logger.warning("Couldn't read the %s release of %s", tag, url, exc_info=True)
+        return None
+    published = data.get("published_at") if isinstance(data, dict) else None
+    return str(published) if published else None
+
+
 class GitError(Exception):
     """A git command failed."""
 
@@ -123,6 +152,8 @@ class SourceSyncer:
     Args:
         repos: The repos to track. Ones with no path are ignored.
         latest_release: Looks up a repo URL's latest release tag; None falls back to the newest tag.
+        release_published: Looks up when a repo URL's release of a tag was published; None (or
+            no answer) falls back to the tag's commit date.
     """
 
     def __init__(
@@ -130,9 +161,12 @@ class SourceSyncer:
         repos: list[SourceRepoConfig],
         *,
         latest_release: Callable[[str], Awaitable[str | None]] | None = github_latest_release,
+        release_published: Callable[[str, str], Awaitable[str | None]] | None = github_release_published,
     ):
         self.repos = {r.name: r for r in repos if r.path}
         self.latest_release = latest_release
+        self.release_published = release_published
+        self._published: dict[tuple[str, str], str] = {}
         self._locks = {name: threading.Lock() for name in self.repos}
         self.last_sync: dict[str, float] = {}
         self.last_result: dict[str, SyncResult] = {}
@@ -205,7 +239,33 @@ class SourceSyncer:
         out = _git(path, "for-each-ref", "--sort=-creatordate", "--format=%(refname:short)", "refs/tags", check=False)
         return out.splitlines()[0].strip() if out else None
 
-    def _sync_sync(self, repo: SourceRepoConfig, release_tag: str | None) -> SyncResult:
+    def _current_tag(self, name: str) -> tuple[str, str] | None:
+        """The tag a tracked clone is checked out at, and that tag's commit date."""
+        path = Path(self.repos[name].path)
+        if not (path / ".git").exists():
+            return None
+        tag = _git(path, "describe", "--tags", "--exact-match", check=False)
+        if not tag:
+            return None
+        return tag, _git(path, "log", "-1", "--format=%cI", f"refs/tags/{tag}")
+
+    async def _release_cutoff(self, repo: SourceRepoConfig) -> str:
+        """The time a "release_date" repo is pinned to: when its followed repo's current release came out."""
+        followed = self.repos.get(repo.follows)
+        if followed is None:
+            raise GitError(f"follows {repo.follows or 'nothing'}, which is not configured")
+        current = await asyncio.to_thread(self._current_tag, followed.name)
+        if current is None:
+            raise GitError(f"{followed.name} is not on a release tag yet")
+        tag, tag_date = current
+        key = (followed.url, tag)
+        if key not in self._published and self.release_published is not None:
+            published = await self.release_published(followed.url, tag)
+            if published:
+                self._published[key] = published
+        return self._published.get(key, tag_date)
+
+    def _sync_sync(self, repo: SourceRepoConfig, release_tag: str | None, cutoff: str | None = None) -> SyncResult:
         path = Path(repo.path)
         result = SyncResult(repo.name)
         with self._locks[repo.name]:
@@ -225,6 +285,13 @@ class SourceSyncer:
                 if not tag:
                     raise GitError("No release tags found")
                 _git(path, "checkout", "--quiet", "--detach", f"refs/tags/{tag}")
+            elif repo.mode == "release_date":
+                _git(path, "fetch", "--quiet", "--prune", "origin")
+                branch = self._default_branch(path)
+                sha = _git(path, "rev-list", "-1", "--first-parent", f"--before={cutoff}", f"origin/{branch}")
+                if not sha:
+                    raise GitError(f"No {branch} commit from before {cutoff}")
+                _git(path, "checkout", "--quiet", "--detach", sha)
             else:
                 _git(path, "fetch", "--quiet", "--prune", "origin")
                 branch = self._default_branch(path)
@@ -244,12 +311,18 @@ class SourceSyncer:
         if repo.mode == "release_tag" and self.latest_release is not None:
             release_tag = await self.latest_release(repo.url)
         try:
-            result = await asyncio.to_thread(self._sync_sync, repo, release_tag)
+            cutoff = await self._release_cutoff(repo) if repo.mode == "release_date" else None
+            result = await asyncio.to_thread(self._sync_sync, repo, release_tag, cutoff)
         except (GitError, OSError) as e:
             logger.warning("Sync of %s failed: %s", name, e)
             result = SyncResult(name, error=str(e))
         self.last_sync[name] = time.monotonic()
         self.last_result[name] = result
+        if result.changed or result.cloned:
+            # A new release moves the repos pinned to its date, so they're due now.
+            for other in self.repos.values():
+                if other.follows == name:
+                    self.last_sync.pop(other.name, None)
         return result
 
     def due(self, now: float | None = None) -> list[str]:

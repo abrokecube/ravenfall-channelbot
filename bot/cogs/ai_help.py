@@ -461,8 +461,9 @@ class AiHelpCog(Cog):
     async def aisync(self, ctx: CommandEvent, repo: Optional[str] = None):
         """Force an immediate sync of game source clones (or the Ravenfall wiki mirror).
 
-        Updates Ravenfall-Legacy to the latest release tag and fast-forwards
-        RavenNest and RavenBot, then marks affected knowledge base notes stale.
+        Updates Ravenfall-Legacy to the latest release tag, RavenBot to its
+        commit from that release's date, and fast-forwards RavenNest, then marks
+        affected knowledge base notes stale.
         Pass `wiki` to force a Ravenfall wiki refresh instead.
 
         Args:
