@@ -81,7 +81,7 @@ logger = logging.getLogger(__name__)
 
 MAX_RETRIES = 3  # Maximum number of restart attempts before giving up
 RETRY_WINDOW = 3 * 60  # Number of seconds to wait before resetting attempt counter
-GAME_SILENCE_RESTART_SECONDS = 5 * 60  # Restart a town whose session query has failed for this long
+GAME_SILENCE_RESTART_SECONDS = 2 * 60  # Restart a town whose session query has failed for this long
 MAX_DUNGEON_LENGTH = 15 * 60
 DUNGEON_SUB_EVENTS = (
     RFChannelSubEvent.DUNGEON_PREPARE,
@@ -1631,7 +1631,7 @@ class RFChannel:
             silent_for = time.time() - self.last_game_answer
             if silent_for >= GAME_SILENCE_RESTART_SECONDS:
                 logger.warning(f"{self.channel_name} hasn't answered a query for {silent_for:.0f} s, restarting")
-                self.queue_restart(2, label="Ravenfall hasn't answered for 5 minutes", reason=RestartReason.UNRESPONSIVE)
+                self.queue_restart(2, label="Ravenfall hasn't answered for 2 minutes", reason=RestartReason.UNRESPONSIVE)
             else:
                 logger.warning(f"{self.channel_name} seems to be offline (session query failed, silent for {silent_for:.0f} s)")
             return

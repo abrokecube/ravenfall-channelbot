@@ -62,7 +62,7 @@ differently. `pausemon` and `resumemon` stop and start the whole `RFChannel`, wh
 | --- | --- |
 | `AUTO` | `auto_restart_routine`, on `restart_period` (minimum 20 minutes) |
 | `USER` | `rfrestart`, the "Restart Ravenfall" redeem |
-| `UNRESPONSIVE` | Watchdog, or `auto_restart_routine` when the session query has failed for 5 minutes (`GAME_SILENCE_RESTART_SECONDS`; the timer resets after each restart and while the town is shut down) |
+| `UNRESPONSIVE` | Watchdog, or `auto_restart_routine` when the session query has failed for 2 minutes (`GAME_SILENCE_RESTART_SECONDS`; the timer resets after each restart and while the town is shut down) |
 | `MULTIPLIER_DESYNC` | `mult_check_routine` |
 | `ITEM_DESYNC` | `ItemAlertMonitor` |
 | `MEMORY_USE` | `RAMUsageAlertMonitor` |
