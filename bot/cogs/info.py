@@ -416,7 +416,8 @@ class InfoCog(Cog):
             rested = f"with {format_seconds(char.rested_time.total_seconds(),s)} of rest time"
 
         captain = ""
-        if ferry_info['captain']['name'] == char.user_name:
+        ferry_captain = (ferry_info or {}).get('captain') or {}
+        if ferry_captain.get('name') == char.user_name:
             captain = "as the ship captain"
             
         stats = []
