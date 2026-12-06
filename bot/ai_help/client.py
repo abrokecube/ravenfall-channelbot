@@ -25,6 +25,8 @@ from typing import Any
 
 import aiohttp
 
+from bot.ai_help.compaction import CompactionTrigger, ContextTracker
+from bot.ai_help.errors import AiClientError, AiUnavailableError, QuotaExceededError
 from bot.ai_help.transcript import CURRENT_TOOL_CALL, ToolCallScope, Transcript
 from bot.ai_help.types import Completion, Tool, ToolCall, Usage
 from bot.clients.session import get_session
@@ -57,18 +59,6 @@ OVERFLOW_PASTE_PROMPT = (
     "Write a short 1-sentence reply (under 250 characters) summarizing the answer and directing the "
     "user to {url}. Plain text only, no Markdown, never starting with '/' or '.', and don't @mention anyone."
 )
-
-
-class AiClientError(Exception):
-    """The model couldn't be reached or gave a reply that can't be used."""
-
-
-class QuotaExceededError(AiClientError):
-    """The provider refused for quota or rate limits. The circuit breaker is open."""
-
-
-class AiUnavailableError(AiClientError):
-    """The circuit breaker is open, so no request was made."""
 
 
 class ToolError(Exception):
@@ -600,6 +590,7 @@ async def run_agent_loop(
     on_steer_delivered: Callable[[list[str]], None] | None = None,
     name_results: bool = False,
     inject_notices: Callable[[], str | None] | None = None,
+    context: ContextTracker | None = None,
 ) -> str:
     """Lets the model call tools until it answers or runs out of steps.
 
@@ -628,10 +619,19 @@ async def run_agent_loop(
         inject_notices: Optional callable checked before the first completion and
             after each round of tool results. Text it returns is added as a bot
             notice (merged into the last user message when the list ends on one).
+        context: Tracks the conversation's size across calls and compacts it lazily
+            right before a request that would reach its limit (see `compaction.py`).
+            A fresh tracker with the default limit when None.
 
     Returns:
         The model's final text.
     """
+    tracker = context if context is not None else ContextTracker(agent=agent)
+    tracker.begin_loop()
+    if tracker.turn_start_index is None:
+        tracker.turn_start_index = next(
+            (i for i in range(len(messages) - 1, -1, -1) if messages[i].get("role") == "user"), None,
+        )
     store: dict[str, Any] | None = {} if name_results else None
     token = TOOL_RESULTS.set(store)
     try:
@@ -640,6 +640,7 @@ async def run_agent_loop(
             transcript=transcript, agent=agent, final_turn_prompt=final_turn_prompt, drain_steer=drain_steer,
             steps_per_steer=steps_per_steer, max_total_steps=max_total_steps,
             on_steer_delivered=on_steer_delivered, store=store, inject_notices=inject_notices,
+            tracker=tracker,
         )
     finally:
         TOOL_RESULTS.reset(token)
@@ -662,7 +663,9 @@ async def _agent_loop(
     on_steer_delivered: Callable[[list[str]], None] | None,
     store: dict[str, Any] | None,
     inject_notices: Callable[[], str | None] | None = None,
+    tracker: ContextTracker | None = None,
 ) -> str:
+    tracker = tracker if tracker is not None else ContextTracker(agent=agent)
     tool_map = {tool.name: tool for tool in tools}
     for alias, target in TOOL_ALIASES.items():
         if target in tool_map:
@@ -681,6 +684,12 @@ async def _agent_loop(
     step_limit = max_steps
     hard_cap = max(max_steps, max_total_steps) if max_total_steps is not None else max_steps
     steps_used = 0
+
+    async def _ensure_room(trigger: CompactionTrigger) -> None:
+        __ = await tracker.ensure_room(
+            client, messages, model=model, tools=tools, session_id=session_id,
+            transcript=transcript, trigger=trigger, on_retry=on_retry,
+        )
 
     def _inject_steers() -> bool:
         nonlocal step_limit
@@ -724,6 +733,7 @@ async def _agent_loop(
     while True:
         while steps_used < step_limit:
             steps_used += 1
+            await _ensure_room("mid_turn")
             completion = await client.complete(
                 model=model,
                 messages=messages,
@@ -734,6 +744,7 @@ async def _agent_loop(
             if transcript is not None:
                 transcript.add_usage(completion.usage)
             messages.append(completion.message)
+            tracker.observe(messages, completion.usage)
             if not completion.tool_calls:
                 if _inject_steers():
                     continue
@@ -754,6 +765,7 @@ async def _agent_loop(
         if transcript is not None:
             transcript.event("max_steps", agent=agent, max_steps=step_limit)
         messages.append({"role": "user", "content": final_turn_prompt})
+        await _ensure_room("final_turn")
         completion = await client.complete(
             model=model,
             messages=messages,
@@ -765,6 +777,7 @@ async def _agent_loop(
         if transcript is not None:
             transcript.add_usage(completion.usage)
         messages.append(completion.message)
+        tracker.observe(messages, completion.usage)
         if _inject_steers() and steps_used < step_limit:
             continue
         return completion.content
@@ -780,6 +793,7 @@ async def summarize_overflow_reply(
     session_id: str | None = None,
     transcript: Transcript | None = None,
     agent: str = "agent",
+    context: ContextTracker | None = None,
 ) -> str:
     """Ask the model to condense an oversized chat reply while pointing to an existing paste `url`.
 
@@ -793,6 +807,8 @@ async def summarize_overflow_reply(
         session_id: Session id for routing/caching.
         transcript: Optional session transcript.
         agent: Agent name for transcript logging.
+        context: The conversation's tracker: compacts first if needed and records
+            this completion's size.
 
     Returns:
         A concise chat reply referencing `url`.
@@ -810,6 +826,11 @@ async def summarize_overflow_reply(
         if transcript is not None else None
     )
     try:
+        if context is not None:
+            __ = await context.ensure_room(
+                client, messages, model=model, tools=tools, session_id=session_id,
+                transcript=transcript, trigger="overflow", on_retry=on_retry,
+            )
         completion = await client.complete(
             model=model,
             messages=messages,
@@ -821,6 +842,8 @@ async def summarize_overflow_reply(
         if transcript is not None:
             transcript.add_usage(completion.usage)
         messages.append(completion.message)
+        if context is not None:
+            context.observe(messages, completion.usage)
         summary = (completion.content or "").strip()
     except Exception:
         logger.warning("Overflow paste summary turn failed; falling back to default link reply", exc_info=True)
@@ -844,6 +867,7 @@ async def summarize_overflow_paste(
     session_id: str | None = None,
     transcript: Transcript | None = None,
     agent: str = "agent",
+    context: ContextTracker | None = None,
 ) -> tuple[str, str | None]:
     """Upload an oversized answer to a paste and ask the model for a short reply pointing to it.
 
@@ -859,6 +883,7 @@ async def summarize_overflow_paste(
         session_id: Session id for routing/caching.
         transcript: Optional session transcript.
         agent: Agent name for transcript logging.
+        context: The conversation's tracker, passed to `summarize_overflow_reply`.
 
     Returns:
         `(reply_text, paste_url)` — if paste upload fails, returns `(full_text, None)`.
@@ -882,5 +907,6 @@ async def summarize_overflow_paste(
         session_id=session_id,
         transcript=transcript,
         agent=agent,
+        context=context,
     )
     return summary, url

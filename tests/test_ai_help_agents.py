@@ -2762,7 +2762,8 @@ class CogTests(AsyncTestCase):
         self.gctx.ravenfall_manager = FakeManager(self.town)
         self.gctx.twitch_chat = mock.AsyncMock()
         self.client = ScriptedClient({"small": [], "data": [], "router": [], "big": []})
-        settings = make_settings(self.base, ai_help_ravennest_dir=str(nest))
+        # These tests predate follow-up threads: each !ask stands alone.
+        settings = make_settings(self.base, ai_help_ravennest_dir=str(nest), ai_help_followup_window_seconds=0)
         self.service = AiHelpService(settings, self.gctx, channelbot_root=self.base, client=self.client,
                                      syncer=SourceSyncer([]))
         self.event_manager = EventManager(self.gctx)
@@ -3151,6 +3152,30 @@ class CogTests(AsyncTestCase):
         replies = await self.dispatch("!ask new question", user="alice", msg_id="m-a3")
         self.assertEqual(replies, [THINKING_REPLY, "[AI] Fresh session answer."])
         self.assertEqual(len([r for r in self.client.requests if r["model"] == "router"]), 1)
+
+    async def test_cog_resumes_a_finished_thread_for_a_follow_up(self):
+        self.service.resumable.window = 1800
+        self.service.settings = dataclasses.replace(self.service.settings, ai_help_user_rate_limit=5)
+        self.client.script["small"] += [text("Use the Dragon pick."), text("The Golden rod.")]
+        self.client.script["router"].append(
+            calls(("route_message", {"action": "resume", "reason": "Follows up on the pick answer."})),
+        )
+        replies = await self.dispatch("!ask best pick?")
+        self.assertIn("Dragon pick", replies[-1])
+        [thread] = self.service.resumable.threads_for("100", "id-alice")
+        saved = json.dumps(thread.messages)
+
+        replies = await self.dispatch("!ask and for fishing?", msg_id="msg-2")
+        self.assertIn("Golden rod", replies[-1])
+        router_prompt = self.client.requests[1]["messages"][1]["content"]
+        self.assertIn(f"session_id={thread.thread_id}", router_prompt)
+        self.assertIn("state=finished", router_prompt)
+        second = self.client.requests[2]
+        self.assertEqual(second["session_id"], thread.thread_id)
+        self.assertEqual(json.dumps(second["messages"][:len(thread.messages)]), saved)
+        self.assertIn("<<<\nand for fishing?\n>>>", second["messages"][-1]["content"])
+        [thread] = self.service.resumable.threads_for("100", "id-alice")
+        self.assertEqual((thread.turn, thread.questions), (2, ["best pick?", "and for fishing?"]))
 
     async def test_cog_router_starts_new_concurrent_session_and_routes_followup_by_id(self):
         self.service.settings = dataclasses.replace(

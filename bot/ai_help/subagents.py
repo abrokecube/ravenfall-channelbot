@@ -39,6 +39,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Literal
 
 from bot.ai_help.client import ToolError
+from bot.ai_help.compaction import ContextTracker
 from bot.ai_help.document import DocumentSnapshot, DraftDocument
 from bot.ai_help.researcher import (
     ResearchJob,
@@ -155,7 +156,13 @@ class SubagentRecord:
         draft_content: That draft's full Markdown content.
         notes_written: KB note paths a researcher/audit child wrote.
         messages: The saved DataAgent conversation, for `task_message` resumes.
-        follow_up_count: Resumes run on this child so far.
+        follow_up_count: Resumes run on this child so far, across every turn of
+            the `!ask` thread.
+        turn_follow_ups: Resumes run on this child during the current turn (the
+            `MAX_FOLLOW_UPS_PER_CHILD` limit is per turn).
+        context: The data conversation's context tracker, kept with `messages`.
+        seeded: Whether the child came from an earlier turn of a resumed thread.
+        seed_runs: How many of `runs` happened in earlier turns.
         runs: One entry per finished run, oldest first: `{question, answer, state,
             finished_at}` (wall-clock ISO), plus `error` for failed runs. The first
             run's question is the brief; resumes use the follow-up text.
@@ -191,6 +198,10 @@ class SubagentRecord:
     notes_written: list[str] = field(default_factory=list)
     messages: list[dict[str, Any]] | None = None
     follow_up_count: int = 0
+    turn_follow_ups: int = 0
+    context: ContextTracker | None = None
+    seeded: bool = False
+    seed_runs: int = 0
     runs: list[dict[str, Any]] = field(default_factory=list)
     run_question: str | None = None
     used_private_data: bool = False
@@ -292,6 +303,9 @@ class SubagentManager:
         cancel_research: `(job_id, ctx, reason) -> result dict`.
         list_pending_tasks: `(ctx) -> pending job dicts` for `task_status`.
         make_send: `(ctx) -> send(text)` fallback chat sender for research requesters.
+        cache_key: The id data conversations send for KV prompt-cache routing
+            (`<cache_key>-data`): the `!ask` thread id, so a resumed turn reuses the
+            cache. `session_id` when None.
     """
 
     def __init__(
@@ -310,8 +324,10 @@ class SubagentManager:
         cancel_research: Callable[[str | None, AskContext, str | None], dict[str, Any]] | None = None,
         list_pending_tasks: Callable[[AskContext], list[dict[str, Any]]] | None = None,
         make_send: Callable[[AskContext], Callable[[str], Awaitable[None]]] | None = None,
+        cache_key: str | None = None,
     ):
         self._ctx = ctx
+        self._cache_key = cache_key or session_id
         self._question = question
         self._transcript = transcript
         self._session_id = session_id
@@ -379,7 +395,8 @@ class SubagentManager:
 
     def _check_caps(self, agent: SubagentType) -> None:
         with self._lock:
-            if len(self._records) >= MAX_SUBAGENTS_PER_SESSION:
+            # Children seeded from earlier turns don't count: the cap is per turn.
+            if sum(1 for r in self._records if not r.seeded) >= MAX_SUBAGENTS_PER_SESSION:
                 raise ToolError(
                     f"Subagent limit for this question reached ({MAX_SUBAGENTS_PER_SESSION}); "
                     "work with the results you already have."
@@ -518,6 +535,9 @@ class SubagentManager:
         child = self._child_transcript(record, record.run_question)
         record.transcript = child
         record.session_id = child.session_id
+        if record.context is None:
+            new_context = getattr(self._data_agent, "new_context", None)
+            record.context = new_context() if callable(new_context) else None
 
         async def _run() -> str:
             # This task copied the context of the tool call that started it.
@@ -531,11 +551,17 @@ class SubagentManager:
                         record.task, self._effective_ctx(),
                         town=record.town, target_user=record.target_user, document=self._doc,
                     )
+                extra: dict[str, Any] = {}
+                if record.context is not None:
+                    # This run's question (the brief or the follow-up) is the last message.
+                    record.context.turn_start_index = len(record.messages) - 1
+                    extra["context"] = record.context
                 answer = await self._data_agent.run_conversation(
                     record.messages, self._effective_ctx(),
-                    transcript=child, session_id=self._session_id,
+                    transcript=child, session_id=self._cache_key,
                     document=self._doc, edit_token=record.edit_token,
                     drain_steer=record.drain_steer,
+                    **extra,
                 )
                 outcome = "answered"
                 return answer
@@ -858,7 +884,7 @@ class SubagentManager:
                 "title": record.title,
                 "work_state": record.work_state(self._queue),
                 "elapsed_s": record.elapsed_s(now),
-                "follow_ups_left": max(0, MAX_FOLLOW_UPS_PER_CHILD - record.follow_up_count),
+                "follow_ups_left": max(0, MAX_FOLLOW_UPS_PER_CHILD - record.turn_follow_ups),
             }
             if record.state == "completed":
                 record.delivered = True
@@ -956,7 +982,7 @@ class SubagentManager:
             }
         if record.state != "completed":
             raise ToolError(f"Subagent {record.task_id} is {record.state}; start a new one with delegate_task.")
-        if record.follow_up_count >= MAX_FOLLOW_UPS_PER_CHILD:
+        if record.turn_follow_ups >= MAX_FOLLOW_UPS_PER_CHILD:
             raise ToolError(
                 f"task_message limit reached for {record.task_id} "
                 f"({MAX_FOLLOW_UPS_PER_CHILD} follow-ups per child); start a new one with delegate_task."
@@ -964,6 +990,7 @@ class SubagentManager:
         if record.messages is None:
             raise ToolError(f"Subagent {record.task_id} can't be resumed; start a new one with delegate_task.")
         record.follow_up_count += 1
+        record.turn_follow_ups += 1
         record.messages.append({
             "role": "user",
             "content": (
@@ -1303,13 +1330,16 @@ class SubagentManager:
         with self._lock:
             entries: list[dict[str, Any]] = []
             for r in self._records:
+                # A child from an earlier turn only shows the runs made in this one.
+                if r.seeded and len(r.runs) <= r.seed_runs:
+                    continue
                 runs = [
                     {
                         **run,
                         "question": _cap(run.get("question"), DIGEST_TASK_CHARS),
                         "answer": _cap(run.get("answer"), DIGEST_RUN_ANSWER_CHARS),
                     }
-                    for run in r.runs
+                    for run in r.runs[r.seed_runs:]
                 ]
                 entry: dict[str, Any] = {
                     "task_id": r.task_id,
@@ -1330,6 +1360,80 @@ class SubagentManager:
                 entries.append(entry)
         _trim_digest_answers(entries, DIGEST_TOTAL_ANSWER_CHARS)
         return entries
+
+    def seed(self, states: list[dict[str, Any]]) -> None:
+        """Restore the `data` children of an earlier turn of a resumed thread.
+
+        They come back completed and delivered with their saved conversations, so
+        `task_message` can resume them with everything they already looked up.
+        They don't count toward this turn's subagent cap, and new children
+        continue their task ids.
+
+        Args:
+            states: Saved children from `data_states`.
+        """
+        with self._lock:
+            for state in states:
+                try:
+                    task_id = str(state["task_id"])
+                    messages = state.get("messages")
+                    if not isinstance(messages, list) or not messages:
+                        continue
+                    runs = [dict(run) for run in state.get("runs") or [] if isinstance(run, dict)]
+                    record = SubagentRecord(
+                        task_id=task_id,
+                        agent="data",
+                        title=str(state.get("title") or ""),
+                        task=str(state.get("task") or ""),
+                        state="completed",
+                        summary=state.get("summary"),
+                        delivered=True,
+                        messages=messages,
+                        follow_up_count=int(state.get("follow_up_count") or 0),
+                        runs=runs,
+                        used_private_data=bool(state.get("used_private_data")),
+                        town=state.get("town"),
+                        target_user=state.get("target_user"),
+                        seeded=True,
+                        seed_runs=len(runs),
+                    )
+                except (KeyError, TypeError, ValueError):
+                    logger.warning("Skipping a saved data child that can't be restored", exc_info=True)
+                    continue
+                new_context = getattr(self._data_agent, "new_context", None)
+                if callable(new_context):
+                    record.context = new_context()
+                    record.context.load_state(state.get("context"))
+                self._records.append(record)
+                match = re.fullmatch(r"t(\d+)", task_id)
+                if match:
+                    self._next_id = max(self._next_id, int(match.group(1)) + 1)
+
+    def data_states(self) -> list[dict[str, Any]]:
+        """The completed `data` children worth keeping for a later turn (JSON-safe).
+
+        Returns:
+            One dict per child: its brief, conversation, runs, and tracker counters.
+        """
+        with self._lock:
+            out: list[dict[str, Any]] = []
+            for r in self._records:
+                if r.agent != "data" or r.state != "completed" or not r.messages:
+                    continue
+                out.append({
+                    "task_id": r.task_id,
+                    "title": r.title,
+                    "task": r.task,
+                    "summary": r.summary,
+                    "messages": r.messages,
+                    "runs": r.runs,
+                    "follow_up_count": r.follow_up_count,
+                    "used_private_data": r.used_private_data,
+                    "town": r.town,
+                    "target_user": r.target_user,
+                    "context": r.context.to_state() if r.context is not None else None,
+                })
+            return out
 
     def primary_research_ticket(self) -> ResearchTicket | None:
         """The first researcher/audit ticket queued in this session, if any."""

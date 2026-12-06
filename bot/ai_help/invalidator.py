@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from bot.ai_help.client import AiClientError, OpenCodeGoClient, ToolError, run_agent_loop
+from bot.ai_help.compaction import DEFAULT_CONTEXT_LIMIT_TOKENS, INVALIDATOR_COMPACTION_PROMPT, ContextTracker
 from bot.ai_help.kb import KBStore
 from bot.ai_help.sync import SourceSyncer, SyncResult
 from bot.ai_help.transcript import CURRENT_TRANSCRIPT, Transcript
@@ -62,6 +63,8 @@ class Invalidator:
         model: The invalidator model id.
         max_steps: Tool-calling turns allowed for the invalidation pass.
         transcripts_dir: Where invalidation transcripts go.
+        context_limit: Compact the pass's conversation before a request estimated
+            at this many tokens or more (0 disables compaction).
     """
 
     def __init__(
@@ -73,8 +76,10 @@ class Invalidator:
         *,
         max_steps: int = MAX_STEPS,
         transcripts_dir: str | None = None,
+        context_limit: int = DEFAULT_CONTEXT_LIMIT_TOKENS,
     ):
         self.kb = kb
+        self.context_limit = context_limit
         self.syncer = syncer
         self.client = client
         self.model = model
@@ -147,6 +152,9 @@ class Invalidator:
                 self.client, model=self.model, messages=messages, tools=[tool, make_time_tool()],
                 max_steps=self.max_steps,
                 session_id=transcript.session_id, transcript=transcript, agent="invalidator",
+                context=ContextTracker(
+                    agent="invalidator", prompt=INVALIDATOR_COMPACTION_PROMPT, limit=self.context_limit,
+                ),
             )
         except AiClientError as e:
             transcript.error(f"agent pass failed: {e!r}")

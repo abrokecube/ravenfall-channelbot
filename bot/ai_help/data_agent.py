@@ -23,6 +23,7 @@ from sqlalchemy import func, select
 
 from bot import multichat_command
 from bot.ai_help.client import OpenCodeGoClient, ToolError, describe_tool_exception, run_agent_loop
+from bot.ai_help.compaction import DATA_COMPACTION_PROMPT, DEFAULT_CONTEXT_LIMIT_TOKENS, ContextTracker
 from bot.ai_help.document import BORKEDBIN_MARKDOWN_GUIDE, DraftDocument, make_document_tool
 from bot.ai_help.kb import KBStore, make_feedback_tool
 from bot.ai_help.sandbox import make_compute_tool
@@ -766,6 +767,8 @@ class DataAgent:
         kb: Optional KB store for `leave_feedback`.
         marketplace_cache_ttl: Seconds to cache `get_marketplace()` responses.
         max_steps: Tool-calling turns allowed per data conversation by default.
+        context_limit: Compact a conversation before a request estimated at this
+            many tokens or more (0 disables compaction).
     """
 
     def __init__(
@@ -778,8 +781,10 @@ class DataAgent:
         kb: KBStore | None = None,
         marketplace_cache_ttl: float = MARKETPLACE_CACHE_TTL,
         max_steps: int = MAX_STEPS,
+        context_limit: int = DEFAULT_CONTEXT_LIMIT_TOKENS,
     ):
         self.client = client
+        self.context_limit = context_limit
         self.model = model
         self.global_context = global_context
         self.item_values_path = item_values_path
@@ -2181,6 +2186,10 @@ class DataAgent:
             ))
         return tools
 
+    def new_context(self) -> ContextTracker:
+        """A fresh context tracker for one data conversation (kept across its resumes)."""
+        return ContextTracker(agent="data", prompt=DATA_COMPACTION_PROMPT, limit=self.context_limit)
+
     def build_initial_messages(
         self,
         question: str,
@@ -2228,6 +2237,7 @@ class DataAgent:
         edit_token: str | None = None,
         drain_steer: Callable[[], list[str]] | None = None,
         max_steps: int | None = None,
+        context: ContextTracker | None = None,
     ) -> str:
         """Continue a DataAgent conversation over a caller-supplied message list.
 
@@ -2246,6 +2256,9 @@ class DataAgent:
                 drained batch grants extra tool steps within this run.
             max_steps: Tool-calling turns allowed before the forced final answer.
                 None uses the agent's configured default.
+            context: The conversation's context tracker. Keep it with `messages`
+                so a resumed conversation knows its size and compacts lazily.
+                A fresh one when None.
 
         Returns:
             A short factual summary.
@@ -2264,6 +2277,7 @@ class DataAgent:
             agent="data",
             drain_steer=drain_steer,
             name_results=True,
+            context=context if context is not None else self.new_context(),
         )
 
     async def run(

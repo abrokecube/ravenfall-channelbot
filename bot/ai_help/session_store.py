@@ -136,6 +136,10 @@ class SessionDigest:
         final_reply: The final chat reply.
         outcome_reason: Why the session ended (`answered`, `timeout`, `error`, ...).
         has_private_caller_data: Whether the session read the caller's private data.
+        thread_id: For `!ask`, the thread the session belongs to (the first turn's
+            session id; follow-up turns share it). None for older digests.
+        turn: The session's turn within its thread (1 for the first). None for
+            older digests.
     """
 
     session_id: str
@@ -159,6 +163,8 @@ class SessionDigest:
     final_reply: str | None = None
     outcome_reason: str = ""
     has_private_caller_data: bool = False
+    thread_id: str | None = None
+    turn: int | None = None
 
     def to_event(self) -> dict[str, Any]:
         """The flat dict written as the transcript's `session_digest` record."""
@@ -184,6 +190,8 @@ class SessionDigest:
             "final_reply": self.final_reply,
             "outcome_reason": self.outcome_reason,
             "has_private_caller_data": self.has_private_caller_data,
+            "thread_id": self.thread_id,
+            "turn": self.turn,
         }
 
     @classmethod
@@ -215,6 +223,8 @@ class SessionDigest:
             final_reply=data.get("final_reply"),
             outcome_reason=str(data.get("outcome_reason") or ""),
             has_private_caller_data=bool(data.get("has_private_caller_data")),
+            thread_id=str(data["thread_id"]) if data.get("thread_id") else None,
+            turn=data["turn"] if isinstance(data.get("turn"), int) else None,
         )
 
     def redacted_for(self, reader_user_id: str | None) -> SessionDigest:
@@ -422,6 +432,9 @@ class SessionHistoryStore:
             "reply": _flat(digest.final_reply),
             "subagent_count": len(digest.subagents),
         }
+        if digest.thread_id and digest.thread_id != digest.session_id:
+            entry["thread_id"] = digest.thread_id
+            entry["turn"] = digest.turn
         if digest.document_title:
             entry["document_title"] = digest.document_title
         entry["has_document"] = bool(digest.document_content)

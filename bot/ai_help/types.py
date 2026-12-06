@@ -14,7 +14,7 @@ from typing import Any, Awaitable, Callable, Literal
 ResearchStatus = Literal["queued", "already_in_progress", "cooldown", "budget_exhausted", "busy", "disabled"]
 SourceRepoName = Literal["ravenfall_legacy", "ravennest", "ravenbot", "channelbot_docs"]
 SteerStatus = Literal["steered", "closing", "limit_reached"]
-SessionRouteStatus = Literal["new", "steered", "limit_reached", "session_limit_reached"]
+SessionRouteStatus = Literal["new", "resumed", "steered", "limit_reached", "session_limit_reached"]
 MODERATOR_ROLES = frozenset({"moderator", "admin", "bot_admin"})
 
 
@@ -235,8 +235,11 @@ class ActiveSessionSummary:
         steered_messages: Earlier follow-ups already steered into this session, oldest first.
         age_seconds: Seconds elapsed since the session started.
         can_steer: Whether this session can still accept another steer message.
-        state: `"working"` or `"waiting_for_children"` (parked waiting on subagents).
+        state: `"working"`, `"waiting_for_children"` (parked waiting on subagents),
+            or `"finished"` (a saved thread that answered and can be resumed; its
+            age is the time since its latest reply).
         active_children: Compact descriptions of this session's live subagents.
+        last_reply: For a finished thread, the start of its latest reply.
     """
 
     session_id: str
@@ -246,6 +249,7 @@ class ActiveSessionSummary:
     can_steer: bool = True
     state: str = "working"
     active_children: tuple[str, ...] = ()
+    last_reply: str = ""
 
 
 @dataclass(frozen=True)
@@ -253,14 +257,16 @@ class RouteDecision:
     """Decision returned by the session router for an incoming `!ask`.
 
     Attributes:
-        action: Either `"steer"` (inject into an active session) or `"new_session"`
-            (open an independent concurrent session).
-        target_session_id: Active `session_id` to steer when `action == "steer"`.
+        action: `"steer"` (inject into an active session), `"resume"` (continue a
+            finished thread that is still within the follow-up window), or
+            `"new_session"` (open an independent session).
+        target_session_id: The active `session_id` to steer, or the saved thread id
+            to resume.
         reason: Brief explanation from the router or fallback path.
         fallback: True if the decision came from a fallback rather than a parsed model reply.
     """
 
-    action: Literal["steer", "new_session"]
+    action: Literal["steer", "resume", "new_session"]
     target_session_id: str | None = None
     reason: str = ""
     fallback: bool = False
@@ -275,6 +281,12 @@ class AskSession:
         session_id: Optional short unique session identifier (auto-generated if omitted).
         reply_fn: Coroutine that replies to the caller's latest message, if available.
         max_steers: Maximum number of steering messages accepted in one session.
+
+    Attributes:
+        thread_id: The `!ask` thread this session belongs to: its own `session_id`
+            for a new thread, or the resumed thread's id.
+        resume_thread_id: The saved thread this session resumes, or None.
+        turn: The thread's turn number (1 for a new thread).
     """
 
     def __init__(
@@ -302,6 +314,9 @@ class AskSession:
         self._steer_event: asyncio.Event | None = None
         self.state: Literal["working", "waiting_for_children"] = "working"
         self.children_provider: Callable[[], tuple[str, ...]] | None = None
+        self.thread_id: str = self.session_id
+        self.resume_thread_id: str | None = None
+        self.turn: int = 1
 
     def snapshot_summary(self) -> ActiveSessionSummary | None:
         """Return a snapshot for session routing, or None if the session is closing."""

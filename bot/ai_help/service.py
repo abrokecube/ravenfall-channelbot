@@ -52,10 +52,17 @@ from bot.ai_help.orchestrator import AskResult, Orchestrator
 from bot.ai_help.researcher import CodeResearcher, ResearchQueue
 from bot.ai_help.sandbox import SourceSandbox
 from bot.ai_help.sanitize import INVISIBLE, reply_budget, sanitize, split_for_chat, with_ai_prefix
-from bot.ai_help.session_router import SessionRouter
+from bot.ai_help.resumable import RESUMABLE_DIRNAME, ResumableSession, ResumableStore
+from bot.ai_help.session_router import SessionRouter, fallback_decision
 from bot.ai_help.session_store import SessionDigest, SessionHistoryStore
 from bot.ai_help.sync import SourceRepoConfig, SourceSyncer, SyncResult
-from bot.ai_help.transcript import CURRENT_TRANSCRIPT, Transcript, cleanup_transcripts, drain_writes_async
+from bot.ai_help.transcript import (
+    CURRENT_TRANSCRIPT,
+    Transcript,
+    cleanup_transcripts,
+    drain_writes_async,
+    new_session_id,
+)
 from bot.ai_help.types import (
     MODERATOR_ROLES,
     ActiveSessionSummary,
@@ -253,7 +260,8 @@ class AiHelpService:
         self.data_agent = (
             DataAgent(self.client, s.ai_help_data_model or s.ai_help_orchestrator_model, global_context,
                       item_values_path=s.item_values_path, kb=self.kb,
-                      max_steps=s.ai_help_data_max_steps)
+                      max_steps=s.ai_help_data_max_steps,
+                      context_limit=s.ai_help_context_limit_tokens)
             if self.client is not None else None
         )
         router_model = s.ai_help_router_model or s.ai_help_data_model or s.ai_help_orchestrator_model
@@ -271,6 +279,7 @@ class AiHelpService:
                 steps_per_steer=s.ai_help_researcher_steps_per_steer,
                 transcripts_dir=self.transcripts_dir,
                 data_agent=self.data_agent,
+                context_limit=s.ai_help_context_limit_tokens,
             )
             self.research_queue = ResearchQueue(
                 self.researcher.run,
@@ -283,6 +292,10 @@ class AiHelpService:
         self.session_history = SessionHistoryStore(
             self.transcripts_dir,
             lookback_days=s.ai_help_session_history_days,
+        )
+        self.resumable = ResumableStore(
+            Path(self.transcripts_dir) / RESUMABLE_DIRNAME if self.transcripts_dir else None,
+            s.ai_help_followup_window_seconds,
         )
         self.orchestrator = (
             Orchestrator(
@@ -305,13 +318,15 @@ class AiHelpService:
                 session_history=self.session_history,
                 help_store=self.help_store,
                 chat_log=self.chat_log,
+                context_limit=s.ai_help_context_limit_tokens,
             )
             if self.client is not None and self.kb is not None and s.ai_help_orchestrator_model else None
         )
         self.invalidator = (
             Invalidator(self.kb, self.syncer, self.client, s.ai_help_invalidator_model,
                         max_steps=s.ai_help_invalidator_max_steps,
-                        transcripts_dir=self.transcripts_dir)
+                        transcripts_dir=self.transcripts_dir,
+                        context_limit=s.ai_help_context_limit_tokens)
             if self.kb is not None else None
         )
 
@@ -354,6 +369,12 @@ class AiHelpService:
                 __ = await self.wiki.reload()
             except Exception:
                 logger.error("Couldn't load the Ravenfall wiki snapshot", exc_info=True)
+        try:
+            loaded = await asyncio.to_thread(self.resumable.load)
+            if loaded:
+                logger.info("Loaded %d resumable !ask threads", loaded)
+        except Exception:
+            logger.error("Couldn't load saved !ask threads", exc_info=True)
         if self.research_queue is not None:
             self.research_queue.start()
         self._tasks.append(asyncio.create_task(self._background(), name="ai-help-background"))
@@ -806,9 +827,12 @@ class AiHelpService:
 
         Returns:
             The new `AskSession` if the caller was idle, or `None` if at least one
-            active session exists and the session router should decide.
+            active session or saved thread (within the follow-up window) exists and
+            the session router should decide.
         """
         key = self._session_key(ctx)
+        if self.resumable.has_any(*key):
+            return None
         with self._sessions_lock:
             entries = self._active_sessions.get(key)
             if entries:
@@ -835,10 +859,11 @@ class AiHelpService:
     ) -> tuple[SessionRouteStatus, AskSession | None, RouteDecision | None]:
         """Route an incoming `!ask` using the session router, or open a new session.
 
-        When the caller has no open sessions, opens a new session immediately without
-        calling the router model. When one or more sessions are open, asks
-        `self.session_router` whether to steer a specific active session or launch an
-        independent concurrent session.
+        When the caller has no open sessions and no saved threads, opens a new
+        session immediately without calling the router model. Otherwise asks
+        `self.session_router` whether to steer a specific active session, resume a
+        saved thread (a new session that continues it), or launch an independent
+        concurrent session.
 
         Args:
             ctx: Trusted facts about who asked and where.
@@ -846,13 +871,15 @@ class AiHelpService:
             reply_fn: Reply coroutine targeting the caller's newest message.
 
         Returns:
-            `(status, session, decision)` where status is `"new"`, `"steered"`,
-            `"limit_reached"`, or `"session_limit_reached"`.
+            `(status, session, decision)` where status is `"new"`, `"resumed"`,
+            `"steered"`, `"limit_reached"`, or `"session_limit_reached"`. A
+            `"resumed"` session has `resume_thread_id` set.
         """
         key = self._session_key(ctx)
         lock_key, route_lock = self._acquire_route_lock(key)
         try:
             async with route_lock:
+                saved_threads = self.resumable.threads_for(*key)
                 with self._sessions_lock:
                     entries = self._active_sessions.get(key, [])
                     snapshots: list[ActiveSessionSummary] = []
@@ -862,9 +889,13 @@ class AiHelpService:
                         if summary is not None:
                             open_entries.append((active_session, active_transcript))
                             snapshots.append(summary)
+                    # A thread that is being resumed right now can't be resumed again.
+                    busy_threads = {s.resume_thread_id for s, _t in open_entries if s.resume_thread_id}
+                    now = time.time()
+                    saved = [t.summary(now) for t in saved_threads if t.thread_id not in busy_threads]
                     if open_entries:
                         self._active_sessions[key] = open_entries
-                    else:
+                    elif not saved:
                         __ = self._active_sessions.pop(key, None)
                         session = AskSession(
                             ctx,
@@ -879,16 +910,12 @@ class AiHelpService:
                     decision = await self.session_router.decide(
                         snapshots,
                         question,
+                        saved_sessions=saved,
                         channel_name=ctx.channel_name,
                         caller_username=ctx.caller_username,
                     )
                 else:
-                    decision = RouteDecision(
-                        action="steer",
-                        target_session_id=snapshots[-1].session_id,
-                        reason="session router unavailable; defaulted to steering newest session",
-                        fallback=True,
-                    )
+                    decision = fallback_decision(snapshots, saved, "session router unavailable")
 
                 router_model = self.session_router.model if self.session_router is not None else None
                 with self._sessions_lock:
@@ -932,8 +959,16 @@ class AiHelpService:
                                 return "limit_reached", active_session, decision
                             break
 
-                    # Either the router chose `new_session`, or the chosen steer target closed
-                    # while routing. Open a fresh concurrent session up to the per-user caps:
+                    resume_thread: ResumableSession | None = None
+                    if decision.action == "resume" and decision.target_session_id:
+                        busy = {s.resume_thread_id for s, _t in entries if s.resume_thread_id}
+                        if decision.target_session_id not in busy:
+                            resume_thread = next(
+                                (t for t in saved_threads if t.thread_id == decision.target_session_id), None,
+                            )
+
+                    # The router chose `new_session` or `resume`, or the chosen steer target
+                    # closed while routing. Open a fresh concurrent session up to the per-user caps:
                     # parked (waiting_for_children) sessions don't consume the working budget,
                     # but both groups are capped separately so background research can't pile up.
                     open_entries = [entry for entry in entries if entry[0].snapshot_summary() is not None]
@@ -952,6 +987,11 @@ class AiHelpService:
                     )
                     open_entries.append((session, None))
                     self._active_sessions[key] = open_entries
+                    if resume_thread is not None:
+                        session.resume_thread_id = resume_thread.thread_id
+                        session.thread_id = resume_thread.thread_id
+                        session.turn = resume_thread.turn + 1
+                        return "resumed", session, decision
                     return "new", session, decision
         finally:
             self._release_route_lock(lock_key)
@@ -1005,11 +1045,22 @@ class AiHelpService:
             self.release_session(ctx, session)
             return AskOutcome(sanitize(COOLDOWN_REPLY, budget), "circuit_open")
         history = self.history.snapshot(ctx.channel_id, exclude_message_id=ctx.message_id)
+        resume: ResumableSession | None = None
+        if session is not None and session.resume_thread_id:
+            resume = self.resumable.get_copy(session.resume_thread_id)
+            if resume is None:
+                logger.info("!ask thread %s expired before it could be resumed", session.resume_thread_id)
+        session_id = new_session_id()
+        thread_id = resume.thread_id if resume is not None else session_id
+        turn = resume.turn + 1 if resume is not None else 1
+        if session is not None:
+            session.thread_id = thread_id
+            session.turn = turn
         transcript = Transcript(
-            self.transcripts_dir, "ask",
+            self.transcripts_dir, "ask", session_id,
             channel=ctx.channel_name, caller=ctx.caller_username, caller_role=ctx.caller_role,
             channel_id=ctx.channel_id, caller_user_id=ctx.caller_user_id,
-            question=question, history_count=len(history),
+            question=question, history_count=len(history), thread_id=thread_id, turn=turn,
             models={
                 "orchestrator": self.settings.ai_help_orchestrator_model,
                 "data": self.settings.ai_help_data_model or self.settings.ai_help_orchestrator_model,
@@ -1089,6 +1140,7 @@ class AiHelpService:
             defer_task = asyncio.create_task(_send_deferred(), name="ai-help-deferred")
 
         result: AskResult | None = None
+        saved_thread: str | None = None
         try:
             result = await self.orchestrator.ask(
                 ctx,
@@ -1100,6 +1152,8 @@ class AiHelpService:
                 session=session,
                 on_park=_on_park,
                 recent_sessions=recent_sessions,
+                thread_id=thread_id,
+                resume=resume,
             )
             outcome.research = result.research
             outcome.paste_url = result.paste_url
@@ -1114,6 +1168,8 @@ class AiHelpService:
                 parts = [sanitize(text or ERROR_REPLY, budget)]
             outcome.replies = tuple(p for p in parts if p)
             reply = " ".join(outcome.replies) if outcome.replies else None
+            # Saved before the session is released, so the chatter's next !ask sees it.
+            saved_thread = self._save_thread(ctx, question, session, result, resume, reply, transcript)
         except (AiUnavailableError, QuotaExceededError) as e:
             transcript.error(repr(e))
             outcome.reason = "quota"
@@ -1142,6 +1198,11 @@ class AiHelpService:
                         await defer_task
                     except asyncio.CancelledError:
                         pass
+            if saved_thread is not None:
+                try:
+                    __ = await asyncio.to_thread(self.resumable.persist, saved_thread)
+                except Exception:
+                    logger.warning("Couldn't save !ask thread %s", saved_thread, exc_info=True)
             digest = self._build_session_digest(
                 ctx, question, session, result if result is not None else AskResult(reply=""),
                 outcome, reply, transcript,
@@ -1157,6 +1218,56 @@ class AiHelpService:
         if reply and outcome.reason == "answered":
             self.record_bot_reply(ctx, reply)
         return outcome
+
+    def _save_thread(
+        self,
+        ctx: AskContext,
+        question: str,
+        session: AskSession | None,
+        result: AskResult,
+        resume: ResumableSession | None,
+        reply: str | None,
+        transcript: Transcript,
+    ) -> str | None:
+        """Keep an answered turn's conversation so the chatter can follow up.
+
+        Only an answered turn is saved: an error, quota refusal, or cancellation
+        never gets here, so the earlier saved turn of a resumed thread stays as it
+        was. Saved in memory only; the caller persists it.
+
+        Returns:
+            The saved thread id, or None if nothing was saved.
+        """
+        if not self.resumable.enabled or result.state is None or not result.thread_id:
+            return None
+        steers = session.steered_texts() if session is not None else []
+        continued = resume if resume is not None and result.resumed else None
+        key = self._session_key(ctx)
+        thread = ResumableSession(
+            thread_id=result.thread_id,
+            channel_key=key[0],
+            caller_key=key[1],
+            channel_name=ctx.channel_name,
+            caller_username=ctx.caller_username,
+            turn=result.turn,
+            finished_at=time.time(),
+            questions=[*(continued.questions if continued is not None else []), question, *steers],
+            last_reply=reply or result.reply,
+            messages=result.state["messages"],
+            document=result.state.get("document"),
+            subagents=list(result.state.get("subagents") or []),
+            context=dict(result.state.get("context") or {}),
+            history_cutoff=float(result.state.get("history_cutoff") or 0.0),
+            metadata=dict(result.state.get("metadata") or {}),
+            last_session_id=transcript.session_id,
+        )
+        self.resumable.put(thread)
+        transcript.event(
+            "thread_saved", thread_id=thread.thread_id, turn=thread.turn, messages=len(thread.messages),
+            subagents=len(thread.subagents), prompt_tokens=thread.prompt_tokens,
+            compaction_count=thread.compaction_count,
+        )
+        return thread.thread_id
 
     def _build_session_digest(
         self,
@@ -1196,9 +1307,13 @@ class AiHelpService:
         has_private = transcript.used_tool("get_town_bot_state") or any(
             entry.get("private_data") for entry in subagents
         )
+        thread_id = getattr(result, "thread_id", None) or transcript.header.get("thread_id")
+        turn = getattr(result, "turn", None) if getattr(result, "thread_id", None) else transcript.header.get("turn")
         return SessionDigest(
             session_id=transcript.session_id,
             trigger="ask",
+            thread_id=thread_id,
+            turn=int(turn) if isinstance(turn, int) else None,
             started_at=transcript.started.isoformat(),
             finished_at=datetime.now(UTC).isoformat(),
             channel_name=ctx.channel_name,

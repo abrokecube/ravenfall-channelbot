@@ -531,7 +531,7 @@ class ServiceHistoryIntegrationTests(AsyncTestCase):
         transcript_path = next((self.base / "logs").rglob(f"*_{first.session_id}.jsonl"))
         records = [json.loads(line) for line in transcript_path.read_text(encoding="utf-8").splitlines()]
         kinds = [r["kind"] for r in records]
-        self.assertEqual(kinds, ["header", "tool_call", "side_effect", "session_digest", "footer"])
+        self.assertEqual(kinds, ["header", "tool_call", "side_effect", "thread_saved", "session_digest", "footer"])
         digest_record = next(r for r in records if r["kind"] == "session_digest")
         self.assertEqual(digest_record["channel_id"], "100")
         self.assertEqual(digest_record["caller_user_id"], "1001")

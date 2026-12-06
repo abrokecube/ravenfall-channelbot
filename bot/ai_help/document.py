@@ -20,6 +20,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from bot.ai_help.client import (
+    ContextTracker,
     OpenCodeGoClient,
     ToolError,
     summarize_overflow_paste,
@@ -202,6 +203,48 @@ class DraftDocument:
         self._last_edited_by: str | None = None
         self._last_edit_token: str | None = None
         self.published_url: str | None = None
+        self.published_version: int | None = None
+
+    def to_state(self) -> dict[str, Any]:
+        """The document's state as JSON-safe data, for a saved `!ask` thread."""
+        with self._lock:
+            return {
+                "title": self._title,
+                "content": self._content,
+                "version": self._version,
+                "last_edited_by": self._last_edited_by,
+                "published_url": self.published_url,
+                "published_version": self.published_version,
+            }
+
+    @classmethod
+    def from_state(cls, state: dict[str, Any] | None) -> DraftDocument:
+        """Rebuild a document saved by `to_state` (an empty one for None).
+
+        Args:
+            state: The saved state.
+
+        Returns:
+            The restored document.
+        """
+        doc = cls()
+        if not state:
+            return doc
+        doc._title = str(state.get("title") or "")
+        doc._content = str(state.get("content") or "")
+        doc._version = int(state.get("version") or 0)
+        edited_by = state.get("last_edited_by")
+        doc._last_edited_by = str(edited_by) if edited_by else None
+        url = state.get("published_url")
+        doc.published_url = str(url) if url else None
+        published_version = state.get("published_version")
+        doc.published_version = int(published_version) if isinstance(published_version, int) else None
+        return doc
+
+    def unchanged_since_publish(self) -> bool:
+        """Whether the document was published and hasn't been edited since."""
+        with self._lock:
+            return self.published_url is not None and self.published_version == self._version
 
     @property
     def title(self) -> str:
@@ -634,6 +677,7 @@ async def finalize_document_reply(
     session_id: str | None = None,
     transcript: Transcript | None = None,
     agent: str = "agent",
+    context: ContextTracker | None = None,
 ) -> tuple[str, str | None]:
     """Publish the draft document (if non-empty) and prepare the final chat reply.
 
@@ -643,6 +687,9 @@ async def finalize_document_reply(
       `markdown=True`, substitutes `{{document_url}}` (or appends the URL if
       omitted), and condenses the chat reply without a second upload if it still
       exceeds 2 Twitch messages.
+    - If `doc` was already published (an earlier turn of a resumed `!ask`) and
+      hasn't changed since, nothing is uploaded again: `{{document_url}}` becomes
+      the earlier link, and the link isn't appended otherwise.
     - If `doc` is empty or cleared, strips any stray `{{document_url}}` and falls
       back to `summarize_overflow_paste` only when the chat reply itself overflows
       2 Twitch messages.
@@ -661,12 +708,17 @@ async def finalize_document_reply(
         session_id: Session id for routing/caching.
         transcript: Optional session transcript.
         agent: Agent name for transcript logging.
+        context: The conversation's tracker, for overflow condensation turns.
 
     Returns:
-        `(final_reply, paste_url)` where `paste_url` is None if no paste was uploaded.
+        `(final_reply, paste_url)` where `paste_url` is None if no paste was uploaded
+        (or, for an unchanged earlier document, its link wasn't used).
     """
     text = reply or ""
-    if doc is not None and not doc.is_empty() and paste is not None:
+    unchanged = doc is not None and not doc.is_empty() and doc.unchanged_since_publish()
+    if unchanged and doc is not None and doc.published_url and _PLACEHOLDER_RE.search(text):
+        return _PLACEHOLDER_RE.sub(doc.published_url, text), doc.published_url
+    if doc is not None and not doc.is_empty() and paste is not None and not unchanged:
         title = normalize_title(doc.title) or normalize_title(fallback_title) or "Document"
         content = doc.content
         url: str | None = None
@@ -678,6 +730,7 @@ async def finalize_document_reply(
 
         if url:
             doc.published_url = url
+            doc.published_version = doc.version
             if transcript is not None:
                 transcript.side_effect(
                     "paste",
@@ -705,6 +758,7 @@ async def finalize_document_reply(
                     session_id=session_id,
                     transcript=transcript,
                     agent=agent,
+                    context=context,
                 )
             return final_text, url
 
@@ -738,6 +792,7 @@ async def finalize_document_reply(
             session_id=session_id,
             transcript=transcript,
             agent=agent,
+            context=context,
         )
         if url:
             return summary, url

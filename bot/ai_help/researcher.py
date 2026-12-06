@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable, Literal
 from rapidfuzz import fuzz
 
 from bot.ai_help.client import OpenCodeGoClient, ToolError, run_agent_loop
+from bot.ai_help.compaction import DEFAULT_CONTEXT_LIMIT_TOKENS, RESEARCHER_COMPACTION_PROMPT, ContextTracker
 from bot.ai_help.document import (
     BORKEDBIN_MARKDOWN_GUIDE,
     PLAYER_TERMS_GUIDE,
@@ -994,6 +995,8 @@ class CodeResearcher:
         transcripts_dir: Where research transcripts go.
         data_agent: Optional DataAgent whose read-only live-data tools the
             researcher also gets (for hybrid live-state + code-mechanic jobs).
+        context_limit: Compact a job's conversation before a request estimated at
+            this many tokens or more (0 disables compaction).
     """
 
     def __init__(
@@ -1011,10 +1014,12 @@ class CodeResearcher:
         steps_per_steer: int = RESEARCHER_STEPS_PER_STEER,
         transcripts_dir: str | None = None,
         data_agent: DataAgent | None = None,
+        context_limit: int = DEFAULT_CONTEXT_LIMIT_TOKENS,
     ):
         self.client = client
         self.model = model
         self.kb = kb
+        self.context_limit = context_limit
         self.sandbox = sandbox
         self.versions = versions
         self.paste = paste
@@ -1346,6 +1351,10 @@ class CodeResearcher:
         )
         answer = ""
         outcome = "answered"
+        # One tracker for the whole job: the main loop, the wrap-up note loop and the
+        # overflow summary share the conversation. `session.read_files` (used for the
+        # citation checks) lives in Python, so compaction never loses it.
+        context = ContextTracker(agent="researcher", prompt=RESEARCHER_COMPACTION_PROMPT, limit=self.context_limit)
         try:
             answer = await run_agent_loop(
                 self.client,
@@ -1359,6 +1368,7 @@ class CodeResearcher:
                 name_results=True,
                 drain_steer=job.drain_steers,
                 steps_per_steer=self.steps_per_steer,
+                context=context,
             )
             has_code_read = any(f.startswith(CODE_SOURCE_PREFIXES) for f in session.read_files)
             if answer and not state["notes_written"] and has_code_read:
@@ -1387,6 +1397,7 @@ class CodeResearcher:
                         session_id=f"research-{job.id}",
                         transcript=transcript,
                         agent="researcher",
+                        context=context,
                     )
                 except Exception:
                     logger.warning("Researcher wrap-up kb_write_note failed for job %s", job.id, exc_info=True)
@@ -1415,6 +1426,7 @@ class CodeResearcher:
                     session_id=f"research-{job.id}",
                     transcript=transcript,
                     agent="researcher",
+                    context=context,
                 )
                 if paste_url:
                     state["pastes"] += 1
