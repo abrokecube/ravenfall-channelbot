@@ -66,9 +66,9 @@ from sqlalchemy import select
 
 logger = logging.getLogger(__name__)
 
-RAID_SCROLL_SIZE = 3
-DUNGEON_SCROLL_SIZE = 5
-MAX_QUEUE_SIZE = 20
+RAID_SCROLL_SIZE = 2
+DUNGEON_SCROLL_SIZE = 8
+MAX_QUEUE_SIZE = 16
 NON_MOD_MAX_BATCH_SCROLLS = 99
 
 # Held from checking a balance until it is deducted, so that a user can't spend it twice
