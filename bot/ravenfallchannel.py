@@ -81,6 +81,7 @@ logger = logging.getLogger(__name__)
 
 MAX_RETRIES = 3  # Maximum number of restart attempts before giving up
 RETRY_WINDOW = 3 * 60  # Number of seconds to wait before resetting attempt counter
+GAME_SILENCE_RESTART_SECONDS = 5 * 60  # Restart a town whose session query has failed for this long
 MAX_DUNGEON_LENGTH = 15 * 60
 DUNGEON_SUB_EVENTS = (
     RFChannelSubEvent.DUNGEON_PREPARE,
@@ -231,6 +232,7 @@ class RFChannel:
         self.is_monitoring = False  # Whether we're currently monitoring a command
         self.current_monitor = None  # Current monitor info if monitoring
         self.ravenbot_restart_attempts = {'count': 0, 'last_attempt': 0}  # Track restart attempts
+        self.last_game_answer = time.time()  # Last successful session query, or the end of a restart
         self.ravenfall_restart_attempts = 0
         self.restart_future = None  # Current restart future if any
 
@@ -1603,9 +1605,11 @@ class RFChannel:
     @routine(delta=timedelta(seconds=20), max_attempts=99999)
     async def auto_restart_routine(self):
         if self in self.manager.town_shutdown.held:
+            self.last_game_answer = time.time()
             return
         if self.channel_restart_lock.locked():
             async with self.channel_restart_lock:
+                self.last_game_answer = time.time()
                 return
         game_session: GameSession = await self.get_query("select * from session", 5)
         if not game_session:
@@ -1618,13 +1622,18 @@ class RFChannel:
             game_session = await self.get_query("select * from session", 10)
         uptime = None
         if game_session:
+            self.last_game_answer = time.time()
             uptime = game_session['secondssincestart']
             self.manager.game_updater.note_version(self, game_session.get('gameversion'))
         if uptime is None:
-            # A failed query no longer restarts the town: the query server fails
-            # on its own while the game is fine. The RavenBot watchdog still
-            # restarts a town that stops answering commands.
-            logger.warning(f"{self.channel_name} seems to be offline (session query failed)")
+            # The query server can fail on its own while the game is fine, so
+            # only restart once the game hasn't answered for a while.
+            silent_for = time.time() - self.last_game_answer
+            if silent_for >= GAME_SILENCE_RESTART_SECONDS:
+                logger.warning(f"{self.channel_name} hasn't answered a query for {silent_for:.0f} s, restarting")
+                self.queue_restart(2, label="Ravenfall hasn't answered for 5 minutes", reason=RestartReason.UNRESPONSIVE)
+            else:
+                logger.warning(f"{self.channel_name} seems to be offline (session query failed, silent for {silent_for:.0f} s)")
             return
 
         if not self.auto_restart:
