@@ -66,8 +66,8 @@ from sqlalchemy import select
 
 logger = logging.getLogger(__name__)
 
-RAID_SCROLL_SIZE = 3
-DUNGEON_SCROLL_SIZE = 5
+RAID_SCROLL_SIZE = 2
+DUNGEON_SCROLL_SIZE = 8
 MAX_QUEUE_SIZE = 20
 NON_MOD_MAX_BATCH_SCROLLS = 99
 
@@ -107,7 +107,7 @@ class RedeemRFCog(Cog):
     Manages stock queries and redeem handlers that give coins, items or credits.
     """
 
-    help_doc = """
+    help_doc = f"""
     **Item Credits**
 
     - Earn credits passively by idling in a town's Twitch chat, or through Channel Point redeems (*Get N item credits* and *lurking*).
@@ -122,7 +122,7 @@ class RedeemRFCog(Cog):
 
     - Queue dungeon or raid scrolls with `!queuescroll <dungeon|raid> [count]` (alias `!qs`) or via Channel Point redeems.
     - **Cost:** 80 item credits per queued scroll. The first scroll queued when the queue is empty and no event is running is free.
-    - **Limits:** Up to 20 scrolls in the queue at once, capped by the town's available scroll stock.
+    - **Limits:** Queue capacity is {MAX_QUEUE_SIZE} units ({RAID_SCROLL_SIZE} units per raid scroll, {DUNGEON_SCROLL_SIZE} units per dungeon scroll), capped by the town's available scroll stock.
     - **Execution:** Scrolls fire automatically one by one when no event, restart, or shutdown is active. If stock runs out before a scroll fires, it is automatically refunded.
     - **Refunds:** `!qs refund` removes and refunds all credit-paid scrolls you have waiting in the queue (not the scroll currently firing, free scrolls, or Channel Point redeems).
     """

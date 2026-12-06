@@ -362,8 +362,8 @@ Commands are in `bot/cogs/redeem_rf.py`; the queue is in `RFChannel`.
 
 Entry points: the "Queue Dungeon scroll" and "Queue Raid scroll" redeems, and
 `queuescroll`. Limits are the constants at the top of `redeem_rf.py`
-(`RAID_SCROLL_SIZE`, `DUNGEON_SCROLL_SIZE`, `MAX_QUEUE_SIZE`,
-`NON_MOD_MAX_BATCH_SCROLLS`), and credit costs are set in `_queue_scrolls`. The first
+(`RAID_SCROLL_SIZE` = 2, `DUNGEON_SCROLL_SIZE` = 8, `MAX_QUEUE_SIZE` = 20,
+`NON_MOD_MAX_BATCH_SCROLLS` = 99), and credit costs are set in `_queue_scrolls`. The first
 scroll into an empty queue with no event running is free. `add_scroll_to_queue` raises `OutOfStockError` when the queue
 already holds all the town's stock.
 
