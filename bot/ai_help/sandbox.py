@@ -373,19 +373,29 @@ _COMPUTE_BASE = (
     "Values: numbers, strings, True/False/None, lists, dicts (tuples and sets become lists). No "
     "class, with, global, yield, other modules, or attributes besides those listed.\n"
     "Builtins: abs round min max sum len int float str bool list tuple dict set sorted reversed "
-    "range zip enumerate any all filter map divmod pow chr ord isinstance next print. "
+    "range zip enumerate any all filter map divmod pow chr ord isinstance next print repr type; "
+    "table(rows, headers=) makes a Markdown table from lists or dicts. "
     "sorted/min/max take key= and reverse=/default=.\n"
     "Methods: str lower upper title capitalize strip lstrip rstrip split rsplit splitlines join "
-    "replace startswith endswith count find isdigit isalpha isalnum ljust rjust center zfill; "
-    "list index count append extend insert pop remove sort(key=, reverse=) reverse copy; dict get "
-    "keys values items pop setdefault update copy. No str.format or %; use f-strings.\n"
+    "replace startswith endswith count find isdigit isalpha isalnum ljust rjust center zfill "
+    "format ({{}}, {{0}}, {{name}} fields); list index count append extend insert pop remove "
+    "sort(key=, reverse=) reverse copy; dict get keys values items pop setdefault update copy "
+    "most_common(n). No % formatting.\n"
     "Modules (import is optional): math.*; random: random uniform randint randrange choice "
-    "choices(xs, weights, k=) sample(xs, k) shuffle(xs) (returns a copy); statistics: mean fmean "
+    "choices(xs, weights, k=) sample(xs, k) shuffle(xs) (returns a copy) seed(n) (each run is "
+    "seeded; the output gives the seed when random was used); statistics: mean fmean "
     "median mode stdev pstdev variance pvariance quantiles(xs, n=); itertools: accumulate "
     "combinations permutations product(repeat=) chain pairwise; time: now() (unix seconds), "
-    "parse(iso) -> seconds, iso(seconds), since(t), until(t), duration(seconds) -> '3h 12m'; "
+    "parse(iso) -> seconds, iso(seconds), since(t), until(t), duration(seconds) -> '3h 12m', "
+    "weekday(t), day_start(t) (UTC); collections: Counter(xs) (a dict of counts, most common "
+    "first); re: search match fullmatch findall finditer split sub escape, flags= re.I re.M re.S "
+    "(a match is a dict m[0], m[1], m['name'] with .group() .groups() .start() .span()); json: "
+    "dumps(x, indent=) loads(s); bisect: bisect_left bisect_right insort (key=); functools: "
+    "reduce; copy: copy deepcopy; "
     "game: exp_for_level(n) (exp from level n-1 to n), exp_between(a, b) (exp from the start of "
-    "level a to level b), item_value(name) (credit value or None), max_level.\n"
+    "level a to level b), exp_to_next(n) (exp from level n to n+1), level_for_exp(exp, start=1) "
+    "(highest level reached from the start of level start), item_value(name) (credit value or "
+    "None), max_level.\n"
     "Examples:\n"
     "- random.choice(['ana', 'bob', 'cy'])\n"
     "- price = 1200; qty = 7; f'{{qty}} x {{price:,}} = {{price * qty:,}}'\n"
@@ -394,7 +404,7 @@ _COMPUTE_BASE = (
 _COMPUTE_RESULTS = (
     "- sorted(r2['players'], key=lambda p: p['level'], reverse=True)[:5]\n"
     "- counts = {{}}\n  for p in r2['players']:\n      counts[p['skill']] = counts.get(p['skill'], 0) + 1\n  counts\n"
-    "Earlier data and KB tool results are named [r1], [r2], ... in their output; use them in a "
+    "Earlier JSON tool results are named [r1], [r2], ... in their output; use them in a "
     "script by name (r2['players']) instead of copying numbers. Only your own results are visible.\n"
 )
 _COMPUTE_PLAIN = (
@@ -402,7 +412,6 @@ _COMPUTE_PLAIN = (
     "sorted(players, key=lambda p: p['level'], reverse=True)[:5]\n"
 )
 MAX_OUTPUT_CHARS = lang.MAX_OUTPUT_CHARS
-_COMPUTE_END = f"Output is cut at {MAX_OUTPUT_CHARS} characters."
 
 
 def _configured_timeout() -> float:
@@ -414,7 +423,9 @@ def _configured_timeout() -> float:
         return 60.0
 
 
-def make_compute_tool(*, results: bool = False, pool: ComputePool | None = None) -> Tool:
+def make_compute_tool(
+    *, results: bool = False, pool: ComputePool | None = None, max_output: int | None = None,
+) -> Tool:
     """Build the `compute` tool shared by the orchestrator, researcher and data agents.
 
     It is the closest thing to a script tool any agent gets, and it still runs no Python:
@@ -425,6 +436,8 @@ def make_compute_tool(*, results: bool = False, pool: ComputePool | None = None)
         results: Whether the calling agent's loop names its tool results (`r1`, ...), so
             the description may mention them and scripts may read them.
         pool: The worker pool; `get_pool()` when omitted.
+        max_output: Where the result and printed text are cut, in characters;
+            `MAX_OUTPUT_CHARS` when omitted.
 
     Returns:
         A `Tool` named `"compute"` taking one `expression` string. The agent loops still
@@ -437,7 +450,9 @@ def make_compute_tool(*, results: bool = False, pool: ComputePool | None = None)
             store = TOOL_RESULTS.get() or {}
             named = {name: store[name] for name in set(_RESULT_REF.findall(str(expression))) if name in store}
         try:
-            return await runner.run(expression, named or None)
+            if max_output is None:
+                return await runner.run(expression, named or None)
+            return await runner.run(expression, named or None, max_output=max_output)
         except ComputeError as e:
             raise MathError(str(e)) from None
 
@@ -445,7 +460,7 @@ def make_compute_tool(*, results: bool = False, pool: ComputePool | None = None)
     description = (
         _COMPUTE_BASE.format(timeout=f"{timeout:g}")
         + (_COMPUTE_RESULTS if results else _COMPUTE_PLAIN).format()
-        + _COMPUTE_END
+        + f"Output is cut at {max_output or MAX_OUTPUT_CHARS} characters."
     )
     return Tool(
         "compute",

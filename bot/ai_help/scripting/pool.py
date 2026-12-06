@@ -217,10 +217,19 @@ class ComputePool:
 
     # Jobs
 
-    def run_sync(self, script: str, results: dict[str, Any] | None, cancel: threading.Event | None = None) -> dict[str, str]:
+    def run_sync(
+        self,
+        script: str,
+        results: dict[str, Any] | None,
+        cancel: threading.Event | None = None,
+        max_output: int | None = None,
+    ) -> dict[str, str]:
         """Runs one script, blocking the calling thread. See `run`."""
         cancel = cancel or threading.Event()
-        payload = json.dumps({"script": script, "results": results})
+        job: dict[str, Any] = {"script": script, "results": results}
+        if max_output is not None:
+            job["max_output"] = max_output
+        payload = json.dumps(job)
         with self._lock:
             if self._closed:
                 raise ComputeError("The compute pool is shut down")
@@ -283,11 +292,20 @@ class ComputePool:
         finally:
             self._checkin(worker, healthy)
 
-    async def run(self, script: str, results: dict[str, Any] | None = None) -> dict[str, str]:
+    async def run(
+        self, script: str, results: dict[str, Any] | None = None, max_output: int | None = None,
+    ) -> dict[str, str]:
         """Runs a script in a worker without blocking the event loop.
 
+        Args:
+            script: The script text.
+            results: Named tool results (`r1`, ...) the script may read.
+            max_output: Where to cut the result and printed text; `lang.MAX_OUTPUT_CHARS`
+                when omitted.
+
         Returns:
-            The worker's output: `{"result": repr}` and/or `{"printed": text}`.
+            The worker's output: `{"result": repr}` and/or `{"printed": text}`, plus
+            `{"random_seed": ...}` when the script drew random numbers.
 
         Raises:
             ComputeError: The script failed or was refused, went over a limit, or the
@@ -295,7 +313,7 @@ class ComputePool:
         """
         cancel = threading.Event()
         try:
-            return await asyncio.to_thread(self.run_sync, script, results, cancel)
+            return await asyncio.to_thread(self.run_sync, script, results, cancel, max_output)
         except asyncio.CancelledError:
             cancel.set()
             raise

@@ -8,8 +8,10 @@ Protocol, one JSON object per line:
 - stdin, first line: {"exp_for_level": [...], "item_values": {...}, "hard_timeout": seconds,
   "max_memory_bytes": bytes} (the `game.*` tables, and the limits at which the worker exits
   on its own with `EXIT_TIMEOUT` or `EXIT_MEMORY`, in case the pool can't kill it)
-- stdin, then one job per line: {"script": str, "results": {name: value} | null}
-- stdout, one reply per job: {"ok": true, "output": {"result"?: str, "printed"?: str}}
+- stdin, then one job per line: {"script": str, "results": {name: value} | null,
+  "max_output"?: chars}
+- stdout, one reply per job: {"ok": true, "output": {"result"?: str, "printed"?: str,
+  "random_seed"?: str}}
   or {"ok": false, "error": str}
 """
 
@@ -30,6 +32,9 @@ import lang  # noqa: E402
 RECURSION_LIMIT = 50_000
 THREAD_STACK_BYTES = 128 * 1024 * 1024  # the largest Windows accepts is just under 256 MB
 
+
+# The largest output cap a job may ask for.
+MAX_OUTPUT_LIMIT = 50_000
 
 EXIT_TIMEOUT = 3
 EXIT_MEMORY = 4
@@ -112,7 +117,10 @@ def handle(line: str) -> dict:
     try:
         job = json.loads(line)
         result = lang.run_script(job["script"], job.get("results") or None)
-        return {"ok": True, "output": lang.format_output(result)}
+        max_output = job.get("max_output")
+        if not isinstance(max_output, int) or not 0 < max_output <= MAX_OUTPUT_LIMIT:
+            max_output = lang.MAX_OUTPUT_CHARS
+        return {"ok": True, "output": lang.format_output(result, max_output)}
     except lang.ScriptError as e:
         return {"ok": False, "error": str(e)}
     except MemoryError:

@@ -227,7 +227,9 @@ class SafeEvalTests(unittest.TestCase):
         for expr in (
             "random.choice([])",
             "random.sample([1, 2], 3)",
-            "random.seed(1)",
+            "random.seed(1.5)",
+            "random.seed('a')",
+            "random.seed(2 ** 300)",
             "random.choice('abc')",
             "random.randint(1, 6, k=2)",
             "random.choices([1], k=10 ** 9)",
@@ -465,8 +467,7 @@ class SafeEvalDataTests(unittest.TestCase):
             "xs = [1]; xs.clear()",
             "d = {'a': 1}; d.popitem()",
             "'abc'.encode()",
-            "'abc'.format()",
-            "'{}'.format(1)",
+            "'abc'.encode('utf-8')",
             "'abc'.__class__",
             "'abc'.__class__.__mro__",
             "'x'.__class__()",
@@ -555,6 +556,12 @@ class SafeEvalDataTests(unittest.TestCase):
         self.assertTrue(out.endswith(f"{full} chars total)"))
         self.assertLessEqual(len(out), MAX_OUTPUT_CHARS + 60)
         self.assertEqual(asyncio.run(tool.handler(expression="1 + 1")), {"result": "2"})
+        wide = make_compute_tool(max_output=16_000)
+        out = asyncio.run(wide.handler(expression="list(range(5000))"))["result"]
+        self.assertGreater(len(out), MAX_OUTPUT_CHARS + 60)
+        self.assertLessEqual(len(out), 16_000 + 60)
+        self.assertIn("Output is cut at 16000 characters", wide.description)
+        self.assertIn(f"Output is cut at {MAX_OUTPUT_CHARS} characters", tool.description)
 
     def test_compute_tool_reads_loop_results_only_when_enabled(self):
         token = TOOL_RESULTS.set({"r1": {"total": 3}})
@@ -893,6 +900,154 @@ class ScriptModuleTests(unittest.TestCase):
             with self.subTest(expr=expr), self.assertRaises(MathError):
                 safe_eval(expr)
 
+    def test_game_level_helpers(self):
+        from ravenpy import experience_for_level
+
+        self.assertEqual(safe_eval("game.exp_to_next(1)"), experience_for_level(2))
+        self.assertEqual(safe_eval("game.exp_to_next(998)"), experience_for_level(999))
+        self.assertEqual(safe_eval("game.level_for_exp(game.exp_between(1, 50))"), 50)
+        self.assertEqual(safe_eval("game.level_for_exp(game.exp_between(1, 50) - 1)"), 49)
+        self.assertEqual(safe_eval("game.level_for_exp(0, start=10)"), 10)
+        self.assertEqual(safe_eval("game.level_for_exp(10 ** 30)"), 999)
+        self.assertTrue(safe_eval(
+            "L = game.level_for_exp(123456, start=7)\n"
+            "game.exp_between(7, L) <= 123456 < game.exp_between(7, L + 1)"
+        ))
+        for expr in ("game.exp_to_next(999)", "game.level_for_exp(-1)", "game.level_for_exp(5, start=0)"):
+            with self.subTest(expr=expr), self.assertRaises(MathError):
+                safe_eval(expr)
+
+    def test_time_days(self):
+        self.assertEqual(safe_eval("time.weekday('2026-12-06T23:59:00Z')"), "Sunday")
+        self.assertEqual(safe_eval("time.day_start('2026-12-06T10:30:00Z')"), safe_eval("time.parse('2026-12-06')"))
+        self.assertIsInstance(safe_eval("time.weekday()"), str)
+
+    def test_seed(self):
+        self.assertTrue(safe_eval("random.seed(5); a = random.random(); random.seed(5); a == random.random()"))
+        self.assertEqual(safe_eval("random.seed(7); random.randint(1, 10 ** 9)"),
+                         safe_eval("random.seed(7); random.randint(1, 10 ** 9)"))
+        result = lang.run_script("random.randint(1, 10 ** 9)")
+        self.assertIsNotNone(result.seed)
+        out = lang.format_output(result)
+        self.assertIn(f"random.seed({result.seed})", out["random_seed"])
+        # The reported seed repeats the run
+        again = lang.run_script(f"random.seed({result.seed})\nrandom.randint(1, 10 ** 9)")
+        self.assertEqual(again.value, result.value)
+        # No seed is reported when nothing random was used, and a seed doesn't carry over
+        self.assertNotIn("random_seed", lang.format_output(lang.run_script("1 + 1")))
+        lang.run_script("random.seed(1)")
+        self.assertIsNone(lang.run_script("1").seed)
+        firsts = {lang.run_script("random.random()").value for _ in range(3)}
+        self.assertEqual(len(firsts), 3)
+
+    def test_collections(self):
+        self.assertEqual(safe_eval("collections.Counter('abracadabra')"), {"a": 5, "b": 2, "r": 2, "c": 1, "d": 1})
+        self.assertEqual(list(safe_eval("collections.Counter(['x', 'y', 'y'])")), ["y", "x"])
+        self.assertEqual(safe_eval("from collections import Counter\nCounter([1, 2, 2]).most_common(1)"), [[2, 2]])
+        self.assertEqual(safe_eval("{'a': 1, 'b': 3}.most_common()"), [["b", 3], ["a", 1]])
+        self.assertEqual(safe_eval("collections.Counter({'a': 2, 'b': 5})"), {"b": 5, "a": 2})
+        self.assertEqual(safe_eval("collections.Counter()"), {})
+        for expr in ("collections.Counter([[1]])", "collections.Counter({'a': 'x'})", "collections.deque([1])",
+                     "collections.defaultdict(list)"):
+            with self.subTest(expr=expr), self.assertRaises(MathError):
+                safe_eval(expr)
+
+    def test_re(self):
+        cases = {
+            r"re.findall(r'\d+', 'a1 b22 c333')": ["1", "22", "333"],
+            r"re.findall(r'(\w)=(\d)', 'a=1 b=2')": [["a", "1"], ["b", "2"]],
+            r"m = re.search(r'(\d+)-(?P<b>\d+)', 'part 6-2'); [m[0], m[1], m['b'], m.group(2), m.group(1, 2)]":
+                ["6-2", "6", "2", "2", ["6", "2"]],
+            r"m = re.search(r'(\d+)-(?P<b>\d+)', 'part 6-2'); [m.groups(), m.groupdict(), m.span(), m.start('b'), m.end()]":
+                [["6", "2"], {"b": "2"}, [5, 8], 7, 8],
+            r"re.search(r'x(y)?', 'x').groups('-')": ["-"],
+            r"re.search('z', 'abc')": None,
+            r"re.match('b', 'abc')": None,
+            r"re.fullmatch(r'\d+', '123')[0]": "123",
+            r"[m[0] for m in re.finditer(r'\d', 'a1b2')]": ["1", "2"],
+            r"re.split(r',\s*', 'a, b,c')": ["a", "b", "c"],
+            r"re.split(',', 'a,b,c', maxsplit=1)": ["a", "b,c"],
+            r"re.sub(r'(a)', r'<\1>', 'banana', count=2)": "b<a>n<a>na",
+            r"re.sub(r'(?P<d>\d)', r'[\g<d>]', 'a1')": "a[1]",
+            r"re.sub(r'\d', lambda m: str(int(m[0]) * 2), 'a1b2')": "a2b4",
+            r"re.findall('a', 'aA', flags=re.I)": ["a", "A"],
+            "from re import IGNORECASE\nre.findall('A', 'aA', flags=IGNORECASE)": ["a", "A"],
+            r"re.findall('^b', 'a\nb', flags=re.M | re.S)": ["b"],
+            "[5 | 2, 6 & 3, 6 ^ 3]": [7, 2, 5],
+            r"re.escape('a.b')": r"a\.b",
+            r"m = re.search('(a)', 'a'); n = copy.copy(m); n.group(1)": "a",
+            r"isinstance(re.search('a', 'a'), dict)": True,
+        }
+        for expr, expected in cases.items():
+            with self.subTest(expr=expr):
+                self.assertEqual(safe_eval(expr), expected)
+        for expr in (
+            "re.compile('a')", "re.search('(', 'a')", "re.search('a', 'a', flags=re.VERBOSE)",
+            "re.search('a', 'a', flags=256)", "re.search('a' * 1001, 'a')", "re.search('a', 5)",
+            "re.sub('', 'x' * 5000, 'a' * 5)", r"re.sub('a', r'\9', 'a')", "re.sub('a', lambda m: 1, 'a')",
+            "re.search('a', 'a').group(3)", "re.search('a', 'a').__class__", "re.search('a', 'a').re",
+        ):
+            with self.subTest(expr=expr), self.assertRaises(MathError):
+                safe_eval(expr)
+
+    def test_json_bisect_functools_copy(self):
+        cases = {
+            "json.loads(json.dumps({'a': [1, 2.5, None, True]}))": {"a": [1, 2.5, None, True]},
+            "json.dumps({'b': 1, 'a': 2}, sort_keys=True)": '{"a": 2, "b": 1}',
+            "json.dumps([1], indent=2)": "[\n  1\n]",
+            "json.loads('\"é\"')": "é",
+            "xs = [1, 3, 5]; [bisect.bisect_left(xs, 3), bisect.bisect_right(xs, 3), bisect.bisect(xs, 4)]": [1, 2, 2],
+            "xs = [1, 3, 5]; bisect.insort(xs, 4); xs": [1, 3, 4, 5],
+            "ps = [[1, 'a'], [5, 'b']]; bisect.bisect_left(ps, 3, key=lambda p: p[0])": 1,
+            "functools.reduce(lambda a, b: a * b, [1, 2, 3, 4])": 24,
+            "functools.reduce(lambda a, b: a + b, [], 7)": 7,
+            "xs = [[1]]; ys = copy.deepcopy(xs); ys[0].append(2); [xs, ys]": [[[1]], [[1, 2]]],
+            "xs = [[1]]; ys = copy.copy(xs); ys[0].append(2); xs": [[1, 2]],
+            "f = copy.deepcopy([abs, lambda x: x]); f[0](-2) + f[1](1)": 3,
+        }
+        for expr, expected in cases.items():
+            with self.subTest(expr=expr):
+                self.assertEqual(safe_eval(expr), expected)
+        for expr in (
+            "json.loads('[' * 200 + ']' * 200)", "json.loads('nope')", "json.dumps([abs])", "json.dumps(1, indent=99)",
+            "xs = [1]; xs.append(xs); json.dumps(xs)", "bisect.bisect_left('abc', 'b')", "bisect.insort('ab', 'c')", "1.5 | 2", "'a' | 'b'", "1 << 5",
+            "functools.reduce(lambda a, b: a, [])", "functools.reduce(1, [1])", "functools.lru_cache(abs)",
+            "copy = 1",
+        ):
+            with self.subTest(expr=expr), self.assertRaises(MathError):
+                safe_eval(expr)
+
+    def test_repr_type_table_format(self):
+        cases = {
+            "repr('a')": "'a'",
+            "repr([1, 'b'])": "[1, 'b']",
+            "[type(1) == int, type(1.5) == float, type(True) == bool, type('') == str]": [True] * 4,
+            "[type([]) == list, type((1,)) == list, type({}) == dict, type(None), type(abs), type(lambda: 1)]":
+                [True, True, True, "NoneType", "function", "function"],
+            "isinstance(2, type(1))": True,
+            "table([['name', 'n'], ['a', 1], ['b', 22]])": "| name | n |\n| --- | ---: |\n| a | 1 |\n| b | 22 |",
+            "table([{'name': 'a|b', 'n': 1}, {'name': 'c', 'x': None}])":
+                "| name | n | x |\n| --- | ---: | --- |\n| a\\|b | 1 |  |\n| c |  |  |",
+            "table([[1]], headers=['h'])": "| h |\n| ---: |\n| 1 |",
+            "table([], headers=['a', 'b'])": "| a | b |\n| --- | --- |",
+            "table([['a', 'b'], [1]])": "| a | b |\n| ---: | --- |\n| 1 |  |",
+            "'{} has {n:,} exp ({:.1%})'.format('ana', 0.256, n=12345)": "ana has 12,345 exp (25.6%)",
+            "'{1}{0}{1}'.format('a', 'b')": "bab",
+            "'{{}} {x!s:>3}'.format(x=1)": "{}   1",
+            "'abc'.format()": "abc",
+        }
+        for expr, expected in cases.items():
+            with self.subTest(expr=expr):
+                self.assertEqual(safe_eval(expr), expected)
+        for expr in (
+            "table([['a'], [1, 2]])", "table([])", "table(5)", "table([[]])",
+            "'{0.__class__}'.format(1)", "'{0[0]}'.format([1])", "'{!r}'.format(1)", "'{:{}}'.format(1, 5)",
+            "'{}{0}'.format(1)", "'{}{}'.format(1)", "'{x}'.format(y=1)", "'{_x}'.format(_x=1)", "'{:abc}'.format(1)",
+            "'{:>200}'.format(1)", "'{}'.format('a' * 6000) + 'b' * 6000", "'{'.format(1)",
+        ):
+            with self.subTest(expr=expr), self.assertRaises(MathError):
+                safe_eval(expr)
+
     def test_modules_are_not_values(self):
         for expr in ("math", "x = random", "[time]", "game = 1", "statistics.__name__"):
             with self.subTest(expr=expr), self.assertRaises(MathError):
@@ -983,6 +1138,17 @@ class ComputePoolTests(AsyncTestCase):
         tool = make_compute_tool(pool=self.pool)
         self.assertEqual(await tool.handler(expression="1 + 1"), {"result": "2"})
         self.assertIn("2 seconds", tool.description)
+
+    async def test_worker_reports_seed_and_honours_output_cap(self):
+        out = await self.pool.run("random.randint(1, 10 ** 9)")
+        seed = out["random_seed"].split()[0]
+        again = await self.pool.run(f"random.seed({seed})\nrandom.randint(1, 10 ** 9)")
+        self.assertEqual(again["result"], out["result"])
+        self.assertNotIn("random_seed", await self.pool.run("1"))
+        short = await self.pool.run("'x' * 20000")
+        long = await self.pool.run("'x' * 20000", max_output=30_000)
+        self.assertIn("truncated", short["result"])
+        self.assertEqual(long["result"], repr("x" * 20000))
 
     async def test_compute_tool_sends_only_referenced_results(self):
         sent = []

@@ -56,6 +56,8 @@ CODE_SOURCE_PREFIXES = tuple(f"{name}:" for name in REPO_NAMES)
 
 DEDUP_SIMILARITY = 88
 RESEARCHER_STEPS_PER_STEER = 4
+# The researcher's compute output cap: it builds full tables for KB notes.
+RESEARCHER_COMPUTE_OUTPUT = 16_000
 FAILED_REPLY = "Sorry, I couldn't finish looking into that. Try asking again later."
 _STOPWORDS = frozenset("a an the of to in on for how what is are does do i my me and or with check game code exact".split())
 
@@ -89,6 +91,8 @@ Rules:
 - Use compute for any calculation instead of doing it in your head, and for any random pick.
   It runs Python-like scripts (loops, functions), so you can port a formula from the source
   and check it over a range of inputs. game.exp_for_level/exp_between give the game's exp table.
+  JSON tool results are tagged [r1], [r2], ...; to count or compare src_grep hits, read them in
+  compute by name (r3['matches'], each with path, line and text) instead of copying them by hand.
 - Save your findings with kb_write_note under game/ (game mechanics) or bot/ (channelbot features)
   before you run out of tool turns. Notes need a clear title, a one-line summary, a concise Markdown
   body with the formulas and numbers written in plain player-friendly terms (keep file/class/function
@@ -1181,7 +1185,7 @@ class CodeResearcher:
             Tool("src_read", "Read numbered lines of a file (max 200 lines per call).",
                  {"type": "object", "properties": {"repo": repo, "path": string, "start_line": {"type": "integer"}, "end_line": {"type": "integer"}},
                   "required": ["repo", "path"]}, src_read),
-            make_compute_tool(),
+            make_compute_tool(results=True, max_output=RESEARCHER_COMPUTE_OUTPUT),
             Tool("kb_read", "Read a KB note.",
                  {"type": "object", "properties": {"path": string}, "required": ["path"]}, kb_read),
             Tool("kb_search", "Keyword search over KB notes.",
@@ -1352,6 +1356,7 @@ class CodeResearcher:
                 session_id=f"research-{job.id}",
                 transcript=transcript,
                 agent="researcher",
+                name_results=True,
                 drain_steer=job.drain_steers,
                 steps_per_steer=self.steps_per_steer,
             )

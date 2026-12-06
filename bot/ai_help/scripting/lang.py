@@ -24,13 +24,17 @@ This module uses only the standard library: `worker.py` loads it with `python -I
 from __future__ import annotations
 
 import ast
+import bisect
 import copy
+import functools
 import itertools
+import json
 import math
 import operator
 import random
 import re
 import statistics
+import string
 import textwrap
 import time as _time
 from dataclasses import dataclass
@@ -132,7 +136,12 @@ _BIN_OPS: dict[type, Callable[[Any, Any], Any]] = {
     ast.FloorDiv: operator.floordiv,
     ast.Mod: operator.mod,
     ast.Pow: operator.pow,
+    # On integers only (e.g. combining `re` flags); shifts stay refused
+    ast.BitOr: operator.or_,
+    ast.BitAnd: operator.and_,
+    ast.BitXor: operator.xor,
 }
+_BITWISE = (ast.BitOr, ast.BitAnd, ast.BitXor)
 _UNARY_OPS: dict[type, Callable[[Any], Any]] = {
     ast.UAdd: operator.pos,
     ast.USub: operator.neg,
@@ -159,6 +168,17 @@ _SCALARS = (str, int, float, bool, type(None))
 _TYPE_NAMES = {"int": int, "float": float, "str": str, "list": list, "dict": dict, "bool": bool}
 
 _RNG = random.Random()
+# Each run starts from a fresh seed, reported in the output when the script drew a random
+# number, so a run can be repeated with `random.seed(n)`. Workers run many scripts, so a
+# script's seed never carries over to the next.
+_RANDOM: dict[str, Any] = {"seed": None, "used": False}
+
+
+def _reset_random() -> None:
+    seed = random.SystemRandom().getrandbits(32)
+    _RNG.seed(seed)
+    _RANDOM["seed"] = seed
+    _RANDOM["used"] = False
 
 
 class _Builtin:
@@ -176,6 +196,9 @@ class _Builtin:
 
     def __repr__(self) -> str:
         return f"<builtin {self.name}>"
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> "_Builtin":
+        return self
 
 
 class _Function:
@@ -197,6 +220,9 @@ class _Function:
 
     def __repr__(self) -> str:
         return f"<function {self.name}>"
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> "_Function":
+        return self
 
 
 _CALLABLES = (_Builtin, _Function)
@@ -300,6 +326,23 @@ def _str_arg(value: Any) -> str:
 
 
 # random
+
+
+def _drawn(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """Marks the run as having used randomness, so its seed is reported."""
+    def wrapped(*args: Any, **kwargs: Any) -> Any:
+        _RANDOM["used"] = True
+        return fn(*args, **kwargs)
+    return wrapped
+
+
+def _seed(n: Any) -> None:
+    n = _int(n, "random.seed() takes an integer")
+    if n.bit_length() > 256:
+        raise _err("ValueError", "Seed too large")
+    _RNG.seed(n)
+    _RANDOM["seed"] = n
+    _RANDOM["used"] = True
 
 
 def _sample(population: Any, k: Any) -> list[Any]:
@@ -490,6 +533,75 @@ def _bool(x: Any = False) -> bool:
     return bool(x)
 
 
+def _repr(x: Any) -> str:
+    _weight(x)
+    return _check_size(repr(x))
+
+
+def _type(x: Any) -> Any:
+    """The builtin for the value's type (so `type(x) == list` works), or 'NoneType'/'function'."""
+    if x is None:
+        return "NoneType"
+    if isinstance(x, _CALLABLES):
+        return "function"
+    for name, kind in (("bool", bool), ("int", int), ("float", float), ("str", str), ("list", (list, tuple)), ("dict", dict)):
+        if isinstance(x, kind):
+            return _BUILTINS[name]
+    raise _err("TypeError", "Unknown value type")
+
+
+def _cell(value: Any) -> str:
+    text = "" if value is None else str(value)
+    return text.replace("\\", "\\\\").replace("|", "\\|").replace("\r", " ").replace("\n", " ")
+
+
+def _table(rows: Any, headers: Any = None) -> str:
+    """A Markdown pipe table from a list of lists or a list of dicts.
+
+    With lists and no `headers`, the first row is the header. With dicts, the headers are
+    the keys in first-seen order unless given. Columns of numbers are right-aligned.
+    """
+    rows = _seq(rows)
+    if rows and all(isinstance(r, dict) for r in rows):
+        if headers is None:
+            headers = list(dict.fromkeys(k for r in rows for k in r))
+        headers = _seq(headers)
+        body = [[r.get(_key(h)) for h in headers] for r in rows]
+    else:
+        if any(not isinstance(r, (list, tuple)) for r in rows):
+            raise _err("TypeError", "table() takes a list of lists or a list of dicts")
+        body = [list(r) for r in rows]
+        if headers is None:
+            if not body:
+                raise _err("ValueError", "table() needs headers or at least one row")
+            headers, body = body[0], body[1:]
+        headers = _seq(headers)
+    width = len(headers)
+    if width == 0:
+        raise _err("ValueError", "table() needs at least one column")
+    for r in body:
+        if len(r) > width:
+            raise _err("ValueError", f"A row has {len(r)} cells but there are {width} headers")
+        r.extend([None] * (width - len(r)))
+    numeric = [
+        any(r[i] is not None for r in body)
+        and all(r[i] is None or (isinstance(r[i], (int, float)) and not isinstance(r[i], bool)) for r in body)
+        for i in range(width)
+    ]
+    lines = [
+        "| " + " | ".join(_cell(h) for h in headers) + " |",
+        "| " + " | ".join("---:" if n else "---" for n in numeric) + " |",
+    ]
+    size = sum(map(len, lines))
+    for r in body:
+        line = "| " + " | ".join(_cell(v) for v in r) + " |"
+        size += len(line) + 1
+        if size > LIMITS.max_str:
+            raise ScriptError("String too long")
+        lines.append(line)
+    return _check_size("\n".join(lines))
+
+
 _FUNCS: dict[str, Callable[..., Any]] = {
     "abs": lambda x: abs(_number(x)),
     "round": _round,
@@ -520,8 +632,12 @@ _FUNCS: dict[str, Callable[..., Any]] = {
     "ord": _ord,
     "isinstance": _isinstance,
     "next": _first,
+    "repr": _repr,
+    "type": _type,
+    "table": _table,
 }
 _FUNC_KEYWORDS: dict[str, frozenset[str]] = {
+    "table": frozenset({"headers"}),
     "sorted": frozenset({"key", "reverse"}),
     "min": frozenset({"key", "default"}),
     "max": frozenset({"key", "default"}),
@@ -591,6 +707,247 @@ def _duration(seconds: Any, parts: Any = 2) -> str:
     if start is None:
         return "0s"
     return sign + " ".join(f"{a}{n}" for a, n in amounts[start:start + parts] if a)
+
+
+def _utc(ts: Any) -> datetime:
+    seconds = _time.time() if ts is None else _timestamp(ts)
+    try:
+        return datetime.fromtimestamp(seconds, timezone.utc)
+    except (OverflowError, OSError, ValueError):
+        raise _err("ValueError", "Time out of range") from None
+
+
+def _weekday(ts: Any = None) -> str:
+    return _utc(ts).strftime("%A")
+
+
+def _day_start(ts: Any = None) -> float:
+    return _utc(ts).replace(hour=0, minute=0, second=0, microsecond=0).timestamp()
+
+
+# collections, re, json, bisect, functools, copy
+
+
+def _counter(xs: Any = None) -> dict[Any, Any]:
+    """Counts as a plain dict, most common first (ties keep first-seen order)."""
+    out: dict[Any, Any] = {}
+    if xs is None:
+        return out
+    if isinstance(xs, dict):
+        for k, v in xs.items():
+            out[_key(k)] = _number(v)
+    else:
+        for x in _iter(xs):
+            k = _key(x)
+            out[k] = out.get(k, 0) + 1
+    return dict(sorted(out.items(), key=lambda kv: kv[1], reverse=True))
+
+
+def _most_common(d: dict[Any, Any], n: Any = None) -> list[Any]:
+    items = sorted(([k, v] for k, v in d.items()), key=lambda kv: kv[1], reverse=True)
+    return items if n is None else items[:max(0, _int(n))]
+
+
+MAX_PATTERN_CHARS = 1000
+_RE_FLAGS = {
+    "IGNORECASE": re.IGNORECASE, "I": re.IGNORECASE,
+    "MULTILINE": re.MULTILINE, "M": re.MULTILINE,
+    "DOTALL": re.DOTALL, "S": re.DOTALL,
+}
+_RE_FLAG_MASK = re.IGNORECASE | re.MULTILINE | re.DOTALL
+
+
+def _pattern(pattern: Any, flags: Any) -> re.Pattern[str]:
+    """A compiled regex. A slow pattern is only stopped by the worker's time limit: the op
+    budget can't see inside `re`."""
+    pattern = _str_arg(pattern)
+    if len(pattern) > MAX_PATTERN_CHARS:
+        raise ScriptError(f"Pattern too long (over {MAX_PATTERN_CHARS} characters)")
+    flags = _int(flags, "flags must be re.IGNORECASE, re.MULTILINE and/or re.DOTALL")
+    if flags & ~_RE_FLAG_MASK:
+        raise _err("ValueError", "flags must be re.IGNORECASE, re.MULTILINE and/or re.DOTALL")
+    try:
+        return re.compile(pattern, flags)
+    except re.error as e:
+        raise _err("ValueError", f"Bad regex: {e}") from None
+
+
+class _Match(dict):
+    """A regex match: a dict of its groups by number and name (`m[0]`, `m[1]`, `m['year']`),
+    with Python's match methods (`m.group(1)`, `m.groups()`, `m.start()`, `m.span()`)."""
+
+    __slots__ = ("spans", "count", "names")
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> "_Match":
+        return self.__copy__()
+
+    def __copy__(self) -> "_Match":
+        out = _Match(self)
+        out.spans, out.count, out.names = self.spans, self.count, self.names
+        return out
+
+
+def _match_value(m: "re.Match[str] | None") -> "_Match | None":
+    if m is None:
+        return None
+    out = _Match()
+    out[0] = m.group(0)
+    groups = m.groups()
+    for i, g in enumerate(groups, 1):
+        out[i] = g
+    named = m.groupdict()
+    out.update(named)
+    out.spans = {i: list(m.span(i)) for i in range(len(groups) + 1)}
+    for name in named:
+        out.spans[name] = list(m.span(name))
+    out.count = len(groups)
+    out.names = list(named)
+    return out
+
+
+def _group_key(m: _Match, i: Any) -> Any:
+    if not (_is_int(i) or isinstance(i, str)) or i not in m.spans:
+        raise _err("IndexError", "no such group")
+    return i
+
+
+def _match_group(m: _Match, *idx: Any) -> Any:
+    if not idx:
+        return m[0]
+    if len(idx) == 1:
+        return m[_group_key(m, idx[0])]
+    return [m[_group_key(m, i)] for i in idx]
+
+
+def _re_search(how: str) -> Callable[..., Any]:
+    def fn(pattern: Any, text: Any, flags: Any = 0) -> Any:
+        compiled = _pattern(pattern, flags)
+        return _match_value(getattr(compiled, how)(_str_arg(text)))
+    return fn
+
+
+def _re_findall(pattern: Any, text: Any, flags: Any = 0) -> list[Any]:
+    return _materialize(iter(_pattern(pattern, flags).findall(_str_arg(text))))
+
+
+def _re_finditer(pattern: Any, text: Any, flags: Any = 0) -> list[Any]:
+    return _materialize(_match_value(m) for m in _pattern(pattern, flags).finditer(_str_arg(text)))
+
+
+def _re_split(pattern: Any, text: Any, maxsplit: Any = 0, flags: Any = 0) -> list[Any]:
+    return _pattern(pattern, flags).split(_str_arg(text), _int(maxsplit))
+
+
+def _re_sub(pattern: Any, repl: Any, text: Any, count: Any = 0, flags: Any = 0) -> str:
+    r"""`re.sub`, built piece by piece so it can't grow past the string limit. `repl` is a
+    template string (`\1`, `\g<name>`) or a function taking the match."""
+    compiled = _pattern(pattern, flags)
+    text = _str_arg(text)
+    count = _int(count)
+    if not isinstance(repl, str):
+        _callable(repl, "re.sub() takes a string or a function as the replacement")
+    pieces: list[str] = []
+    size = 0
+    last = 0
+    for n, m in enumerate(compiled.finditer(text)):
+        if count and n >= count:
+            break
+        if isinstance(repl, str):
+            try:
+                piece = m.expand(repl)
+            except (re.error, IndexError) as e:
+                raise _err("ValueError", f"Bad replacement: {e}") from None
+        else:
+            piece = repl(_match_value(m))
+            if not isinstance(piece, str):
+                raise _err("TypeError", "The re.sub() replacement function must return a string")
+        pieces.append(text[last:m.start()])
+        pieces.append(piece)
+        size += m.start() - last + len(piece)
+        if size > LIMITS.max_str:
+            raise ScriptError("String too long")
+        last = m.end()
+    pieces.append(text[last:])
+    return _check_size("".join(pieces))
+
+
+MAX_JSON_DEPTH = 100
+
+
+def _json_dumps(value: Any, indent: Any = None, sort_keys: Any = False) -> str:
+    _weight(value)
+    if indent is not None and not (_is_int(indent) and 0 <= indent <= 8):
+        raise _err("ValueError", "indent must be an integer from 0 to 8")
+    try:
+        return _check_size(json.dumps(value, indent=indent, sort_keys=bool(sort_keys), ensure_ascii=False))
+    except TypeError:
+        raise _err("TypeError", "json.dumps() takes numbers, strings, lists, dicts, True/False and None") from None
+    except (RecursionError, ValueError):
+        raise _err("ValueError", "That value can't be written as JSON (nested too deeply, or contains itself)") from None
+
+
+def _json_loads(text: Any) -> Any:
+    text = _str_arg(text)
+    try:
+        value = json.loads(text)
+    except RecursionError:
+        raise _err("ValueError", "JSON nested too deeply") from None
+    stack = [(value, 1)]
+    while stack:
+        item, depth = stack.pop()
+        if depth > MAX_JSON_DEPTH:
+            raise _err("ValueError", f"JSON nested deeper than {MAX_JSON_DEPTH} levels")
+        if isinstance(item, list):
+            stack.extend((x, depth + 1) for x in item)
+        elif isinstance(item, dict):
+            stack.extend((x, depth + 1) for x in item.values())
+    return value
+
+
+def _sorted_list(xs: Any) -> list[Any]:
+    if not isinstance(xs, list):
+        raise _err("TypeError", "Expected a list")
+    return xs
+
+
+def _bisect(fn: Callable[..., int]) -> Callable[..., int]:
+    def wrapped(xs: Any, x: Any, key: Any = None) -> int:
+        if key is not None:
+            _callable(key, "key must be a function")
+        return fn(_sorted_list(xs), x, key=key)
+    return wrapped
+
+
+def _insort(xs: Any, x: Any, key: Any = None) -> None:
+    if key is not None:
+        _callable(key, "key must be a function")
+    bisect.insort(_sorted_list(xs), x, key=key)
+    _grown(xs)
+
+
+def _reduce(fn: Any, xs: Any, initial: Any = _MISSING) -> Any:
+    _callable(fn, "reduce() takes a function and a list")
+    items = _iter(xs)
+    if initial is _MISSING:
+        if not items:
+            raise _err("TypeError", "reduce() of empty list with no initial value")
+        return functools.reduce(fn, items)
+    return functools.reduce(fn, items, initial)
+
+
+def _deepcopy(value: Any) -> Any:
+    _weight(value)
+    return copy.deepcopy(value)
+
+
+def _shallow_copy(value: Any) -> Any:
+    if isinstance(value, _Match):
+        return value.__copy__()
+    if isinstance(value, list):
+        return list(value)
+    if isinstance(value, dict):
+        return dict(value)
+    return value
 
 
 def _accumulate(xs: Any, fn: Any = None, initial: Any = None) -> list[Any]:
@@ -666,6 +1023,25 @@ def _exp_between(a: Any, b: Any) -> int:
     return cumulative[b] - cumulative[a]
 
 
+def _exp_to_next(level: Any) -> int:
+    level = _level(level)
+    if level >= MAX_LEVEL:
+        raise _err("ValueError", f"Level {MAX_LEVEL} is the highest")
+    return _game_table("exp")[level + 1]
+
+
+def _level_for_exp(exp: Any, start: Any = 1) -> int:
+    """The highest level reached with `exp` exp, starting at the beginning of level `start`
+    (so `exp_between(start, result) <= exp`), capped at `MAX_LEVEL`."""
+    exp = _number(exp)
+    if exp < 0:
+        raise _err("ValueError", "exp can't be negative")
+    start = _level(start)
+    cumulative = _game_table("cumulative")
+    reached = bisect.bisect_right(cumulative, cumulative[start] + exp, lo=start) - 1
+    return min(reached, MAX_LEVEL)
+
+
 def _item_value(name: Any) -> Any:
     return _game_table("item_values").get(_str_arg(name).strip().lower())
 
@@ -674,14 +1050,15 @@ _MODULES: dict[str, dict[str, _Builtin]] = {
     "math": {name: _Builtin(f"math.{name}", getattr(math, name)) for name in _MATH_NAMES},
     "random": {
         name: _Builtin(f"random.{name}", fn, kws) for name, fn, kws in (
-            ("random", lambda: _RNG.random(), frozenset()),
-            ("uniform", lambda a, b: _RNG.uniform(_number(a), _number(b)), frozenset()),
-            ("randint", lambda a, b: _RNG.randint(_int(a), _int(b)), frozenset()),
-            ("randrange", lambda *a: _RNG.randrange(*(_int(x) for x in a)), frozenset()),
-            ("choice", _choice, frozenset()),
-            ("choices", _choices, frozenset({"weights", "k"})),
-            ("sample", _sample, frozenset({"k"})),
-            ("shuffle", _shuffled, frozenset()),
+            ("random", _drawn(lambda: _RNG.random()), frozenset()),
+            ("uniform", _drawn(lambda a, b: _RNG.uniform(_number(a), _number(b))), frozenset()),
+            ("randint", _drawn(lambda a, b: _RNG.randint(_int(a), _int(b))), frozenset()),
+            ("randrange", _drawn(lambda *a: _RNG.randrange(*(_int(x) for x in a))), frozenset()),
+            ("choice", _drawn(_choice), frozenset()),
+            ("choices", _drawn(_choices), frozenset({"weights", "k"})),
+            ("sample", _drawn(_sample), frozenset({"k"})),
+            ("shuffle", _drawn(_shuffled), frozenset()),
+            ("seed", _seed, frozenset()),
         )
     },
     "statistics": {
@@ -706,6 +1083,8 @@ _MODULES: dict[str, dict[str, _Builtin]] = {
             ("since", lambda t: _time.time() - _timestamp(t), frozenset()),
             ("until", lambda t: _timestamp(t) - _time.time(), frozenset()),
             ("duration", _duration, frozenset({"parts"})),
+            ("weekday", _weekday, frozenset()),
+            ("day_start", _day_start, frozenset()),
         )
     },
     "itertools": {
@@ -719,16 +1098,53 @@ _MODULES: dict[str, dict[str, _Builtin]] = {
         )
     },
     "game": {
-        name: _Builtin(f"game.{name}", fn) for name, fn in (
-            ("exp_for_level", _exp_for_level),
-            ("exp_between", _exp_between),
-            ("item_value", _item_value),
+        name: _Builtin(f"game.{name}", fn, kws) for name, fn, kws in (
+            ("exp_for_level", _exp_for_level, frozenset()),
+            ("exp_between", _exp_between, frozenset()),
+            ("exp_to_next", _exp_to_next, frozenset()),
+            ("level_for_exp", _level_for_exp, frozenset({"start"})),
+            ("item_value", _item_value, frozenset()),
         )
+    },
+    "collections": {
+        name: _Builtin(f"collections.{name}", _counter) for name in ("Counter", "counter")
+    },
+    "re": {
+        name: _Builtin(f"re.{name}", fn, kws) for name, fn, kws in (
+            ("search", _re_search("search"), frozenset({"flags"})),
+            ("match", _re_search("match"), frozenset({"flags"})),
+            ("fullmatch", _re_search("fullmatch"), frozenset({"flags"})),
+            ("findall", _re_findall, frozenset({"flags"})),
+            ("finditer", _re_finditer, frozenset({"flags"})),
+            ("split", _re_split, frozenset({"maxsplit", "flags"})),
+            ("sub", _re_sub, frozenset({"count", "flags"})),
+            ("escape", lambda s: re.escape(_str_arg(s)), frozenset()),
+        )
+    },
+    "json": {
+        name: _Builtin(f"json.{name}", fn, kws) for name, fn, kws in (
+            ("dumps", _json_dumps, frozenset({"indent", "sort_keys"})),
+            ("loads", _json_loads, frozenset()),
+        )
+    },
+    "bisect": {
+        name: _Builtin(f"bisect.{name}", fn, frozenset({"key"})) for name, fn in (
+            ("bisect_left", _bisect(bisect.bisect_left)),
+            ("bisect_right", _bisect(bisect.bisect_right)),
+            ("bisect", _bisect(bisect.bisect_right)),
+            ("insort", _insort),
+        )
+    },
+    "functools": {"reduce": _Builtin("functools.reduce", _reduce)},
+    "copy": {
+        "deepcopy": _Builtin("copy.deepcopy", _deepcopy),
+        "copy": _Builtin("copy.copy", _shallow_copy),
     },
 }
 _MODULE_CONSTANTS: dict[str, dict[str, Any]] = {
     "math": {"pi": math.pi, "e": math.e, "tau": math.tau, "inf": math.inf},
     "game": {"max_level": MAX_LEVEL},
+    "re": dict(_RE_FLAGS),
 }
 _BUILTINS: dict[str, _Builtin] = {
     **{name: _Builtin(name, fn, _FUNC_KEYWORDS.get(name, frozenset())) for name, fn in _FUNCS.items()},
@@ -856,6 +1272,47 @@ def _update(d: dict[Any, Any], other: Any) -> None:
     _grown(d)
 
 
+def _str_format(s: str, *args: Any, **kwargs: Any) -> str:
+    """`str.format` with plain fields only: `{}`, `{0}`, `{name}`, each with an optional
+    `!s` and a simple spec, as in f-strings. No `{0.attr}` or `{0[key]}`."""
+    out: list[str] = []
+    size = 0
+    auto = 0
+    numbering: str | None = None
+    for literal, field, spec, conversion in string.Formatter().parse(s):
+        out.append(literal)
+        size += len(literal)
+        if field is None:
+            continue
+        if field == "" or field.isdecimal():
+            mode = "auto" if field == "" else "manual"
+            if numbering not in (None, mode):
+                raise _err("ValueError", "cannot switch between automatic and manual field numbering")
+            numbering = mode
+            index = auto if field == "" else int(field)
+            auto += field == ""
+            if index >= len(args):
+                raise _err("IndexError", f"Replacement index {index} out of range")
+            value = args[index]
+        elif field.isidentifier() and not field.startswith("_"):
+            if field not in kwargs:
+                raise _err("KeyError", repr(field))
+            value = kwargs[field]
+        else:
+            raise ScriptError("str.format fields can only be {}, {0} or {name} (no . or [])")
+        if conversion not in (None, "s"):
+            raise ScriptError("Only the !s conversion is allowed in str.format")
+        if spec and ("{" in spec or "}" in spec):
+            raise ScriptError("Format specs can't contain fields")
+        _weight(value)
+        text = _format_field(value, spec or "")
+        size += len(text)
+        if size > LIMITS.max_str:
+            raise ScriptError("String too long")
+        out.append(text)
+    return _check_size("".join(out))
+
+
 # Methods by exact receiver type. Each is an explicit function (no getattr). The list and
 # dict ones that change their receiver only ever touch the script's own values: results
 # are copied before a script sees them. dict views come back as lists.
@@ -884,6 +1341,7 @@ _METHODS: dict[type, dict[str, Callable[..., Any]]] = {
         "rjust": _pad(str.rjust),
         "center": _pad(str.center),
         "zfill": _zfill,
+        "format": _str_format,
     },
     list: {
         "index": _list_index,
@@ -906,11 +1364,25 @@ _METHODS: dict[type, dict[str, Callable[..., Any]]] = {
         "setdefault": _setdefault,
         "update": _update,
         "copy": lambda d: dict(d),
+        "most_common": _most_common,
     },
+}
+# A regex match is a dict with the match methods on top.
+_METHODS[_Match] = {
+    **_METHODS[dict],
+    "copy": _shallow_copy,
+    "group": _match_group,
+    "groups": lambda m, default=None: [default if m[i] is None else m[i] for i in range(1, m.count + 1)],
+    "groupdict": lambda m: {name: m[name] for name in m.names},
+    "start": lambda m, i=0: m.spans[_group_key(m, i)][0],
+    "end": lambda m, i=0: m.spans[_group_key(m, i)][1],
+    "span": lambda m, i=0: list(m.spans[_group_key(m, i)]),
 }
 _METHOD_KEYWORDS: dict[tuple[type, str], frozenset[str]] = {
     (list, "sort"): frozenset({"key", "reverse"}),
 }
+# Methods that take any keyword argument.
+_ANY_KEYWORDS = frozenset({(str, "format")})
 # Methods that take constant time, so they aren't charged for the receiver's size.
 _CHEAP_METHODS = frozenset({"append", "pop", "get", "setdefault"})
 
@@ -963,6 +1435,7 @@ class ScriptResult:
     has_value: bool
     printed: str
     printed_truncated: bool = False
+    seed: int | None = None
 
 
 class _Evaluator:
@@ -1184,6 +1657,8 @@ class _Evaluator:
             return text * n
         if isinstance(op, ast.Mod) and isinstance(a, str):
             raise ScriptError("% formatting is not allowed; use an f-string")
+        if isinstance(op, _BITWISE) and not (_is_int(a) and _is_int(b)):
+            raise _err("TypeError", f"{type(op).__name__} only works on integers")
         a, b = _number(a), _number(b)
         if isinstance(op, ast.Pow):
             return _pow(a, b)
@@ -1406,12 +1881,10 @@ class _Evaluator:
         target = self.eval(func.value)
         method = _METHODS.get(type(target), {}).get(attr)
         if method is None:
-            if attr == "format" and isinstance(target, str):
-                raise ScriptError("str.format is not allowed; use an f-string")
             raise ScriptError(f"{attr!r} is not an allowed method for {type(target).__name__}")
         allowed = _METHOD_KEYWORDS.get((type(target), attr), frozenset())
         for kw in keywords:
-            if kw.arg not in allowed:
+            if kw.arg not in allowed and (type(target), attr) not in _ANY_KEYWORDS:
                 raise ScriptError(f"Keyword argument {kw.arg!r} is not allowed for .{attr}()")
         values = [self.eval(a) for a in args]
         kwargs = {kw.arg: self.eval(kw.value) for kw in keywords}
@@ -1542,10 +2015,15 @@ class _Evaluator:
             case ast.Import(names=names) if all(a.name in _ALLOWED_IMPORTS and a.asname is None for a in names):
                 pass
             case ast.ImportFrom(module=module, names=names, level=0) if module in _ALLOWED_IMPORTS:
+                constants = _MODULE_CONSTANTS.get(module, {})
                 for a in names:
-                    if a.name == "*" or a.name not in _MODULES[module]:
+                    if a.name in _MODULES[module]:
+                        value = _MODULES[module][a.name]
+                    elif a.name in constants:
+                        value = constants[a.name]
+                    else:
                         raise ScriptError(f"Can't import {a.name!r} from {module}")
-                    self.scopes[-1][self._check_name(a.asname or a.name)] = _MODULES[module][a.name]
+                    self.scopes[-1][self._check_name(a.asname or a.name)] = value
             case ast.Import() | ast.ImportFrom():
                 raise ScriptError(f"Only these modules can be imported: {', '.join(sorted(_ALLOWED_IMPORTS))}")
             case _:
@@ -1740,8 +2218,12 @@ def run_script(text: str, results: dict[str, Any] | None = None) -> ScriptResult
             error it didn't catch (`ScriptRuntimeError`).
     """
     statements = parse(text)
+    _reset_random()
     try:
-        return _Evaluator(results).run(statements)
+        result = _Evaluator(results).run(statements)
+        if _RANDOM["used"]:
+            result.seed = _RANDOM["seed"]
+        return result
     except RecursionError:
         raise ScriptError("Script nested too deeply") from None
     except ScriptError:
@@ -1750,18 +2232,21 @@ def run_script(text: str, results: dict[str, Any] | None = None) -> ScriptResult
         raise _as_runtime(e) from None
 
 
-def format_output(result: ScriptResult) -> dict[str, str]:
-    """The tool output: the result's repr and anything printed, each cut at `MAX_OUTPUT_CHARS`."""
+def format_output(result: ScriptResult, max_chars: int = MAX_OUTPUT_CHARS) -> dict[str, str]:
+    """The tool output: the result's repr and anything printed, each cut at `max_chars`, and
+    the random seed when the script used randomness."""
     out: dict[str, str] = {}
     if result.printed:
         printed = result.printed
-        if len(printed) > MAX_OUTPUT_CHARS or result.printed_truncated:
-            printed = f"{printed[:MAX_OUTPUT_CHARS]}… (printed output truncated)"
+        if len(printed) > max_chars or result.printed_truncated:
+            printed = f"{printed[:max_chars]}… (printed output truncated)"
         out["printed"] = printed
     quiet = result.printed and (not result.has_value or result.value is None)
     if not quiet:
         text = repr(result.value)
-        if len(text) > MAX_OUTPUT_CHARS:
-            text = f"{text[:MAX_OUTPUT_CHARS]}… (truncated, {len(text)} chars total)"
+        if len(text) > max_chars:
+            text = f"{text[:max_chars]}… (truncated, {len(text)} chars total)"
         out["result"] = text
+    if result.seed is not None:
+        out["random_seed"] = f"{result.seed} (start the script with random.seed({result.seed}) to repeat this run)"
     return out

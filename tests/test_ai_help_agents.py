@@ -619,12 +619,13 @@ class NamedResultsTests(AsyncTestCase):
         await self.run_loop(client, tools, name_results=True)
         self.assertEqual(seen, [None])
 
-    def test_only_the_data_agent_and_orchestrator_name_results(self):
+    def test_each_agent_names_results_in_its_main_loop(self):
         folder = Path(__file__).resolve().parent.parent / "bot" / "ai_help"
+        # The researcher's src_grep hits and other JSON results are readable in compute,
+        # which also gets a bigger output cap for full tables
         researcher = (folder / "researcher.py").read_text(encoding="utf-8")
-        self.assertNotIn("name_results", researcher)
-        self.assertIn("make_compute_tool()", researcher)
-        self.assertNotIn("results=True", researcher)
+        self.assertEqual(researcher.count("name_results=True"), 1)
+        self.assertIn("make_compute_tool(results=True, max_output=RESEARCHER_COMPUTE_OUTPUT)", researcher)
         for module in ("orchestrator", "data_agent"):
             src = (folder / f"{module}.py").read_text(encoding="utf-8")
             self.assertEqual(src.count("name_results=True"), 1, module)
