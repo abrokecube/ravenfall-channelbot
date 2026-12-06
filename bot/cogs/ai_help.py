@@ -22,6 +22,8 @@ from bot.ai_help.service import (
     MAX_WAITING_SESSIONS_PER_USER,
     SESSION_LIMIT_REPLY,
     STEER_LIMIT_REPLY,
+    STEERING_REPLY,
+    THINKING_REPLY,
     AiHelpService,
 )
 from bot.ai_help.types import AskContext, AskSession, RouteDecision
@@ -255,6 +257,8 @@ class AiHelpCog(Cog):
         route_decision: RouteDecision | None = None,
     ) -> None:
         try:
+            if self.service.breaker.retry_after() <= 0:
+                await ctx.message.reply(THINKING_REPLY)
             outcome = await self.service.ask(
                 ask_ctx,
                 question,
@@ -287,6 +291,7 @@ class AiHelpCog(Cog):
                 reply_fn=ctx.message.reply,
             )
             if status == "steered":
+                await ctx.message.reply(STEERING_REPLY)
                 return
             if status == "limit_reached":
                 await ctx.message.reply(STEER_LIMIT_REPLY)
