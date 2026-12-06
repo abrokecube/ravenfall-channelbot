@@ -951,8 +951,9 @@ class RFChannel:
             dungeon_name = "DUNGEON"
             if dungeon.get("name", None):
                 dungeon_name = f"DUNGEON: {dungeon['name']}"
-            # v0.9.8 gates: the boss columns read 0 the whole run, so what the
-            # text says about the gate comes from its announcements.
+            # v0.9.8 gates: what the text says about the gate comes from its
+            # announcements, and from v0.9.8.3a also from the query's gate
+            # columns (eventinfo).
             is_gate = info.is_gate(dungeon)
 
             if not dungeon['started']:
@@ -982,7 +983,9 @@ class RFChannel:
             elif is_gate:
                 event_text = eventinfo.gate_running_text(info.gate, dungeon, MAX_DUNGEON_LENGTH)
                 event = RFChannelEvent.DUNGEON
-                if info.gate is not None:
+                if 'inbossfight' in dungeon:
+                    guardian = bool(dungeon['inbossfight'])  # v0.9.8.3a
+                elif info.gate is not None:
                     # The alive count is 0 between waves too: the guardian's
                     # announcement says when its fight begins.
                     guardian = info.gate.guardian_phase
@@ -1009,8 +1012,9 @@ class RFChannel:
                 else:
                     sub_event = RFChannelSubEvent.DUNGEON_BOSS
         elif raid and raid['started']:
-            # v0.9.8 breaks: a break's guardian is not in the boss columns,
-            # which read 0 while it stands, so started alone says a raid is on.
+            # v0.9.8 breaks: before v0.9.8.3a a break's guardian was not in the
+            # boss columns, which read 0 while it stood, so started alone says
+            # a raid is on.
             boss = raid['boss']
             if info.is_break(raid):
                 event_text = eventinfo.break_running_text(info.brk, raid)
@@ -1018,7 +1022,7 @@ class RFChannel:
                 event_text = (
                     "RAID – "
                     f"Boss HP: {boss['health']:,}/{boss['maxhealth']:,} "
-                    f"({boss['health']/boss['maxhealth']:.1%}) – "
+                    f"({boss['health']/max(1, boss['maxhealth']):.1%}) – "
                     f"Players: {raid['players']:,} – "
                     f"Time left: {format_seconds(raid['timeleft'])}"
                 )
@@ -1604,6 +1608,14 @@ class RFChannel:
             async with self.channel_restart_lock:
                 return
         game_session: GameSession = await self.get_query("select * from session", 5)
+        if not game_session:
+            # Since v0.9.8.3a queries wait for the game's main thread (5 s at
+            # most), so a few seconds' hitch fails one: ask again before
+            # calling it a crash.
+            await asyncio.sleep(5)
+            if self.channel_restart_lock.locked():
+                return
+            game_session = await self.get_query("select * from session", 10)
         uptime = None
         if game_session:
             uptime = game_session['secondssincestart']

@@ -454,6 +454,8 @@ def _use(name: str, words: list[str], ctx: TranslateContext) -> GameCommand:
     if not words:
         raise CommandRefused(f"!{name} needs an item")
     lowered = [w.lower() for w in words]
+    if lowered[0] in ("snowball", "snowballs"):
+        return _snowball_throw(words[1:])
     joined = " ".join(lowered)
     if joined in _BOTTLE_OR_MAP_QUERIES:
         return GameCommand("use_item", " ".join(words))
@@ -482,6 +484,17 @@ def _use(name: str, words: list[str], ctx: TranslateContext) -> GameCommand:
         # number would end up in the item name and fail to resolve.
         raise CommandRefused("That item is used one at a time")
     return GameCommand("use_item", resolve_item(words).name)
+
+
+def _snowball_throw(words: list[str]) -> GameCommand:
+    # v0.9.8.3a, the winter festival: the game's UseItem.cs hands
+    # "snowball <name>" to SnowballFight, which throws one Snowball at that
+    # player if they are on the same island. (ROBot's !snowball sends this;
+    # LocalBot has no !snowball, so on towns it is !use snowball <name>.)
+    if len(words) != 1:
+        raise CommandRefused("Name one player to throw a snowball at")
+    target = player_name(words[0])
+    return GameCommand("use_item", f"snowball {target}")
 
 
 def _exp(name: str, words: list[str], ctx: TranslateContext) -> GameCommand:

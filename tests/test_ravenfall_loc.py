@@ -91,6 +91,33 @@ class DefinitionMatchingTest(unittest.TestCase):
                 self.assertEqual(loc.identify_string(text).key, key)
 
 
+    def test_strings_of_0_9_8_3a_are_identified(self):
+        loc = RavenfallLocalization("data/definitions.yaml")
+        tower_help = loc.identify_string(
+            "!tower joins the climb (or shows where it is). Inside: !tower info, !tower boss (when the part's objectives "
+            "are done; the streamer or a moderator: !tower boss now skips the countdown), !tower climb (from the town to "
+            "the next part), !tower town, !tower rest, !tower talk (name), !tower part 3 (you go to a cleared part to "
+            "train; !tower 1-3 names the floor), !tower all part 3 (the climbing group goes; !tower all: back to the "
+            "climb), !tower map, !tower leave (only you), !tower close (everyone). Beaten bosses come back: !tower boss "
+            "on their part, !tower scroll (a Tower Boss Scroll calls one back now), !tower records (the fastest kills). "
+            "!auto tower on: you go in whenever someone climbs. !tower skill magic: the skill you train in the tower.")
+        self.assertEqual(tower_help.key, "tower_help")
+        for text, key in [
+            ("{name} is not a kind of weather. Try clear, fair, cloudy, overcast, rain, heavy rain or storm "
+             "(and snow or blizzard in the winter festival).", "weather_unknown"),
+            ("{name} is not a kind of weather. Try clear, fair, cloudy, overcast, rain, heavy rain or storm.", "weather_unknown"),
+            ("Snow only falls during the winter festival, from December 1 to January 6.", "weather_snow_festival"),
+            ("Splat! {target} takes {thrower}'s snowball right on the ear.", "snowball_hit"),
+            ("{name} is on another island. Even you can't throw that far.", "snowball_too_far"),
+            ("{skill} is not a combat skill for the tower. Use attack, defense, strength, all, ranged, magic or healing.",
+             "tower_skill_not_found"),
+            ("Your combat skill in the tower has been set to {skill}. When you leave, you go back to what you trained before.",
+             "tower_skill_set"),
+        ]:
+            with self.subTest(text=text):
+                self.assertEqual(loc.identify_string(text).key, key)
+
+
 class BrokenFilesTest(unittest.TestCase):
     GOOD_DEFS = "hello: 'Hello {name}!'\nscrolls: 'You have {{count:\\d+}} scrolls.'\n"
     GOOD_STRINGS = 'hello: "Hi {name}!"\n'

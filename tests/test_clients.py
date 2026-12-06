@@ -168,6 +168,29 @@ class Queries(ClientTestCase):
             self.assertIsNone(await QueryClient(str(server.make_url(""))).get("select * from session"))
 
 
+    async def test_error_string_is_none(self):
+        # The game answers a failed query with a 200 and a JSON string, since
+        # v0.9.8.3a also when its main thread didn't get to the query in time.
+        reply = "Failed to parse the following query: 'select * from session', exception: System.TimeoutException: The game did not answer the query in time."
+
+        async def handler(request):
+            return web.json_response(reply)
+
+        server = await self.serve(handler)
+        client = QueryClient(str(server.make_url("")))
+        with self.assertLogs("bot.clients.query", "ERROR"):
+            self.assertIsNone(await client.get("select * from session"))
+        with self.assertNoLogs("bot.clients.query", "ERROR"):
+            self.assertIsNone(await client.get("select * from session", suppress_timeout_error=True))
+
+    async def test_empty_object_is_kept(self):
+        async def handler(request):
+            return web.json_response({})
+
+        server = await self.serve(handler)
+        self.assertEqual(await QueryClient(str(server.make_url(""))).get("select * from players"), {})
+
+
 class Multichat(ClientTestCase):
     async def use_server(self, handler):
         server = await self.serve(handler)

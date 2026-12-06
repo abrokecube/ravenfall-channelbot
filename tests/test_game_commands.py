@@ -709,6 +709,14 @@ class UseAndExpTests(TranslationTestCase):
         self.refused("!use book of doom spells")
         self.refused("!use gathering book fishing 999999")
 
+    def test_use_snowball_names_one_player(self):
+        # v0.9.8.3a: UseItem.cs hands "snowball <name>" to SnowballFight.
+        self.allowed("!use snowball bob", "use_item", "snowball bob")
+        self.allowed("!use Snowballs @bob", "use_item", "snowball bob")
+        self.refused("!use snowball")
+        self.refused("!use snowball bob alice")
+        self.refused("!use snowball b;ob")
+
     def test_exp_takes_one_capped_number(self):
         self.allowed("!exp", "use_exp_scroll", 1)
         self.allowed("!exp 5", "use_exp_scroll", 5)

@@ -232,6 +232,83 @@ class Breaks(unittest.TestCase):
         )
 
 
+def gate_columns(**values):
+    """A dungeon row from v0.9.8.3a, which has the gate's columns and its guardian in the boss ones."""
+    row = dungeon_row(
+        isgate=True, inbossfight=False, progress="Wave 2 of 3",
+        boss={"name": "Jarl Rimebeard", "health": 0, "maxhealth": 0, "healthpercent": 0, "combatlevel": 340},
+        gate={"rank": "C", "wave": 2, "waves": 3},
+    )
+    row.update(values)
+    return row
+
+
+def break_columns(**values):
+    """A raid row from v0.9.8.3a."""
+    row = raid_row(
+        isbreak=True,
+        boss={"name": "Jarl Rimebeard", "health": 2500, "maxhealth": 10000, "healthpercent": 0.25,
+              "combatlevel": 340, "island": "Kyo"},
+        **{"break": {"rank": "C", "stage": 1, "calm": False, "spreadisland": "", "elapsed": 60.0}},
+    )
+    row.update(values)
+    return row
+
+
+class QueryColumns(unittest.TestCase):
+    """v0.9.8.3a: the query describes gates and breaks itself."""
+
+    def test_isgate_and_isbreak_decide(self):
+        info = EventInfo()
+        self.assertTrue(info.is_gate(gate_columns(name="Basement")))
+        self.assertFalse(info.is_gate(gate_columns(isgate=False)))  # the name says gate, the column doesn't
+        self.assertTrue(info.is_break(break_columns()))
+        feed(info, BREAK_START, BREAK, "340", "Kyo")
+        self.assertFalse(info.is_break(break_columns(isbreak=False)))
+        # A classic raid whose boss isn't up yet is not taken for a break.
+        self.assertFalse(EventInfo().is_break(raid_row(isbreak=False)))
+
+    def test_gate_without_the_announcement(self):
+        row = gate_columns(started=True)
+        self.assertEqual(
+            eventinfo.gate_running_text(None, row, 900),
+            f"GATE: {GATE} – Wave 2 of 3 – Enemies: 8 – Players: 13/13 – Elapsed time: 0s – Time limit: 15m0s",
+        )
+        self.assertEqual(
+            eventinfo.gate_waiting_text(None, gate_columns()),
+            f"GATE: {GATE} starting in 1m20s – Guardian: Jarl Rimebeard (lvl 340) – Players: 13",
+        )
+        self.assertIn("Guardian: Jarl Rimebeard, level 340.", eventinfo.gate_available_message(None, gate_columns()))
+
+    def test_guardian_health_in_its_fight(self):
+        info = opened_gate()
+        fighting = gate_columns(started=True, inbossfight=True, boss={
+            "name": "Jarl Rimebeard", "health": 1000, "maxhealth": 4000, "healthpercent": 0.25, "combatlevel": 340})
+        self.assertIn("– Guardian HP: 1,000/4,000 (25.0%) –", eventinfo.gate_running_text(info.gate, fighting, 900))
+        self.assertNotIn("Guardian HP", eventinfo.gate_running_text(info.gate, gate_columns(started=True), 900))
+
+    def test_break_without_the_announcement(self):
+        self.assertEqual(
+            eventinfo.break_running_text(None, break_columns()),
+            "BREAK: Jarl Rimebeard (lvl 340) on Kyo – Stage 2 – Guardian HP: 2,500/10,000 (25.0%)"
+            " – Players: 12 – Time left: 14m0s",
+        )
+        self.assertEqual(
+            eventinfo.break_available_message(None, break_columns(players=0)),
+            "Jarl Rimebeard (level 340) has broken out on Kyo! Type !raid to fight it.",
+        )
+        spread = break_columns(**{"break": {"stage": 2, "spreadisland": "Heim"}})
+        self.assertIn("on Kyo (+Heim) – Stage 3", eventinfo.break_running_text(None, spread))
+
+    def test_break_with_the_announcement_adds_health(self):
+        info = EventInfo()
+        feed(info, BREAK_START, BREAK, "340", "Kyo")
+        self.assertEqual(
+            eventinfo.break_running_text(info.brk, break_columns()),
+            f"BREAK: {BREAK} (lvl 340) on Kyo – Stage 1 – Guardian HP: 2,500/10,000 (25.0%) – Players: 12 – Time left: 14m0s",
+        )
+
+
 def make_town(dungeon=None, raid=None) -> RFChannel:
     town = RFChannel.__new__(RFChannel)
     town.channel_name = "town"
@@ -299,6 +376,21 @@ class Channel(AsyncTestCase):
         await self.tick(town)
         self.assertEqual(town.event_text, "No active event.")
         self.assertIsNone(town.event_info.gate)
+
+    async def test_gate_guardian_from_the_query(self):
+        # v0.9.8.3a: inbossfight says when the guardian's fight begins, even
+        # when the bot missed the announcements.
+        town = make_town(gate_columns(started=True, enemiesalive=0))
+        await self.tick(town)
+        self.assertEqual(town.sub_event, RFChannelSubEvent.DUNGEON_STARTED)
+        town.rows["dungeon"] = gate_columns(started=True, enemiesalive=0, inbossfight=True)
+        await self.tick(town)
+        self.assertEqual(town.sub_event, RFChannelSubEvent.DUNGEON_BOSS)
+
+    async def test_classic_raid_before_its_boss_is_up(self):
+        town = make_town(raid=raid_row(isbreak=False))
+        await self.tick(town)
+        self.assertEqual(town.event_text, "RAID – Boss HP: 0/0 (0.0%) – Players: 12 – Time left: 14m0s")
 
     async def test_break_is_forgotten_when_it_ends(self):
         town = make_town(raid=raid_row())

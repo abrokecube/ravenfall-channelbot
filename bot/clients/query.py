@@ -18,11 +18,16 @@ class QueryClient:
         self.base_url = base_url.rstrip("/")
 
     async def get(self, query: str, timeout: int = 5, suppress_timeout_error: bool = False) -> Any:
-        """Runs a query such as `select * from session`. Returns None on every failure."""
+        """Runs a query such as `select * from session`. Returns None on every failure.
+
+        The game answers a failed query with a 200 and a JSON string, the
+        error. Since v0.9.8.3a that includes a query its main thread didn't
+        get to within 5 s, so a string counts as a failure too.
+        """
         try:
             request = get_session().get(f"{self.base_url}/{query}", timeout=aiohttp.ClientTimeout(total=timeout))
             async with request as response:
-                return await response.json()
+                result = await response.json()
         except asyncio.TimeoutError:
             if not suppress_timeout_error:
                 logger.error(f"Timeout fetching Ravenfall query from {self.base_url}")
@@ -33,3 +38,9 @@ class QueryClient:
         except Exception as e:
             logger.error(f"Error fetching Ravenfall query from {self.base_url}: {e}", exc_info=True)
             return None
+        if isinstance(result, str):
+            if not (suppress_timeout_error and "TimeoutException" in result):
+                error = result.splitlines()[0][:300] if result else "(empty)"
+                logger.error(f"Ravenfall query failed at {self.base_url}: {error}")
+            return None
+        return result

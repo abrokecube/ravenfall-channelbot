@@ -1,10 +1,15 @@
 """What the bot knows about a town's v0.9.8 gate (dungeon) or break (raid).
 
-The game's query tables don't describe gates or breaks: their boss columns
-read 0 (they look at the old dungeon and raid bosses), and there are no columns
-for a gate's rank, goal or wave or a break's stage or island. The game's own
-announcements say all of that, so the bot keeps what they say here and builds
-the event text from it together with the `dungeon` and `raid` query rows.
+Before v0.9.8.3a the game's query tables didn't describe gates or breaks: their
+boss columns read 0 (they looked at the old dungeon and raid bosses), and there
+were no columns for a gate's rank, goal or wave or a break's stage or island.
+The game's own announcements say all of that, so the bot keeps what they say
+here and builds the event text from it together with the `dungeon` and `raid`
+query rows. From v0.9.8.3a the boss columns hold the gate's or break's guardian
+and the rows have `isgate`, `gate.*`, `progress`, `inbossfight`, `isbreak` and
+`break.*`: the text adds the guardian's health, and falls back to those columns
+when the bot missed the announcements. The new columns are read with `.get()`,
+as towns still on an older game don't have them.
 
 `EventInfo.update()` takes each game message by its `definitions.yaml` key and
 its named arguments. The text builders fall back to the query alone when the
@@ -220,10 +225,14 @@ class EventInfo:
             self.brk = None
 
     def is_gate(self, dungeon: Dungeon | None) -> bool:
+        if dungeon and "isgate" in dungeon:  # v0.9.8.3a
+            return bool(dungeon["isgate"])
         return self.gate is not None or GATE_NAME_MARK in ((dungeon or {}).get("name") or "").lower()
 
     def is_break(self, raid: Raid | None) -> bool:
-        # A break's guardian is not in the boss columns, which read 0.
+        if raid and "isbreak" in raid:  # v0.9.8.3a
+            return bool(raid["isbreak"])
+        # Before v0.9.8.3a a break's guardian was not in the boss columns, which read 0.
         return self.brk is not None or bool(raid and not raid["boss"]["maxhealth"])
 
 
@@ -231,6 +240,26 @@ def _guardian(name: str | None, level: int | None) -> str | None:
     if not name:
         return None
     return f"{name} (lvl {level:,})" if level else name
+
+
+def _boss(row: Mapping[str, Any] | None) -> Mapping[str, Any]:
+    return (row or {}).get("boss") or {}
+
+
+def query_guardian(row: Mapping[str, Any] | None) -> str | None:
+    """The guardian named by the query's boss columns (v0.9.8.3a)."""
+    boss = _boss(row)
+    return _guardian(_text(boss.get("name")), _int(boss.get("combatlevel")))
+
+
+def guardian_health(row: Mapping[str, Any] | None) -> str | None:
+    """'1,234/5,000 (24.7%)' while the guardian stands (v0.9.8.3a), else None."""
+    boss = _boss(row)
+    max_health = _int(boss.get("maxhealth")) or 0
+    if max_health <= 0:
+        return None
+    health = max(0, _int(boss.get("health")) or 0)
+    return f"{health:,}/{max_health:,} ({health / max_health:.1%})"
 
 
 def gate_name(gate: GateInfo | None, dungeon: Dungeon) -> str:
@@ -245,15 +274,16 @@ def gate_waiting_text(gate: GateInfo | None, dungeon: Dungeon) -> str:
     parts = [f"GATE: {name} starting in {format_seconds(dungeon['secondsuntilstart'])}"]
     if gate and gate.goal:
         parts.append(_capitalize(gate.goal))
-    if gate and (guardian := _guardian(gate.guardian, gate.guardian_level)):
+    if guardian := (_guardian(gate.guardian, gate.guardian_level) if gate else None) or query_guardian(dungeon):
         parts.append(f"Guardian: {guardian}")
     parts.append(f"Players: {dungeon['players']:,}")
     return " – ".join(parts)
 
 
-def gate_progress(gate: GateInfo | None) -> str | None:
+def gate_progress(gate: GateInfo | None, dungeon: Dungeon | None = None) -> str | None:
     if gate is None:
-        return None
+        # The game's own progress line ("Wave 2 of 3", "Room 1 of 4, 3:12"), v0.9.8.3a.
+        return _text((dungeon or {}).get("progress"))
     if gate.guardian_phase:
         return f"Guardian: {gate.guardian}" if gate.guardian else "Guardian"
     if gate.wave and gate.waves:
@@ -286,8 +316,11 @@ def gate_running_text(gate: GateInfo | None, dungeon: Dungeon, time_limit: int) 
     """A gate the players are in."""
     elapsed = dungeon["elapsed"]
     parts = [f"GATE: {gate_name(gate, dungeon)}"]
-    if progress := gate_progress(gate):
+    if progress := gate_progress(gate, dungeon):
         parts.append(progress)
+    in_guardian_fight = dungeon.get("inbossfight", gate.guardian_phase if gate else False)
+    if in_guardian_fight and (health := guardian_health(dungeon)):
+        parts.append(f"Guardian HP: {health}")
     if goal_state := gate_goal_state(gate, elapsed):
         parts.append(goal_state)
     # The query's enemy total counts the guardian, its alive count does not,
@@ -305,7 +338,7 @@ def gate_running_text(gate: GateInfo | None, dungeon: Dungeon, time_limit: int) 
 
 def gate_start_notification(gate: GateInfo | None, dungeon: Dungeon) -> str:
     parts = [f"GATE – {gate_name(gate, dungeon)}"]
-    if gate and (guardian := _guardian(gate.guardian, gate.guardian_level)):
+    if guardian := (_guardian(gate.guardian, gate.guardian_level) if gate else None) or query_guardian(dungeon):
         parts.append(f"Guardian: {guardian}")
     parts.append(f"Enemies: {dungeon['enemiesalive']:,}")
     parts.append(f"Players: {dungeon['players']:,}")
@@ -318,9 +351,14 @@ def gate_available_message(gate: GateInfo | None, dungeon: Dungeon) -> str:
     if gate and gate.floor:
         name += f" (floor {gate.floor:,})"
     msg = f"{name} is available!"
+    boss = _boss(dungeon)
     if gate and gate.guardian:
-        level = f", level {gate.guardian_level:,}" if gate.guardian_level else ""
-        msg += f" Guardian: {gate.guardian}{level}."
+        guardian, level = gate.guardian, gate.guardian_level
+    else:
+        guardian, level = _text(boss.get("name")), _int(boss.get("combatlevel"))
+    if guardian:
+        level = f", level {level:,}" if level else ""
+        msg += f" Guardian: {guardian}{level}."
     msg += " Type !dungeon to join."
     if dungeon["players"]:
         msg += f" {utils.pl2(dungeon['players'], 'player has', 'players have')} joined."
@@ -340,18 +378,40 @@ def _break_title(brk: BreakInfo | None) -> str | None:
     return title
 
 
-def break_running_text(brk: BreakInfo | None, raid: Raid) -> str:
-    title = _break_title(brk)
-    parts = [f"BREAK: {title}" if title else "BREAK"]
+def query_break_title(raid: Raid | None) -> str | None:
+    """The break's title from the query (v0.9.8.3a), for when the bot missed its announcement."""
+    title = query_guardian(raid)
+    if title is None:
+        return None
+    if island := _text(_boss(raid).get("island")):
+        title += f" on {island}"
+        if spread := _text(((raid or {}).get("break") or {}).get("spreadisland")):
+            title += f" (+{spread})"
+    return title
+
+
+def break_stage(brk: BreakInfo | None, raid: Raid | None) -> int | None:
     if brk:
-        parts.append(f"Stage {brk.stage}")
+        return brk.stage
+    # The query counts stages from 0, the game's messages from 1.
+    stage = _int(((raid or {}).get("break") or {}).get("stage"))
+    return None if stage is None else stage + 1
+
+
+def break_running_text(brk: BreakInfo | None, raid: Raid) -> str:
+    title = _break_title(brk) or query_break_title(raid)
+    parts = [f"BREAK: {title}" if title else "BREAK"]
+    if (stage := break_stage(brk, raid)) is not None:
+        parts.append(f"Stage {stage}")
+    if health := guardian_health(raid):
+        parts.append(f"Guardian HP: {health}")
     parts.append(f"Players: {raid['players']:,}")
     parts.append(f"Time left: {format_seconds(raid['timeleft'])}")
     return " – ".join(parts)
 
 
 def break_start_notification(brk: BreakInfo | None, raid: Raid) -> str:
-    title = _break_title(brk) or "a break is loose"
+    title = _break_title(brk) or query_break_title(raid) or "a break is loose"
     return f"BREAK – {title} – {utils.pl2(raid['players'], 'player has', 'players have')} joined"
 
 
@@ -361,6 +421,12 @@ def break_available_message(brk: BreakInfo | None, raid: Raid) -> str:
         level = f" (level {brk.guardian_level:,})" if brk.guardian_level else ""
         where = f" on {brk.island}" if brk.island else ""
         msg = f"{brk.name}{level} has broken out{where}! Type !raid to fight it."
+    elif name := _text(_boss(raid).get("name")):
+        level = _int(_boss(raid).get("combatlevel"))
+        level = f" (level {level:,})" if level else ""
+        island = _text(_boss(raid).get("island"))
+        where = f" on {island}" if island else ""
+        msg = f"{name}{level} has broken out{where}! Type !raid to fight it."
     else:
         msg = "A break has started! Type !raid to fight it."
     if raid["players"]:
