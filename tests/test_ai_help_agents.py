@@ -3121,6 +3121,9 @@ class CogTests(AsyncTestCase):
         await asyncio.wait_for(router_done.wait(), timeout=2)
         await asyncio.sleep(0.01)
         self.assertEqual([c.args[1] for c in chat_alice_2.send_message.call_args_list], [STEERING_REPLY])
+        # The thinking and steering acks are plain chat messages, not replies
+        self.assertIsNone(chat_alice_1.send_message.call_args_list[0].args[2])
+        self.assertIsNone(chat_alice_2.send_message.call_args_list[0].args[2])
 
         release_alice.set()
         await self.cog.wait_idle()

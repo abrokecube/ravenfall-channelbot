@@ -258,7 +258,7 @@ class AiHelpCog(Cog):
     ) -> None:
         try:
             if self.service.breaker.retry_after() <= 0:
-                await ctx.message.reply(THINKING_REPLY)
+                await ctx.message.send(THINKING_REPLY)
             outcome = await self.service.ask(
                 ask_ctx,
                 question,
@@ -291,7 +291,7 @@ class AiHelpCog(Cog):
                 reply_fn=ctx.message.reply,
             )
             if status == "steered":
-                await ctx.message.reply(STEERING_REPLY)
+                await ctx.message.send(STEERING_REPLY)
                 return
             if status == "limit_reached":
                 await ctx.message.reply(STEER_LIMIT_REPLY)
