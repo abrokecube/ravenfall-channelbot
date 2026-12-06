@@ -1621,8 +1621,10 @@ class RFChannel:
             uptime = game_session['secondssincestart']
             self.manager.game_updater.note_version(self, game_session.get('gameversion'))
         if uptime is None:
-            logger.warning(f"{self.channel_name} seems to be offline...")
-            self.queue_restart(2, label="Ravenfall may have crashed...", reason=RestartReason.UNRESPONSIVE)
+            # A failed query no longer restarts the town: the query server fails
+            # on its own while the game is fine. The RavenBot watchdog still
+            # restarts a town that stops answering commands.
+            logger.warning(f"{self.channel_name} seems to be offline (session query failed)")
             return
 
         if not self.auto_restart:
