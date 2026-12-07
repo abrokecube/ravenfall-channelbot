@@ -22,9 +22,12 @@ def _render(rows, series=None, **kwargs):
     )
 
 
-def _header(paste: str, first_cell: str = "Player") -> list[str]:
-    line = next(l for l in paste.splitlines() if l.startswith(f"| {first_cell} |"))
-    return [c.strip() for c in line.strip("|").split("|")]
+def _header(paste: str) -> str:
+    return next(l for l in paste.splitlines() if l.startswith("A USER NAME"))
+
+
+def _groups(paste: str) -> list[str]:
+    return [l.removesuffix(" --- -- -- - -") for l in paste.splitlines() if l.endswith(" --- -- -- - -")]
 
 
 class MarkdownTest(unittest.TestCase):
@@ -70,11 +73,15 @@ class TowerSummaryTest(unittest.TestCase):
 class RenderTest(unittest.TestCase):
     def test_old_game_has_no_new_columns(self):
         paste = _render([_row(name="a_b")])
-        self.assertEqual(_header(paste), [
-            "Player", "Lv", "Status", "Island", "Training", "XP/h", "Graph (10 min)", "Rested", "Coins",
-        ])
-        self.assertIn(r"| a\_b |", paste)
-        self.assertNotIn("**Tower:**", paste)
+        header = _header(paste)
+        self.assertTrue(header.startswith("A USER NAME"))
+        for col in ("C.LEVEL", "STATUS", "ISLAND", "RstTIME", "COINS", "XP RATE", "GRAPH (10min)", "TRAINING SKILL"):
+            self.assertIn(col, header)
+        for col in ("DPS", "CLAN", "PET", "TITLE"):
+            self.assertNotIn(col, header)
+        self.assertIn("a_b", paste)
+        self.assertNotIn("Tower:", paste)
+        self.assertNotIn("|", paste)
 
     def test_new_columns_show_when_filled(self):
         paste = _render([
@@ -82,15 +89,24 @@ class RenderTest(unittest.TestCase):
             _v0983_row(name="two", id="2", pet={"name": "Rex", "species": "Wolf", "level": 3}),
         ])
         header = _header(paste)
-        for col in ("DPS", "Clan", "Pet"):
+        for col in ("DPS", "CLAN", "PET"):
             self.assertIn(col, header)
-        self.assertNotIn("Title", header)
+        self.assertNotIn("TITLE", header)
         self.assertIn("Rex (Wolf Lv3)", paste)
 
-    def test_number_columns_are_right_aligned(self):
-        lines = _render([_row()]).splitlines()
-        rule = lines[lines.index(next(l for l in lines if l.startswith("| Player |"))) + 1]
-        self.assertEqual(rule, "|---|---:|---|---|---|---:|---|---:|---:|")
+    def test_rows_line_up_with_header(self):
+        paste = _render([
+            _v0983_row(name="one", id="1", clan="A much longer clan name"),
+            _v0983_row(name="two", id="2", clan="B"),
+        ])
+        lines = paste.splitlines()
+        header = _header(paste)
+        rows = [l for l in lines if l[2:5] in ("one", "two")]
+        self.assertEqual(len(rows), 2)
+        # XP RATE is right aligned, so every rate ends where the header does.
+        end = header.index("XP RATE") + len("XP RATE")
+        for r in rows:
+            self.assertEqual(r[end - len("exp/h"):end], "exp/h")
 
     def test_group_by_island_puts_tower_floors_after_tower_town(self):
         paste = _render([
@@ -99,18 +115,8 @@ class RenderTest(unittest.TestCase):
             _v0983_row(name="c", id="3", island="Home"),
             _v0983_row(name="d", id="4", island="", away="Tower", intower=True, towerfloor=1),
         ], group_by="island")
-        headings = [l for l in paste.splitlines() if l.startswith("## ")]
-        self.assertEqual(headings, ["## Home (1)", "## Tower town (1)", "## Tower floor 1 (1)", "## Tower floor 3 (1)"])
-
-    def test_groups_share_columns(self):
-        paste = _render([
-            _v0983_row(name="a", id="1", clan="Ravens"),
-            _v0983_row(name="b", id="2", island="Kyo"),
-        ], group_by="island")
-        headers = [l for l in paste.splitlines() if l.startswith("| Player |")]
-        self.assertEqual(len(headers), 2)
-        self.assertEqual(headers[0], headers[1])
-        self.assertIn("Clan", _header(paste))
+        self.assertEqual(_groups(paste), ["Home (1)", "Tower town (1)", "Tower floor 1 (1)", "Tower floor 3 (1)"])
+        self.assertIn("tower F3", paste)
 
     def test_group_by_clan(self):
         paste = _render([
@@ -118,16 +124,16 @@ class RenderTest(unittest.TestCase):
             _v0983_row(name="b", id="2"),
             _v0983_row(name="c", id="3", clan="alpha"),
         ], group_by="clan")
-        headings = [l for l in paste.splitlines() if l.startswith("## ")]
-        self.assertEqual(headings, ["## alpha (1)", "## Zeta (1)", "## No clan (1)"])
+        self.assertEqual(_groups(paste), ["alpha (1)", "Zeta (1)", "No clan (1)"])
 
-    def test_notes_column(self):
+    def test_required_actions(self):
         row = _row(name="idle", training="Mining", taskargument="mining", island="Home")
         row["stats"]["mining"] = {"level": 500, "currentvalue": 500, "maxlevel": 500, "experience": 0.0}
         series = {"1": [[t, 0.0] for t in range(20)]}
         paste = _render([row], series)
-        self.assertIn("Notes", _header(paste))
+        self.assertIn("Required actions for characters:", paste)
         self.assertIn("Not earning exp", paste)
+        self.assertTrue(any(l.startswith("x idle") for l in paste.splitlines()))
 
     def test_no_series_is_not_flagged(self):
         paste = _render([_row(training="Mining", taskargument="mining", island="Home")])
@@ -135,7 +141,7 @@ class RenderTest(unittest.TestCase):
 
     def test_filtered_header_and_footer(self):
         paste = _render([_row()], total_count=3)
-        self.assertIn("**Showing:** 1 of 3 players (filtered)", paste)
+        self.assertTrue(paste.startswith("Player info for town1 (filtered) (as of "))
         self.assertTrue(paste.rstrip().endswith("1/3 player total"))
 
     def test_sort_by_dps(self):

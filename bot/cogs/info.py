@@ -556,7 +556,7 @@ class InfoCog(Cog):
     @parameter("invert_glob", aliases=['invert_filter', 'if', 'ig'])
     @cooldown(1, 10, BucketType.CHANNEL)
     async def player_list(self, ctx: CommandEvent, *, sort_by: str = "name", group_by: str = "none", name_glob: re.Pattern = "*", invert_glob: bool = False, channel: RFChannel = 'this'):
-        """Upload a Markdown table of the players in a channel with stats and EXP graphs.
+        """Upload a table of the players in a channel with stats and EXP graphs.
 
         Shows where each player is (the tower floor too), what they train, their EXP rate
         over the last 10 minutes, and, on games that have them, DPS, clan, pet and title.
@@ -624,7 +624,7 @@ class InfoCog(Cog):
             sort_by=sort_by,
             group_by=group_by,
         )
-        url = await utils.upload_to_bin(paste, markdown=True, title=f"Players in {channel.channel_name}")
+        url = await utils.upload_to_bin(paste)
         if len(characters) == total_player_count:
             player_count_text = f"{utils.pl2(total_player_count, 'player', 'players')} in {channel.channel_name}"
         else:

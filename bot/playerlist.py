@@ -1,11 +1,11 @@
-"""The `!playerlist` paste: a Markdown report of the players in a town.
+"""The `!playerlist` paste: a fixed-width text report of the players in a town.
 
 `render_player_list` builds it from what the command fetched (the `players`,
 `multiplier`, `village` and `tower` queries and each player's EXP rate from
 Prometheus), so it runs without a game.
 
 The columns from v0.9.8.3a (DPS, clan, pet, title) show only when some player
-has something in them, so the table looks as before on older games and stays
+has something in them, so the list looks as before on older games and stays
 narrow when nobody is fighting.
 """
 from __future__ import annotations
@@ -19,7 +19,6 @@ from ravenpy import Islands, Skills
 
 from utils import utils
 from utils.format_time import TimeSize, format_seconds
-from utils.markdown import md_escape, md_table
 
 from . import braille
 from .ravenfall import Character
@@ -176,11 +175,10 @@ def pet_text(c: Character) -> str:
 
 def graph_text(series: ExpSeries | None) -> str:
     if not series:
-        return ""
-    graph = braille.simple_line_graph(
+        return " " * GRAPH_WIDTH
+    return braille.simple_line_graph(
         series, max_gap=30, width=GRAPH_WIDTH, fill_type=1, hard_min_val=1, monospace=True
     )
-    return f"`{graph}`"
 
 
 def notes_for(c: Character, series: ExpSeries | None) -> str:
@@ -351,39 +349,49 @@ def multiplier_text(multiplier: Mapping[str, Any]) -> str:
     )
 
 
-Column = tuple[str, str, Callable[[Character], str]]
+def action_symbol(notes: str) -> str:
+    """The first column: x not earning, * should sail, - skill maxed."""
+    if "Not earning exp" in notes:
+        return "x"
+    if "Sail to" in notes:
+        return "*"
+    if "Skill maxed" in notes:
+        return "-"
+    return " "
+
+
+# (header, right aligned, minimum width, cell)
+Column = tuple[str, bool, int, Callable[[Character], str]]
 
 
 def table_columns(players: Sequence[Character], exp_series: Mapping[str, ExpSeries]) -> List[Column]:
-    """(header, alignment, cell) for every column shown. The optional ones show only when
-    some player has something in them; decided over all players so every group's table
-    has the same columns."""
-    columns: List[tuple[str, str, Callable[[Character], str], bool]] = [
-        ("Player", "l", lambda c: md_escape(c.user_name), True),
-        ("Lv", "r", lambda c: str(c.combat_level), True),
-        ("Status", "l", status_text, True),
-        ("Island", "l", island_text, True),
-        ("Training", "l", lambda c: md_escape(training_text(c)), True),
-        ("XP/h", "r", lambda c: f"{round(exp_rate(exp_series.get(c.id))):,}", True),
-        ("Graph (10 min)", "l", lambda c: graph_text(exp_series.get(c.id)), True),
-        ("DPS", "r", dps_text, any(combat_rate(c) > 0 for c in players)),
-        ("Rested", "r", rested_text, True),
-        ("Coins", "r", lambda c: f"{c.coins:,}", True),
-        ("Clan", "l", lambda c: md_escape(c.clan), any(c.clan for c in players)),
-        ("Pet", "l", lambda c: md_escape(pet_text(c)), any(pet_text(c) for c in players)),
-        ("Title", "l", lambda c: md_escape(c.title), any(c.title for c in players)),
+    """The columns before the graph. The optional ones show only when some player has
+    something in them; decided over all players so every group lines up the same."""
+    columns: List[tuple[str, bool, int, Callable[[Character], str], bool]] = [
+        ("USER NAME", False, 24, lambda c: c.user_name, True),
+        ("C.LEVEL", True, 7, lambda c: str(c.combat_level), True),
+        ("STATUS", False, 7, status_text, True),
+        ("ISLAND", False, 8, island_text, True),
+        ("RstTIME", True, 7, rested_text, True),
+        ("COINS", True, 15, lambda c: f"{c.coins:,}", True),
+        ("DPS", True, 0, dps_text, any(combat_rate(c) > 0 for c in players)),
+        ("CLAN", False, 0, lambda c: c.clan, any(c.clan for c in players)),
+        ("PET", False, 0, pet_text, any(pet_text(c) for c in players)),
+        ("TITLE", False, 0, lambda c: c.title, any(c.title for c in players)),
+        ("XP RATE", True, 17, lambda c: f"{round(exp_rate(exp_series.get(c.id))):,} exp/h", True),
     ]
-    notes = {c.id: notes_for(c, exp_series.get(c.id)) for c in players}
-    columns.append(("Notes", "l", lambda c: notes.get(c.id, ""), any(notes.values())))
-    return [(h, a, cell) for h, a, cell, shown in columns if shown]
+    return [(h, r, w, cell) for h, r, w, cell, shown in columns if shown]
 
 
-def player_table(players: Sequence[Character], columns: Sequence[Column]) -> str:
-    return md_table(
-        [h for h, _, _ in columns],
-        [[cell(c) for _, _, cell in columns] for c in players],
-        align="".join(a for _, a, _ in columns),
-    )
+def _widths(players: Sequence[Character], columns: Sequence[Column]) -> List[int]:
+    return [
+        max([len(h), w] + [len(cell(c)) for c in players])
+        for h, _, w, cell in columns
+    ]
+
+
+def _fit(text: str, width: int, right: bool) -> str:
+    return text.rjust(width) if right else text.ljust(width)
 
 
 def render_player_list(
@@ -404,26 +412,56 @@ def render_player_list(
     `exp_series` is keyed by character id."""
     now = now or datetime.now(timezone.utc)
     players = sort_players(players, sort_by, exp_series)
+    filtered = len(players) != total_count
 
-    out = [f"# Players in {md_escape(channel_name)}", ""]
-    if len(players) != total_count:
-        out.append(f"- **Showing:** {len(players)} of {utils.pl2(total_count, 'player', 'players')} (filtered)")
-    out.append(f"- **As of:** {now.strftime('%d %b %Y %H:%M:%S UTC')}")
-    out.append(f"- **Global multiplier:** {md_escape(multiplier_text(multiplier))}")
-    out.append(f"- **Boosts:** {md_escape(village.get('boost') or 'none')}")
-    out.append(f"- **Current event:** {md_escape(event_text)}")
+    out = [utils.strjoin(
+        " ",
+        f"Player info for {channel_name}",
+        "(filtered)" if filtered else "",
+        f"(as of {now.strftime('%d %b %Y %H:%M:%S UTC')})",
+    ), ""]
+    out.append(f"Global multiplier: {multiplier_text(multiplier)}")
+    out.append(f"Boosts: {village.get('boost') or 'none'}")
+    out.append(f"Current event: {event_text}")
     tower_line = tower_summary(tower)
     if tower_line:
-        out.append(f"- **Tower:** {tower_line}")
+        out.append(f"Tower: {tower_line}")
     out.append("")
 
     columns = table_columns(players, exp_series)
+    widths = _widths(players, columns)
+    notes = {c.id: notes_for(c, exp_series.get(c.id)) for c in players}
+
+    header = "  ".join(_fit(h, w, r) for (h, r, _, _), w in zip(columns, widths))
+    out.append(utils.fill_whitespace(
+        f"A {header} {'GRAPH (10min)'.ljust(GRAPH_WIDTH)} TRAINING SKILL  ", "-"
+    ))
+
+    first = True
     for group, members in group_players(players, group_by).items():
         if group:
-            out += [f"## {md_escape(group)} ({len(members)})", ""]
-        out += [player_table(members, columns), ""]
+            if first:
+                out.append("")
+            out.append(f"{group} ({len(members)}) --- -- -- - -")
+        first = False
+        for c in members:
+            cells = "  ".join(_fit(cell(c), w, r) for (_, r, _, cell), w in zip(columns, widths))
+            out.append(utils.fill_whitespace(
+                f"{action_symbol(notes[c.id])} {cells} "
+                f"{graph_text(exp_series.get(c.id))} {training_text(c)}  ",
+                ".",
+            ))
+        out.append("")
 
-    if len(players) == total_count:
+    with_notes = [c for c in players if notes[c.id]]
+    if with_notes:
+        name_width = max(24, max(len(c.user_name) for c in with_notes))
+        out.append("Required actions for characters:")
+        for c in with_notes:
+            out.append(utils.fill_whitespace(f"{c.user_name.ljust(name_width)}  {notes[c.id]}", "."))
+        out.append("")
+
+    if not filtered:
         out.append(f"{utils.pl2(total_count, 'player', 'players')} total")
     else:
         out.append(f"{len(players)}/{total_count} {utils.pl2(len(players), 'player', 'players', False)} total")
