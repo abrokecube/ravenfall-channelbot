@@ -148,6 +148,84 @@ class AskOutcome:
         return parts
 
 
+SESSION_REPLY_INDEX_SIZE = 300
+"""How many of the bot's `!ask` chat lines are kept for matching Twitch replies."""
+SESSION_REPLY_MAX_AGE_SECONDS = 6 * 3600
+"""Replies to `!ask` lines older than this go through the session router."""
+MIN_REPLY_PARENT_CHARS = 8
+"""Shorter reply parents are too vague to match to one session."""
+
+
+REPLY_QUOTE_CHARS = 200
+"""How much of the replied-to line is quoted to the model."""
+
+
+def quote_reply(parent_text: str, question: str) -> str:
+    """`question` with the bot line it replies to quoted, so the model knows what it's about."""
+    quoted = " ".join(parent_text.split())[:REPLY_QUOTE_CHARS]
+    return f'(Replying to your message "{quoted}") {question}'
+
+
+def normalize_chat_text(text: str) -> str:
+    """`text` as Twitch shows it: lines joined with ` - ` and whitespace collapsed."""
+    text = text.replace(INVISIBLE, "")
+    return " ".join(" - ".join(text.splitlines()).split())
+
+
+@dataclass
+class SessionReply:
+    """One chat line the bot sent for an `!ask` session, or the id of a caller's message that asked it."""
+
+    channel_key: str
+    caller_key: str
+    text: str
+    session: AskSession
+    timestamp: float
+
+
+@dataclass(frozen=True)
+class ReplyTarget:
+    """The `!ask` turn whose chat line a caller replied to on Twitch.
+
+    Attributes:
+        session: The turn that sent the line.
+        latest: Whether that turn is the newest one of its thread that the bot
+            still remembers sending lines for.
+        quoted_question: The caller's text with the line they replied to quoted,
+            for when the model can't tell which message the reply is about.
+    """
+
+    session: AskSession
+    latest: bool
+    quoted_question: str
+
+
+def _reply_decision(
+    target: ReplyTarget | None,
+    open_sessions: list[AskSession],
+    saved: list[ActiveSessionSummary],
+) -> RouteDecision | None:
+    """Steer or resume the thread a Twitch reply points at, or None to ask the router.
+
+    A reply steers the turn it replied to while that turn runs, or else a newer turn
+    of the same thread that is running, and resumes the thread once it is saved.
+    """
+    if target is None:
+        return None
+    replied = target.session
+    for session in open_sessions:
+        if session is replied:
+            return RouteDecision(action="steer", target_session_id=session.session_id, reason="reply to its message")
+    for session in open_sessions:
+        if session.thread_id == replied.thread_id:
+            return RouteDecision(
+                action="steer", target_session_id=session.session_id, reason="reply to an earlier turn of its thread",
+            )
+    if any(s.session_id == replied.thread_id for s in saved):
+        return RouteDecision(action="resume", target_session_id=replied.thread_id, reason="reply to its message")
+    return None
+
+
 class AiHelpService:
     """Everything behind `!ask`, `!aisync` and `!aistatus`.
 
@@ -252,6 +330,8 @@ class AiHelpService:
             )
         self._bot_reply_lock = threading.Lock()
         self._bot_reply_dedupe: deque[tuple[str, str, float]] = deque(maxlen=100)
+        self._session_replies: deque[SessionReply] = deque(maxlen=SESSION_REPLY_INDEX_SIZE)
+        self._session_messages: deque[SessionReply] = deque(maxlen=SESSION_REPLY_INDEX_SIZE)
         self.memory = memory if memory is not None else MemoryStore()
         self.help_store = help_store or (
             BotHelpStore(event_manager, prefix=s.bot_command_prefix) if event_manager is not None else None
@@ -669,6 +749,76 @@ class AiHelpService:
         with self._bot_reply_lock:
             self._bot_reply_dedupe.append((str(channel_id), cleaned, timestamp))
 
+    def remember_session_reply(self, ctx: AskContext, session: AskSession, text: str) -> None:
+        """Remembers a chat line the bot sent for `session`, so a Twitch reply to it can find the session."""
+        cleaned = normalize_chat_text(text)
+        if not cleaned:
+            return
+        key = self._session_key(ctx)
+        with self._bot_reply_lock:
+            self._session_replies.append(SessionReply(key[0], key[1], cleaned, session, time.time()))
+
+    def remember_session_message(self, ctx: AskContext, session: AskSession, message_id: str | None) -> None:
+        """Remembers that the caller's chat message `message_id` asked or steered `session`.
+
+        Some chat clients (Chatterino's reply threads) reply to the first message
+        of a thread, the caller's own `!ask`, rather than to the bot's answer.
+        """
+        if not message_id:
+            return
+        key = self._session_key(ctx)
+        with self._bot_reply_lock:
+            self._session_messages.append(SessionReply(key[0], key[1], str(message_id), session, time.time()))
+
+    def find_session_by_message(self, ctx: AskContext, message_id: str, question: str) -> ReplyTarget | None:
+        """The turn that the caller's own chat message `message_id` asked or steered, or None.
+
+        A reply to the message that started a conversation is about the whole
+        conversation, so it continues the thread's current turn without a quote.
+        """
+        channel_key, caller_key = self._session_key(ctx)
+        cutoff = time.time() - SESSION_REPLY_MAX_AGE_SECONDS
+        with self._bot_reply_lock:
+            for entry in reversed(self._session_messages):
+                if entry.timestamp < cutoff:
+                    break
+                if entry.channel_key == channel_key and entry.caller_key == caller_key and entry.text == message_id:
+                    return ReplyTarget(entry.session, True, question)
+        return None
+
+    def find_replied_session(self, ctx: AskContext, parent_text: str, question: str) -> ReplyTarget | None:
+        """The caller's own `!ask` turn that sent `parent_text`, newest first, or None.
+
+        Twitch gives the parent of a reply as text only (and the vendored IRC parser
+        cuts it at the first `=`), so the parent counts as sent by a turn when it is
+        part of one of that turn's chat lines.
+
+        Args:
+            ctx: Who replied and where.
+            parent_text: The bot's line they replied to.
+            question: Their reply, used for `ReplyTarget.quoted_question`.
+        """
+        parent = normalize_chat_text(parent_text)
+        if len(parent) < MIN_REPLY_PARENT_CHARS:
+            return None
+        channel_key, caller_key = self._session_key(ctx)
+        cutoff = time.time() - SESSION_REPLY_MAX_AGE_SECONDS
+        with self._bot_reply_lock:
+            entries = [
+                e for e in self._session_replies
+                if e.timestamp >= cutoff and e.channel_key == channel_key and e.caller_key == caller_key
+            ]
+        for index in range(len(entries) - 1, -1, -1):
+            if parent not in entries[index].text:
+                continue
+            replied = entries[index].session
+            latest = not any(
+                e.session is not replied and e.session.thread_id == replied.thread_id
+                for e in entries[index + 1:]
+            )
+            return ReplyTarget(replied, latest, quote_reply(parent_text, question))
+        return None
+
     def _is_bot_reply_echo(self, channel_id: str, text: str, timestamp: float) -> bool:
         """Whether this self-authored line is the IRC echo of a reply we already recorded."""
         cleaned = " ".join(text.replace(INVISIBLE, "").split())
@@ -856,6 +1006,7 @@ class AiHelpService:
         question: str,
         *,
         reply_fn: Callable[[str], Awaitable[None]] | None = None,
+        reply_target: ReplyTarget | None = None,
     ) -> tuple[SessionRouteStatus, AskSession | None, RouteDecision | None]:
         """Route an incoming `!ask` using the session router, or open a new session.
 
@@ -869,11 +1020,17 @@ class AiHelpService:
             ctx: Trusted facts about who asked and where.
             question: The chatter's question or follow-up text.
             reply_fn: Reply coroutine targeting the caller's newest message.
+            reply_target: The turn whose chat line the caller replied to on
+                Twitch. Its thread is steered while one of its turns runs, and
+                resumed once it is saved, without asking the router. The question
+                quotes the replied-to line unless it came from the thread's newest
+                turn and the thread is continued directly.
 
         Returns:
             `(status, session, decision)` where status is `"new"`, `"resumed"`,
             `"steered"`, `"limit_reached"`, or `"session_limit_reached"`. A
-            `"resumed"` session has `resume_thread_id` set.
+            `"resumed"` session has `resume_thread_id` set. A new or resumed
+            session's `initial_question` is the question it should answer.
         """
         key = self._session_key(ctx)
         lock_key, route_lock = self._acquire_route_lock(key)
@@ -897,6 +1054,8 @@ class AiHelpService:
                         self._active_sessions[key] = open_entries
                     elif not saved:
                         __ = self._active_sessions.pop(key, None)
+                        if reply_target is not None:
+                            question = reply_target.quoted_question
                         session = AskSession(
                             ctx,
                             initial_question=question,
@@ -906,7 +1065,13 @@ class AiHelpService:
                         self._active_sessions[key] = [(session, None)]
                         return "new", session, None
 
-                if self.session_router is not None:
+                decision = _reply_decision(reply_target, [s for s, _t in open_entries], saved)
+                if reply_target is not None and not (decision is not None and reply_target.latest):
+                    question = reply_target.quoted_question
+                used_router = decision is None and self.session_router is not None
+                if decision is not None:
+                    pass
+                elif self.session_router is not None:
                     decision = await self.session_router.decide(
                         snapshots,
                         question,
@@ -917,7 +1082,7 @@ class AiHelpService:
                 else:
                     decision = fallback_decision(snapshots, saved, "session router unavailable")
 
-                router_model = self.session_router.model if self.session_router is not None else None
+                router_model = self.session_router.model if used_router else None
                 with self._sessions_lock:
                     entries = self._active_sessions.get(key, [])
                     if decision.action == "steer":

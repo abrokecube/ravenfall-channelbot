@@ -1123,6 +1123,112 @@ class ServiceResumeTests(AsyncTestCase):
         self.assertEqual(decision2.action, "steer")
         self.service.release_session(ctx_for(), session)
 
+    async def test_a_twitch_reply_resumes_its_thread_without_the_router(self) -> None:
+        self.client.script["small"].append(text("Dragon pick.\nIt mines fastest."))
+        first = self.service.try_open_if_idle(ctx_for(), "best pick?")
+        out1 = await self.service.ask(ctx_for(), "best pick?", session=first)
+        self.service.remember_session_reply(ctx_for(), first, "[AI] Dragon pick.\nIt mines fastest.")
+        # Twitch joins the lines with " - "; the IRC parser can cut the body short.
+        find = self.service.find_replied_session
+        target = find(ctx_for(msg="m2"), "[AI] Dragon pick. - It mines", "neat")
+        self.assertIs(target.session, first)
+        self.assertTrue(target.latest)
+        self.assertEqual(target.quoted_question, '(Replying to your message "[AI] Dragon pick. - It mines") neat')
+        self.assertIsNone(find(ctx_for(user="bob", user_id="2002"), "[AI] Dragon pick.", "x"))
+        self.assertIsNone(find(ctx_for(msg="m2"), "[AI]", "x"), "too short to match")
+        self.assertIsNone(find(ctx_for(msg="m2"), "[AI] Golden rod.", "x"))
+
+        requests = len(self.client.requests)
+        status, session, decision = await self.service.route_or_begin(
+            ctx_for(msg="m2"), "neat", reply_target=target,
+        )
+        self.assertEqual(status, "resumed")
+        self.assertEqual(decision.action, "resume")
+        self.assertEqual(session.resume_thread_id, out1.session_id)
+        self.assertEqual(session.initial_question, "neat", "a reply to the newest turn needs no quote")
+        self.assertEqual(len(self.client.requests), requests, "no router call")
+
+        # A reply to the running turn steers it.
+        self.service.remember_session_reply(ctx_for(), session, "[AI] Thanks!")
+        status2, session2, decision2 = await self.service.route_or_begin(
+            ctx_for(msg="m3"), "and fishing?", reply_target=find(ctx_for(msg="m3"), "[AI] Thanks!", "and fishing?"),
+        )
+        self.assertEqual((status2, decision2.action), ("steered", "steer"))
+        self.assertIs(session2, session)
+        self.assertEqual(session.steered_texts(), ["and fishing?"])
+
+        # A reply to turn 1 while turn 2 runs steers turn 2, quoting the older line.
+        older = find(ctx_for(msg="m4"), "[AI] Dragon pick.", "why?")
+        self.assertIs(older.session, first)
+        self.assertFalse(older.latest, "turn 2 sent a line since")
+        status3, session3, _decision3 = await self.service.route_or_begin(
+            ctx_for(msg="m4"), "why?", reply_target=older,
+        )
+        self.assertEqual(status3, "steered")
+        self.assertIs(session3, session)
+        self.assertEqual(session.steered_texts()[-1], '(Replying to your message "[AI] Dragon pick.") why?')
+        self.assertEqual(len(self.client.requests), requests, "no router call")
+        self.service.release_session(ctx_for(), session)
+
+    async def test_a_reply_to_the_first_ask_adds_to_the_running_turn(self) -> None:
+        self.client.script["small"].append(text("Dragon pick."))
+        first = self.service.try_open_if_idle(ctx_for(), "best pick?")
+        self.service.remember_session_message(ctx_for(), first, "m1")
+        out1 = await self.service.ask(ctx_for(), "best pick?", session=first)
+        _status, second, _decision, _ctx2 = await self.resume(out1.session_id)
+        requests = len(self.client.requests)
+        target = self.service.find_session_by_message(ctx_for(msg="m3"), "m1", "ag")
+        self.assertIs(target.session, first)
+        self.assertIsNone(self.service.find_session_by_message(ctx_for(user="bob", user_id="2002"), "m1", "ag"))
+        status, session, decision = await self.service.route_or_begin(ctx_for(msg="m3"), "ag", reply_target=target)
+        self.assertEqual((status, decision.action), ("steered", "steer"))
+        self.assertIs(session, second)
+        self.assertEqual(second.steered_texts(), ["ag"])
+        self.assertEqual(len(self.client.requests), requests, "no router call")
+        self.service.release_session(ctx_for(), second)
+
+    async def test_a_reply_to_an_older_turn_resumes_with_a_quote(self) -> None:
+        self.client.script["small"].append(text("Dragon pick."))
+        first = self.service.try_open_if_idle(ctx_for(), "best pick?")
+        out1 = await self.service.ask(ctx_for(), "best pick?", session=first)
+        self.service.remember_session_reply(ctx_for(), first, "[AI] Dragon pick.")
+        _status, second, _decision, ctx2 = await self.resume(out1.session_id)
+        self.client.script["small"].append(text("Golden rod."))
+        await self.service.ask(ctx2, "and fishing?", session=second)
+        self.service.remember_session_reply(ctx2, second, "[AI] Golden rod.")
+
+        requests = len(self.client.requests)
+        older = self.service.find_replied_session(ctx_for(msg="m3"), "[AI] Dragon pick.", "neat")
+        self.assertFalse(older.latest)
+        status, session, decision = await self.service.route_or_begin(ctx_for(msg="m3"), "neat", reply_target=older)
+        self.assertEqual((status, decision.action), ("resumed", "resume"))
+        self.assertEqual(session.resume_thread_id, out1.session_id)
+        self.assertEqual(session.initial_question, '(Replying to your message "[AI] Dragon pick.") neat')
+        self.assertEqual(len(self.client.requests), requests, "no router call")
+        self.service.release_session(ctx_for(), session)
+
+    async def test_a_reply_the_router_handles_is_quoted(self) -> None:
+        self.client.script["small"].append(text("Dragon pick."))
+        first = self.service.try_open_if_idle(ctx_for(), "best pick?")
+        await self.service.ask(ctx_for(), "best pick?", session=first)
+        self.service.remember_session_reply(ctx_for(), first, "[AI] Dragon pick.")
+        target = self.service.find_replied_session(ctx_for(msg="m2"), "[AI] Dragon pick.", "neat")
+        self.service.resumable._clock = lambda: time.time() + 1801  # the thread expired
+        # With nothing open or saved, it starts a new session with the quote.
+        status, session, _decision = await self.service.route_or_begin(ctx_for(msg="m2"), "neat", reply_target=target)
+        self.assertEqual(status, "new")
+        self.assertEqual(session.initial_question, '(Replying to your message "[AI] Dragon pick.") neat')
+        # With another session open, the router decides and sees the quote too.
+        self.client.script["router"].append(route("new_session"))
+        status2, session2, _decision2 = await self.service.route_or_begin(
+            ctx_for(msg="m3"), "neat", reply_target=target,
+        )
+        self.assertEqual(status2, "new")
+        self.assertIn('Replying to your message "[AI] Dragon pick."', self.client.requests[-1]["messages"][1]["content"])
+        self.assertEqual(session2.initial_question, '(Replying to your message "[AI] Dragon pick.") neat')
+        self.service.release_session(ctx_for(), session)
+        self.service.release_session(ctx_for(), session2)
+
     async def test_expired_threads_are_forgotten(self) -> None:
         out1 = await self.first_turn()
         path = self.base / "logs" / "resumable" / f"{out1.session_id}.json"

@@ -12,11 +12,13 @@ import asyncio
 import logging
 import re
 from datetime import UTC, datetime
-from typing import Optional
+from dataclasses import dataclass
+from typing import Awaitable, Callable, Optional
 
 from twitchAPI.helper import first
 
 from bot.ai_help.memory import GLOBAL_SCOPE, MemoryError
+from bot.ai_help.sanitize import AI_PREFIX
 from bot.ai_help.service import (
     MAX_CONCURRENT_SESSIONS_PER_USER,
     MAX_WAITING_SESSIONS_PER_USER,
@@ -25,6 +27,8 @@ from bot.ai_help.service import (
     STEERING_REPLY,
     THINKING_REPLY,
     AiHelpService,
+    ReplyTarget,
+    quote_reply,
 )
 from bot.ai_help.types import AskContext, AskSession, RouteDecision
 from bot.commands.checks import MinPermissionLevel
@@ -83,6 +87,87 @@ def _format_cooldown(seconds: int) -> str:
     return f"{seconds}s"
 
 
+_IRC_TAG_ESCAPES = {"s": " ", ":": ";", "\\": "\\", "r": "\r", "n": "\n"}
+_COMMAND_RE = re.compile(r"^[!?][^\s!?]")
+_ASK_RE = re.compile(r"^!ask\b\s*", re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class ReplyParent:
+    """The bot's chat line that a Twitch reply answers.
+
+    Attributes:
+        text: The line's text. The vendored IRC parser cuts tag values at the
+            first `=`, so this can be the start of the line only.
+        ai_prefixed: Whether it starts with `[AI]`, the first line of an answer.
+    """
+
+    text: str
+    ai_prefixed: bool
+
+
+def unescape_irc_tag(value: str) -> str:
+    """An IRC tag value with its escapes (a backslash and `s` for a space, and so on) undone."""
+    out: list[str] = []
+    i = 0
+    while i < len(value):
+        ch = value[i]
+        if ch == "\\":
+            if i + 1 < len(value):
+                out.append(_IRC_TAG_ESCAPES.get(value[i + 1], value[i + 1]))
+            i += 2
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def reply_parent_of(event: MessageEvent) -> ReplyParent | None:
+    """The bot's own chat line that `event` replies to on Twitch, or None.
+
+    Only the first line of an answer starts with `[AI]`; a reply to any other bot
+    line counts only if `AiHelpService.find_replied_session` matches it.
+    """
+    data = getattr(event, "data", None)
+    parent_user = getattr(data, "reply_parent_user_id", None)
+    bot_id = getattr(event, "bot_user_id", None)
+    if not parent_user or not bot_id or str(parent_user) != str(bot_id):
+        return None
+    if str(getattr(event, "author_id", "")) == str(bot_id):
+        return None
+    body = getattr(data, "reply_parent_msg_body", None)
+    if not isinstance(body, str) or not body:
+        return None
+    text = unescape_irc_tag(body).strip()
+    if not text:
+        return None
+    return ReplyParent(text, text.startswith(AI_PREFIX.strip()))
+
+
+def reply_ids(event: MessageEvent) -> tuple[str | None, str | None]:
+    """`(parent id, thread root id)` of a Twitch reply; both None for a plain message."""
+    data = getattr(event, "data", None)
+    parent = getattr(data, "reply_parent_msg_id", None)
+    root = getattr(data, "reply_thread_parent_msg_id", None)
+    return (
+        parent if isinstance(parent, str) and parent else None,
+        root if isinstance(root, str) and root else None,
+    )
+
+
+def reply_question(text: str, parent_login: str | None) -> str | None:
+    """The question in a Twitch reply, without Twitch's leading `@bot` mention; None for a command."""
+    text = " ".join(text.split())
+    if parent_login and text.lower().startswith(f"@{parent_login.lower()}"):
+        text = text[len(parent_login) + 1:].lstrip(" ,:")
+    ask = _ASK_RE.match(text)
+    if ask is not None:
+        text = text[ask.end():]
+    elif _COMMAND_RE.match(text):
+        return None
+    return text or None
+
+
 class AiHelpCog(Cog):
     """`!ask` and the commands that manage it."""
 
@@ -107,7 +192,7 @@ class AiHelpCog(Cog):
 
         - **Game, bot & live info:** Answers questions about Ravenfall mechanics, bot commands, and live town, player, item, and marketplace data (including your own credit balance).
         - **Source-code checks:** If a mechanic isn't known yet or looks outdated, it checks the game/bot source code in the background and pings you when the verified answer is ready. You can also ask it to double-check something (or use `!aiaudit` if trusted).
-        - **Follow-ups & long answers:** Remembers recent `!ask` exchanges in the channel — send another `!ask` to follow up or adjust an in-progress question. Long tables or guides are shared via a paste link.
+        - **Follow-ups & long answers:** Remembers recent `!ask` exchanges in the channel — send another `!ask`, or reply to one of its answers on Twitch, to follow up or adjust an in-progress question. Long tables or guides are shared via a paste link.
         - **Stream memories:** Mods and trusted regulars (`!aitrust`) can ask the bot to remember channel-specific or global stream notes, and inspect or remove them with `!aimemories` and `!aiforget`.
 
         **Limits & Controls**
@@ -232,8 +317,7 @@ class AiHelpCog(Cog):
 
     # !ask
 
-    def _context(self, ctx: CommandEvent) -> AskContext:
-        msg = ctx.message
+    def _context(self, msg: MessageEvent) -> AskContext:
         manager = self.global_context.ravenfall_manager
         managed = manager is not None and manager.get_channel(channel_id=msg.room_id) is not None
         return AskContext(
@@ -247,9 +331,21 @@ class AiHelpCog(Cog):
             is_trusted=self.is_trusted(msg.author_login, msg.author_id, msg.author_roles),
         )
 
+    def _recording(
+        self,
+        ask_ctx: AskContext,
+        session: AskSession,
+        send_fn: Callable[[str], Awaitable[None]],
+    ) -> Callable[[str], Awaitable[None]]:
+        """`send_fn`, also remembering each line for `session` so Twitch replies to it find the session."""
+        async def send(text: str) -> None:
+            self.service.remember_session_reply(ask_ctx, session, text)
+            await send_fn(text)
+        return send
+
     async def _answer(
         self,
-        ctx: CommandEvent,
+        msg: MessageEvent,
         ask_ctx: AskContext,
         question: str,
         session: AskSession,
@@ -257,22 +353,25 @@ class AiHelpCog(Cog):
         route_decision: RouteDecision | None = None,
     ) -> None:
         try:
+            self.service.remember_session_message(ask_ctx, session, msg.id)
             if self.service.breaker.retry_after() <= 0:
-                await ctx.message.send(THINKING_REPLY)
+                await msg.send(THINKING_REPLY)
+            reply = self._recording(ask_ctx, session, msg.reply)
             outcome = await self.service.ask(
                 ask_ctx,
                 question,
-                on_update=ctx.message.reply,
-                on_deferred=ctx.message.reply,
+                on_update=reply,
+                on_deferred=reply,
                 session=session,
                 route_decision=route_decision,
             )
-            reply_fn = session.latest_reply() or ctx.message.reply
+            reply_fn = self._recording(ask_ctx, session, session.latest_reply() or msg.reply)
+            send_fn = self._recording(ask_ctx, session, msg.send)
             for i, part in enumerate(outcome.messages()):
                 if i == 0:
                     await reply_fn(part)
                 else:
-                    await ctx.message.send(part)
+                    await send_fn(part)
         except Exception:
             logger.error("!ask background task failed", exc_info=True)
         finally:
@@ -280,26 +379,32 @@ class AiHelpCog(Cog):
 
     async def _route_and_answer(
         self,
-        ctx: CommandEvent,
+        msg: MessageEvent,
         ask_ctx: AskContext,
         question: str,
+        reply_target: ReplyTarget | None = None,
     ) -> None:
         try:
             status, session, decision = await self.service.route_or_begin(
                 ask_ctx,
                 question,
-                reply_fn=ctx.message.reply,
+                reply_fn=msg.reply,
+                reply_target=reply_target,
             )
             if status == "steered":
-                await ctx.message.send(STEERING_REPLY)
+                if session is not None:
+                    self.service.remember_session_message(ask_ctx, session, msg.id)
+                await msg.send(STEERING_REPLY)
                 return
             if status == "limit_reached":
-                await ctx.message.reply(STEER_LIMIT_REPLY)
+                await msg.reply(STEER_LIMIT_REPLY)
                 return
             if status == "session_limit_reached" or session is None:
-                await ctx.message.reply(SESSION_LIMIT_REPLY)
+                await msg.reply(SESSION_LIMIT_REPLY)
                 return
-            await self._answer(ctx, ask_ctx, question, session, route_decision=decision)
+            # A reply may have been routed with the line it replies to quoted.
+            question = session.initial_question or question
+            await self._answer(msg, ask_ctx, question, session, route_decision=decision)
         except Exception:
             logger.error("!ask session routing failed", exc_info=True)
 
@@ -316,6 +421,8 @@ class AiHelpCog(Cog):
         Uses the knowledge base and live town/character data for fast answers.
         For missing or outdated game mechanics (or when you ask it to check the
         code), it queues a background source lookup and pings you with the result.
+        Replying to one of its answers on Twitch works like `!ask` and continues
+        that conversation, and so does replying to the `!ask` that started it.
 
         Args:
             question: Your question in plain language (no quotes needed).
@@ -327,8 +434,46 @@ class AiHelpCog(Cog):
         if not question:
             await ctx.message.reply("Ask a question, e.g. !ask how does dungeon loot work?")
             return
+        await self._start_ask(ctx.message, question, explicit=True)
+
+    def _find_reply_target(self, ask_ctx: AskContext, msg: MessageEvent, question: str) -> ReplyTarget | None:
+        """The `!ask` turn that `msg` replies to on Twitch, or None.
+
+        Looks at the message replied to (one of the caller's own `!ask` messages,
+        or one of the bot's answer lines), then at the reply thread's first message.
+        """
+        parent_id, root_id = reply_ids(msg)
+        if parent_id is not None:
+            target = self.service.find_session_by_message(ask_ctx, parent_id, question)
+            if target is not None:
+                return target
+        parent = reply_parent_of(msg)
+        if parent is not None:
+            target = self.service.find_replied_session(ask_ctx, parent.text, question)
+            if target is not None:
+                return target
+        if root_id is not None and root_id != parent_id:
+            return self.service.find_session_by_message(ask_ctx, root_id, question)
+        return None
+
+    async def _start_ask(self, msg: MessageEvent, question: str, *, explicit: bool) -> None:
+        """Checks bans, switches and rate limits, then answers `question` in a background task.
+
+        Args:
+            msg: The chat message that asked.
+            question: The question, whitespace already collapsed.
+            explicit: Whether `msg` is an `!ask` command. A plain Twitch reply
+                counts only when it replies to an `!ask` conversation or to one
+                of the bot's `[AI]` answers.
+        """
         await self._ensure_loaded()
-        msg = ctx.message
+        ask_ctx = self._context(msg)
+        question = question[:MAX_QUESTION_CHARS]
+        reply_parent = reply_parent_of(msg)
+        reply_target = self._find_reply_target(ask_ctx, msg, question)
+        if reply_target is None and not explicit and not (reply_parent is not None and reply_parent.ai_prefixed):
+            # A reply to some other message.
+            return
         if self.is_banned(msg.author_login, msg.author_id):
             await msg.reply("You can't use !ask.")
             return
@@ -338,7 +483,6 @@ class AiHelpCog(Cog):
         if not self.service.configured:
             await msg.reply("AI help isn't set up yet.")
             return
-        ask_ctx = self._context(ctx)
         limited = self.service.check_rate_limits(ask_ctx)
         if limited is not None:
             scope, wait = limited
@@ -348,14 +492,36 @@ class AiHelpCog(Cog):
                 self._rate_notified[key] = loop_time + wait
                 await msg.reply(f"You're asking too fast. Try again in {max(1, int(wait))}s.")
             return
-        clean_q = question[:MAX_QUESTION_CHARS]
-        session = self.service.try_open_if_idle(ask_ctx, clean_q, reply_fn=msg.reply)
+        if reply_parent is not None and reply_parent.ai_prefixed and reply_target is None:
+            # Not one of this caller's conversations (someone else's answer, or one
+            # too old to find): show the model the message being replied to.
+            question = quote_reply(reply_parent.text, question)
+        clean_q = question
+        session = None
+        if reply_target is None:
+            session = self.service.try_open_if_idle(ask_ctx, clean_q, reply_fn=msg.reply)
         if session is not None:
-            task = asyncio.create_task(self._answer(ctx, ask_ctx, clean_q, session))
+            task = asyncio.create_task(self._answer(msg, ask_ctx, clean_q, session))
         else:
-            task = asyncio.create_task(self._route_and_answer(ctx, ask_ctx, clean_q))
+            task = asyncio.create_task(self._route_and_answer(msg, ask_ctx, clean_q, reply_target))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
+
+    @on_message(lambda e: reply_ids(e)[0] is not None)
+    async def reply_follow_up(self, ctx: MessageEvent, _result: bool):
+        """A Twitch reply to an `!ask` conversation, handled like `!ask`."""
+        if not self.service.settings.ai_help_enabled:
+            return
+        if str(ctx.author_id) == str(ctx.bot_user_id):
+            return
+        text = " ".join((ctx.text or "").split())
+        if _COMMAND_RE.match(text):
+            # A command sent as a reply; `!ask` looks up the reply itself.
+            return
+        question = reply_question(text, getattr(ctx.data, "reply_parent_user_login", None))
+        if question is None:
+            return
+        await self._start_ask(ctx, question, explicit=False)
 
     # Moderator commands
 

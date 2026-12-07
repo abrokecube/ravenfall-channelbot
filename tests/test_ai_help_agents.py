@@ -2791,6 +2791,81 @@ class CogTests(AsyncTestCase):
         await self.cog.wait_idle()
         return [c.args[1] for c in twitch_chat.send_message.call_args_list]
 
+    async def dispatch_reply(
+        self, text_: str, parent_body: str, *, user="alice", msg_id="msg-2",
+        parent_user="bot", parent_id="bot-msg", root_id=None,
+    ) -> list[str]:
+        """A Twitch reply to `parent_user`'s line `parent_body` (escaped like an IRC tag)."""
+        twitch_chat = mock.AsyncMock()
+        data = SimpleNamespace(
+            reply_parent_user_id="bot-id" if parent_user == "bot" else f"id-{parent_user}",
+            reply_parent_user_login=parent_user,
+            reply_parent_msg_body=parent_body.replace(" ", "\\s"), reply_parent_msg_id=parent_id,
+            reply_thread_parent_msg_id=root_id,
+        )
+        event = TwitchMessageEvent(
+            platform=EventSource.Twitch, data=data, text=text_, id=msg_id,
+            author_login=user, author_name=user, author_id=f"id-{user}", author_roles={UserRole.USER},
+            room_name="town1", room_id="100", bot_user_login="bot", bot_user_name="bot",
+            bot_user_id="bot-id", bot_twitch=mock.Mock(), channel_twitch=None, twitch_chat=twitch_chat,
+        )
+        await self.event_manager.process_event(event)
+        await self.cog.wait_idle()
+        return [c.args[1] for c in twitch_chat.send_message.call_args_list]
+
+    async def test_a_reply_to_an_answer_works_like_ask(self):
+        self.client.script["small"] += [text("Dawnbrand and Duskbrand are twin swords.")]
+        replies = await self.dispatch("!ask what are dawnbrand and duskbrand?")
+        answer = replies[-1]
+        self.assertTrue(answer.startswith("[AI] "))
+
+        self.client.script["small"] += [text("Glad you like it!")]
+        replies = await self.dispatch_reply("@bot neat", answer)
+        self.assertEqual(replies[-1], "[AI] Glad you like it!")
+        question = self.client.requests[-1]["messages"][-1]["content"]
+        self.assertIn("neat", question)
+        self.assertNotIn("@bot", question)
+        # These tests save no threads, so the answer can't be continued: it is quoted.
+        self.assertIn('Replying to your message "[AI] Dawnbrand', question)
+
+        # Someone else's reply gets the answer quoted, since it isn't their conversation.
+        self.client.script["small"] += [text("They drop from raids.")]
+        replies = await self.dispatch_reply("@bot where do they drop?", answer, user="bob", msg_id="msg-3")
+        self.assertEqual(replies[-1], "[AI] They drop from raids.")
+        question = self.client.requests[-1]["messages"][-1]["content"]
+        self.assertIn('Replying to your message "[AI] Dawnbrand', question)
+
+    async def test_a_reply_to_the_ask_that_started_it_continues_it(self):
+        # Chatterino's reply threads reply to the thread's first message.
+        self.client.script["small"] += [text("Hey, I'm here!")]
+        await self.dispatch("!ask test", msg_id="msg-1")
+        self.client.script["small"] += [text("Got it.")]
+        replies = await self.dispatch_reply("@alice ag", "!ask test", parent_user="alice", parent_id="msg-1",
+                                            root_id="msg-1")
+        self.assertEqual(replies[-1], "[AI] Got it.")
+        question = self.client.requests[-1]["messages"][-1]["content"]
+        self.assertIn("ag", question)
+        self.assertNotIn("Replying to", question)
+        self.assertNotIn("@alice", question)
+        # A reply further down the same thread finds it by the thread's first message.
+        self.client.script["small"] += [text("Still here.")]
+        replies = await self.dispatch_reply("@alice more", "ag", parent_user="alice", parent_id="msg-x",
+                                            root_id="msg-1", msg_id="msg-3")
+        self.assertEqual(replies[-1], "[AI] Still here.")
+
+    async def test_replies_to_unrelated_messages_are_ignored(self):
+        before = len(self.client.requests)
+        self.assertEqual(await self.dispatch_reply("@alice hi", "hello all", parent_user="alice", parent_id="m-9"), [])
+        self.assertEqual(await self.dispatch_reply("@bob hi", "hello", user="alice", parent_user="bob",
+                                                   parent_id="m-8", root_id="m-8"), [])
+        self.assertEqual(len(self.client.requests), before)
+
+    async def test_replies_to_other_bot_lines_and_commands_are_ignored(self):
+        before = len(self.client.requests)
+        self.assertEqual(await self.dispatch_reply("@bot thanks", "You have 5 credits."), [])
+        self.assertEqual(await self.dispatch_reply("@bot !credits", "[AI] Something long enough."), [])
+        self.assertEqual(len(self.client.requests), before)
+
     def kb_note(self, path, title, summary, body, **meta):
         write_note(Path(self.service.kb.root), path, title, summary, body, **meta)
 
