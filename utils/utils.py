@@ -343,6 +343,7 @@ async def upload_to_bin(
     *,
     markdown: bool = False,
     title: str | None = None,
+    wrap: str | None = None,
 ) -> str | None:
     """Upload text or markdown to the configured pastebin provider.
 
@@ -350,6 +351,8 @@ async def upload_to_bin(
         text: Content to upload.
         markdown: When True and using borkedbin, upload as rendered Markdown.
         title: Optional paste title (supported by borkedbin).
+        wrap: Default line wrap for a borkedbin text paste: "off", "full" or
+            "comfortable". The other pastebins ignore it.
 
     When the provider fails (no URL or an error), the text goes to rentry.co, and
     when rentry fails too, to pastes.dev, as raw text even for Markdown. Each
@@ -361,7 +364,7 @@ async def upload_to_bin(
     provider = get_settings().pastebin_provider
     uploaders = {
         "pastes": lambda: upload_to_pastes(text),
-        "borkedbin": lambda: upload_to_borkedbin(text, markdown=markdown, title=title),
+        "borkedbin": lambda: upload_to_borkedbin(text, markdown=markdown, title=title, wrap=wrap),
         "rentry": lambda: upload_to_rentry(text, markdown=markdown, title=title),
     }
     if provider not in uploaders:
@@ -447,6 +450,7 @@ async def upload_to_borkedbin(
     *,
     markdown: bool = False,
     title: str | None = None,
+    wrap: str | None = None,
 ) -> str | None:
     """Upload text or markdown to BorkedBin.
 
@@ -454,6 +458,9 @@ async def upload_to_borkedbin(
         text: Content to upload.
         markdown: When True, post to `/api/add/markdown` instead of `/api/add/text`.
         title: Optional paste title (truncated to 80 characters).
+        wrap: Default line wrap for viewers of a text paste ("off", "full" or
+            "comfortable"), in place of their saved preference. Markdown pastes
+            don't have it.
 
     Returns:
         The URL of the created paste, or None on non-200 response.
@@ -462,6 +469,8 @@ async def upload_to_borkedbin(
     payload: dict[str, str] = {"content": text}
     if title:
         payload["title"] = title[:80]
+    if wrap and not markdown:
+        payload["wrap"] = wrap
     async with aiohttp.ClientSession() as s:
         r = await s.post(
             f"{get_settings().borkedbin_host}/api/add/{endpoint}",

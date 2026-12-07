@@ -258,6 +258,28 @@ class BorkedBinUploadTests(AsyncTestCase):
             json={"content": "# Hello", "title": "Bot Commands"},
         )
 
+    async def test_upload_to_borkedbin_text_sends_wrap(self) -> None:
+        response = mock.AsyncMock()
+        response.status = 200
+        response.json.return_value = {"id": "abc", "url": "https://bin.example/abc"}
+        session = mock.AsyncMock()
+        session.post.return_value = response
+        session_cm = mock.AsyncMock()
+        session_cm.__aenter__.return_value = session
+        session_cm.__aexit__.return_value = False
+
+        settings = mock.Mock(borkedbin_host="https://bin.example", borkedbin_api_key="secret-key")
+        with (
+            mock.patch("utils.utils.get_settings", return_value=settings),
+            mock.patch("utils.utils.aiohttp.ClientSession", return_value=session_cm),
+        ):
+            await upload_to_borkedbin("table", wrap="off")
+            await upload_to_borkedbin("# md", markdown=True, wrap="off")
+
+        self.assertEqual(session.post.await_args_list[0].kwargs["json"], {"content": "table", "wrap": "off"})
+        # The markdown endpoint has no wrap setting.
+        self.assertEqual(session.post.await_args_list[1].kwargs["json"], {"content": "# md"})
+
 
 def _response(status: int = 200, json_body=None, cookies=None):
     response = mock.MagicMock()

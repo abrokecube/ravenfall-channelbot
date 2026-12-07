@@ -630,7 +630,8 @@ class InfoCog(Cog):
             group_by=group_by,
             columns=columns,
         )
-        url = await utils.upload_to_bin(paste)
+        # A fixed-width table: wrapping would break its columns.
+        url = await utils.upload_to_bin(paste, wrap="off")
         if len(characters) == total_player_count:
             player_count_text = f"{utils.pl2(total_player_count, 'player', 'players')} in {channel.channel_name}"
         else:
