@@ -23,6 +23,7 @@ from bot.ai_help.client import (
     ContextTracker,
     OpenCodeGoClient,
     ToolError,
+    format_overflow_document,
     summarize_overflow_paste,
     summarize_overflow_reply,
 )
@@ -634,6 +635,84 @@ def make_document_tool(
     return Tool("document", description, parameters, document)
 
 
+async def _publish_draft(
+    *,
+    doc: DraftDocument,
+    reply: str,
+    paste: Callable[[str, str, bool], Awaitable[str | None]],
+    fallback_title: str,
+    budget: int,
+    client: OpenCodeGoClient,
+    model: str,
+    messages: list[dict[str, Any]],
+    tools: list[Tool] | None,
+    session_id: str | None,
+    transcript: Transcript | None,
+    agent: str,
+    context: ContextTracker | None,
+    auto_overflow: bool = False,
+) -> tuple[str, str | None]:
+    """Upload a non-empty `DraftDocument` once and fit the chat reply around its URL."""
+    title = normalize_title(doc.title) or normalize_title(fallback_title) or "Document"
+    content = doc.content
+    url: str | None = None
+    try:
+        url = await paste(title, content, True)
+    except Exception:
+        logger.warning("Document paste upload failed (%s)", agent, exc_info=True)
+        url = None
+
+    if url:
+        doc.published_url = url
+        doc.published_version = doc.version
+        if transcript is not None:
+            extra = {"auto_overflow": True} if auto_overflow else {}
+            transcript.side_effect(
+                "paste",
+                title=title,
+                url=url,
+                bytes=doc.byte_size(),
+                version=doc.version,
+                edited_by=doc.last_edited_by,
+                agent=agent,
+                **extra,
+            )
+        if _PLACEHOLDER_RE.search(reply):
+            final_text = _PLACEHOLDER_RE.sub(url, reply)
+        elif reply.strip():
+            final_text = reply if url in reply else f"{reply.strip()} {url}"
+        else:
+            final_text = f"Here are the full details: {url}"
+
+        doc_reply_budget = min(budget, DOCUMENT_REPLY_MAX_CHARS)
+        if split_for_chat(final_text, doc_reply_budget, max_parts=1) is None:
+            final_text = await summarize_overflow_reply(
+                client,
+                model=model,
+                messages=messages,
+                url=url,
+                tools=tools,
+                session_id=session_id,
+                transcript=transcript,
+                agent=agent,
+                context=context,
+            )
+        return final_text, url
+
+    if transcript is not None:
+        transcript.event(
+            "document_publish_failed",
+            agent=agent,
+            title=title,
+            bytes=doc.byte_size(),
+            version=doc.version,
+        )
+    stripped = strip_document_placeholder(reply)
+    notice = "I couldn't upload the full document right now."
+    final_text = f"{stripped} ({notice})" if stripped else notice
+    return final_text, None
+
+
 async def finalize_document_reply(
     *,
     doc: DraftDocument | None,
@@ -661,9 +740,11 @@ async def finalize_document_reply(
     - If `doc` was already published (an earlier turn of a resumed `!ask`) and
       hasn't changed since, nothing is uploaded again: `{{document_url}}` becomes
       the earlier link, and the link isn't appended otherwise.
-    - If `doc` is empty or cleared, strips any stray `{{document_url}}` and falls
-      back to `summarize_overflow_paste` when the chat reply overflows 2 Twitch
-      messages or exceeds `AUTO_PASTE_MAX_CHARS`.
+    - If `doc` is empty, cleared, or unchanged and the chat reply overflows 2
+      Twitch messages or exceeds `AUTO_PASTE_MAX_CHARS`, first gives the model a
+      recovery turn to format the full answer into `doc` in clean Markdown before
+      uploading; falls back to `summarize_overflow_paste` only if no formatted
+      document is written.
 
     Args:
         doc: Session draft document, or None if unavailable.
@@ -690,62 +771,21 @@ async def finalize_document_reply(
     if unchanged and doc is not None and doc.published_url and _PLACEHOLDER_RE.search(text):
         return _PLACEHOLDER_RE.sub(doc.published_url, text), doc.published_url
     if doc is not None and not doc.is_empty() and paste is not None and not unchanged:
-        title = normalize_title(doc.title) or normalize_title(fallback_title) or "Document"
-        content = doc.content
-        url: str | None = None
-        try:
-            url = await paste(title, content, True)
-        except Exception:
-            logger.warning("Document paste upload failed (%s)", agent, exc_info=True)
-            url = None
-
-        if url:
-            doc.published_url = url
-            doc.published_version = doc.version
-            if transcript is not None:
-                transcript.side_effect(
-                    "paste",
-                    title=title,
-                    url=url,
-                    bytes=doc.byte_size(),
-                    version=doc.version,
-                    edited_by=doc.last_edited_by,
-                    agent=agent,
-                )
-            if _PLACEHOLDER_RE.search(text):
-                final_text = _PLACEHOLDER_RE.sub(url, text)
-            elif text.strip():
-                final_text = text if url in text else f"{text.strip()} {url}"
-            else:
-                final_text = f"Here are the full details: {url}"
-
-            doc_reply_budget = min(budget, DOCUMENT_REPLY_MAX_CHARS)
-            if split_for_chat(final_text, doc_reply_budget, max_parts=1) is None:
-                final_text = await summarize_overflow_reply(
-                    client,
-                    model=model,
-                    messages=messages,
-                    url=url,
-                    tools=tools,
-                    session_id=session_id,
-                    transcript=transcript,
-                    agent=agent,
-                    context=context,
-                )
-            return final_text, url
-
-        if transcript is not None:
-            transcript.event(
-                "document_publish_failed",
-                agent=agent,
-                title=title,
-                bytes=doc.byte_size(),
-                version=doc.version,
-            )
-        stripped = strip_document_placeholder(text)
-        notice = "I couldn't upload the full document right now."
-        final_text = f"{stripped} ({notice})" if stripped else notice
-        return final_text, None
+        return await _publish_draft(
+            doc=doc,
+            reply=text,
+            paste=paste,
+            fallback_title=fallback_title,
+            budget=budget,
+            client=client,
+            model=model,
+            messages=messages,
+            tools=tools,
+            session_id=session_id,
+            transcript=transcript,
+            agent=agent,
+            context=context,
+        )
 
     cleaned = strip_document_placeholder(text)
     if (
@@ -756,6 +796,38 @@ async def finalize_document_reply(
             or utf16_len(" ".join(cleaned.split())) > AUTO_PASTE_MAX_CHARS
         )
     ):
+        doc_tool = next((t for t in (tools or ()) if t.name == "document"), None)
+        if doc is not None and doc_tool is not None:
+            version_before = doc.version
+            headline = await format_overflow_document(
+                client,
+                model=model,
+                messages=messages,
+                doc_tool=doc_tool,
+                tools=list(tools or ()),
+                check_written=lambda: doc.version != version_before and not doc.is_empty(),
+                session_id=session_id,
+                transcript=transcript,
+                agent=agent,
+                context=context,
+            )
+            if headline is not None and doc.version != version_before and not doc.is_empty():
+                return await _publish_draft(
+                    doc=doc,
+                    reply=headline,
+                    paste=paste,
+                    fallback_title=fallback_title,
+                    budget=budget,
+                    client=client,
+                    model=model,
+                    messages=messages,
+                    tools=tools,
+                    session_id=session_id,
+                    transcript=transcript,
+                    agent=agent,
+                    context=context,
+                    auto_overflow=True,
+                )
         summary, url = await summarize_overflow_paste(
             client,
             model=model,

@@ -873,19 +873,23 @@ class OrchestratorTests(AsyncTestCase):
     async def test_overflow_past_two_messages_auto_pastes_and_notifies_model(self):
         paste = mock.AsyncMock(return_value="https://bin.example/full")
         huge = "This is a detailed sentence about every single tower floor and reward. " * 25
+        formatted_md = "# Tower Floors and Rewards\n\n- Floor 1: Intro\n- Floor 6: +30% combat EXP"
         client = ScriptedClient([
             text(huge),
-            text("Full tower breakdown is here: https://bin.example/full"),
+            calls(("document", {"action": "write", "title": "Tower Floors and Rewards", "content": formatted_md})),
+            text("Full tower breakdown is here: {{document_url}}"),
         ])
         orch = Orchestrator(client, "small", self.kb, paste=paste)
         result = await orch.ask(CTX, "explain the tower", self.transcript)
         self.assertEqual(result.paste_url, "https://bin.example/full")
         self.assertEqual(result.reply, "Full tower breakdown is here: https://bin.example/full")
-        paste.assert_awaited_once()
-        self.assertEqual(len(client.requests), 2)
-        self.assertIn("https://bin.example/full", client.requests[1]["messages"][-1]["content"])
+        self.assertEqual(result.document_title, "Tower Floors and Rewards")
+        self.assertEqual(result.document_content, formatted_md)
+        paste.assert_awaited_once_with("Tower Floors and Rewards", formatted_md, True)
+        self.assertEqual(len(client.requests), 3)
         self.assertEqual(client.requests[1]["tools"], client.requests[0]["tools"])
-        self.assertEqual(client.requests[1]["tool_choice"], "none")
+        self.assertEqual(client.requests[2]["tools"], client.requests[0]["tools"])
+        self.assertEqual(client.requests[2]["tool_choice"], "none")
 
     async def test_opening_update_posts_alongside_the_first_lookup(self):
         sent: list[str] = []

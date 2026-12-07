@@ -60,6 +60,13 @@ OVERFLOW_PASTE_PROMPT = (
     "the bottom line and pointing to {url}. Plain text only, no Markdown, no parenthetical lists, "
     "never starting with '/' or '.', and don't @mention anyone."
 )
+OVERFLOW_DOCUMENT_PROMPT = (
+    "Your previous reply is too long for Twitch chat. Put the full answer into the `document` tool "
+    "using action='write' with a clear, descriptive title and clean Markdown formatting "
+    "(headings, short bullet lists, pipe tables where helpful; always put a blank line before lists "
+    "and tables; plain player-friendly language, no raw HTML). Then reply with one short headline "
+    "sentence (under 200 characters) plus {{document_url}}."
+)
 
 
 class ToolError(Exception):
@@ -790,6 +797,120 @@ async def _agent_loop(
         if _inject_steers() and steps_used < step_limit:
             continue
         return completion.content
+
+
+async def format_overflow_document(
+    client: OpenCodeGoClient,
+    *,
+    model: str,
+    messages: list[dict[str, Any]],
+    doc_tool: Tool,
+    tools: list[Tool],
+    check_written: Callable[[], bool],
+    session_id: str | None = None,
+    transcript: Transcript | None = None,
+    agent: str = "agent",
+    context: ContextTracker | None = None,
+) -> str | None:
+    """Ask the model to format an oversized chat reply into the `document` tool in Markdown.
+
+    Keeps the full `tools` list unchanged to preserve the prompt KV cache, but only executes
+    calls to `doc_tool` (other tool calls return an error without side effects).
+
+    Args:
+        client: The OpenCode Go client.
+        model: Model id for the recovery turn.
+        messages: Conversation history ending with the model's oversized reply.
+        doc_tool: The bound `document` tool for the session's `DraftDocument`.
+        tools: Full tool list from the conversation (for KV cache prefix stability).
+        check_written: Returns True once `doc_tool` has produced a new non-empty draft.
+        session_id: Session id for routing/caching.
+        transcript: Optional session transcript.
+        agent: Agent name for transcript logging.
+        context: Conversation context tracker.
+
+    Returns:
+        The short chat headline reply (possibly `""` if the headline turn failed after the
+        document was written), or `None` if the model did not write a formatted document.
+    """
+    messages.append({"role": "user", "content": OVERFLOW_DOCUMENT_PROMPT})
+    on_retry = (
+        (lambda attempt, max_attempts, wait_s, reason: transcript.event(
+            "retry",
+            agent=agent,
+            attempt=attempt,
+            max_attempts=max_attempts,
+            wait_s=round(wait_s, 2),
+            reason=reason,
+        ))
+        if transcript is not None else None
+    )
+    try:
+        if context is not None:
+            __ = await context.ensure_room(
+                client, messages, model=model, tools=tools, session_id=session_id,
+                transcript=transcript, trigger="overflow", on_retry=on_retry,
+            )
+        completion = await client.complete(
+            model=model,
+            messages=messages,
+            tools=tools,
+            session_id=session_id,
+            on_retry=on_retry,
+        )
+        if transcript is not None:
+            transcript.add_usage(completion.usage)
+        messages.append(completion.message)
+        if context is not None:
+            context.observe(messages, completion.usage)
+            _note_context(transcript, agent, context, completion.usage)
+    except Exception:
+        logger.warning("Overflow document formatting turn failed (%s)", agent, exc_info=True)
+        return None
+
+    if not completion.tool_calls:
+        return None
+
+    tool_map = {doc_tool.name: doc_tool}
+    for call in completion.tool_calls:
+        if call.name == doc_tool.name:
+            content, _val = await _run_tool(tool_map, call, transcript, agent)
+        else:
+            content = json.dumps({
+                "error": (
+                    "Only the document tool may be called right now. "
+                    "Call document(action='write', ...) to save the formatted answer."
+                )
+            })
+        messages.append({"role": "tool", "tool_call_id": call.id, "content": content})
+
+    if not check_written():
+        return None
+
+    try:
+        if context is not None:
+            __ = await context.ensure_room(
+                client, messages, model=model, tools=tools, session_id=session_id,
+                transcript=transcript, trigger="overflow", on_retry=on_retry,
+            )
+        headline_completion = await client.complete(
+            model=model,
+            messages=messages,
+            tools=tools,
+            tool_choice="none",
+            session_id=session_id,
+            on_retry=on_retry,
+        )
+        if transcript is not None:
+            transcript.add_usage(headline_completion.usage)
+        messages.append(headline_completion.message)
+        if context is not None:
+            context.observe(messages, headline_completion.usage)
+            _note_context(transcript, agent, context, headline_completion.usage)
+        return (headline_completion.content or "").strip()
+    except Exception:
+        logger.warning("Overflow document headline turn failed (%s); using default link reply", agent, exc_info=True)
+        return ""
 
 
 async def summarize_overflow_reply(

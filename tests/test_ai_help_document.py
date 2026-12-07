@@ -394,6 +394,118 @@ class FinalizeDocumentReplyTests(AsyncTestCase):
         paste_long.assert_awaited_once()
         self.assertEqual(len(client.requests), 1)
 
+    async def test_overflow_formats_into_document_tool_before_uploading(self) -> None:
+        doc = DraftDocument()
+        doc_tool = make_document_tool(doc, agent="orchestrator")
+        other_called = False
+
+        async def other_handler() -> dict[str, str]:
+            nonlocal other_called
+            other_called = True
+            return {"ok": "nope"}
+
+        from bot.ai_help.types import Tool
+        other_tool = Tool("kb_read", "read", {"type": "object", "properties": {}}, other_handler)
+        tools = [other_tool, doc_tool]
+        paste = mock.AsyncMock(return_value="https://bin.example/formatted")
+        transcript = Transcript(None, "ask")
+        essay = ("Plain chat text without markdown that ran way past the chat limit. " * 11).strip()
+        formatted = "# EXP Stacking\n\n- Boosts add into one stack\n- Tower +30% multiplies on top"
+        client = ScriptedClient([
+            calls(
+                ("kb_read", {}),
+                ("document", {"action": "write", "title": "How EXP Stacking Works", "content": formatted}),
+            ),
+            text(f"Boosts add, rested doubles the stack, tower multiplies on top. {DOCUMENT_URL_PLACEHOLDER}"),
+        ])
+        messages = [{"role": "assistant", "content": essay}]
+
+        reply, url = await finalize_document_reply(
+            doc=doc,
+            reply=essay,
+            paste=paste,
+            fallback_title="!ask: exp stacking",
+            budget=480,
+            client=client,
+            model="small",
+            messages=messages,
+            tools=tools,
+            transcript=transcript,
+            agent="orchestrator",
+        )
+        self.assertFalse(other_called, "non-document tools must not run during overflow formatting")
+        self.assertEqual(url, "https://bin.example/formatted")
+        self.assertEqual(
+            reply,
+            "Boosts add, rested doubles the stack, tower multiplies on top. https://bin.example/formatted",
+        )
+        paste.assert_awaited_once_with("How EXP Stacking Works", formatted, True)
+        self.assertEqual(len(client.requests), 2)
+        self.assertEqual(client.requests[0]["tools"], ["kb_read", "document"])
+        self.assertEqual(client.requests[1]["tool_choice"], "none")
+        side_effects = [e for e in transcript.events if e["kind"] == "side_effect"]
+        self.assertEqual(len(side_effects), 1)
+        self.assertTrue(side_effects[0].get("auto_overflow"))
+
+    async def test_overflow_falls_back_to_raw_paste_if_model_skips_document_tool(self) -> None:
+        doc = DraftDocument()
+        tools = [make_document_tool(doc, agent="orchestrator")]
+        paste = mock.AsyncMock(return_value="https://bin.example/raw-fallback")
+        essay = ("Plain chat text that overflows even when the model ignores document. " * 10).strip()
+        client = ScriptedClient([
+            text("Skipped the tool and replied with text instead."),
+            text("Short summary: https://bin.example/raw-fallback"),
+        ])
+        messages = [{"role": "assistant", "content": essay}]
+
+        reply, url = await finalize_document_reply(
+            doc=doc,
+            reply=essay,
+            paste=paste,
+            fallback_title="!ask: raw fallback",
+            budget=480,
+            client=client,
+            model="small",
+            messages=messages,
+            tools=tools,
+        )
+        self.assertEqual(url, "https://bin.example/raw-fallback")
+        self.assertEqual(reply, "Short summary: https://bin.example/raw-fallback")
+        paste.assert_awaited_once_with("!ask: raw fallback", essay, True)
+        self.assertEqual(len(client.requests), 2)
+
+    async def test_overflow_on_resumed_thread_with_unchanged_old_doc_formats_new_doc(self) -> None:
+        doc = DraftDocument()
+        __ = doc.write("# Old Resting Guide\n\nEarlier turn.", title="Old Resting Guide", agent="orchestrator")
+        doc.published_url = "https://bin.example/old-doc"
+        doc.published_version = doc.version
+        tools = [make_document_tool(doc, agent="orchestrator")]
+        paste = mock.AsyncMock(return_value="https://bin.example/new-exp")
+        essay = ("Long follow-up reply about how EXP multipliers stack together. " * 11).strip()
+        new_md = "# How EXP Gains Stack\n\n## Formula\n\n- Additive stack then damped."
+        client = ScriptedClient([
+            calls(("document", {"action": "write", "title": "How EXP Gains Stack", "content": new_md})),
+            text(f"Boosts add, then damp; tower multiplies on top. {DOCUMENT_URL_PLACEHOLDER}"),
+        ])
+        messages = [{"role": "assistant", "content": essay}]
+
+        reply, url = await finalize_document_reply(
+            doc=doc,
+            reply=essay,
+            paste=paste,
+            fallback_title="!ask: tell me how exp gains stack",
+            budget=480,
+            client=client,
+            model="small",
+            messages=messages,
+            tools=tools,
+        )
+        self.assertEqual(url, "https://bin.example/new-exp")
+        self.assertEqual(reply, "Boosts add, then damp; tower multiplies on top. https://bin.example/new-exp")
+        paste.assert_awaited_once_with("How EXP Gains Stack", new_md, True)
+        self.assertEqual(doc.published_url, "https://bin.example/new-exp")
+        self.assertEqual(doc.published_version, doc.version)
+
 
 class AgentDocumentIntegrationTests(AsyncTestCase):
     async def asyncSetUp(self) -> None:
