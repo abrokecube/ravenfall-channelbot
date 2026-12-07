@@ -544,7 +544,7 @@ class BoxPids(AsyncTestCase):
 class ShowCommand(AsyncTestCase):
     NOT_PLAYING = "You are not currently playing. Use !join to start playing!"
 
-    async def run_character(self, invoked_with: str, target: str | None, player=None):
+    async def run_character(self, invoked_with: str, target: str | None, player=None, **flags):
         town = make_town()
         town.get_player = mock.AsyncMock(return_value=player)
         town.get_sender_data = mock.AsyncMock(side_effect=lambda name: {"PlatformId": None, "Username": name})
@@ -552,9 +552,20 @@ class ShowCommand(AsyncTestCase):
             invoked_with=invoked_with,
             message=SimpleNamespace(author_login="viewer", reply=mock.AsyncMock()),
         )
+        cog = SimpleNamespace(_character_status=mock.AsyncMock())
         with mock.patch.object(info, "send_to_server", mock.AsyncMock()) as to_server:
-            await info.InfoCog.character(SimpleNamespace(), ctx, target, channel=town)
+            await info.InfoCog.character(cog, ctx, target, channel=town, **flags)
+        self.status = cog._character_status
         return ctx.message.reply, to_server
+
+    async def test_show_posts_the_status_of_a_present_player(self):
+        await self.run_character("show", "someone", player={"name": "someone"})
+        self.status.assert_awaited_once()
+
+    async def test_silent_show_moves_the_camera_without_a_status(self):
+        _, to_server = await self.run_character("show", "someone", player={"name": "someone"}, silent=True)
+        to_server.assert_awaited_once()
+        self.status.assert_not_awaited()
 
     def game_reply(self, correlation_id: str) -> dict:
         return {

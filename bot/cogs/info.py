@@ -301,7 +301,8 @@ class InfoCog(Cog):
         aliases=["char", "show"]
     )
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
-    async def character(self, ctx: CommandEvent, target_user: TwitchUsername = None, *, channel: RFChannel = 'this'):
+    @parameter("silent", aliases=["silent", "s"])
+    async def character(self, ctx: CommandEvent, target_user: TwitchUsername = None, *, channel: RFChannel = 'this', silent: bool = False):
         """Show a player's character status, training stats, and EXP rate.
 
         When invoked as 'show' with a username, also asks RavenBot to move
@@ -310,6 +311,7 @@ class InfoCog(Cog):
         Args:
             target_user: Twitch username to check (defaults to the caller).
             channel: Ravenfall channel to check.
+            silent: Don't post the character status (with 'show', only move the camera).
         """
         if not target_user:
             target_user = ctx.message.author_login        
@@ -319,6 +321,8 @@ class InfoCog(Cog):
                 username=target_user, sender=await channel.get_sender_data(target_user.lower())
             ))
 
+        if silent:
+            return
         player_info = await channel.get_player(target_user)
         if not (isinstance(player_info, dict) and player_info):
             return
