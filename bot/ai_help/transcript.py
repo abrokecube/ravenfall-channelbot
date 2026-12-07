@@ -61,6 +61,18 @@ def _preview(value: Any, limit: int = RESULT_PREVIEW_CHARS) -> str:
     return text if len(text) <= limit else text[:limit] + f"… (+{len(text) - limit} chars)"
 
 
+def _format_context(entry: dict[str, int]) -> str:
+    """`123,456 / 750,000 tokens (16.5%), peak 200,000`, or `/ off` without a limit."""
+    tokens, limit = entry["tokens"], entry["limit"]
+    if limit > 0:
+        text = f"{tokens:,} / {limit:,} tokens ({tokens / limit:.1%})"
+    else:
+        text = f"{tokens:,} tokens / off"
+    if entry["peak"] > tokens:
+        text += f", peak {entry['peak']:,}"
+    return text
+
+
 def _json_line(record: dict[str, Any]) -> str:
     return json.dumps(record, ensure_ascii=False, default=str) + "\n"
 
@@ -265,6 +277,7 @@ class Transcript:
         self.header = {"session_id": self.session_id, "trigger": trigger, "started_at": self.started.isoformat(), **header}
         self.events: list[dict[str, Any]] = []
         self.usage = Usage()
+        self.context: dict[str, dict[str, int]] = {}
         self.steps = 0
         self.errors: list[str] = []
         self.final_reply: str | None = None
@@ -461,6 +474,22 @@ class Transcript:
         if self.parent is not None:
             self.parent.add_usage(usage, count_step=False)
 
+    def note_context(self, agent: str, tokens: int, limit: int) -> None:
+        """Records the size of an agent's latest request and its compaction limit.
+
+        Args:
+            agent: The agent whose conversation it is.
+            tokens: The latest completion's prompt plus completion tokens.
+            limit: The compaction limit (0 when compaction is off).
+        """
+        if tokens <= 0:
+            return
+        with self._lock:
+            entry = self.context.setdefault(agent, {"tokens": 0, "peak": 0, "limit": limit})
+            entry["tokens"] = tokens
+            entry["peak"] = max(entry["peak"], tokens)
+            entry["limit"] = limit
+
     def error(self, message: str) -> None:
         with self._lock:
             self.errors.append(message)
@@ -476,6 +505,7 @@ class Transcript:
                 "completion": self.usage.completion_tokens,
                 "cached": self.usage.cached_tokens,
             },
+            "context": {agent: dict(entry) for agent, entry in self.context.items()},
             "final_reply": self.final_reply,
             "errors": self.errors,
         }
@@ -488,6 +518,10 @@ class Transcript:
             "",
             f"- duration: {footer['duration_s']}s, steps: {footer['steps']}",
             f"- tokens: {footer['usage']}",
+        ]
+        for agent, entry in (footer.get("context") or {}).items():
+            lines.append(f"- context ({agent}): {_format_context(entry)}")
+        lines += [
             f"- reply: {footer['final_reply']!r}",
         ]
         if footer.get("outcome"):
@@ -518,10 +552,14 @@ class Transcript:
         usage = footer["usage"]
         parent = self.header.get("parent_session_id")
         logger.info(
-            "session end: %s %s channel=%s caller=%s outcome=%s duration=%.1fs tokens=%s/%s (cached %s)%s",
+            "session end: %s %s channel=%s caller=%s outcome=%s duration=%.1fs tokens=%s/%s (cached %s)%s%s",
             self.trigger, self.session_id, self.header.get("channel"), self.header.get("caller"),
             outcome or ("error" if self.errors else "done"), footer["duration_s"],
             usage["prompt"], usage["completion"], usage["cached"],
+            "".join(
+                f" context[{agent}]={entry['tokens']}/{entry['limit'] or 'off'}"
+                for agent, entry in footer["context"].items()
+            ),
             f" parent={parent}" if parent else "",
             extra={"ai_transcript": self},
         )

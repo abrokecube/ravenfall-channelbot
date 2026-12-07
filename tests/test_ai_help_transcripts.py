@@ -17,6 +17,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from bot.ai_help.client import run_agent_loop
+from bot.ai_help.compaction import ContextTracker
 from bot.ai_help.kb import KBStore
 from bot.ai_help.researcher import CodeResearcher, ResearchQueue
 from bot.ai_help.sandbox import SourceSandbox
@@ -80,6 +81,26 @@ class LiveTranscriptTests(AsyncTestCase):
         self.assertEqual(records[-1]["final_reply"], "bye")
         self.assertEqual(records[-1]["outcome"], "answered")
         self.assertIn("## Result", transcript.md_path.read_text(encoding="utf-8"))
+
+    async def test_footer_records_context_length_and_limit(self) -> None:
+        transcript = Transcript(self.logs, "ask")
+        __ = await run_agent_loop(
+            ScriptedClient([text("hi")]), model="m", messages=[{"role": "user", "content": "q"}],
+            tools=[], max_steps=2, transcript=transcript, agent="orchestrator",
+            context=ContextTracker(agent="orchestrator", limit=1000),
+        )
+        transcript.note_context("data", 300, 0)
+        transcript.note_context("data", 200, 0)
+        await transcript.close("hi")
+
+        footer = read_jsonl(transcript.jsonl_path)[-1]
+        self.assertEqual(footer["context"], {
+            "orchestrator": {"tokens": 15, "peak": 15, "limit": 1000},
+            "data": {"tokens": 200, "peak": 300, "limit": 0},
+        })
+        md = transcript.md_path.read_text(encoding="utf-8")
+        self.assertIn("- context (orchestrator): 15 / 1,000 tokens (1.5%)", md)
+        self.assertIn("- context (data): 200 tokens / off, peak 300", md)
 
     async def test_event_after_close_is_appended_and_marked_late(self) -> None:
         transcript = Transcript(self.logs, "ask")

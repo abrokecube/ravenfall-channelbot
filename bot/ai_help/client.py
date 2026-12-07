@@ -646,6 +646,12 @@ async def run_agent_loop(
         TOOL_RESULTS.reset(token)
 
 
+def _note_context(transcript: Transcript | None, agent: str, tracker: ContextTracker, usage: Usage) -> None:
+    """Records the conversation's size after a completion, next to its compaction limit."""
+    if transcript is not None and usage.prompt_tokens > 0:
+        transcript.note_context(agent, usage.prompt_tokens + usage.completion_tokens, tracker.limit)
+
+
 async def _agent_loop(
     client: OpenCodeGoClient,
     *,
@@ -745,6 +751,7 @@ async def _agent_loop(
                 transcript.add_usage(completion.usage)
             messages.append(completion.message)
             tracker.observe(messages, completion.usage)
+            _note_context(transcript, agent, tracker, completion.usage)
             if not completion.tool_calls:
                 if _inject_steers():
                     continue
@@ -778,6 +785,7 @@ async def _agent_loop(
             transcript.add_usage(completion.usage)
         messages.append(completion.message)
         tracker.observe(messages, completion.usage)
+        _note_context(transcript, agent, tracker, completion.usage)
         if _inject_steers() and steps_used < step_limit:
             continue
         return completion.content
@@ -844,6 +852,7 @@ async def summarize_overflow_reply(
         messages.append(completion.message)
         if context is not None:
             context.observe(messages, completion.usage)
+            _note_context(transcript, agent, context, completion.usage)
         summary = (completion.content or "").strip()
     except Exception:
         logger.warning("Overflow paste summary turn failed; falling back to default link reply", exc_info=True)
