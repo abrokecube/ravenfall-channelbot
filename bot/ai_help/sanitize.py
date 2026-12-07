@@ -31,6 +31,7 @@ AI_MAX_MESSAGE = TWITCH_MAX_MESSAGE - len(AI_PREFIX)
 
 _AT_WORD = re.compile(r"(?<![\w@])@(\w+)")
 _LEADING_JUNK = re.compile(r"^[\s/.]+")
+_PARAGRAPH_BREAK = re.compile(r"\r?\n[ \t]*\r?\n+")
 
 
 def utf16_len(text: str) -> int:
@@ -50,9 +51,13 @@ def with_ai_prefix(text: str) -> str:
     return AI_PREFIX + text
 
 
-def _clean(text: str) -> str:
-    text = " ".join(strip_markdown(text).split())
+def _clean_paragraph(text: str) -> str:
+    text = " ".join(text.split())
     return _LEADING_JUNK.sub("", text)
+
+
+def _clean(text: str) -> str:
+    return _clean_paragraph(strip_markdown(text))
 
 
 def _unping_word(match: re.Match[str]) -> str:
@@ -132,8 +137,11 @@ def split_for_chat(
 ) -> list[str] | None:
     """Sanitize and split `text` into at most `max_parts` Twitch messages without truncating.
 
-    Prefers splitting at a sentence boundary (`. `, `! `, `? `), falling back to a word
-    boundary. Returns `None` when the text cannot fit in `max_parts` messages cleanly.
+    When `max_parts >= 2` and `text` contains an intentional blank-line paragraph break
+    (`\\n\\n`), honors it so the first paragraph posts in message 1 and the remaining
+    paragraph(s) post in message 2 (when both fit their budgets). Otherwise fits into
+    one message when possible, or splits at a sentence boundary (`. `, `! `, `? `) and
+    falls back to a word boundary. Returns `None` when the text cannot fit cleanly.
 
     Args:
         text: Text written by a model.
@@ -146,7 +154,17 @@ def split_for_chat(
         A list of 1..`max_parts` sanitized messages, `[]` if empty, or `None` on overflow.
     """
     rng = rng or random.Random()
-    plain = _clean(text)
+    stripped = strip_markdown(text)
+    if max_parts >= 2 and first_budget > 1:
+        paragraphs = [p for p in (_clean_paragraph(chunk) for chunk in _PARAGRAPH_BREAK.split(stripped)) if p]
+        if len(paragraphs) >= 2:
+            head = paragraphs[0]
+            tail = " ".join(paragraphs[1:])
+            part1 = _decorate(head, rng)
+            part2 = _decorate(tail, rng)
+            if utf16_len(part1) <= first_budget and utf16_len(part2) <= continuation_budget:
+                return [part1, part2]
+    plain = _clean_paragraph(stripped)
     if not plain:
         return []
     one = _decorate(plain, rng)

@@ -26,7 +26,7 @@ from bot.ai_help.client import (
     summarize_overflow_paste,
     summarize_overflow_reply,
 )
-from bot.ai_help.sanitize import split_for_chat
+from bot.ai_help.sanitize import split_for_chat, utf16_len
 from bot.ai_help.transcript import Transcript
 from bot.ai_help.types import Tool
 
@@ -35,6 +35,10 @@ logger = logging.getLogger(__name__)
 MAX_DOCUMENT_BYTES = 64 * 1024
 MAX_TITLE_CHARS = 80
 MAX_READ_CHARS = 10_000
+# Max chat reply length (including the paste URL) when a document is already published.
+DOCUMENT_REPLY_MAX_CHARS = 300
+# Max plain chat reply length (no drafted document) before auto-uploading to a paste.
+AUTO_PASTE_MAX_CHARS = 560
 # The `N: ` prefix `read` puts on each line, which a model may copy into old_text.
 LINE_PREFIX_RE = re.compile(r"^\d+: ")
 DOCUMENT_URL_PLACEHOLDER = "{{document_url}}"
@@ -574,11 +578,13 @@ def make_document_tool(
         raise ToolError(f"Unknown document action {action!r}. Use one of: write, edit, read, clear.")
 
     description = (
-        "Draft, inspect, edit, or discard the session's Markdown document for long answers (tables, lists, guides). "
+        "Draft, inspect, edit, or discard the session's Markdown document for structured or longer answers "
+        "(tables, lists, item/build comparisons, formula breakdowns, multi-step guides). "
         "Changes stay in memory with no upload until the final reply is sent to the user (at most one paste link). "
-        f"Use {DOCUMENT_URL_PLACEHOLDER} in the final chat reply where you want the link (or call action='clear' to "
-        "discard). Markdown flavor (BorkedBin): Python-Markdown with fenced_code and pipe tables only; put a blank "
-        "line before lists/tables, use 4-space nested lists, no raw HTML, no ~~strikethrough~~ or - [x] task lists."
+        f"Use {DOCUMENT_URL_PLACEHOLDER} in a short 1-sentence chat headline (under 220 chars) where you want the link "
+        "(or call action='clear' to discard). Markdown flavor (BorkedBin): Python-Markdown with fenced_code and pipe "
+        "tables only; put a blank line before lists/tables, use 4-space nested lists, no raw HTML, no ~~strikethrough~~ "
+        "or - [x] task lists."
     )
     parameters: dict[str, Any] = {
         "type": "object",
@@ -650,14 +656,14 @@ async def finalize_document_reply(
     sent to the user:
     - If `doc` has content and `paste` is configured, uploads once with
       `markdown=True`, substitutes `{{document_url}}` (or appends the URL if
-      omitted), and condenses the chat reply without a second upload if it still
-      exceeds 2 Twitch messages.
+      omitted), and condenses the chat reply without a second upload if it
+      exceeds one short Twitch message (`min(budget, DOCUMENT_REPLY_MAX_CHARS)`).
     - If `doc` was already published (an earlier turn of a resumed `!ask`) and
       hasn't changed since, nothing is uploaded again: `{{document_url}}` becomes
       the earlier link, and the link isn't appended otherwise.
     - If `doc` is empty or cleared, strips any stray `{{document_url}}` and falls
-      back to `summarize_overflow_paste` only when the chat reply itself overflows
-      2 Twitch messages.
+      back to `summarize_overflow_paste` when the chat reply overflows 2 Twitch
+      messages or exceeds `AUTO_PASTE_MAX_CHARS`.
 
     Args:
         doc: Session draft document, or None if unavailable.
@@ -713,7 +719,8 @@ async def finalize_document_reply(
             else:
                 final_text = f"Here are the full details: {url}"
 
-            if split_for_chat(final_text, budget, max_parts=2) is None:
+            doc_reply_budget = min(budget, DOCUMENT_REPLY_MAX_CHARS)
+            if split_for_chat(final_text, doc_reply_budget, max_parts=1) is None:
                 final_text = await summarize_overflow_reply(
                     client,
                     model=model,
@@ -744,7 +751,10 @@ async def finalize_document_reply(
     if (
         cleaned
         and paste is not None
-        and split_for_chat(cleaned, budget, max_parts=2) is None
+        and (
+            split_for_chat(cleaned, budget, max_parts=2) is None
+            or utf16_len(" ".join(cleaned.split())) > AUTO_PASTE_MAX_CHARS
+        )
     ):
         summary, url = await summarize_overflow_paste(
             client,

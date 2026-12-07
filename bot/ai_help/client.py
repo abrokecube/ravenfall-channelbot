@@ -55,9 +55,10 @@ FINAL_TURN_PROMPT = (
     "Write your final answer now from what you already have."
 )
 OVERFLOW_PASTE_PROMPT = (
-    "Your previous answer was too long for Twitch chat, so the full text has been uploaded to {url}. "
-    "Write a short 1-sentence reply (under 250 characters) summarizing the answer and directing the "
-    "user to {url}. Plain text only, no Markdown, never starting with '/' or '.', and don't @mention anyone."
+    "Your previous reply was too long for Twitch chat, so the full details are at {url}. "
+    "Write one short, plain-spoken headline sentence (under 200 characters, including {url}) giving "
+    "the bottom line and pointing to {url}. Plain text only, no Markdown, no parenthetical lists, "
+    "never starting with '/' or '.', and don't @mention anyone."
 )
 
 

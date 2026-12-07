@@ -170,6 +170,69 @@ class SanitizeTests(unittest.TestCase):
         shortened = sanitize("Hello world. More words follow here.", 14)
         self.assertFalse(shortened.endswith(".…"))
 
+    def test_split_for_chat_honors_intentional_paragraph_breaks(self):
+        from bot.ai_help.sanitize import split_for_chat
+
+        two_beats = (
+            "No single command checks Legendary eligibility.\n\n"
+            "Tower clear: !achievements • Level 666: !stats • Ending: !tree."
+        )
+        parts = split_for_chat(two_beats, 450, continuation_budget=450, max_parts=2)
+        self.assertEqual(
+            parts,
+            [
+                "No single command checks Legendary eligibility.",
+                "Tower clear: !achievements • Level 666: !stats • Ending: !tree.",
+            ],
+        )
+
+        # CRLF and whitespace-only blank lines also split; 3+ paragraphs merge the rest into part 2.
+        three_beats = "Verdict.\r\n   \r\nDetail one.\n\nDetail two."
+        self.assertEqual(
+            split_for_chat(three_beats, 450, continuation_budget=450, max_parts=2),
+            ["Verdict.", "Detail one. Detail two."],
+        )
+
+        # A single newline is NOT an intentional split.
+        self.assertEqual(
+            split_for_chat("Line one.\nLine two.", 450, continuation_budget=450, max_parts=2),
+            ["Line one. Line two."],
+        )
+
+        # max_parts=1 collapses intentional blank lines into one message.
+        self.assertEqual(
+            split_for_chat("Part one.\n\nPart two.", 450, max_parts=1),
+            ["Part one. Part two."],
+        )
+
+        # Leading slash/dot commands and bot triggers in part 2 are sanitized independently.
+        unsafe_second = split_for_chat(
+            "Verdict.\n\n/ban someone", 450, continuation_budget=450, max_parts=2,
+        )
+        self.assertEqual(unsafe_second, ["Verdict.", "ban someone"])
+
+        trigger_second = split_for_chat(
+            "Verdict.\n\n!achievements shows your highest clear.",
+            450,
+            continuation_budget=450,
+            max_parts=2,
+            rng=random.Random(3),
+        )
+        self.assertIsNotNone(trigger_second)
+        assert trigger_second is not None
+        self.assertEqual(trigger_second[0], "Verdict.")
+        self.assertTrue(trigger_second[1].startswith(f"{INVISIBLE}!{INVISIBLE}"))
+
+        # Empty paragraphs are ignored; oversized second paragraph falls back to length-based split.
+        self.assertEqual(split_for_chat("...\n\nOnly real line.", 450, max_parts=2), ["Only real line."])
+        unbalanced = "Short.\n\n" + ("Sentence two. " * 6).strip()
+        fallback = split_for_chat(unbalanced, 60, continuation_budget=60, max_parts=2)
+        self.assertIsNotNone(fallback)
+        assert fallback is not None
+        self.assertEqual(len(fallback), 2)
+        self.assertLessEqual(utf16_len(fallback[0]), 60)
+        self.assertLessEqual(utf16_len(fallback[1]), 60)
+
     def test_ai_prefix_marks_only_model_text(self):
         self.assertEqual(with_ai_prefix("Hi."), "[AI] Hi.")
         self.assertEqual(with_ai_prefix("[AI] Hi."), "[AI] Hi.")

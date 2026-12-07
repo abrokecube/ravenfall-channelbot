@@ -15,6 +15,8 @@ from unittest import mock
 from bot.ai_help.client import AiClientError, ToolError
 from bot.ai_help.data_agent import DataAgent
 from bot.ai_help.document import (
+    AUTO_PASTE_MAX_CHARS,
+    DOCUMENT_REPLY_MAX_CHARS,
     DOCUMENT_URL_PLACEHOLDER,
     MAX_DOCUMENT_BYTES,
     MAX_READ_CHARS,
@@ -326,6 +328,71 @@ class FinalizeDocumentReplyTests(AsyncTestCase):
         self.assertEqual(len(client.requests), 1)
         self.assertEqual(client.requests[0]["tool_choice"], "none")
         self.assertEqual(client.requests[0]["tools"], ["document"])
+
+    async def test_bloated_chat_reply_with_document_is_condensed_to_one_short_message(self) -> None:
+        doc = DraftDocument()
+        __ = doc.write("# Comparison\n\nSoulreaver vs dual-wield.", title="Comparison")
+        paste = mock.AsyncMock(return_value="https://bin.example/cmp1")
+        client = ScriptedClient([text("Soulreaver wins on power at speed cap. https://bin.example/cmp1")])
+        # Fits in 1 full Twitch message (480), but exceeds DOCUMENT_REPLY_MAX_CHARS (300).
+        dense_reply = ("Not really — matching both caps wastes dual-wield swing speed. " * 6).strip()
+        self.assertGreater(len(dense_reply) + len(" https://bin.example/cmp1"), DOCUMENT_REPLY_MAX_CHARS)
+        self.assertLess(len(dense_reply) + len(" https://bin.example/cmp1"), 480)
+
+        reply, url = await finalize_document_reply(
+            doc=doc,
+            reply=f"{dense_reply} {DOCUMENT_URL_PLACEHOLDER}",
+            paste=paste,
+            fallback_title="!ask: compare",
+            budget=480,
+            client=client,
+            model="small",
+            messages=[{"role": "assistant", "content": dense_reply}],
+        )
+        self.assertEqual(url, "https://bin.example/cmp1")
+        self.assertEqual(reply, "Soulreaver wins on power at speed cap. https://bin.example/cmp1")
+        paste.assert_awaited_once()
+        self.assertEqual(len(client.requests), 1)
+
+    async def test_auto_overflow_pastes_above_auto_paste_max_chars_but_keeps_clean_two_part_replies(self) -> None:
+        # A clean two-part reply under AUTO_PASTE_MAX_CHARS stays directly in chat without pasting.
+        paste_short = mock.AsyncMock(return_value="https://bin.example/unused")
+        two_part = ("First beat gives the verdict clearly.\n\n" + "Second beat explains the steps. " * 8).strip()
+        self.assertLess(len(two_part), AUTO_PASTE_MAX_CHARS)
+        reply_short, url_short = await finalize_document_reply(
+            doc=DraftDocument(),
+            reply=two_part,
+            paste=paste_short,
+            fallback_title="!ask: steps",
+            budget=480,
+            client=ScriptedClient([]),
+            model="small",
+            messages=[],
+        )
+        self.assertIsNone(url_short)
+        self.assertEqual(reply_short, two_part)
+        paste_short.assert_not_awaited()
+
+        # An essay over AUTO_PASTE_MAX_CHARS (even if it fits in 2 full 480-char messages) auto-pastes.
+        paste_long = mock.AsyncMock(return_value="https://bin.example/essay")
+        essay = ("This sentence packs way too many details for a single Twitch chat reply. " * 9).strip()
+        self.assertGreater(len(essay), AUTO_PASTE_MAX_CHARS)
+        self.assertLess(len(essay), 900)
+        client = ScriptedClient([text("Short headline here: https://bin.example/essay")])
+        reply_long, url_long = await finalize_document_reply(
+            doc=DraftDocument(),
+            reply=essay,
+            paste=paste_long,
+            fallback_title="!ask: essay",
+            budget=480,
+            client=client,
+            model="small",
+            messages=[{"role": "assistant", "content": essay}],
+        )
+        self.assertEqual(url_long, "https://bin.example/essay")
+        self.assertEqual(reply_long, "Short headline here: https://bin.example/essay")
+        paste_long.assert_awaited_once()
+        self.assertEqual(len(client.requests), 1)
 
 
 class AgentDocumentIntegrationTests(AsyncTestCase):
