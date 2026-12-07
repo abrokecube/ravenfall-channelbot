@@ -10,6 +10,11 @@ only for the pages edited since the last sync, seeds the rest of the staged
 directory from the existing snapshot, and drops pages that left
 ``Special:AllPages``. It falls back to the full ``dump_wiki`` walk whenever the
 snapshot, the sync cursor or the recent-changes page can't be trusted.
+
+Both also mirror the site's news posts (``/news``) as pages in the ``News``
+category. There are only a handful, so each sync fetches all of them again. A
+news problem never makes the dump incomplete: a post that can't be read keeps
+its previous copy, and the failure is listed under ``news_errors``.
 """
 
 from __future__ import annotations
@@ -28,6 +33,7 @@ from urllib.parse import unquote
 
 from bot.ai_help.wiki.fetcher import AsyncWikiFetcher, FetchError
 from bot.ai_help.wiki.markdown import MarkdownConverter
+from bot.ai_help.wiki.news import NEWS_INDEX, is_news_path, parse_news_index, parse_news_post
 from bot.ai_help.wiki.parse import (
     DEFAULT_BASE,
     PageIndex,
@@ -80,6 +86,8 @@ class DumpResult:
         removed: Wiki paths dropped because they left ``Special:AllPages``.
         changes_cursor: Newest ``Special:RecentChanges`` row at the start of
             the run, stored in the manifest as the next run's watermark.
+        news_errors: News posts, or the news index, that couldn't be read. They
+            don't make the dump incomplete.
     """
 
     pages: list[DumpedPage] = field(default_factory=list)
@@ -91,6 +99,7 @@ class DumpResult:
     incremental: bool = False
     removed: list[str] = field(default_factory=list)
     changes_cursor: str | None = None
+    news_errors: list[dict[str, str]] = field(default_factory=list)
 
     @property
     def complete(self) -> bool:
@@ -136,7 +145,7 @@ class LinkResolver:
 
         path, _, fragment = href.partition("#")
         path = path.split("?", 1)[0]
-        if path.startswith("/wiki/"):
+        if path.startswith("/wiki/") or is_news_path(path):
             slug = self.slug_by_path.get(path) or self.slug_by_path.get(unquote(path))
             if slug is None:
                 slug = self.alias_slugs.get(path) or self.alias_slugs.get(unquote(path))
@@ -169,6 +178,31 @@ def _convert_and_write_sync(
     meta.slug = slug
     markdown = converter.convert(body_el)
     description = describe(markdown)
+    document = render_document(meta, markdown, description)
+    target = out_dir / f"{slug}.md"
+    __ = target.write_text(document, encoding="utf-8", newline="\n")
+    return DumpedPage(
+        meta=meta,
+        body=markdown,
+        description=description,
+        sha256=hashlib.sha256(document.encode("utf-8")).hexdigest(),
+    )
+
+
+def _convert_and_write_news_sync(
+    html: str,
+    ref_path: str,
+    *,
+    base_url: str,
+    slug: str,
+    converter: MarkdownConverter,
+    out_dir: Path,
+) -> DumpedPage:
+    meta, body_el, header = parse_news_post(html, ref_path, base_url=base_url)
+    meta.slug = slug
+    article = converter.convert(body_el)
+    description = describe(article)
+    markdown = f"*{header}*\n\n{article}" if article.strip() else f"*{header}*"
     document = render_document(meta, markdown, description)
     target = out_dir / f"{slug}.md"
     __ = target.write_text(document, encoding="utf-8", newline="\n")
@@ -286,6 +320,102 @@ async def _fetch_and_write_pages(
         result.pages.append(dumped)
 
 
+async def _fetch_news_index(
+    fetcher: AsyncWikiFetcher,
+    base_url: str,
+    result: DumpResult,
+    emit: Callable[[str], None],
+) -> list[PageRef] | None:
+    """Fetch the ``/news`` post list; ``None`` when it can't be read or lists nothing."""
+    emit("Reading the Ravenfall news posts (/news) ...")
+    try:
+        html = await fetcher.get(NEWS_INDEX)
+        refs = await asyncio.to_thread(parse_news_index, html, base_url=base_url)
+    except Exception as exc:
+        emit(f"    ! news index unavailable: {exc}")
+        logger.warning("Ravenfall news index unavailable, keeping the previous posts: %s", exc)
+        result.news_errors.append({"path": NEWS_INDEX, "title": "News", "error": str(exc)})
+        return None
+    if not refs:
+        emit("    ! the news index listed no posts")
+        logger.warning("Ravenfall news index listed no posts, keeping the previous posts")
+        result.news_errors.append({"path": NEWS_INDEX, "title": "News", "error": "no posts listed"})
+        return None
+    return refs
+
+
+def _news_refs(
+    listed: list[PageRef] | None,
+    previous_news: dict[str, _PreviousPage],
+) -> list[PageRef]:
+    """The posts to write: the listed ones, or the previous ones when the list is unavailable."""
+    if listed is not None:
+        return listed
+    return [
+        PageRef(path=page.path, title=page.meta.title, url=page.meta.url)
+        for page in previous_news.values()
+    ]
+
+
+async def _fetch_and_write_news(
+    fetcher: AsyncWikiFetcher,
+    refs: list[PageRef],
+    *,
+    fetch: bool,
+    previous_dir: Path | None,
+    previous_news: dict[str, _PreviousPage],
+    base_url: str,
+    slug_by_path: dict[str, str],
+    converter: MarkdownConverter,
+    target_dir: Path,
+    result: DumpResult,
+    emit: Callable[[str], None],
+) -> None:
+    """Write each news post, falling back to its previous copy when it can't be read.
+
+    With ``fetch`` false (the index was unavailable) every post is copied from
+    the previous snapshot without asking the site.
+    """
+    for number, ref in enumerate(refs, start=1):
+        slug = slug_by_path[ref.path]
+        if fetch:
+            emit(f"[news {number}/{len(refs)}] {ref.title} -> {slug}.md")
+            try:
+                html = await fetcher.get(ref.path)
+                dumped = await asyncio.to_thread(
+                    _convert_and_write_news_sync,
+                    html,
+                    ref.path,
+                    base_url=base_url,
+                    slug=slug,
+                    converter=converter,
+                    out_dir=target_dir,
+                )
+            except Exception as exc:
+                emit(f"    ! failed {ref.path}: {exc}")
+                logger.warning("Couldn't read Ravenfall news post %s: %s", ref.path, exc)
+                result.news_errors.append({"path": ref.path, "title": ref.title, "error": str(exc)})
+            else:
+                result.fetched += 1
+                result.pages.append(dumped)
+                continue
+        prev = previous_news.get(ref.path)
+        if prev is not None and previous_dir is not None and prev.slug == slug:
+            result.pages.extend(
+                await asyncio.to_thread(_seed_previous_sync, previous_dir, target_dir, [prev])
+            )
+
+
+def _previous_news(previous_dir: Path | None, base_url: str) -> dict[str, _PreviousPage]:
+    """News posts of the previous snapshot, standing in for ones the site can't give."""
+    if previous_dir is None:
+        return {}
+    loaded = _load_previous_sync(previous_dir, base_url)
+    if loaded is None:
+        return {}
+    return {path: page for path, page in loaded[0].items() if is_news_path(path)}
+
+
 async def dump_wiki(
     fetcher: AsyncWikiFetcher,
     out_dir: str | Path,
@@ -294,8 +424,11 @@ async def dump_wiki(
     pages_filter: Iterable[str] | None = None,
     limit: int | None = None,
     log: Callable[[str], None] | None = None,
+    previous_dir: str | Path | None = None,
 ) -> DumpResult:
-    """Download and convert every Ravenfall wiki page into ``out_dir``.
+    """Download and convert every Ravenfall wiki page and news post into ``out_dir``.
+
+    A filtered or limited dump leaves the news posts out.
 
     Args:
         fetcher: Async HTML fetcher.
@@ -304,6 +437,8 @@ async def dump_wiki(
         pages_filter: Optional substring filters on page title or path.
         limit: Optional maximum number of pages to dump.
         log: Optional progress logger callback.
+        previous_dir: Existing dump whose news posts stand in for ones the site
+            can't give this run.
 
     Returns:
         The ``DumpResult`` describing dumped pages, errors, and abort status.
@@ -323,17 +458,25 @@ async def dump_wiki(
 
     index = await _fetch_index(fetcher, base, emit)
     refs = _select_pages(index, pages_filter, limit)
-    slug_by_path = _assign_slugs(refs)
-
-    resolver = LinkResolver(base, slug_by_path)
-    resolver.add_aliases(index.aliases, slug_by_path)
-    converter = MarkdownConverter(resolver)
 
     result = DumpResult(
         index_url=base + ALL_PAGES,
         generated_at=datetime.now(UTC).replace(microsecond=0).isoformat(),
         changes_cursor=cursor,
     )
+
+    previous_path = Path(previous_dir) if previous_dir is not None else None
+    previous_news: dict[str, _PreviousPage] = {}
+    listed_news: list[PageRef] | None = []
+    if not filtered:
+        previous_news = await asyncio.to_thread(_previous_news, previous_path, base)
+        listed_news = await _fetch_news_index(fetcher, base, result, emit)
+    news_refs = _news_refs(listed_news, previous_news)
+    slug_by_path = _assign_slugs_incremental(refs + news_refs, previous_news)
+
+    resolver = LinkResolver(base, slug_by_path)
+    resolver.add_aliases(index.aliases, slug_by_path)
+    converter = MarkdownConverter(resolver)
 
     await _fetch_and_write_pages(
         fetcher,
@@ -346,6 +489,20 @@ async def dump_wiki(
         result=result,
         emit=emit,
     )
+    if not result.aborted:
+        await _fetch_and_write_news(
+            fetcher,
+            news_refs,
+            fetch=listed_news is not None,
+            previous_dir=previous_path,
+            previous_news=previous_news,
+            base_url=base,
+            slug_by_path=slug_by_path,
+            converter=converter,
+            target_dir=target_dir,
+            result=result,
+            emit=emit,
+        )
 
     result.pages.sort(key=lambda page: page.meta.title.casefold())
     await asyncio.to_thread(_finalize_dump_sync, target_dir, result, base)
@@ -407,7 +564,7 @@ def _load_previous_sync(
             if not url.startswith(base + "/wiki/"):
                 return None
             path = url[len(base):]
-        if not path.startswith("/wiki/"):
+        if not path.startswith("/wiki/") and not is_news_path(path):
             return None
         if not (previous_dir / filename).is_file():
             continue
@@ -531,7 +688,7 @@ async def sync_wiki(
     previous = await asyncio.to_thread(_load_previous_sync, Path(previous_dir), base_url)
     if previous is None or previous[1] is None:
         emit("No usable previous wiki snapshot and cursor; doing a full dump.")
-        return await dump_wiki(fetcher, out_dir, base_url=base_url, log=log)
+        return await dump_wiki(fetcher, out_dir, base_url=base_url, log=log, previous_dir=previous_dir)
 
     previous_pages, cursor = previous
     base = base_url.rstrip("/")
@@ -542,18 +699,28 @@ async def sync_wiki(
     top_key, changes = await _changes_snapshot(fetcher, emit)
     if top_key is None:
         emit("Recent changes are unavailable; doing a full dump.")
-        return await dump_wiki(fetcher, out_dir, base_url=base_url, log=log)
+        return await dump_wiki(fetcher, out_dir, base_url=base_url, log=log, previous_dir=previous_dir)
 
     newer = _changes_since(changes, cursor)
     if newer is None:
         emit("Recent changes no longer reach back to the last sync; doing a full dump.")
-        return await dump_wiki(fetcher, out_dir, base_url=base_url, log=log)
+        return await dump_wiki(fetcher, out_dir, base_url=base_url, log=log, previous_dir=previous_dir)
+
+    result = DumpResult(
+        index_url=base + ALL_PAGES,
+        generated_at=datetime.now(UTC).replace(microsecond=0).isoformat(),
+        incremental=True,
+        changes_cursor=top_key,
+    )
+    previous_news = {path: page for path, page in previous_pages.items() if is_news_path(path)}
+    listed_news = await _fetch_news_index(fetcher, base, result, emit)
+    news_refs = _news_refs(listed_news, previous_news)
 
     refs = index.pages
-    ref_paths = {ref.path for ref in refs}
+    kept_paths = {ref.path for ref in refs} | {ref.path for ref in news_refs}
     changed = {change.path for change in newer}
-    removed = sorted(path for path in previous_pages if path not in ref_paths)
-    slug_by_path = _assign_slugs_incremental(refs, previous_pages)
+    result.removed = sorted(path for path in previous_pages if path not in kept_paths)
+    slug_by_path = _assign_slugs_incremental(refs + news_refs, previous_pages)
 
     def needs_fetch(ref: PageRef) -> bool:
         prev = previous_pages.get(ref.path)
@@ -571,19 +738,12 @@ async def sync_wiki(
     resolver.add_aliases(index.aliases, slug_by_path)
     converter = MarkdownConverter(resolver)
 
-    result = DumpResult(
-        index_url=base + ALL_PAGES,
-        generated_at=datetime.now(UTC).replace(microsecond=0).isoformat(),
-        incremental=True,
-        removed=removed,
-        changes_cursor=top_key,
-    )
     result.pages.extend(
         await asyncio.to_thread(_seed_previous_sync, Path(previous_dir), target_dir, keep_pages)
     )
     emit(
         f"Incremental wiki sync: {len(fetch_refs)} of {len(refs)} pages changed, "
-        f"{len(removed)} removed."
+        f"{len(result.removed)} removed."
     )
     await _fetch_and_write_pages(
         fetcher,
@@ -596,6 +756,20 @@ async def sync_wiki(
         result=result,
         emit=emit,
     )
+    if not result.aborted:
+        await _fetch_and_write_news(
+            fetcher,
+            news_refs,
+            fetch=listed_news is not None,
+            previous_dir=Path(previous_dir),
+            previous_news=previous_news,
+            base_url=base,
+            slug_by_path=slug_by_path,
+            converter=converter,
+            target_dir=target_dir,
+            result=result,
+            emit=emit,
+        )
 
     result.pages.sort(key=lambda page: page.meta.title.casefold())
     await asyncio.to_thread(_finalize_dump_sync, target_dir, result, base)
@@ -715,6 +889,7 @@ def _write_index(out_dir: Path, result: DumpResult, base_url: str) -> None:
         "",
         "Markdown files sit next to this index. Each has YAML front matter with its",
         "title, source URL, categories, aliases, last change date and license.",
+        f"The News category holds the site's news posts (<{base_url}/news>), not wiki pages.",
         "",
     ]
 
@@ -764,6 +939,7 @@ def _write_manifest(out_dir: Path, result: DumpResult, base_url: str) -> None:
             for page in result.pages
         ],
         "errors": result.errors,
+        "news_errors": result.news_errors,
     }
     __ = (out_dir / "manifest.json").write_text(
         json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",

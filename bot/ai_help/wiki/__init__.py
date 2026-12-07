@@ -1,4 +1,4 @@
-"""Ravenfall wiki scraper, storage refresher, and read-only in-memory store."""
+"""Ravenfall wiki and news post scraper, storage refresher, and read-only in-memory store."""
 
 from bot.ai_help.wiki.dump import (
     DumpResult,
@@ -11,6 +11,7 @@ from bot.ai_help.wiki.dump import (
 )
 from bot.ai_help.wiki.fetcher import AsyncWikiFetcher, DEFAULT_BASE, DEFAULT_DELAY, FetchError, WikiFetcher
 from bot.ai_help.wiki.markdown import MarkdownConverter
+from bot.ai_help.wiki.news import NEWS_CATEGORY, parse_news_index, parse_news_post
 from bot.ai_help.wiki.parse import (
     LICENSE,
     PageIndex,
@@ -35,6 +36,7 @@ __all__ = [
     "LICENSE",
     "LinkResolver",
     "MarkdownConverter",
+    "NEWS_CATEGORY",
     "PageIndex",
     "PageMeta",
     "PageRef",
@@ -49,6 +51,8 @@ __all__ = [
     "WikiStore",
     "describe",
     "dump_wiki",
+    "parse_news_index",
+    "parse_news_post",
     "parse_page",
     "parse_page_index",
     "parse_recent_changes",

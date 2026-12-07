@@ -41,6 +41,8 @@ from bot.ai_help.wiki import (
     WikiStore,
     describe,
     dump_wiki,
+    parse_news_index,
+    parse_news_post,
     parse_page,
     parse_page_index,
     parse_recent_changes,
@@ -621,7 +623,7 @@ class WikiIncrementalSyncTests(AsyncTestCase):
         self.assertEqual(second.fetched_pages, 1)
         self.assertEqual(
             fetcher.requested,
-            ["/wiki/Special:AllPages", "/wiki/Special:RecentChanges", "/wiki/Armor"],
+            ["/wiki/Special:AllPages", "/wiki/Special:RecentChanges", "/news", "/wiki/Armor"],
         )
         self.assertEqual(second.changed_pages, 1)
         self.assertEqual(self.commits()[0], "kb(wiki): refresh 1 pages changed")
@@ -639,7 +641,7 @@ class WikiIncrementalSyncTests(AsyncTestCase):
         self.assertEqual(third.fetched_pages, 0)
         self.assertEqual(third.changed_pages, 0)
         self.assertIsNone(third.commit_sha)
-        self.assertEqual(idle.requested, ["/wiki/Special:AllPages", "/wiki/Special:RecentChanges"])
+        self.assertEqual(idle.requested, ["/wiki/Special:AllPages", "/wiki/Special:RecentChanges", "/news"])
         self.assertEqual(len(self.commits()), commits_before + 1)
 
     async def test_falls_back_to_full_dump_when_cursor_is_not_listed(self):
@@ -745,6 +747,230 @@ class WikiIncrementalSyncTests(AsyncTestCase):
             self.assertNotIn("/wiki/Special:RecentChanges", fetcher.requested)
             manifest = json.loads((stage / "manifest.json").read_text(encoding="utf-8"))
             self.assertIsNone(manifest["changes_cursor"])
+
+
+# ---------------------------------------------------------------------------
+# News posts (/news) mirrored next to the wiki pages
+# ---------------------------------------------------------------------------
+
+
+def news_index_html(*posts: tuple[str, str]) -> str:
+    """Build ``/news`` HTML from (slug, title) posts, newest first."""
+    cards = "".join(
+        '<article class="rf-post"><div class="rf-post__meta"><span class="rf-badge">Update</span>'
+        "<span>6 December 2026</span></div>"
+        f'<h2 class="rf-post__title"><a href="/news/{slug}">{title}</a></h2>'
+        f'<a class="rf-post__more" href="/news/{slug}">Read it</a></article>'
+        for slug, title in posts
+    )
+    return f'<html><body><div class="rf-stack">{cards}</div></body></html>'
+
+
+def news_post_html(
+    title: str,
+    body_html: str,
+    *,
+    kind: str = "Update",
+    published: str = "6 December 2026",
+    effective: str | None = None,
+    by: str = "Zerratar",
+) -> str:
+    when = (
+        f'<span class="rf-post__when"><i class="fa-solid fa-calendar-day"></i> {effective}</span>'
+        if effective
+        else ""
+    )
+    return (
+        "<html><body>"
+        f'<div class="top-section"><div class="hero-text"><h1>{title}</h1></div></div>'
+        '<article class="rf-prose rf-md">'
+        f'<div class="rf-post__meta"><span class="rf-badge">{kind}</span><span>{published}</span>{when}</div>'
+        f'<p class="rf-lead">Lead for {title}.</p>{body_html}'
+        f'<p class="rf-meta rf-post__by">{by}</p>'
+        "</article></body></html>"
+    )
+
+
+WINTER = "ravenfall-0-9-8-3-the-winter-festival"
+HOTFIX = "ravenfall-0-9-8-1-a-quick-hotfix"
+
+
+def sample_news_responses(*, winter_text: str = "Snow falls on the islands.") -> dict[str, str]:
+    return {
+        "/news": news_index_html(
+            (WINTER, "Ravenfall 0.9.8.3: the winter festival"),
+            (HOTFIX, "Ravenfall 0.9.8.1: a quick hotfix"),
+        ),
+        f"/news/{WINTER}": news_post_html(
+            "Ravenfall 0.9.8.3: the winter festival",
+            f'<h2>The festival</h2><p>{winter_text} See <a href="/wiki/Armor">Armor</a>.</p>',
+        ),
+        f"/news/{HOTFIX}": news_post_html(
+            "Ravenfall 0.9.8.1: a quick hotfix",
+            f'<p>Fixes. Read <a href="/news/{WINTER}">the festival post</a>.</p>',
+            published="2 December 2026",
+            by="Zerratar, updated 3 December 2026",
+        ),
+    }
+
+
+class NewsParseTests(unittest.TestCase):
+    def test_index_lists_each_post_once(self):
+        refs = parse_news_index(sample_news_responses()["/news"])
+        self.assertEqual([r.path for r in refs], [f"/news/{WINTER}", f"/news/{HOTFIX}"])
+        self.assertEqual(refs[0].title, "Ravenfall 0.9.8.3: the winter festival")
+        self.assertEqual(refs[0].url, f"https://www.ravenfall.stream/news/{WINTER}")
+
+    def test_post_meta_header_and_body(self):
+        html = news_post_html(
+            "Marketplace fee",
+            "<p>A fee is coming.</p>",
+            kind="Heads up",
+            effective="Takes effect 1 January 2027",
+            by="Zerratar, updated 7 December 2026",
+        )
+        meta, body, header = parse_news_post(html, "/news/marketplace-fee")
+        self.assertEqual(meta.title, "Marketplace fee")
+        self.assertEqual(meta.slug, "news-marketplace-fee")
+        self.assertEqual(meta.categories, ["News"])
+        self.assertEqual(meta.authors, "Zerratar")
+        self.assertEqual(meta.updated, "2026-12-07")
+        self.assertEqual(
+            header,
+            "News post (Heads up), published 2026-12-06, updated 2026-12-07, "
+            "takes effect 1 January 2027.",
+        )
+        text = body.get_text(" ", strip=True)
+        self.assertIn("A fee is coming.", text)
+        self.assertNotIn("Zerratar", text)
+        self.assertNotIn("Heads up", text)
+
+    def test_missing_post_body_raises(self):
+        with self.assertRaises(ValueError):
+            __ = parse_news_post("<html><body><h1>Nope</h1></body></html>", "/news/gone")
+
+
+class WikiNewsSyncTests(AsyncTestCase):
+    """The wiki sync mirrors the news posts, and news problems never block it."""
+
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name) / "kb"
+        self.kb = KBStore(self.root)
+        await self.kb.ensure_repo()
+        self.store = WikiStore(self.kb.wiki_dir, kb=self.kb)
+        self.changes = recent_changes_html(
+            ("2026-12-01 10:00", "/wiki/Armor", "Armor", "rev-armor-1"),
+        )
+
+    async def asyncTearDown(self):
+        self.tmp.cleanup()
+
+    def responses(self, **news_kwargs) -> dict[str, str | Exception]:
+        return {
+            **sample_wiki_responses(),
+            "/wiki/Special:RecentChanges": self.changes,
+            **sample_news_responses(**news_kwargs),
+        }
+
+    def manifest(self) -> dict:
+        return json.loads((self.kb.wiki_dir / "manifest.json").read_text(encoding="utf-8"))
+
+    def winter_md(self) -> str:
+        return (self.kb.wiki_dir / f"news-{WINTER}.md").read_text(encoding="utf-8")
+
+    async def seed(self) -> WikiRefresher:
+        refresher = WikiRefresher(self.kb, self.store, fetcher=FakeFetcher(self.responses()))
+        first = await refresher.refresh()
+        self.assertTrue(first.ok)
+        self.assertEqual(first.page_count, 5)
+        return refresher
+
+    async def test_posts_are_pages_in_the_news_category(self):
+        await self.seed()
+        winter = self.winter_md()
+        self.assertIn('categories: ["News"]', winter)
+        self.assertIn("*News post (Update), published 2026-12-06.*", winter)
+        self.assertIn("Lead for Ravenfall 0.9.8.3", winter)
+        self.assertIn("[Armor](armor.md)", winter)
+        hotfix = (self.kb.wiki_dir / f"news-{HOTFIX}.md").read_text(encoding="utf-8")
+        self.assertIn(f"[the festival post](news-{WINTER}.md)", hotfix)
+        self.assertIn('updated: "2026-12-03"', hotfix)
+        self.assertIn("## News", (self.kb.wiki_dir / "index.md").read_text(encoding="utf-8"))
+        self.assertEqual(self.manifest()["news_errors"], [])
+
+        hits = await self.store.search("winter festival snow")
+        self.assertEqual(hits[0]["slug"], f"news-{WINTER}")
+        page = await self.store.read("Ravenfall 0.9.8.3: the winter festival")
+        self.assertIn("Snow falls", json.dumps(page))
+
+    async def test_incremental_sync_refetches_posts_and_commits_edits(self):
+        refresher = await self.seed()
+        fetcher = FakeFetcher(self.responses(winter_text="Blizzards too."))
+        refresher._fetcher = fetcher
+        res = await refresher.refresh()
+        self.assertTrue(res.ok)
+        self.assertTrue(res.incremental)
+        self.assertEqual(res.changed_pages, 1)
+        self.assertNotIn("/wiki/Armor", fetcher.requested)
+        self.assertIn(f"/news/{WINTER}", fetcher.requested)
+        self.assertIn("Blizzards too.", self.winter_md())
+
+    async def test_news_index_failure_keeps_previous_posts(self):
+        refresher = await self.seed()
+        before = self.winter_md()
+        responses = self.responses(winter_text="Never fetched.")
+        responses["/news"] = FetchError("503", status_code=503)
+        fetcher = FakeFetcher(responses)
+        refresher._fetcher = fetcher
+        res = await refresher.refresh()
+        self.assertTrue(res.ok)
+        self.assertEqual(res.page_count, 5)
+        self.assertNotIn(f"/news/{WINTER}", fetcher.requested)
+        self.assertEqual(self.winter_md(), before)
+
+        # A full dump (the cursor is gone from recent changes) keeps them too.
+        self.changes = recent_changes_html(("2026-12-03 10:00", "/wiki/Weapons", "Weapons", "rev-w-2"))
+        responses = self.responses()
+        responses["/news"] = FetchError("503", status_code=503)
+        refresher._fetcher = FakeFetcher(responses)
+        full = await refresher.refresh()
+        self.assertTrue(full.ok)
+        self.assertFalse(full.incremental)
+        self.assertEqual(full.page_count, 5)
+        self.assertEqual(self.winter_md(), before)
+        self.assertEqual(self.manifest()["news_errors"][0]["path"], "/news")
+
+    async def test_failed_post_keeps_its_copy_and_new_failed_post_is_skipped(self):
+        refresher = await self.seed()
+        before = self.winter_md()
+        responses = self.responses()
+        responses["/news"] = news_index_html(
+            ("brand-new", "Brand new"),
+            (WINTER, "Ravenfall 0.9.8.3: the winter festival"),
+            (HOTFIX, "Ravenfall 0.9.8.1: a quick hotfix"),
+        )
+        responses[f"/news/{WINTER}"] = FetchError("timeout")
+        refresher._fetcher = FakeFetcher(responses)
+        with self.assertLogs("bot.ai_help.wiki.dump", "WARNING") as logs:
+            res = await refresher.refresh()
+        self.assertTrue(res.ok)
+        self.assertEqual(res.page_count, 5)
+        self.assertEqual(self.winter_md(), before)
+        self.assertFalse((self.kb.wiki_dir / "news-brand-new.md").exists())
+        warned = "\n".join(logs.output)
+        self.assertIn("/news/brand-new", warned)
+        self.assertIn(f"/news/{WINTER}", warned)
+
+    async def test_post_dropped_from_the_index_is_removed(self):
+        refresher = await self.seed()
+        responses = self.responses()
+        responses["/news"] = news_index_html((WINTER, "Ravenfall 0.9.8.3: the winter festival"))
+        refresher._fetcher = FakeFetcher(responses)
+        res = await refresher.refresh()
+        self.assertTrue(res.ok)
+        self.assertEqual(res.page_count, 4)
+        self.assertFalse((self.kb.wiki_dir / f"news-{HOTFIX}.md").exists())
 
 
 # ---------------------------------------------------------------------------
