@@ -1,5 +1,5 @@
 from __future__ import annotations
-from typing import TypedDict, Dict, Literal, Union, NamedTuple, Optional, List, TYPE_CHECKING
+from typing import TypedDict, Dict, Literal, Union, NamedTuple, Optional, List, TYPE_CHECKING, NotRequired
 from uuid import UUID
 from enum import Enum
 from dataclasses import dataclass
@@ -85,6 +85,53 @@ class Player(TypedDict):
         "fishing", "mining", "crafting", "cooking", "farming", "slayer", "magic", "ranged",
         "sailing", "healing", "gathering", "alchemy", "taming"
     ], Union[int, PlayerStat]]
+    # v0.9.8.3a: where the character is, its title, clan and battle pet. Older
+    # games have none of these.
+    away: NotRequired[str]
+    intower: NotRequired[bool]
+    intowertown: NotRequired[bool]
+    towerfloor: NotRequired[int]
+    # Not in the game yet: the part of `towerfloor` the character is on.
+    towerpart: NotRequired[int]
+    inravebridge: NotRequired[bool]
+    title: NotRequired[str]
+    clan: NotRequired[str]
+    pet: NotRequired[PlayerPet]
+    pets: NotRequired[int]
+    combat: NotRequired[PlayerCombat]
+
+class PlayerPet(TypedDict):
+    name: str
+    species: str
+    level: int
+
+class PlayerCombat(TypedDict):
+    dps: float
+    hps: float
+    totaldamage: int
+    totalhealing: int
+    biggesthit: int
+    biggestheal: int
+    kills: int
+
+class TowerInfo(TypedDict):
+    """A row of the `tower` table (v0.9.8.3a): the stream's climb."""
+    phase: str
+    floor: int
+    part: int
+    step: int
+    steps: int
+    label: str
+    name: str
+    level: int
+    isfloorboss: bool
+    allcleared: bool
+    secondsleft: float
+    playersonfloors: int
+    playersintown: int
+    town: str
+    # name, health, maxhealth, healthpercent (0 to 1), combatlevel: the boss being fought
+    boss: Dict[str, Union[str, int, float]]
 
 class Village(TypedDict):
     name: str

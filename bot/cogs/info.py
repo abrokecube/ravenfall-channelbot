@@ -25,7 +25,7 @@ from ..prometheus import get_prometheus_instant, get_prometheus_series
 
 from ..ravenfallmanager import RFChannelManager
 from ..models import Village, GameSession, GameMultiplier, parse_boost
-from .. import braille
+from .. import braille, playerlist
 from ..ravenfall import Character, Skills
 
 from ..ravenfallchannel import RFChannel
@@ -41,7 +41,6 @@ from datetime import timezone, timedelta, datetime
 import psutil
 import asyncio
 import time
-from collections import defaultdict
 
 from numerize.numerize import numerize
 
@@ -550,343 +549,88 @@ class InfoCog(Cog):
             await ctx.message.reply(f"{joined} have level {top_level} {skill}!")
     
     @command(name='playerlist', aliases=['player list', 'players'])
-    @parameter("sort_by", aliases=['s'], converter=Choice({
-        'name': ['n', 'username'],
-        'combatlevel': ['cl', 'combat', 'level', 'lv'],
-        'exprate': ['exp', 'xp', 'xprate', 'exph', 'rate'],
-        'coins': ['coin', 'money', 'gold'],
-        'resttime': ['rest', 'rested', 'rt'],
-        'island': ['isl', 'location'],
-        'training': ['skill', 'train'],
-        'status': ['activity', 'where'],
-        'none': [],
-    }))
-    @parameter("group_by", aliases=['g'], converter=Choice(['training', 'island', 'none']))
+    @parameter("sort_by", aliases=['s'], converter=Choice(playerlist.SORT_CHOICES))
+    @parameter("group_by", aliases=['g'], converter=Choice(playerlist.GROUP_CHOICES))
     @parameter("channel", aliases=["c"], converter=RFChannelConverter)
     @parameter("name_glob", aliases=['filter', 'f', "glob"],  converter=Glob)
     @parameter("invert_glob", aliases=['invert_filter', 'if', 'ig'])
     @cooldown(1, 10, BucketType.CHANNEL)
     async def player_list(self, ctx: CommandEvent, *, sort_by: str = "name", group_by: str = "none", name_glob: re.Pattern = "*", invert_glob: bool = False, channel: RFChannel = 'this'):
-        """Upload a table of players in a channel with stats and EXP graphs.
+        """Upload a Markdown table of the players in a channel with stats and EXP graphs.
+
+        Shows where each player is (the tower floor too), what they train, their EXP rate
+        over the last 10 minutes, and, on games that have them, DPS, clan, pet and title.
 
         Args:
-            sort_by: Field to sort players by.
+            sort_by: Field to sort players by (dps, damage and kills are for the session).
             group_by: Field to group players by.
             name_glob: Wildcard pattern to filter player names.
             invert_glob: Exclude players matching the name filter instead.
             channel: Ravenfall channel to check.
         """
-        tasks = [
-            channel.get_query("select * from players"),
-            channel.get_query("select * from multiplier"),
-            channel.get_query("select * from village")
-        ]
         players: List[Player]
         multiplier: GameMultiplier
-        village: Village 
-        players, multiplier, village = await asyncio.gather(*tasks)
-        if any([x is None for x in [players, multiplier, village]]):
+        village: Village
+        players, multiplier, village = await asyncio.gather(
+            channel.get_query("select * from players"),
+            channel.get_query("select * from multiplier"),
+            channel.get_query("select * from village"),
+        )
+        if any(x is None for x in (players, multiplier, village)):
             await ctx.message.reply("Ravenfall seems to be offline!")
             return
-        
+
         total_player_count = len(players)
         if not invert_glob:
-            players = list(filter(lambda x : name_glob.match(x['name']), players))
+            players = [x for x in players if name_glob.match(x['name'])]
         else:
-            players = list(filter(lambda x : not bool(name_glob.match(x['name'])), players))
-        filtered_player_count = len(players)
+            players = [x for x in players if not name_glob.match(x['name'])]
         if not players:
             await ctx.message.reply("No players!")
             return
-        players_parsed = [Character(x) for x in players]
-        
-        username_to_id = {}
-        id_to_username = {}
-        char_ids = []
-        for p in players_parsed:
-            username_to_id[p.user_name] = p.id
-            id_to_username[p.id] = p.user_name
-            char_ids.append(p.id)
-        query = "sum by (player_id) (rate(rf_player_stat_experience_total{player_id=~\"%s\",session=\"%s\",stat!=\"health\"}[30s]))" \
-        % ("|".join(char_ids), channel.channel_name)
-        char_exprate_series = await get_prometheus_series(query, 10*60)
-        
-        char_exprates = {}
-        for series in char_exprate_series:
-            char_exprates[id_to_username[series['metric']['player_id']]] = [[x, float(y)] for x, y in series['values']]
-        
-        def exp_rate(c: Character) -> float:
-            series = char_exprates.get(c.user_name)
-            return series[-1][1] if series else 0.0
+        characters = [Character(x) for x in players]
 
-        def status_rank(c: Character) -> int:
-            # Same precedence as the STATUS column below: later checks win there.
-            for rank, flag in enumerate((c.in_onsen, c.in_tower, c.in_dungeon, c.in_duel, c.in_arena, c.in_raid)):
-                if flag:
-                    return rank
-            return 6
-
-        def training_key(c: Character):
-            if not c.training:
-                return (1, "", 0)
-            top_level = max((s.level for s in c.training_stats), default=0)
-            return (0, c.training.name, -top_level)
-
-        def island_key(c: Character):
-            if c.island:
-                return (0, c.island.value)
-            if c.is_sailing:
-                return (1, 0)
-            if c.in_tower:
-                return (2, 0)
-            return (3, 0)
-
-        match sort_by:
-            case "name":
-                players_parsed.sort(key=lambda x: x.user_name.lower())
-            case "combatlevel":
-                players_parsed.sort(key=lambda x: (-x.combat_level, x.user_name.lower()))
-            case "exprate":
-                players_parsed.sort(key=lambda x: (-exp_rate(x), x.user_name.lower()))
-            case "coins":
-                players_parsed.sort(key=lambda x: (-x.coins, x.user_name.lower()))
-            case "resttime":
-                players_parsed.sort(key=lambda x: (-x.rested_time.total_seconds(), x.user_name.lower()))
-            case "island":
-                players_parsed.sort(key=lambda x: (island_key(x), x.user_name.lower()))
-            case "training":
-                players_parsed.sort(key=lambda x: (training_key(x), x.user_name.lower()))
-            case "status":
-                players_parsed.sort(key=lambda x: (status_rank(x), x.user_name.lower()))
-                
-        players_grouped: Dict[str, List[Character]] = defaultdict(list)
-        
-        match group_by:
-            case "training":
-                for a in ["Attack", "Defense", "Strength", "Health", "Magic", "Ranged", "Woodcutting", "Fishing", "Mining", "Crafting", "Cooking", "Farming", "Slayer", "Sailing", "Healing", "Gathering", "Alchemy", "Taming", "Not training"]:
-                    players_grouped[a] = []
-
-                for p in players_parsed:
-                    if p.training:
-                        players_grouped[p.training.name].append(p)
-                    else:
-                        players_grouped["Not training"].append(p)
-            case "island":
-                for a in ["Home", "Away", "Ironhill", "Kyo", "Heim", "Atria", "Eldara", "Mangrove", "Ravebridge", "Sea", "War", "Tower", "In the tower", "Unknown"]:
-                    players_grouped[a] = []
-                for p in players_parsed:
-                    if p.island == ravenpy.Islands.Sea:
-                        players_grouped["Sea"].append(p)
-                    elif p.island:
-                        players_grouped[p.island.name].append(p)
-                    elif p.in_tower:
-                        players_grouped["In the tower"].append(p)
-                    else:
-                        players_grouped["Unknown"].append(p)                
-            case _:
-                players_grouped[""] = players_parsed
-        
-        out_str = []
-        
-        top_line = []
-        top_line.append(f"Player info for {channel.channel_name} ")
-        if total_player_count != filtered_player_count:
-            top_line.append("(filtered) ")
-        top_line.append(f"(as of {datetime.now(timezone.utc).strftime("%d %b %Y %H:%M:%S UTC")})")
-        
-        out_str.append(''.join(top_line))
-        out_str.append("")
-        mult = int(multiplier['multiplier'])
-        if mult <= 1:
-            out_str.append(f"Global multiplier: {mult}x.")
-        else:
-            out_str.append(
-                f"Global multiplier: {mult} - "
-                f"Ends in: {format_seconds(multiplier['timeleft'], TimeSize.LONG)} - "
-                f"Event: {multiplier['eventname']}"
-            )
-        out_str.append(f"Boosts: {village['boost']}")
-        out_str.append(f"Current event: {channel.event_text}")
-        out_str.append("")
-        
-        char_actions = {}
-        for char in players_parsed:
-            action_symbol = " "
-            is_event_island = char.island in (ravenpy.Islands.Mangrove, ravenpy.Islands.Ravebridge, ravenpy.Islands.War, ravenpy.Islands.Tower)
-            training_skill_is_maxed = False
-            training_skill_at_999 = False
-            if char.training:
-                if char.training in (Skills.All, Skills.Health):
-                    t_skill = min(char.attack, char.defense, char.strength, key=lambda x: x.level)
-                else:
-                    t_skill = char.get_skill(char.training)
-                training_skill_at_999 = t_skill.level >= 999
-                training_skill_is_maxed = training_skill_at_999 and (t_skill.level_exp / t_skill.total_exp_for_level) > 0.99
-            if training_skill_is_maxed:
-                action_symbol = "-"
-                
-            rec_island = ""
-            sailing_and_fishing = char.is_sailing and char.training == Skills.Fishing
-            if char.training and not char.training == Skills.Sailing and not is_event_island and not char.in_duel and not sailing_and_fishing:
-                # The tower pays the island's rate, so there is no island to advise.
-                if not (char.in_raid or char.in_dungeon or char.in_tower):
-                    if char.training in (Skills.All, Skills.Health):
-                        skill = max(char.attack, char.defense, char.strength, key=lambda x: x.level)
-                    else:
-                        skill = char.get_skill(char.training)
-
-                    is_training_combat = skill.skill in ravenpy.fighting_skills
-                    recommended_island_min = ravenpy.get_island_for_level(skill.level)
-                    recommended_island_max = recommended_island_min
-                    if is_training_combat and skill.level < char.combat_level:
-                        recommended_island_max = max(ravenpy.get_island_for_level(char.combat_level), recommended_island_min, key=lambda x: x.value)
-
-                    if (not training_skill_at_999) and ((not char.island or char.island.value > recommended_island_max.value) or char.island.value < recommended_island_min.value):
-                        rec_island = f"Sail to {recommended_island_max.name.capitalize()}"
-                        action_symbol = "*"
-            
-            not_earning = ""
-            if (not char.is_resting) \
-                and (not char.is_sailing) \
-                and (not is_event_island) \
-                and (not any([y != 0 for x, y in char_exprates[char.user_name][-15:]])) \
-                and not training_skill_is_maxed:
-                not_earning = "Not earning exp"
-                action_symbol = "x"
-            
-            char_actions[char.user_name] = (action_symbol, utils.strjoin(", ", not_earning, rec_island))
-
-        out_str.append(utils.fill_whitespace(
-            f"A "
-            f"{"USER NAME".ljust(24)}  "
-            f"{"C.LEVEL".rjust(7)}  "
-            f"{"STATUS".ljust(7)}  "
-            f"{"ISLAND".ljust(8)}  "
-            f"{"RstTIME".ljust(7)}  "
-            f"{"COINS".rjust(15)}  "
-            f"{"XP RATE".rjust(17)} "
-            f"GRAPH (10min) -- "
-            f"TRAINING SKILL  ", 
-            "-"
-        ))
-        
-
-        first = True
-        for group_name, items in players_grouped.items():
-            if not items:
-                continue
-            if group_name:
-                if first: 
-                    out_str.append("")
-                out_str.append(f"{group_name} ({len(items)}) --- -- -- - -")
-            first = False
-            for char in items:
-                what = ""
-
-                stats = []
-                for char_stat in char.training_stats:
-                    skill_name = char_stat.skill.name
-                    enchant_levels = ""
-                    if char_stat.enchant_levels > 0:
-                        enchant_levels = f"[+{char_stat.enchant_levels}]"
-                    stats.append(utils.strjoin(" ",*(
-                        f"{skill_name} {char_stat.level}",
-                        enchant_levels, 
-                        f"({char_stat.level_exp/char_stat.total_exp_for_level:.1%})"
-                    )))
-                what = utils.strjoin(', ', *stats)
-
-                where = ""
-                if char.in_raid:
-                    where = "raid"
-                if char.in_arena:
-                    where = "arena"
-                if char.in_duel:
-                    where = "duel"
-                if char.in_dungeon:
-                    where = "dungeon"
-                if char.in_tower:
-                    where = "tower"
-                if char.in_onsen:
-                    where = "resting"
-
-                where_island = ""
-                if char.island == ravenpy.Islands.Sea:
-                    where_island = "Sea"
-                elif char.island:
-                    where_island = f"{char.island.name.capitalize()}"
-                elif char.is_sailing:
-                    where_island = "Sailing"
-                    
-                # Right-align the time; the +/- suffix keeps its own last column.
-                rest_time = "0s".rjust(6) + " "
-                if char.rested_time.total_seconds() > 0:
-                    s = TimeSize.SMALL
-                    rest_time = format_seconds(char.rested_time.total_seconds(),s,2).rjust(6)
-                    if char.in_onsen:
-                        rest_time += "+"
-                    else:
-                        rest_time += "-"
-                        
-                series = char_exprates[char.user_name]
-                graph = braille.simple_line_graph(
-                    series, max_gap=30, width=26, fill_type=1, hard_min_val=1, monospace=True
-                )
-                
-                char_action = " "
-                if char_actions[char.user_name]:
-                    char_action, _ = char_actions[char.user_name]
-                
-                out_str.append(utils.fill_whitespace(
-                    f"{char_action} "
-                    f"{char.user_name.ljust(24)}  "
-                    f"{str(char.combat_level).rjust(7)}  "
-                    f"{where.ljust(7)}  "
-                    f"{where_island.ljust(8)}  "
-                    f"{rest_time.ljust(7)}  "
-                    f"{f"{char.coins:,}".rjust(15)}  "
-                    f"{f"{round(series[-1][1]):,} exp/h".rjust(17)} "
-                    f"{graph} "
-                    f"{what}  ", 
-                    "."
-                ))
-            out_str.append("")    
-        
-        has_required_actions = False
-        for _, a in char_actions.items():
-            if a:
-                has_required_actions = True
-                break
-        if has_required_actions:
-            out_str.append("Required actions for characters:")    
-            for char_name, (_, action) in char_actions.items():
-                if not action:
-                    continue
-                out_str.append(utils.fill_whitespace(
-                    f"{char_name.ljust(24)}  "
-                    f"{action}",
-                    "."
-                ))
-            out_str.append("")    
-        
-        if total_player_count == filtered_player_count:
-            player_count_text = (
-                f"{utils.pl2(total_player_count, "player", "players")} in {channel.channel_name}"
-            )
-            out_str.append(f"{utils.pl2(total_player_count, "player", "players")} total")
-        else:
-            player_count_text = (
-                f"{filtered_player_count}/{total_player_count} "
-                f"{utils.pl2(filtered_player_count, "player", "players", False)} "
-                f"in {channel.channel_name}"
-            )
-            out_str.append(
-                f"{filtered_player_count}/{total_player_count} "
-                f"{utils.pl2(filtered_player_count, "player", "players", False)} total"
-            )
-        out_str.append("")    
-        url = await utils.upload_to_bin("\n".join(out_str))
-        await ctx.message.reply(
-            f"{player_count_text}: {url}"
+        query = (
+            "sum by (player_id) (rate(rf_player_stat_experience_total"
+            "{player_id=~\"%s\",session=\"%s\",stat!=\"health\"}[30s]))"
+            % ("|".join(c.id for c in characters), channel.channel_name)
         )
+
+        async def get_tower():
+            # v0.9.8.3a added the tower table with the tower columns; older games
+            # answer with an error.
+            if not any(c.has_tower_columns for c in characters):
+                return None
+            tower = await channel.get_query("select * from tower")
+            if isinstance(tower, list):
+                return tower[0] if tower else None
+            return tower if isinstance(tower, dict) else None
+
+        exprate_series, tower = await asyncio.gather(get_prometheus_series(query, 10*60), get_tower())
+        exp_series = {
+            s['metric']['player_id']: [[x, float(y)] for x, y in s['values']]
+            for s in exprate_series
+        }
+
+        paste = playerlist.render_player_list(
+            channel.channel_name,
+            characters,
+            exp_series,
+            total_count=total_player_count,
+            multiplier=multiplier,
+            village=village,
+            event_text=channel.event_text,
+            tower=tower,
+            sort_by=sort_by,
+            group_by=group_by,
+        )
+        url = await utils.upload_to_bin(paste, markdown=True, title=f"Players in {channel.channel_name}")
+        if len(characters) == total_player_count:
+            player_count_text = f"{utils.pl2(total_player_count, 'player', 'players')} in {channel.channel_name}"
+        else:
+            player_count_text = (
+                f"{len(characters)}/{total_player_count} "
+                f"{utils.pl2(len(characters), 'player', 'players', False)} in {channel.channel_name}"
+            )
+        await ctx.message.reply(f"{player_count_text}: {url}")
 

@@ -31,11 +31,17 @@ _NO_STAT: PlayerStat = {'level': 1, 'currentvalue': 1, 'maxlevel': 1, 'experienc
 def is_away(player: Mapping[str, Any]) -> bool:
     """Whether a `players` row is away from the islands: in a dungeon or the world tower.
 
-    The game takes a player off their island for both (AwayPlace in the game) and
-    the query has no column for the tower, so a player who is on no island and not
-    on the ferry is in one of them.
+    The game takes a player off their island for both (AwayPlace in the game).
+    Since v0.9.8.3a the `away` column says so; before it, a player who is on no
+    island and not on the ferry is in one of them.
     """
+    if 'away' in player:
+        return bool(player.get('away'))
     return not player.get('island') and not player.get('sailing')
+
+
+def _num(value: Any, default: float = 0) -> float:
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else default
 
 
 def _skill_or_none(name: str | None) -> Skills | None:
@@ -119,7 +125,38 @@ class Character:
             self.island = Islands.__members__.get(island_name) or Islands.__members__.get(island_name.capitalize())
         # In the world tower (0.9.7) or a dungeon: the game takes the player off their island.
         self.is_away: bool = is_away(data)
-        self.in_tower: bool = self.is_away and not self.in_dungeon
+        # v0.9.8.3a has a column for each of these. Older games have none: the tower
+        # is then guessed from being away and not in a dungeon.
+        self.has_tower_columns: bool = 'intower' in data
+        if self.has_tower_columns:
+            self.in_tower: bool = bool(data.get('intower'))
+            if data.get('away') == "Dungeon":
+                self.in_dungeon = True
+        else:
+            self.in_tower = self.is_away and not self.in_dungeon
+        self.in_tower_town: bool = bool(data.get('intowertown'))
+        self.tower_floor: int = int(_num(data.get('towerfloor')))
+        # Not in the game yet; the floor alone is shown until it is.
+        self.tower_part: int = int(_num(data.get('towerpart')))
+        self.in_ravebridge: bool = bool(data.get('inravebridge'))
+        self.title: str = data.get('title') or ''
+        self.clan: str = data.get('clan') or ''
+
+        pet = data.get('pet') if isinstance(data.get('pet'), dict) else {}
+        self.pet_name: str = pet.get('name') or ''
+        self.pet_species: str = pet.get('species') or ''
+        self.pet_level: int = int(_num(pet.get('level')))
+        self.pet_count: int = int(_num(data.get('pets')))
+
+        combat = data.get('combat') if isinstance(data.get('combat'), dict) else {}
+        self.has_combat_columns: bool = bool(combat)
+        self.dps: float = float(_num(combat.get('dps')))
+        self.hps: float = float(_num(combat.get('hps')))
+        self.total_damage: int = int(_num(combat.get('totaldamage')))
+        self.total_healing: int = int(_num(combat.get('totalhealing')))
+        self.biggest_hit: int = int(_num(combat.get('biggesthit')))
+        self.biggest_heal: int = int(_num(combat.get('biggestheal')))
+        self.kills: int = int(_num(combat.get('kills')))
 
         self.rested_time = timedelta(seconds=int(data['restedtime']))
         self.target_item: ravenpy.CharacterItem | None = None

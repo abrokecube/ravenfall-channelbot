@@ -66,5 +66,56 @@ class QueryPlayerTest(unittest.TestCase):
         self.assertEqual(char.training, Skills.Sailing)
 
 
+def _v0983_row(**over):
+    """A row from v0.9.8.3a, with the tower, Ravebridge, clan, pet and combat columns."""
+    row = _row(
+        away="", intower=False, intowertown=False, towerfloor=0, inravebridge=False,
+        title="", clan="", pet={"name": "", "species": "", "level": 0}, pets=0,
+        combat={"dps": 0.0, "hps": 0.0, "totaldamage": 0, "totalhealing": 0,
+                "biggesthit": 0, "biggestheal": 0, "kills": 0},
+    )
+    row.update(over)
+    return row
+
+
+class QueryPlayerV0983Test(unittest.TestCase):
+    def test_new_columns_are_read(self):
+        char = Character(_v0983_row(
+            island="", away="Tower", intower=True, towerfloor=3, title="the Brave", clan="Ravens",
+            pet={"name": "Rex", "species": "Wolf", "level": 12}, pets=2,
+            combat={"dps": 123.4, "hps": 0.0, "totaldamage": 5000, "totalhealing": 10,
+                    "biggesthit": 900, "biggestheal": 5, "kills": 7},
+        ))
+        self.assertTrue(char.has_tower_columns)
+        self.assertTrue(char.in_tower)
+        self.assertFalse(char.in_tower_town)
+        self.assertEqual(char.tower_floor, 3)
+        self.assertEqual(char.tower_part, 0)
+        self.assertEqual((char.title, char.clan), ("the Brave", "Ravens"))
+        self.assertEqual((char.pet_name, char.pet_species, char.pet_level, char.pet_count), ("Rex", "Wolf", 12, 2))
+        self.assertAlmostEqual(char.dps, 123.4)
+        self.assertEqual((char.total_damage, char.biggest_hit, char.kills), (5000, 900, 7))
+
+    def test_old_rows_have_empty_defaults(self):
+        char = Character(_row())
+        self.assertFalse(char.has_tower_columns)
+        self.assertEqual((char.tower_floor, char.clan, char.pet_species, char.dps), (0, "", "", 0.0))
+
+    def test_tower_column_wins_over_the_guess(self):
+        # Off every island but the game says not in the tower: a dungeon.
+        char = Character(_v0983_row(island="", away="Dungeon", indungeon=False))
+        self.assertTrue(char.in_dungeon)
+        self.assertFalse(char.in_tower)
+
+    def test_tower_town(self):
+        char = Character(_v0983_row(island="", away="Tower", intower=True, intowertown=True))
+        self.assertTrue(char.in_tower)
+        self.assertTrue(char.in_tower_town)
+
+    def test_away_column_decides_is_away(self):
+        self.assertFalse(is_away(_v0983_row(island="", away="")))
+        self.assertTrue(is_away(_v0983_row(island="", away="Tower")))
+
+
 if __name__ == "__main__":
     unittest.main()

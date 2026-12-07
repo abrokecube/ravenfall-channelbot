@@ -36,6 +36,7 @@ from datetime import datetime, timezone
 from typing import Awaitable, Callable, Dict, List, Optional
 
 from utils import utils
+from utils.markdown import md_cell, md_table
 from utils.strutils import split_by_utf16_bytes
 from utils.utils import unping
 
@@ -125,14 +126,8 @@ def join_names(names: List[str], ping: bool = False) -> str:
     return utils.strjoin(", ", *shown, before_end=" and ")
 
 
-def _cell(value: object) -> str:
-    return str(value).replace("|", "\\|").replace("\n", " ")
-
-
-def table(headers: List[str], rows: List[List[object]]) -> str:
-    lines = ["| " + " | ".join(headers) + " |", "|" + "---|" * len(headers)]
-    lines += ["| " + " | ".join(_cell(c) for c in row) + " |" for row in rows]
-    return "\n".join(lines)
+_cell = md_cell
+table = md_table
 
 
 def _arg(entry: BurstEntry, name: str) -> str:
