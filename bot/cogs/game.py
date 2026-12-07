@@ -36,6 +36,8 @@ from ..models import RFChannelEvent, GameMultiplier
 from ..message_templates import RavenBotTemplates
 from ..middleman import send_to_server
 from ..gameio import wait_for_message, GameTimeoutError
+from ..gamelogs import LOG_FILES, PREV_LOG_FILES, paste_header, read_log, town_log_folder
+from ..config import get_settings
 
 import logging
 logger = logging.getLogger(__name__)
@@ -71,7 +73,7 @@ class GameCog(Cog):
     Scroll usage, stream camera focus, town boosts, and town lifecycle controls (restarts, shutdowns, and updates).
 
     - **Viewer commands:** Use the streamer's Dungeon (`!ds`), Raid (`!rs`), EXP multiplier (`!exps`), Ferry (`!fs`), or Tower Boss (`!ts`) scrolls, check stock with `!channelscrolls`, focus the camera with `!showuser <player>`, refresh the town boost with `!updateboost`, or check scheduled restarts with `!rfrestartstatus`.
-    - **Mod / Admin controls:** Schedule, postpone, or cancel restarts (`!rfrestart`, `!rfrestartpostpone`, `!rfrestartcancel`), toggle auto-restarts/quests/Ravebridge, shut down or start towns (`!rfshutdown`, `!rfstart`, `!rfstopall`, `!rfstartall`), and run Ravenfall/RavenBot updates (`!rfupdate`).
+    - **Mod / Admin controls:** Schedule, postpone, or cancel restarts (`!rfrestart`, `!rfrestartpostpone`, `!rfrestartcancel`), toggle auto-restarts/quests/Ravebridge, shut down or start towns (`!rfshutdown`, `!rfstart`, `!rfstopall`, `!rfstartall`), run Ravenfall/RavenBot updates (`!rfupdate`), and get a town's game logs as paste links (`!rflogs`, `-p` for the previous session's).
     - Commands in this category also accept a `?` prefix in chat (e.g. `?ds`, `?rs`).
     """
     def __init__(self, event_manager, rf_webops_url="http://pc2-mobile:7102"):
@@ -522,7 +524,54 @@ class GameCog(Cog):
         """
         await channel.restart_ravenbot()
         await ctx.message.reply("Okay")
-    
+
+    @command(
+        name="rflogs",
+        aliases=[
+            'rflog',
+            'gamelogs',
+            'rf logs',
+        ]
+    )
+    @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
+    @parameter("prev", aliases=["p"])
+    @checks(MinPermissionLevel(UserRole.MODERATOR))
+    async def rflogs(self, ctx: CommandEvent, *, channel: RFChannel = 'this', prev: bool = False):
+        """Upload a town's game logs (ravenfall.log and Player.log) and reply with paste links.
+
+        Args:
+            channel: Target channel (defaults to the current channel).
+            prev: Upload the previous session's logs (ravenfall-prev.log and Player-prev.log) instead.
+        """
+        settings = get_settings()
+        folder = town_log_folder(
+            channel.sandboxie_box,
+            log_folder=settings.ravenfall_sandboxed_log_folder,
+            sandboxed_folder=settings.ravenfall_sandboxed_folder,
+        )
+        if folder is None:
+            await ctx.message.reply(
+                f"Can't find {channel.channel_name}'s log folder: it needs a Sandboxie box and "
+                "RAVENFALL_SANDBOXED_FOLDER or RAVENFALL_SANDBOXED_LOG_FOLDER."
+            )
+            return
+
+        async def upload(name: str) -> str:
+            try:
+                log = await asyncio.to_thread(read_log, folder / name)
+            except FileNotFoundError:
+                return f"{name}: not found"
+            except OSError as e:
+                logger.warning("Couldn't read %s for %s", folder / name, channel.channel_name, exc_info=True)
+                return f"{name}: couldn't read it ({e.strerror or e})"
+            text = f"{paste_header(name, channel.channel_name, log)}\n\n{log.text}"
+            url = await upload_to_bin(text, title=f"{name} • {channel.channel_name}")
+            return f"{name}: {url}" if url else f"{name}: upload failed"
+
+        names = PREV_LOG_FILES if prev else LOG_FILES
+        results = await asyncio.gather(*(upload(name) for name in names))
+        await ctx.message.reply(" • ".join(results))
+
     @command(
         name='togglebotmonitor',
         aliases=[

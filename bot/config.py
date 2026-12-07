@@ -52,6 +52,7 @@ class Settings:
     ravenfall_folder: str | None = None
     ravenbot_folder: str | None = None
     ravenfall_sandboxed_folder: str | None = None
+    ravenfall_sandboxed_log_folder: str | None = None
     state_data_backup_retention_count: int | None = None
 
     private_server_host: str = "0.0.0.0"
@@ -166,6 +167,7 @@ class Settings:
             ravenfall_folder=env.get("RAVENFALL_FOLDER"),
             ravenbot_folder=env.get("RAVENBOT_FOLDER"),
             ravenfall_sandboxed_folder=env.get("RAVENFALL_SANDBOXED_FOLDER"),
+            ravenfall_sandboxed_log_folder=env.get("RAVENFALL_SANDBOXED_LOG_FOLDER"),
             state_data_backup_retention_count=_optional_int(env, "STATE_DATA_BACKUP_RETENTION_COUNT"),
             private_server_host=env.get("PRIVATE_SERVER_HOST", defaults.private_server_host),
             private_server_port=int(env.get("PRIVATE_SERVER_PORT", defaults.private_server_port)),
