@@ -421,6 +421,7 @@ class ChatUpdates:
         research_live: Whether a researcher/audit child is still pending.
         nudge_after: Seconds without an update before the model is nudged (<= 0 disables).
         clock: Monotonic clock, replaceable in tests.
+        on_posted: Called after each update is posted to chat.
     """
 
     def __init__(
@@ -433,8 +434,10 @@ class ChatUpdates:
         research_live: Callable[[], bool],
         nudge_after: float = 0.0,
         clock: Callable[[], float] = time.monotonic,
+        on_posted: Callable[[], None] | None = None,
     ):
         self._result = result
+        self._on_posted = on_posted
         self._transcript = transcript
         self._budget_chars = budget
         self._reply_fn = reply_fn
@@ -557,6 +560,8 @@ class ChatUpdates:
         if reply_fn is not None:
             # The fallback line is canned; every other update is the model's own text.
             await reply_fn(cleaned if kind == "fallback" else with_ai_prefix(cleaned))
+            if self._on_posted is not None:
+                self._on_posted()
         return cleaned
 
 
@@ -890,6 +895,7 @@ class Orchestrator:
         update_nudge: float | None = None,
         session: AskSession | None = None,
         on_park: Callable[[list[str]], None] | None = None,
+        on_posted: Callable[[], None] | None = None,
         recent_sessions: list[dict[str, Any]] | None = None,
         thread_id: str | None = None,
         resume: ResumableSession | None = None,
@@ -916,6 +922,8 @@ class Orchestrator:
             on_park: Optional callback invoked with the live long-running children
                 when the orchestrator parks on a researcher/audit child, so the
                 service can suppress its deferred notice and extend its timeout.
+            on_posted: Optional callback invoked after each mid-work update is
+                posted to chat, so the service can hold back its deferred notice.
             recent_sessions: Optional compact hints about this channel's newest
                 earlier sessions, injected into the trusted metadata.
             thread_id: The `!ask` thread's id, sent as the cache session id so a
@@ -934,7 +942,7 @@ class Orchestrator:
             try:
                 return await self._ask(
                     ctx, question, transcript, history=history, now=now, on_update=on_update,
-                    update_nudge=update_nudge, session=session, on_park=on_park,
+                    update_nudge=update_nudge, session=session, on_park=on_park, on_posted=on_posted,
                     recent_sessions=recent_sessions, thread_id=resume.thread_id, resume=resume,
                 )
             except CompactionError as exc:
@@ -942,14 +950,14 @@ class Orchestrator:
                 transcript.event("resume_failed", thread_id=resume.thread_id, error=str(exc))
                 result = await self._ask(
                     ctx, question, transcript, history=history, now=now, on_update=on_update,
-                    update_nudge=update_nudge, session=session, on_park=on_park,
+                    update_nudge=update_nudge, session=session, on_park=on_park, on_posted=on_posted,
                     recent_sessions=recent_sessions, thread_id=transcript.session_id, resume=None,
                 )
                 result.resume_failed = True
                 return result
         return await self._ask(
             ctx, question, transcript, history=history, now=now, on_update=on_update,
-            update_nudge=update_nudge, session=session, on_park=on_park,
+            update_nudge=update_nudge, session=session, on_park=on_park, on_posted=on_posted,
             recent_sessions=recent_sessions, thread_id=thread_id or transcript.session_id, resume=None,
         )
 
@@ -998,6 +1006,7 @@ class Orchestrator:
         update_nudge: float | None,
         session: AskSession | None,
         on_park: Callable[[list[str]], None] | None,
+        on_posted: Callable[[], None] | None,
         recent_sessions: list[dict[str, Any]] | None,
         thread_id: str,
         resume: ResumableSession | None,
@@ -1050,6 +1059,7 @@ class Orchestrator:
             reply_fn=lambda: (session.latest_reply() if session is not None else None) or on_update,
             research_live=lambda: manager is not None and manager.has_live_research_children(),
             nudge_after=self.update_nudge if update_nudge is None else update_nudge,
+            on_posted=on_posted,
         )
         tools = self.tools(
             ctx, question, transcript, result, session=session, budget=budget, doc=doc, manager=manager,

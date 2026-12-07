@@ -1195,6 +1195,7 @@ class AiHelpService:
                 session reply channel (the session's latest reply wins).
             on_deferred: Optional callback invoked with a sanitized "still working" notice
                 if the orchestrator is still working after `ai_help_frontend_timeout_seconds`
+                with nothing posted to chat (each mid-work update restarts the wait)
                 and isn't parked on a background check. The ask itself has no time limit.
             session: Optional `AskSession` registered via `try_open_if_idle()` or `route_or_begin()`.
             route_decision: Optional `RouteDecision` recorded on the new session's transcript.
@@ -1264,14 +1265,21 @@ class AiHelpService:
                 recent_sessions = None
 
         # No time limit on the ask: only tools time out. The "still working" notice
-        # goes out once after `ai_help_frontend_timeout_seconds`, unless parked on a
-        # background check (that park already told the chatter they'll be pinged).
+        # goes out once after `ai_help_frontend_timeout_seconds` of silence (a mid-work
+        # update restarts the wait), unless parked on a background check (that park
+        # already told the chatter they'll be pinged).
         notice_after = float(self.settings.ai_help_frontend_timeout_seconds)
         can_defer = on_deferred is not None and notice_after > 0
         ask_done = False
         sending_defer = False
         parked = False
         defer_task: asyncio.Task[None] | None = None
+        last_posted = time.monotonic()
+
+        def _on_posted() -> None:
+            """A mid-work update reached chat: the notice waits a full timeout again."""
+            nonlocal last_posted
+            last_posted = time.monotonic()
 
         def _on_park(children: list[str]) -> None:
             """Suppress the "still working" notice while parked on background code checks."""
@@ -1282,7 +1290,11 @@ class AiHelpService:
         async def _send_deferred() -> None:
             nonlocal sending_defer
             try:
-                await asyncio.sleep(notice_after)
+                while True:
+                    wait = last_posted + notice_after - time.monotonic()
+                    if wait <= 0:
+                        break
+                    await asyncio.sleep(wait)
                 if ask_done or parked:
                     return
                 notice = sanitize(DEFERRED_REPLY, budget)
@@ -1316,6 +1328,7 @@ class AiHelpService:
                 update_nudge=self.settings.ai_help_update_nudge_seconds,
                 session=session,
                 on_park=_on_park,
+                on_posted=_on_posted,
                 recent_sessions=recent_sessions,
                 thread_id=thread_id,
                 resume=resume,

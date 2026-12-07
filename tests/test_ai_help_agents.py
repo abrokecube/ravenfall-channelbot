@@ -3109,6 +3109,40 @@ class CogTests(AsyncTestCase):
         bot_entries = [e for e in self.service.history.snapshot("100") if e.is_bot]
         self.assertEqual([e.text for e in bot_entries], ["None of the new headwear has a built-in Mining bonus."])
 
+    async def test_update_restarts_still_working_notice_wait(self):
+        # An update posted mid-work counts as a reply: no notice until a full
+        # timeout passes with nothing posted.
+        self.service.settings = dataclasses.replace(
+            self.service.settings,
+            ai_help_update_nudge_seconds=0.0,
+            ai_help_frontend_timeout_seconds=0.2,
+        )
+        release = asyncio.Event()
+
+        async def slow(_messages: list[dict]) -> object:
+            await release.wait()
+            return text("Here are the gear picks.")
+
+        async def update_later(_messages: list[dict]) -> object:
+            await asyncio.sleep(0.1)
+            return calls(("send_chat_update", {"message": "Working on the gear picks now."}))
+
+        async def release_later() -> None:
+            await asyncio.sleep(00.25)
+            release.set()
+
+        self.client.script["small"] += [update_later, slow]
+        releaser = asyncio.create_task(release_later())
+        try:
+            replies = await self.dispatch("!ask gear picks?", msg_id="a-upd")
+        finally:
+            await releaser
+        self.assertEqual(replies, [
+            THINKING_REPLY,
+            "[AI] Working on the gear picks now.",
+            "[AI] Here are the gear picks.",
+        ])
+
     async def test_slow_ask_has_no_time_limit(self):
         # Only tools time out: a slow model turn keeps the ask open until it answers.
         from bot.ai_help.service import DEFERRED_REPLY
