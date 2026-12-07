@@ -31,6 +31,7 @@ from bot.ai_help.sandbox import (
     safe_eval,
     trim_wildcards,
 )
+from tests.ai_help_fakes import commit, git, make_repo
 from tests.async_case import AsyncTestCase
 
 
@@ -1169,6 +1170,267 @@ class ComputePoolTests(AsyncTestCase):
             TOOL_RESULTS.reset(token)
         self.assertEqual(sent[0], {"r1": {"a": 1}, "r10": {"c": 3}})
         self.assertIsNone(sent[1])
+
+
+class SandboxHistoryTests(unittest.TestCase):
+    """Read-only git history access on game repos (refs, log, diff, read/glob/grep at ref)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        self.legacy = base / "Ravenfall-Legacy"
+        self.nest = base / "RavenNest"
+        self.bot = base / "channelbot"
+
+        # Legacy repo: v0.9.6 -> hotfix side-branch v0.9.6.2a -> v0.9.8 (HEAD) -> unreleased commit on main
+        self.sha_v096 = make_repo(
+            self.legacy,
+            {
+                "Assets/Scripts/Combat.cs": "float ArmorMitigation(float a) => a / (a + 100f);\n",
+                "Assets/Scripts/OldOnly.cs": "// removed later\nint OldConst = 42;\n",
+                "Assets/Scripts/RenamedOld.cs": (
+                    "namespace Ravenfall.Sailing {\n"
+                    "  public static class SailingRules {\n"
+                    "    public static int SailingExp(int lvl) => lvl * 10;\n"
+                    "  }\n"
+                    "}\n"
+                ),
+                "Assets/Sprites/icon.png": "PNG",
+            },
+            message="initial combat formula",
+            date="2026-10-01T12:00:00Z",
+        )
+        __ = git(self.legacy, "tag", "v0.9.6.0a-alpha")
+
+        # Side-branch hotfix tag committed before v0.9.8
+        __ = git(self.legacy, "checkout", "-q", "-b", "hotfix-096")
+        self.sha_hotfix = commit(
+            self.legacy,
+            {"Assets/Scripts/Combat.cs": "float ArmorMitigation(float a) => a / (a + 120f);\n"},
+            message="hotfix 0.9.6.2a armor tweak",
+            date="2026-11-01T12:00:00Z",
+        )
+        __ = git(self.legacy, "tag", "v0.9.6.2a-alpha")
+
+        # Back on main: rename, delete, update formula for v0.9.8
+        __ = git(self.legacy, "checkout", "-q", "main")
+        (self.legacy / "Assets/Scripts/OldOnly.cs").unlink()
+        (self.legacy / "Assets/Scripts/RenamedOld.cs").rename(self.legacy / "Assets/Scripts/SailingFormula.cs")
+        self.sha_v098 = commit(
+            self.legacy,
+            {
+                "Assets/Scripts/Combat.cs": "float ArmorMitigation(float a) => 640f / (640f + a);\n",
+                "Assets/Scripts/SailingFormula.cs": (
+                    "namespace Ravenfall.Sailing {\n"
+                    "  public static class SailingRules {\n"
+                    "    public static int SailingExp(int lvl) => lvl * 25;\n"
+                    "  }\n"
+                    "}\n"
+                ),
+                "Assets/Prefabs/Hero.prefab": "unity prefab noise\n",
+            },
+            message="Combat v2: armor as 640 / (640 + armor)",
+            date="2026-12-06T12:00:00Z",
+        )
+        __ = git(self.legacy, "tag", "-a", "v0.9.8.3a-alpha", "-m", "Release v0.9.8.3a")
+
+        # Unreleased commit AFTER v0.9.8.3a on main, plus a future tag
+        self.sha_future = commit(
+            self.legacy,
+            {"Assets/Scripts/Combat.cs": "float ArmorMitigation(float a) => 999f / (999f + a);\n"},
+            message="unreleased future combat experiment",
+            date="2026-12-10T12:00:00Z",
+        )
+        __ = git(self.legacy, "tag", "v0.9.9.0-pre")
+
+        # Detach HEAD at the released tag, matching SourceSyncer release_tag mode
+        __ = git(self.legacy, "checkout", "-q", "--detach", "refs/tags/v0.9.8.3a-alpha")
+
+        # Tagless RavenNest repo
+        self.nest_old = make_repo(
+            self.nest,
+            {"src/Exp.cs": "int DropRoll() => 100;\n"},
+            message="old drop roll",
+            date="2026-10-15T12:00:00Z",
+        )
+        self.nest_new = commit(
+            self.nest,
+            {"src/Exp.cs": "int DropRoll() => 250;\n"},
+            message="buff drop roll for v0.9.8",
+            date="2026-12-05T12:00:00Z",
+        )
+
+        # channelbot repo (must NOT get history access)
+        __ = make_repo(
+            self.bot,
+            {"docs/architecture.md": "# Arch\n", ".env": "SECRET=hunter2\n"},
+            message="bot init",
+            date="2026-11-01T12:00:00Z",
+        )
+
+        self.sandbox = SourceSandbox.from_paths(
+            ravenfall_legacy=self.legacy,
+            ravennest=self.nest,
+            channelbot=self.bot,
+        )
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_refs_lists_released_tags_and_hides_future_tags(self):
+        res = self.sandbox.refs("ravenfall_legacy")
+        names = [r["ref"] for r in res["refs"]]
+        self.assertIn("v0.9.8.3a-alpha", names)
+        self.assertIn("v0.9.6.2a-alpha", names)
+        self.assertIn("v0.9.6.0a-alpha", names)
+        self.assertNotIn("v0.9.9.0-pre", names, "tags ahead of HEAD must be excluded")
+        self.assertEqual(res["head"]["ref"], "v0.9.8.3a-alpha")
+        self.assertFalse(res["shallow"])
+
+        filtered = self.sandbox.refs("ravenfall_legacy", query="0.9.6")
+        self.assertEqual({r["ref"] for r in filtered["refs"]}, {"v0.9.6.0a-alpha", "v0.9.6.2a-alpha"})
+
+        nest = self.sandbox.refs("ravennest")
+        self.assertEqual(nest["refs"], [])
+        self.assertIn("no release tags", nest["hint"].lower())
+
+    def test_later_and_unreleased_commits_are_blocked(self):
+        for bad_ref in (self.sha_future, self.sha_future[:8], "v0.9.9.0-pre", "main", "origin/main", "refs/remotes/origin/main"):
+            with self.subTest(ref=bad_ref):
+                with self.assertRaises(SandboxError):
+                    self.sandbox.read("ravenfall_legacy", "Assets/Scripts/Combat.cs", ref=bad_ref)
+                with self.assertRaises(SandboxError):
+                    self.sandbox.diff("ravenfall_legacy", "v0.9.6.0a-alpha", bad_ref)
+
+    def test_channelbot_docs_history_is_refused(self):
+        with self.assertRaises(SandboxError):
+            self.sandbox.refs("channelbot_docs")
+        with self.assertRaises(SandboxError):
+            self.sandbox.log("channelbot_docs")
+        with self.assertRaises(SandboxError):
+            self.sandbox.diff("channelbot_docs", "HEAD")
+        with self.assertRaises(SandboxError):
+            self.sandbox.read("channelbot_docs", "docs/architecture.md", ref="HEAD")
+        with self.assertRaises(SandboxError):
+            self.sandbox.glob("channelbot_docs", "**/*.md", ref="HEAD")
+        with self.assertRaises(SandboxError):
+            self.sandbox.grep("channelbot_docs", "Arch", ref="HEAD")
+
+    def test_read_glob_grep_at_ref_do_not_mutate_working_tree(self):
+        before_head = git(self.legacy, "rev-parse", "HEAD")
+        before_text = (self.legacy / "Assets/Scripts/Combat.cs").read_text(encoding="utf-8")
+
+        # Historical read of old release & side-branch hotfix
+        _, old_text = self.sandbox.read("ravenfall_legacy", "Assets/Scripts/Combat.cs", ref="v0.9.6.0a-alpha")
+        self.assertIn("ravenfall_legacy@v0.9.6.0a-alpha:Assets/Scripts/Combat.cs", old_text)
+        self.assertIn("a / (a + 100f)", old_text)
+
+        _, hotfix_text = self.sandbox.read("ravenfall_legacy", "Assets/Scripts/Combat.cs", ref="v0.9.6.2a-alpha")
+        self.assertIn("a / (a + 120f)", hotfix_text)
+
+        # Binary files at ref are refused
+        with self.assertRaises(SandboxError):
+            self.sandbox.read("ravenfall_legacy", "Assets/Sprites/icon.png", ref="v0.9.6.0a-alpha")
+
+        # Glob at ref sees deleted/old-name files
+        old_files = self.sandbox.glob("ravenfall_legacy", "**/*.cs", ref="v0.9.6.0a-alpha")
+        self.assertIn("Assets/Scripts/OldOnly.cs", old_files)
+        self.assertIn("Assets/Scripts/RenamedOld.cs", old_files)
+        self.assertNotIn("Assets/Scripts/OldOnly.cs", self.sandbox.glob("ravenfall_legacy", "**/*.cs"))
+
+        # Grep at ref finds deleted symbol and skips binary files
+        found = self.sandbox.grep("ravenfall_legacy", r"OldConst\s*=", path_glob="Assets/Scripts/**/*.cs", ref="v0.9.6.0a-alpha")
+        self.assertEqual(
+            found["matches"],
+            [{"path": "Assets/Scripts/OldOnly.cs", "line": 2, "text": "int OldConst = 42;"}],
+        )
+        self.assertFalse(found["truncated"])
+
+        # Working tree & HEAD untouched
+        self.assertEqual(git(self.legacy, "rev-parse", "HEAD"), before_head)
+        self.assertEqual((self.legacy / "Assets/Scripts/Combat.cs").read_text(encoding="utf-8"), before_text)
+
+    def test_log_filters_follow_dates_grep_and_pickaxe(self):
+        # Single-file --follow tracks rename from RenamedOld.cs -> SailingFormula.cs
+        followed = self.sandbox.log("ravenfall_legacy", path="Assets/Scripts/SailingFormula.cs")
+        self.assertEqual(len(followed["commits"]), 2)
+
+        # Date range on tagless ravennest
+        before_nov = self.sandbox.log("ravennest", until="2026-11-01")
+        self.assertEqual(len(before_nov["commits"]), 1)
+        self.assertEqual(before_nov["commits"][0]["sha"], self.nest_old[:8])
+
+        # Commit message grep
+        msg_hit = self.sandbox.log("ravenfall_legacy", grep="Combat v2")
+        self.assertEqual([c["sha"] for c in msg_hit["commits"]], [self.sha_v098[:8]])
+
+        # Pickaxe (-S) finds commit that introduced 640f
+        pickaxe = self.sandbox.log("ravenfall_legacy", search="640f")
+        self.assertEqual([c["sha"] for c in pickaxe["commits"]], [self.sha_v098[:8]])
+
+        # Ref range since_ref..ref
+        ranged = self.sandbox.log("ravenfall_legacy", since_ref="v0.9.6.0a-alpha", ref="v0.9.8.3a-alpha")
+        self.assertEqual([c["sha"] for c in ranged["commits"]], [self.sha_v098[:8]])
+
+    def test_diff_stat_file_patch_pagination_and_single_commit(self):
+        # Stat summary skips binary/Unity assets (.prefab)
+        stat = self.sandbox.diff("ravenfall_legacy", "v0.9.6.0a-alpha", "v0.9.8.3a-alpha")
+        paths = {f["path"] for f in stat["files"]}
+        self.assertIn("Assets/Scripts/Combat.cs", paths)
+        self.assertNotIn("Assets/Prefabs/Hero.prefab", paths)
+        self.assertEqual(stat["binary_or_asset_files_skipped"], 1)
+
+        # Per-file unified diff
+        patch_res = self.sandbox.diff(
+            "ravenfall_legacy", "v0.9.6.0a-alpha", "v0.9.8.3a-alpha", path="Assets/Scripts/Combat.cs",
+        )
+        self.assertIn("-float ArmorMitigation(float a) => a / (a + 100f);", patch_res["diff"])
+        self.assertIn("+float ArmorMitigation(float a) => 640f / (640f + a);", patch_res["diff"])
+        self.assertFalse(patch_res["truncated"])
+
+        # Pagination on diff
+        page1 = self.sandbox.diff(
+            "ravenfall_legacy", "v0.9.6.0a-alpha", "v0.9.8.3a-alpha",
+            path="Assets/Scripts/Combat.cs", start_line=1, end_line=3,
+        )
+        self.assertTrue(page1["truncated"])
+        self.assertEqual(page1["next_start_line"], 4)
+
+        # Single commit diff (including root commit)
+        single = self.sandbox.diff("ravennest", commit=self.nest_new, path="src/Exp.cs")
+        self.assertIn("-int DropRoll() => 100;", single["diff"])
+        self.assertIn("+int DropRoll() => 250;", single["diff"])
+        root_commit = self.sandbox.diff("ravennest", commit=self.nest_old, path="src/Exp.cs")
+        self.assertIn("+int DropRoll() => 100;", root_commit["diff"])
+        self.assertEqual(root_commit["from_ref"], "(root)")
+
+        # Mutually exclusive validation
+        with self.assertRaises(SandboxError):
+            self.sandbox.diff("ravennest", from_ref="HEAD", commit=self.nest_new)
+        with self.assertRaises(SandboxError):
+            self.sandbox.diff("ravennest")
+
+    def test_ref_date_and_option_injection_are_refused(self):
+        for bad_ref in ("--upload-pack=evil", "-n", "v0.9.6..HEAD", "HEAD@{1}", "HEAD:file", "a b", ""):
+            with self.subTest(bad_ref=bad_ref):
+                with self.assertRaises(SandboxError):
+                    self.sandbox.read("ravenfall_legacy", "Assets/Scripts/Combat.cs", ref=bad_ref)
+        for bad_date in ("yesterday", "--exec=x", "2026-11-07; rm -rf /", "not-a-date"):
+            with self.subTest(bad_date=bad_date):
+                with self.assertRaises(SandboxError):
+                    self.sandbox.log("ravennest", since=bad_date)
+        with self.assertRaises(SandboxError):
+            self.sandbox.log("ravennest", path="../secret")
+
+    def test_session_separates_head_and_historical_reads(self):
+        session = SourceSession(self.sandbox)
+        __ = session.read("ravenfall_legacy", "Assets/Scripts/Combat.cs", ref="v0.9.6.0a-alpha")
+        self.assertEqual(session.read_files, set())
+        self.assertEqual(session.historical_reads, {f"ravenfall_legacy@{self.sha_v096[:8]}:Assets/Scripts/Combat.cs"})
+        self.assertTrue(session.used_history)
+
+        __ = session.read("ravenfall_legacy", "Assets/Scripts/Combat.cs")
+        self.assertEqual(session.read_files, {"ravenfall_legacy:Assets/Scripts/Combat.cs"})
 
 
 class AskDeadlineTests(AsyncTestCase):

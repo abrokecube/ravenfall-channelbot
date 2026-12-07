@@ -41,7 +41,7 @@ from bot.ai_help.document import (
 )
 from bot.ai_help.kb import KBStore, PLAYER_TERMS_HEADING, make_feedback_tool
 from bot.ai_help.memory import MemoryStore, format_always_for_researcher
-from bot.ai_help.sandbox import REPO_NAMES, SourceSandbox, SourceSession, make_compute_tool
+from bot.ai_help.sandbox import HISTORY_REPO_NAMES, REPO_NAMES, SourceSandbox, SourceSession, make_compute_tool
 from bot.ai_help.sanitize import reply_budget, sanitize, split_for_chat, with_ai_prefix, with_mention
 from bot.ai_help.session_store import SessionDigest
 from bot.ai_help.transcript import CURRENT_TRANSCRIPT, Transcript, new_session_id, use_transcript
@@ -74,6 +74,20 @@ Repos you can read (read-only): {repos}
 
 Rules:
 - Verify facts in code. Use src_glob/src_grep to find files and src_read to read them.
+- Version history & formula comparisons (game repos only: ravenfall_legacy, ravennest, ravenbot; commits
+  ahead of the checked-out release HEAD are blocked):
+  - Use src_refs to find release tags and dates, src_log (with path, since_ref/ref, since/until dates,
+    grep message search, or search pickaxe) to trace when a formula or mechanic changed, src_diff
+    (omit path or pass stat_only=true first, then pass a specific path for the unified diff) to compare
+    two refs or inspect a single commit, and pass ref=... to src_read/src_glob/src_grep to read older code.
+  - ravennest and ravenbot do not use game release tags: get the release dates from
+    src_refs("ravenfall_legacy") and query ravennest/ravenbot with src_log(until=...) or since/until.
+  - When comparing formulas across versions, port BOTH old and new formulas into compute to verify exact
+    numerical differences over sample inputs (and use the document tool for multi-row comparison tables).
+  - KB notes describe CURRENT (HEAD) mechanics only. Only src_read without ref (reading HEAD) counts
+    toward kb_write_note/kb_edit_note `sources` — never cite historical refs or write outdated formulas
+    as current. For pure version-comparison questions where the current mechanic is already accurately
+    covered in the KB, you do not need to overwrite the note.
 - Item stats are game data, not code: an item's definition in the source (e.g. `GetOrCreateItem(...)`)
   carries no Power, Aim, Armor, requirements, drops, or prices. Get a specific item's numbers from
   lookup_item (or list_items), and never state them, or claim an item lacks a stat, unless lookup_item
@@ -1067,6 +1081,7 @@ class CodeResearcher:
                 available, the read-only live-data tools are appended.
         """
         repo = {"type": "string", "enum": list(REPO_NAMES)}
+        history_repo = {"type": "string", "enum": list(HISTORY_REPO_NAMES)}
         string = {"type": "string"}
         # Item names (lowercased) that lookup_item and friends returned in this job.
         # Notes naming an item must have one, but only when lookup_item is available.
@@ -1083,8 +1098,8 @@ class CodeResearcher:
                     "game data, not code: call lookup_item for each, then write what it returned."
                 )
 
-        async def src_glob(repo: str, pattern: str, limit: int = 50) -> Any:
-            return await asyncio.to_thread(session.glob, repo, pattern, limit)
+        async def src_glob(repo: str, pattern: str, limit: int = 50, ref: str | None = None) -> Any:
+            return await asyncio.to_thread(session.glob, repo, pattern, limit, ref)
 
         async def src_grep(
             repo: str,
@@ -1092,11 +1107,69 @@ class CodeResearcher:
             path_glob: str | None = None,
             limit: int = 30,
             path: str | None = None,
+            ref: str | None = None,
         ) -> Any:
-            return await asyncio.to_thread(session.grep, repo, pattern, path_glob or path, limit)
+            return await asyncio.to_thread(session.grep, repo, pattern, path_glob or path, limit, ref)
 
-        async def src_read(repo: str, path: str, start_line: int = 1, end_line: int = 200) -> Any:
-            return await asyncio.to_thread(session.read, repo, path, start_line, end_line)
+        async def src_read(
+            repo: str,
+            path: str,
+            start_line: int = 1,
+            end_line: int = 200,
+            ref: str | None = None,
+        ) -> Any:
+            return await asyncio.to_thread(session.read, repo, path, start_line, end_line, ref)
+
+        async def src_refs(repo: str, query: str | None = None, limit: int = 30) -> Any:
+            return await asyncio.to_thread(session.refs, repo, query, limit)
+
+        async def src_log(
+            repo: str,
+            path: str | None = None,
+            ref: str | None = None,
+            since_ref: str | None = None,
+            since: str | None = None,
+            until: str | None = None,
+            grep: str | None = None,
+            search: str | None = None,
+            limit: int = 20,
+        ) -> Any:
+            return await asyncio.to_thread(
+                session.log,
+                repo,
+                path,
+                ref,
+                since_ref,
+                since,
+                until,
+                grep,
+                search,
+                limit,
+            )
+
+        async def src_diff(
+            repo: str,
+            from_ref: str | None = None,
+            to_ref: str | None = None,
+            commit: str | None = None,
+            path: str | None = None,
+            stat_only: bool = False,
+            context_lines: int = 3,
+            start_line: int = 1,
+            end_line: int = 250,
+        ) -> Any:
+            return await asyncio.to_thread(
+                session.diff,
+                repo,
+                from_ref,
+                to_ref,
+                commit=commit,
+                path=path,
+                stat_only=stat_only,
+                context_lines=context_lines,
+                start_line=start_line,
+                end_line=end_line,
+            )
 
         async def kb_read(path: str, start_line: int | None = None, end_line: int | None = None) -> Any:
             return await self.kb.read_note_lines_for_tool(path, start_line, end_line)
@@ -1193,16 +1266,36 @@ class CodeResearcher:
             transcript.side_effect("kb_delete", path=path, commit=sha, reason=reason)
             return {"deleted": path, "commit": sha}
 
-        tools = [
-            Tool("src_glob", "List files in a repo matching a glob, e.g. **/*Dungeon*.cs.",
-                 {"type": "object", "properties": {"repo": repo, "pattern": string, "limit": {"type": "integer"}},
+        tools: list[Tool] = [
+            Tool("src_glob",
+                 "List files in a repo matching a glob, e.g. **/*Dungeon*.cs. Optional ref (game repos only) lists files at an older tag/commit.",
+                 {"type": "object", "properties": {"repo": repo, "pattern": string, "limit": {"type": "integer"}, "ref": string},
                   "required": ["repo", "pattern"]}, src_glob),
-            Tool("src_grep", "Search a repo for a regex. Optional path_glob narrows the files.",
-                 {"type": "object", "properties": {"repo": repo, "pattern": string, "path_glob": string, "limit": {"type": "integer"}},
+            Tool("src_grep",
+                 "Search a repo for a regex. Optional path_glob narrows the files. Optional ref (game repos only) searches an older tag/commit.",
+                 {"type": "object", "properties": {"repo": repo, "pattern": string, "path_glob": string, "limit": {"type": "integer"}, "ref": string},
                   "required": ["repo", "pattern"]}, src_grep),
-            Tool("src_read", "Read numbered lines of a file (max 200 lines per call).",
-                 {"type": "object", "properties": {"repo": repo, "path": string, "start_line": {"type": "integer"}, "end_line": {"type": "integer"}},
+            Tool("src_read",
+                 "Read numbered lines of a file (max 200 lines per call). Optional ref (game repos only) reads an older tag/commit without touching HEAD (only HEAD reads count toward KB note citations).",
+                 {"type": "object", "properties": {"repo": repo, "path": string, "start_line": {"type": "integer"}, "end_line": {"type": "integer"}, "ref": string},
                   "required": ["repo", "path"]}, src_read),
+            Tool("src_refs",
+                 "List released git tags (newest first) with dates and SHAs, plus HEAD and shallow status, for a game repo. Use query to filter (e.g. '0.9.6').",
+                 {"type": "object", "properties": {"repo": history_repo, "query": string, "limit": {"type": "integer"}},
+                  "required": ["repo"]}, src_refs),
+            Tool("src_log",
+                 "List commits in a game repo (newest first). Filter by path (tracks renames for single files), ref/since_ref, ISO dates since/until ('YYYY-MM-DD'), commit message grep, or code pickaxe search (-S literal).",
+                 {"type": "object", "properties": {
+                     "repo": history_repo, "path": string, "ref": string, "since_ref": string,
+                     "since": string, "until": string, "grep": string, "search": string, "limit": {"type": "integer"},
+                 }, "required": ["repo"]}, src_log),
+            Tool("src_diff",
+                 "Compare two refs (from_ref -> to_ref, default HEAD) or inspect one commit (commit=..., mutually exclusive with from_ref/to_ref) in a game repo. Omit path (or stat_only=true) for a file summary; pass path for a paginated unified diff.",
+                 {"type": "object", "properties": {
+                     "repo": history_repo, "from_ref": string, "to_ref": string, "commit": string,
+                     "path": string, "stat_only": {"type": "boolean"}, "context_lines": {"type": "integer"},
+                     "start_line": {"type": "integer"}, "end_line": {"type": "integer"},
+                 }, "required": ["repo"]}, src_diff),
             make_compute_tool(results=True, max_output=RESEARCHER_COMPUTE_OUTPUT),
             Tool("kb_read",
                  "Read a KB note: its frontmatter and its body with each line prefixed by its number as 'N: ' "
@@ -1213,6 +1306,23 @@ class CodeResearcher:
                  }, "required": ["path"]}, kb_read),
             Tool("kb_search", "Keyword search over KB notes.",
                  {"type": "object", "properties": {"query": string, "limit": {"type": "integer"}}, "required": ["query"]}, kb_search),
+        ]
+        if self.wiki is not None:
+            tools.extend([
+                Tool(
+                    "wiki_search",
+                    "Search the community Ravenfall wiki for hints and terminology (never proof; verify in source code).",
+                    {"type": "object", "properties": {"query": string, "limit": {"type": "integer"}}, "required": ["query"]},
+                    wiki_search,
+                ),
+                Tool(
+                    "wiki_read",
+                    "Read a community Ravenfall wiki page by slug, title, alias, or page.md#anchor (hint only; verify in code). Records wiki:<slug>.md for citation alongside code sources.",
+                    {"type": "object", "properties": {"page": string, "section": string}, "required": ["page"]},
+                    wiki_read,
+                ),
+            ])
+        tools.extend([
             Tool("kb_write_note", "Create or update a KB note under game/ or bot/ with cited sources, then commit.",
                  {"type": "object", "properties": {
                      "path": string, "title": string, "summary": string, "body": string,
@@ -1233,6 +1343,10 @@ class CodeResearcher:
                      "sources": {"type": "array", "items": string}, "commit_message": string,
                      "title": string, "summary": string,
                  }, "required": ["path", "edits", "sources", "commit_message"]}, kb_edit_note),
+        ])
+        if doc is not None:
+            tools.append(make_document_tool(doc, agent="researcher", transcript=transcript))
+        tools.extend([
             Tool("kb_delete_note", "Delete an obsolete KB note.",
                  {"type": "object", "properties": {"path": string, "reason": string}, "required": ["path", "reason"]}, kb_delete_note),
             make_time_tool(),
@@ -1243,22 +1357,7 @@ class CodeResearcher:
                 caller=caller,
                 transcript=transcript,
             ),
-        ]
-        if doc is not None:
-            tools.insert(8, make_document_tool(doc, agent="researcher", transcript=transcript))
-        if self.wiki is not None:
-            tools.insert(6, Tool(
-                "wiki_search",
-                "Search the community Ravenfall wiki for hints and terminology (never proof; verify in source code).",
-                {"type": "object", "properties": {"query": string, "limit": {"type": "integer"}}, "required": ["query"]},
-                wiki_search,
-            ))
-            tools.insert(7, Tool(
-                "wiki_read",
-                "Read a community Ravenfall wiki page by slug, title, alias, or page.md#anchor (hint only; verify in code). Records wiki:<slug>.md for citation alongside code sources.",
-                {"type": "object", "properties": {"page": string, "section": string}, "required": ["page"]},
-                wiki_read,
-            ))
+        ])
         if item_check and self.data_agent is not None and ctx is not None:
             tools.extend(_track_item_lookups(t, looked_up) for t in self.data_agent.live_data_tools(ctx))
         return tools
@@ -1399,6 +1498,14 @@ class CodeResearcher:
                         "call kb_edit_note (or kb_write_note for a rewrite) now, citing only files you read with src_read, to fix it. "
                         "If the existing note was already accurate and needs no changes, reply 'no changes needed'."
                     )
+                elif session.used_history:
+                    wrap_prompt = (
+                        "You answered this history/comparison question without updating a knowledge base note. "
+                        "KB notes document current (HEAD) mechanics only. If the current mechanic is missing or "
+                        "outdated in the KB, call kb_write_note or kb_edit_note now, citing only files you read "
+                        "at HEAD with src_read. If the current mechanic is already accurately covered in the KB, "
+                        "reply 'no changes needed'."
+                    )
                 else:
                     wrap_prompt = (
                         "You answered the question without saving a knowledge base note. "
@@ -1458,7 +1565,13 @@ class CodeResearcher:
             raise
         finally:
             job.notes_written = list(state["notes_written"])
-            transcript.event("files_read", files=sorted(session.read_files), notes_written=state["notes_written"])
+            files_event: dict[str, Any] = {
+                "files": sorted(session.read_files),
+                "notes_written": state["notes_written"],
+            }
+            if session.historical_reads:
+                files_event["historical_files_read"] = sorted(session.historical_reads)
+            transcript.event("files_read", **files_event)
             self._record_session_digest(job, transcript, answer)
             transcript.finish(answer, outcome=outcome)
             await transcript.flush()

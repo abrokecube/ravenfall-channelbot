@@ -2072,7 +2072,8 @@ class CodeResearcherTests(AsyncTestCase):
         self.assertEqual(answer, "Bob trains Woodcutting (77) in town1; sailing exp is level x 25.")
 
         first = client.requests[0]
-        base_tools = ["src_glob", "src_grep", "src_read", "compute", "kb_read", "kb_search",
+        base_tools = ["src_glob", "src_grep", "src_read", "src_refs", "src_log", "src_diff",
+                      "compute", "kb_read", "kb_search",
                       "kb_write_note", "kb_edit_note", "kb_delete_note", "get_current_time", "leave_feedback"]
         live_tools = ["list_towns", "get_town_state", "get_stream_quests", "get_town_players",
                       "get_player_in_town", "get_town_bot_state", "get_character_profile",
@@ -2120,7 +2121,8 @@ class CodeResearcherTests(AsyncTestCase):
         self.assertEqual(answer, "Sailing exp is level x 25.")
         first = client.requests[0]
         self.assertEqual(first["tools"], [
-            "src_glob", "src_grep", "src_read", "compute", "kb_read", "kb_search",
+            "src_glob", "src_grep", "src_read", "src_refs", "src_log", "src_diff",
+            "compute", "kb_read", "kb_search",
             "kb_write_note", "kb_edit_note", "kb_delete_note", "get_current_time", "leave_feedback",
         ])
         system = first["messages"][0]["content"]
@@ -2177,6 +2179,67 @@ class CodeResearcherTests(AsyncTestCase):
         records = [json.loads(line) for line in transcripts[0].read_text(encoding="utf-8").splitlines()]
         digest = next(r for r in records if r.get("kind") == "session_digest")
         self.assertTrue(digest["has_private_caller_data"])
+
+    async def test_history_comparison_runs_and_enforces_head_citations(self):
+        from tests.ai_help_fakes import commit, git, make_repo
+
+        legacy = Path(self.tmp.name) / "Ravenfall-Legacy-Hist"
+        __ = make_repo(
+            legacy,
+            {"Assets/Scripts/Combat.cs": "float Mit(float a) => a / (a + 100f);\n"},
+            message="old armor formula",
+            date="2026-10-01T12:00:00Z",
+        )
+        __ = git(legacy, "tag", "v0.9.6.0a-alpha")
+        __ = commit(
+            legacy,
+            {"Assets/Scripts/Combat.cs": "float Mit(float a) => 640f / (640f + a);\n"},
+            message="v0.9.8 armor formula",
+            date="2026-12-06T12:00:00Z",
+        )
+        __ = git(legacy, "tag", "v0.9.8.3a-alpha")
+        __ = git(legacy, "checkout", "-q", "--detach", "refs/tags/v0.9.8.3a-alpha")
+        self.sandbox = SourceSandbox.from_paths(ravenfall_legacy=legacy)
+
+        # Reading ONLY at an older ref must NOT allow citing the file as current KB truth.
+        client = ScriptedClient([
+            calls(("src_refs", {"repo": "ravenfall_legacy", "query": "0.9"})),
+            calls(
+                ("src_diff", {"repo": "ravenfall_legacy", "from_ref": "v0.9.6.0a-alpha", "to_ref": "v0.9.8.3a-alpha",
+                              "path": "Assets/Scripts/Combat.cs"}),
+                ("src_read", {"repo": "ravenfall_legacy", "path": "Assets/Scripts/Combat.cs", "ref": "v0.9.6.0a-alpha"}),
+            ),
+            calls(("kb_write_note", {
+                "path": "game/armor.md", "title": "Armor", "summary": "Armor formula.",
+                "body": "Old formula.", "sources": ["ravenfall_legacy:Assets/Scripts/Combat.cs"],
+                "commit_message": "kb: armor",
+            })),
+            calls(
+                ("src_read", {"repo": "ravenfall_legacy", "path": "Assets/Scripts/Combat.cs"}),
+                ("compute", {"expression": "[round(640 / (640 + 640), 3), round(640 / (640 + 100), 3)]"}),
+            ),
+            text("In v0.9.6 armor used a/(a+100), while v0.9.8.3a uses 640/(640+a) damage taken."),
+            # Wrap-up turn sees history was used and allows skipping KB write
+            text("no changes needed"),
+        ])
+        job = ResearchJob(
+            "job-hist", "compare armor formula between 0.9.6 and 0.9.8", "version comparison",
+            None, [requester("alice", "1")], "k", 0.0,
+        )
+        answer = await self.researcher(client).run(job)
+        self.assertIn("v0.9.6", answer)
+        self.assertIn("640/(640+a)", answer)
+        # Step 3 kb_write_note was refused because only historical ref had been read
+        self.assertIn("not read in this job", json.dumps(client.tool_results(3)))
+        # Wrap-up prompt offered 'no changes needed' for history comparisons
+        self.assertIn("no changes needed", client.requests[-1]["messages"][-1]["content"])
+        # Transcript records both HEAD files and historical_files_read
+        transcripts = list(self.logs.rglob("*_research_*.jsonl"))
+        records = [json.loads(line) for line in transcripts[-1].read_text(encoding="utf-8").splitlines()]
+        files_evt = next(r for r in records if r.get("kind") == "files_read")
+        self.assertEqual(files_evt["files"], ["ravenfall_legacy:Assets/Scripts/Combat.cs"])
+        self.assertEqual(len(files_evt["historical_files_read"]), 1)
+        self.assertIn("@", files_evt["historical_files_read"][0])
 
 
 # Data agent

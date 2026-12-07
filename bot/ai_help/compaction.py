@@ -114,11 +114,12 @@ DATA_COMPACTION_PROMPT = (
 RESEARCHER_COMPACTION_PROMPT = (
     "Context compaction: this code research is close to the context limit, so the older messages are "
     "about to be replaced by a summary you write now. Do not call tools. Write a summary that keeps "
-    "the research brief; every source file you read as `repo:path` with the relevant line numbers; "
-    "each formula or code behaviour you verified, quoted exactly; any contradictions with the wiki; "
-    "live-data findings with their timestamps; the shared document's title and what it contains; "
-    "which KB notes you already wrote or edited and which you still need to write; and what is left "
-    "to check. Only cite files you actually read. " + _COMMON_RULES
+    "the research brief; every source file you read as `repo:path` (and historical reads as "
+    "`repo@ref:path`, keeping them distinct) with the relevant line numbers; "
+    "each formula or code behaviour you verified (including old vs new versions if comparing), quoted "
+    "exactly; any contradictions with the wiki; live-data findings with their timestamps; the shared "
+    "document's title and what it contains; which KB notes you already wrote or edited and which you "
+    "still need to write; and what is left to check. Only cite files you actually read. " + _COMMON_RULES
 )
 
 INVALIDATOR_COMPACTION_PROMPT = (
