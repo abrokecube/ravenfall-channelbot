@@ -241,6 +241,8 @@ class SubagentRecord:
             "state": state,
             "finished_at": _utc_now_iso(),
         }
+        if self.session_id:
+            run["session_id"] = self.session_id
         if error:
             run["error"] = error
         self.runs.append(run)
@@ -506,8 +508,12 @@ class SubagentManager:
             out["research_job_id"] = record.research_job_id
         return out
 
-    def _child_transcript(self, record: SubagentRecord, question: str) -> Transcript:
-        """A data child's own transcript for one run, linked to this session."""
+    def _child_transcript(self, record: SubagentRecord, question: str, resumed_from: str | None = None) -> Transcript:
+        """A data child's own transcript for one run, linked to this session.
+
+        A resumed run's header names the session of the run it continues
+        (`resumed_from`), which may belong to an earlier turn of the thread.
+        """
         ctx = self._effective_ctx()
         return Transcript(
             self._transcript.directory, "data", parent=self._transcript,
@@ -516,6 +522,7 @@ class SubagentManager:
             question=question, parent_session_id=self._session_id, task_id=record.task_id,
             title=record.title, town=record.town, target_user=record.target_user,
             follow_up=record.follow_up_count or None,
+            resumed_from=resumed_from,
             models={"data": getattr(self._data_agent, "model", None)},
         )
 
@@ -532,9 +539,18 @@ class SubagentManager:
         record.started_at = time.monotonic()
         record.finished_at = None
         record.run_question = question or record.task
-        child = self._child_transcript(record, record.run_question)
+        resumed = record.messages is not None
+        previous = record.session_id if resumed else None
+        child = self._child_transcript(record, record.run_question, resumed_from=previous)
         record.transcript = child
         record.session_id = child.session_id
+        if resumed:
+            child.event(
+                "resumed", task_id=record.task_id, follow_up=record.follow_up_count,
+                resumed_from=previous, earlier_runs=len(record.runs),
+                from_earlier_turn=record.seeded and len(record.runs) <= record.seed_runs,
+                messages=len(record.messages or []),
+            )
         if record.context is None:
             new_context = getattr(self._data_agent, "new_context", None)
             record.context = new_context() if callable(new_context) else None
@@ -1396,6 +1412,7 @@ class SubagentManager:
                         target_user=state.get("target_user"),
                         seeded=True,
                         seed_runs=len(runs),
+                        session_id=state.get("session_id") or (runs[-1].get("session_id") if runs else None),
                     )
                 except (KeyError, TypeError, ValueError):
                     logger.warning("Skipping a saved data child that can't be restored", exc_info=True)
@@ -1428,6 +1445,7 @@ class SubagentManager:
                     "messages": r.messages,
                     "runs": r.runs,
                     "follow_up_count": r.follow_up_count,
+                    "session_id": r.session_id,
                     "used_private_data": r.used_private_data,
                     "town": r.town,
                     "target_user": r.target_user,

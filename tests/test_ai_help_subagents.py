@@ -307,8 +307,21 @@ class ManagerLevelTests(AsyncTestCase):
 
         # Steering a completed child resumes its saved conversation.
         first_messages = agent.conversations[0]
+        first_session = record.session_id
+        self.assertIsNone(record.transcript.header["resumed_from"])
+        self.assertNotIn("resumed", [e["kind"] for e in record.transcript.events])
         resumed = await tools["task_message"].handler(task_id="t1", message="What about woodcutting?", mode="wait")
         self.assertEqual(resumed["status"], "completed")
+        # The resumed run's own transcript says it's a resume and links the run it continues.
+        child = record.transcript
+        self.assertNotEqual(child.session_id, first_session)
+        self.assertEqual(child.header["resumed_from"], first_session)
+        self.assertEqual(child.header["follow_up"], 1)
+        [event] = [e for e in child.events if e["kind"] == "resumed"]
+        self.assertEqual(event["resumed_from"], first_session)
+        self.assertEqual(event["earlier_runs"], 1)
+        self.assertFalse(event["from_earlier_turn"])
+        self.assertEqual([r["session_id"] for r in record.runs], [first_session, child.session_id])
         self.assertEqual(resumed["summary"], "Mining is 82.")
         self.assertEqual(record.follow_up_count, 1)
         self.assertEqual(agent.conversations[1][0], first_messages[0], "resume keeps the KV prefix")

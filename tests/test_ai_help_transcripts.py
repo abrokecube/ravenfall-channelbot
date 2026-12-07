@@ -193,6 +193,20 @@ class SessionLogTests(AsyncTestCase):
         self.assertNotIn("outside any session", first_log + second_log)
         self.assertIsNone(CURRENT_TRANSCRIPT.get())
 
+    async def test_resumed_child_says_so_in_its_log_and_markdown(self) -> None:
+        child = Transcript(self.logs, "data", parent_session_id="parent123456", task_id="t1",
+                           follow_up=2, resumed_from="run123456789")
+        await child.close("done")
+        log = child.log_path.read_text(encoding="utf-8")
+        self.assertIn("resumed follow_up=2 from=run123456789", log)
+        md = child.md_path.read_text(encoding="utf-8")
+        self.assertIn("- **follow_up**: 2", md)
+        self.assertIn("- **resumed_from**: run123456789", md)
+
+        fresh = Transcript(self.logs, "data", parent_session_id="parent123456", task_id="t2")
+        await fresh.close("done")
+        self.assertNotIn("resumed", fresh.log_path.read_text(encoding="utf-8"))
+
     def test_ai_help_log_lines_carry_the_session_id(self) -> None:
         stream = io.StringIO()
         handler = logging.StreamHandler(stream)

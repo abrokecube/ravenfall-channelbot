@@ -286,10 +286,13 @@ class Transcript:
         self._late_heading_written = False
         self._open_files()
         parent = header.get("parent_session_id")
+        follow_up = header.get("follow_up")
+        resumed_from = header.get("resumed_from")
         logger.info(
-            "session start: %s %s channel=%s caller=%s%s",
+            "session start: %s %s channel=%s caller=%s%s%s",
             trigger, self.session_id, header.get("channel"), header.get("caller"),
             f" parent={parent}" if parent else "",
+            (f" resumed follow_up={follow_up} from={resumed_from or '?'}" if follow_up or resumed_from else ""),
             extra={"ai_transcript": self},
         )
 
@@ -351,7 +354,7 @@ class Transcript:
         lines = [f"# {self.trigger} {self.session_id}", ""]
         for key in (
             "started_at", "channel", "caller", "caller_role", "question",
-            "parent_session_id", "task_id", "job_id", "queue_wait_s", "models",
+            "parent_session_id", "task_id", "follow_up", "resumed_from", "job_id", "queue_wait_s", "models",
         ):
             if h.get(key) is not None:
                 lines.append(f"- **{key}**: {h[key]}")

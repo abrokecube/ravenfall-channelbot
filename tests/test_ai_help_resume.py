@@ -704,7 +704,7 @@ SEEDED = {
                  {"role": "assistant", "content": "Mining is 82."}],
     "runs": [{"question": "my mining level", "answer": "Mining is 82.", "state": "completed",
               "finished_at": "2026-12-06T10:00:00+00:00"}],
-    "follow_up_count": 2, "used_private_data": True, "town": None, "target_user": None,
+    "follow_up_count": 2, "session_id": "oldrun123456", "used_private_data": True, "town": None, "target_user": None,
     "context": {"prompt_tokens": 50, "completion_tokens": 5, "base_count": 3, "compaction_count": 0,
                 "turn_start_index": 1},
 }
@@ -726,6 +726,11 @@ class SubagentSeedTests(AsyncTestCase):
 
         result = await manager.message("t2", "and fishing?", mode="wait")
         self.assertEqual(result["status"], "completed")
+        child = manager._records[0].transcript
+        self.assertEqual(child.header["resumed_from"], "oldrun123456", "links the earlier turn's run")
+        self.assertEqual(child.header["follow_up"], 3)
+        [event] = [e for e in child.events if e["kind"] == "resumed"]
+        self.assertTrue(event["from_earlier_turn"])
         [call] = agent.calls
         self.assertEqual(call["session_id"], "thread1", "data children use the thread's cache key")
         self.assertEqual(call["messages"][:3], SEEDED["messages"])
