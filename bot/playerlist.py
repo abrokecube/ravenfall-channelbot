@@ -4,12 +4,14 @@
 `multiplier`, `village` and `tower` queries and each player's EXP rate from
 Prometheus), so it runs without a game.
 
-The columns from v0.9.8.3a (DPS, clan, pet, title) show only when some player
-has something in them, so the list looks as before on older games and stays
-narrow when nobody is fighting.
+By default DPS and clan (from v0.9.8.3a) show only when some player has
+something in them, so the list looks as before on older games and stays narrow
+when nobody is fighting. Pet and title show only when sorting by them. The
+`columns` argument replaces all of that with the columns asked for, in order.
 """
 from __future__ import annotations
 
+import re
 from collections import defaultdict
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Mapping, Sequence
@@ -363,35 +365,101 @@ def action_symbol(notes: str) -> str:
 # (header, right aligned, minimum width, cell)
 Column = tuple[str, bool, int, Callable[[Character], str]]
 
+# The columns `columns=` can pick, by name, with their aliases. USER NAME is always first.
+COLUMN_CHOICES: Dict[str, List[str]] = {
+    'level': ['cl', 'combatlevel', 'combat', 'lv'],
+    'status': ['activity', 'where'],
+    'island': ['isl', 'location'],
+    'rest': ['resttime', 'rested', 'rt'],
+    'coins': ['coin', 'money', 'gold'],
+    'dps': ['hps'],
+    'clan': [],
+    'pet': ['pets'],
+    'title': ['titles'],
+    'exprate': ['exp', 'xp', 'xprate', 'rate'],
+    'graph': ['chart'],
+    'training': ['skill', 'train'],
+}
 
-def table_columns(players: Sequence[Character], exp_series: Mapping[str, ExpSeries]) -> List[Column]:
-    """The columns before the graph. The optional ones show only when some player has
-    something in them; decided over all players so every group lines up the same."""
-    columns: List[tuple[str, bool, int, Callable[[Character], str], bool]] = [
-        ("USER NAME", False, 24, lambda c: c.user_name, True),
-        ("C.LEVEL", True, 7, lambda c: str(c.combat_level), True),
-        ("STATUS", False, 7, status_text, True),
-        ("ISLAND", False, 8, island_text, True),
-        ("RstTIME", True, 7, rested_text, True),
-        ("COINS", True, 15, lambda c: f"{c.coins:,}", True),
-        ("DPS", True, 0, dps_text, any(combat_rate(c) > 0 for c in players)),
-        ("CLAN", False, 0, lambda c: c.clan, any(c.clan for c in players)),
-        ("PET", False, 0, pet_text, any(pet_text(c) for c in players)),
-        ("TITLE", False, 0, lambda c: c.title, any(c.title for c in players)),
-        ("XP RATE", True, 17, lambda c: f"{round(exp_rate(exp_series.get(c.id))):,} exp/h", True),
-    ]
-    return [(h, r, w, cell) for h, r, w, cell, shown in columns if shown]
+# The column a sort shows, added by default when it would be hidden.
+SORT_COLUMNS: Dict[str, str] = {
+    'combatlevel': 'level',
+    'exprate': 'exprate',
+    'coins': 'coins',
+    'resttime': 'rest',
+    'island': 'island',
+    'training': 'training',
+    'status': 'status',
+    'dps': 'dps',
+    'clan': 'clan',
+    'pet': 'pet',
+}
+
+
+def _all_columns(exp_series: Mapping[str, ExpSeries]) -> Dict[str, Column]:
+    return {
+        'level': ("C.LEVEL", True, 7, lambda c: str(c.combat_level)),
+        'status': ("STATUS", False, 7, status_text),
+        'island': ("ISLAND", False, 8, island_text),
+        'rest': ("RstTIME", True, 7, rested_text),
+        'coins': ("COINS", True, 15, lambda c: f"{c.coins:,}"),
+        'dps': ("DPS", True, 0, dps_text),
+        'clan': ("CLAN", False, 0, lambda c: c.clan),
+        'pet': ("PET", False, 0, pet_text),
+        'title': ("TITLE", False, 0, lambda c: c.title),
+        'exprate': ("XP RATE", True, 17, lambda c: f"{round(exp_rate(exp_series.get(c.id))):,} exp/h"),
+        'graph': ("GRAPH (10min)", False, GRAPH_WIDTH, lambda c: graph_text(exp_series.get(c.id))),
+        'training': ("TRAINING SKILL", False, 0, training_text),
+    }
+
+
+def default_columns(players: Sequence[Character], sort_by: str = "name") -> List[str]:
+    """The columns shown without `columns=`. DPS and clan show when some player has
+    something in them, decided over all players so every group lines up the same.
+    Pet and title show only when sorting by them."""
+    shown = {
+        'dps': any(combat_rate(c) > 0 for c in players),
+        'clan': any(c.clan for c in players),
+        'pet': False,
+        'title': False,
+    }
+    sort_column = SORT_COLUMNS.get(sort_by)
+    return [name for name in COLUMN_CHOICES if shown.get(name, True) or name == sort_column]
+
+
+def table_columns(players: Sequence[Character], exp_series: Mapping[str, ExpSeries],
+                  selected: Sequence[str] | None = None, sort_by: str = "name") -> List[Column]:
+    """USER NAME, then the `selected` columns in that order, or the default ones."""
+    names = list(selected) if selected is not None else default_columns(players, sort_by)
+    every = _all_columns(exp_series)
+    return [("USER NAME", False, 24, lambda c: c.user_name)] + [every[n] for n in names]
 
 
 def _widths(players: Sequence[Character], columns: Sequence[Column]) -> List[int]:
-    return [
+    widths = [
         max([len(h), w] + [len(cell(c)) for c in players])
         for h, _, w, cell in columns
     ]
+    # The last column isn't padded: nothing follows it to line up with.
+    widths[-1] = 0
+    return widths
 
 
 def _fit(text: str, width: int, right: bool) -> str:
     return text.rjust(width) if right else text.ljust(width)
+
+
+def dot_fill(text: str) -> str:
+    """Fill each run of three or more spaces with dots on even columns, keeping a
+    space at each end of the run, so dots in rows above each other line up."""
+    def repl(m: re.Match) -> str:
+        start, end = m.span()
+        if end - start <= 2:
+            return m.group(0)
+        inner = "".join("." if i % 2 == 0 else " " for i in range(start + 1, end - 1))
+        return f" {inner} "
+
+    return re.sub(r" +", repl, text)
 
 
 def render_player_list(
@@ -406,10 +474,12 @@ def render_player_list(
     tower: Mapping[str, Any] | None = None,
     sort_by: str = "name",
     group_by: str = "none",
+    columns: Sequence[str] | None = None,
     now: datetime | None = None,
 ) -> str:
     """The whole paste. `players` are the ones left after the name filter, and
-    `exp_series` is keyed by character id."""
+    `exp_series` is keyed by character id. `columns` names the columns after USER
+    NAME, in order (see `COLUMN_CHOICES`); None shows the default ones."""
     now = now or datetime.now(timezone.utc)
     players = sort_players(players, sort_by, exp_series)
     filtered = len(players) != total_count
@@ -428,14 +498,12 @@ def render_player_list(
         out.append(f"Tower: {tower_line}")
     out.append("")
 
-    columns = table_columns(players, exp_series)
-    widths = _widths(players, columns)
+    table = table_columns(players, exp_series, columns, sort_by)
+    widths = _widths(players, table)
     notes = {c.id: notes_for(c, exp_series.get(c.id)) for c in players}
 
-    header = "  ".join(_fit(h, w, r) for (h, r, _, _), w in zip(columns, widths))
-    out.append(utils.fill_whitespace(
-        f"A {header} {'GRAPH (10min)'.ljust(GRAPH_WIDTH)} TRAINING SKILL  ", "-"
-    ))
+    header = "  ".join(_fit(h, w, r) for (h, r, _, _), w in zip(table, widths))
+    out.append(utils.fill_whitespace(f"A {header}  ", "-"))
 
     first = True
     for group, members in group_players(players, group_by).items():
@@ -445,12 +513,8 @@ def render_player_list(
             out.append(f"{group} ({len(members)}) --- -- -- - -")
         first = False
         for c in members:
-            cells = "  ".join(_fit(cell(c), w, r) for (_, r, _, cell), w in zip(columns, widths))
-            out.append(utils.fill_whitespace(
-                f"{action_symbol(notes[c.id])} {cells} "
-                f"{graph_text(exp_series.get(c.id))} {training_text(c)}  ",
-                ".",
-            ))
+            cells = "  ".join(_fit(cell(c), w, r) for (_, r, _, cell), w in zip(table, widths))
+            out.append(dot_fill(f"{action_symbol(notes[c.id])} {cells.rstrip()}  "))
         out.append("")
 
     with_notes = [c for c in players if notes[c.id]]
@@ -458,7 +522,7 @@ def render_player_list(
         name_width = max(24, max(len(c.user_name) for c in with_notes))
         out.append("Required actions for characters:")
         for c in with_notes:
-            out.append(utils.fill_whitespace(f"{c.user_name.ljust(name_width)}  {notes[c.id]}", "."))
+            out.append(dot_fill(f"{c.user_name.ljust(name_width)}  {notes[c.id]}"))
         out.append("")
 
     if not filtered:

@@ -19,7 +19,7 @@ from ..commands.cog import Cog
 from ..commands.events import CommandEvent
 from ..commands.decorators import command, parameter, cooldown
 from ..commands.enums import BucketType, Prefixes
-from ..commands.converters import Glob, RFChannelConverter, TwitchUsername, RFSkill, Choice
+from ..commands.converters import Glob, RFChannelConverter, TwitchUsername, RFSkill, Choice, ChoiceList
 
 from ..prometheus import get_prometheus_instant, get_prometheus_series
 
@@ -551,19 +551,24 @@ class InfoCog(Cog):
     @command(name='playerlist', aliases=['player list', 'players'])
     @parameter("sort_by", aliases=['s'], converter=Choice(playerlist.SORT_CHOICES))
     @parameter("group_by", aliases=['g'], converter=Choice(playerlist.GROUP_CHOICES))
+    @parameter("columns", aliases=['cols', 'col', 'show'], converter=ChoiceList(playerlist.COLUMN_CHOICES))
     @parameter("channel", aliases=["c"], converter=RFChannelConverter)
     @parameter("name_glob", aliases=['filter', 'f', "glob"],  converter=Glob)
     @parameter("invert_glob", aliases=['invert_filter', 'if', 'ig'])
     @cooldown(1, 10, BucketType.CHANNEL)
-    async def player_list(self, ctx: CommandEvent, *, sort_by: str = "name", group_by: str = "none", name_glob: re.Pattern = "*", invert_glob: bool = False, channel: RFChannel = 'this'):
+    async def player_list(self, ctx: CommandEvent, *, sort_by: str = "name", group_by: str = "none", columns: List[str] | None = None, name_glob: re.Pattern = "*", invert_glob: bool = False, channel: RFChannel = 'this'):
         """Upload a table of the players in a channel with stats and EXP graphs.
 
         Shows where each player is (the tower floor too), what they train, their EXP rate
-        over the last 10 minutes, and, on games that have them, DPS, clan, pet and title.
+        over the last 10 minutes, and, on games that have them, DPS and clan. Pet and
+        title show when sorting by them or when picked with columns.
 
         Args:
             sort_by: Field to sort players by (dps, damage and kills are for the session).
+                Adds its column when it's hidden, unless columns is given.
             group_by: Field to group players by.
+            columns: The columns to show after the user name, in this order, like
+                columns=level,pet,graph. Only these show.
             name_glob: Wildcard pattern to filter player names.
             invert_glob: Exclude players matching the name filter instead.
             channel: Ravenfall channel to check.
@@ -623,6 +628,7 @@ class InfoCog(Cog):
             tower=tower,
             sort_by=sort_by,
             group_by=group_by,
+            columns=columns,
         )
         url = await utils.upload_to_bin(paste)
         if len(characters) == total_player_count:

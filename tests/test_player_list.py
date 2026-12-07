@@ -4,6 +4,8 @@ import unittest
 from datetime import datetime, timezone
 
 from bot import playerlist
+from bot.commands.converters import ChoiceList
+from bot.commands.exceptions import ArgumentConversionError
 from bot.ravenfall import Character
 from test_query_players import _row, _v0983_row
 from utils.markdown import md_escape, md_table
@@ -28,6 +30,18 @@ def _header(paste: str) -> str:
 
 def _groups(paste: str) -> list[str]:
     return [l.removesuffix(" --- -- -- - -") for l in paste.splitlines() if l.endswith(" --- -- -- - -")]
+
+
+class ChoiceListTest(unittest.IsolatedAsyncioTestCase):
+    async def test_order_aliases_and_duplicates(self):
+        conv = ChoiceList(playerlist.COLUMN_CHOICES)
+        self.assertEqual(await conv.convert(None, None, "pets, CL,xp,pet"), ["pet", "level", "exprate"])
+
+    async def test_invalid(self):
+        conv = ChoiceList(playerlist.COLUMN_CHOICES)
+        for arg in ("pet,nope", "username", ","):
+            with self.subTest(arg), self.assertRaises(ArgumentConversionError):
+                await conv.convert(None, None, arg)
 
 
 class MarkdownTest(unittest.TestCase):
@@ -89,10 +103,64 @@ class RenderTest(unittest.TestCase):
             _v0983_row(name="two", id="2", pet={"name": "Rex", "species": "Wolf", "level": 3}),
         ])
         header = _header(paste)
-        for col in ("DPS", "CLAN", "PET"):
+        for col in ("DPS", "CLAN"):
             self.assertIn(col, header)
+        # Pet and title are opt in.
+        self.assertNotIn("PET", header)
         self.assertNotIn("TITLE", header)
+        self.assertNotIn("Rex (Wolf Lv3)", paste)
+
+    def test_sort_adds_its_hidden_column(self):
+        rows = [_v0983_row(name="two", id="2", pet={"name": "Rex", "species": "Wolf", "level": 3})]
+        paste = _render(rows, sort_by="pet")
+        self.assertIn("PET", _header(paste))
         self.assertIn("Rex (Wolf Lv3)", paste)
+        # Shown at its usual place, after CLAN's spot and before XP RATE.
+        header = _header(paste)
+        self.assertLess(header.index("COINS"), header.index("PET"))
+        self.assertLess(header.index("PET"), header.index("XP RATE"))
+
+    def test_columns_in_given_order_only(self):
+        rows = [_v0983_row(name="one", clan="Ravens", pet={"name": "Rex", "species": "Wolf", "level": 3})]
+        paste = _render(rows, columns=["pet", "level", "graph"])
+        header = _header(paste)
+        names = ["USER NAME", "PET", "C.LEVEL", "GRAPH (10min)"]
+        positions = [header.index(n) for n in names]
+        self.assertEqual(positions, sorted(positions))
+        for col in ("STATUS", "ISLAND", "RstTIME", "COINS", "CLAN", "DPS", "TITLE", "XP RATE", "TRAINING SKILL"):
+            self.assertNotIn(col, header)
+
+    def test_columns_show_when_empty_and_skip_sort_column(self):
+        paste = _render([_v0983_row(name="one")], columns=["title", "coins"], sort_by="pet")
+        header = _header(paste)
+        self.assertIn("TITLE", header)
+        self.assertNotIn("PET", header)
+
+    def test_training_first_still_lines_up(self):
+        row = _row(name="one", training="Mining", taskargument="mining", island="Home")
+        paste = _render([row, _row(name="two", id="2")], columns=["training", "exprate"])
+        header = _header(paste)
+        self.assertLess(header.index("TRAINING SKILL"), header.index("XP RATE"))
+        end = header.index("XP RATE") + len("XP RATE")
+        rows = [l for l in paste.splitlines() if l[2:5] in ("one", "two")]
+        self.assertEqual(len(rows), 2)
+        for r in rows:
+            self.assertEqual(r[end - len("exp/h"):end], "exp/h")
+
+    def test_dots_are_spaced_and_line_up(self):
+        paste = _render([_row(name="a"), _row(name="longer_name", id="2")])
+        rows = [l for l in paste.splitlines() if l[2:].startswith(("a ", "longer_name "))]
+        self.assertEqual(len(rows), 2)
+        for r in rows:
+            self.assertNotIn("..", r)
+        # Every dot sits on an even column.
+        for r in rows:
+            self.assertTrue(all(i % 2 == 0 for i, ch in enumerate(r) if ch == "."), r)
+
+    def test_dot_fill(self):
+        self.assertEqual(playerlist.dot_fill("a          b"), "a . . . .  b")
+        self.assertEqual(playerlist.dot_fill("ab         c"), "ab  . . .  c")
+        self.assertEqual(playerlist.dot_fill("a  b"), "a  b")
 
     def test_rows_line_up_with_header(self):
         paste = _render([

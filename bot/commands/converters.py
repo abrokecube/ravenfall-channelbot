@@ -59,6 +59,31 @@ class Choice(BaseConverter):
             raise ArgumentConversionError(f"Choice '{arg}' is not a valid option. Valid choices: {self.short_help}")
         return self.string_map[arg]
 
+class ChoiceList(Choice):
+    """Comma separated choices, like `pet,level`: the canonical names in the order
+    given, each once."""
+    def __init__(self, definition: List[str] | Dict[str, List[str]], title=None, case_sensitive=False):
+        super().__init__(definition, title, case_sensitive)
+        if not title:
+            self.title = f"Choice list ({len(definition)})"
+        self.short_help = "Comma separated, any of: " + self.short_help.removeprefix("One of the following: ")
+        self.help = self.short_help
+
+    async def convert(self, g_ctx: GlobalContext, ctx: CommandEvent, arg: str) -> List[str]:
+        result: List[str] = []
+        for part in arg.split(","):
+            part = part.strip()
+            if not part:
+                continue
+            key = part if self.case_sensitive else part.lower()
+            if key not in self.string_map:
+                raise ArgumentConversionError(f"Choice '{part}' is not a valid option. Valid choices: {self.short_help}")
+            if self.string_map[key] not in result:
+                result.append(self.string_map[key])
+        if not result:
+            raise ArgumentConversionError(f"No choices given. Valid choices: {self.short_help}")
+        return result
+
 import re
 import glob 
 
