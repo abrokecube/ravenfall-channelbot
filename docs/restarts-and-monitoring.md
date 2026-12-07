@@ -134,6 +134,10 @@ dungeon scroll used, or progress on the quest. After 15 minutes without one it c
 the quest with the offers it saved that day, because the game doesn't name them while a
 quest runs. It compares them against how long the rest of the quest would take on the
 game's own timers, and sends `!quest stream stop` if an offer should finish sooner.
+On v0.9.8.3a the running quest comes from the `streamquest` query table, which the
+game refreshes only from its quest window or a `!quest stream`, so it can keep a quest
+the server has already ended. The routine asks `!quest stream` (which refreshes the
+table) before a stop, and when the table's quest has 0 minutes left.
 Otherwise the quest stays up to its time limit. With no offers saved that day, after a
 bot restart for example, the quest stays too. This covers any raid or dungeon quest,
 whoever started it. Setting `auto_stream_quests` to false in a town's

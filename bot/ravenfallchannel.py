@@ -1337,7 +1337,10 @@ class RFChannel:
     async def read_running_stream_quest(self) -> tuple[bool, RunningQuest | None]:
         """Whether the `streamquest` table (v0.9.8.3a) answered, and the running quest in it.
 
-        (False, None) on older games and when the game didn't answer.
+        (False, None) on older games, when the game didn't answer, and when the row is
+        out of date. The game refreshes the table only from its quest window's tick or a
+        `!quest stream`, so a quest the server has ended can stay in it with 0 min left.
+        Asking `!quest stream` then gives the truth and refreshes the table.
         """
         if not self.has_new_query_tables:
             return False, None
@@ -1346,7 +1349,10 @@ class RFChannel:
             rows = rows[0] if rows else {}
         if not isinstance(rows, dict):
             return False, None
-        return True, parse_running_row(rows)
+        running = parse_running_row(rows)
+        if running is not None and running.minutes_left == 0:
+            return False, None
+        return True, running
 
     async def read_bounties(self) -> list[Bounty] | None:
         """The streamer's open bounties (v0.9.8.3a), or None on older games or if the game didn't answer."""
@@ -1441,7 +1447,7 @@ class RFChannel:
         answered, running = await self.read_running_stream_quest()
         if answered and running is not None:
             quest_logger.info(f"{self.channel_name}: no offers to start, {describe_running(running)}")
-            await self.review_running_quest(running, skip)
+            await self.review_running_quest(running, skip, confirmed=False)
             return
         reply = await self.get_stream_quest_reply()
         if reply is None:
@@ -1491,10 +1497,12 @@ class RFChannel:
             scroll_uses=self.count_scroll_uses(),
         )
 
-    async def review_running_quest(self, quest: RunningQuest, skip):
+    async def review_running_quest(self, quest: RunningQuest, skip, confirmed: bool = True):
         """Stops a raid or dungeon quest nobody has answered for 15 minutes, if another offer would finish sooner.
 
         Otherwise it stays up to its time limit, for the game's own raids and dungeons.
+        A quest read from the `streamquest` table isn't `confirmed`: the table can keep a
+        quest the server already ended, so `!quest stream` checks it before the stop.
         """
         if quest.objective not in (RAID, DUNGEON):
             self.watched_stream_quest = None
@@ -1518,6 +1526,17 @@ class RFChannel:
         faster = faster_offer(offers, quest, town)
         if faster is None:
             return skip(f"kept the quest, {waiting}, nothing beats that: {describe_offers(offers, town)}")
+        if not confirmed:
+            reply = await self.get_stream_quest_reply()
+            if reply is None:
+                return
+            match = self.rfloc.identify_string(reply.get('Format') or '')
+            if match is None or match.key != QUEST_STATUS_KEY or parse_running(reply).text != quest.text:
+                self.watched_stream_quest = None
+                return skip(
+                    f"the streamquest table still had {quest.text}, but the game says otherwise: "
+                    f"{reply.get('Format')} {reply.get('Args')}"
+                )
         quest_logger.info(f"{self.channel_name}: stopping the quest, {waiting}, {faster.slot} is faster: {describe_offers(offers, town)}")
         await self.send_chat_message(f"{self.ravenbot_prefixes[0]}quest stream stop")
 

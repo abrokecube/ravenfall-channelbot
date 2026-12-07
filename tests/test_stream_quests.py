@@ -735,6 +735,36 @@ class QueryTables(RoutineTestCase):
         self.assertEqual(town.watched_stream_quest.text, "Win 3 breaks")
         town.send_chat_message.assert_not_awaited()
 
+    async def test_a_quest_with_no_time_left_is_asked_about_in_chat(self):
+        # The game refreshes the table only from its quest window, so an ended quest stays
+        town = self.make_town([player("Fishing")], {"streamquest": {**STREAMQUEST_ROW, "minutesleft": 0}})
+        await self.tick(town, self.offers("1. Catch 300 fish (60 min)"))
+        self.send.assert_awaited_once()
+        town.send_chat_message.assert_awaited_once_with("!quest stream start 1")
+
+    async def stale_quest_town(self):
+        """A town whose table has had a dungeon quest nobody answered for 16 minutes."""
+        row = {**STREAMQUEST_ROW, "text": "Clear 2 gates", "objective": "dungeon", "amount": 2}
+        town = self.make_town([player("Fishing")], {"streamquest": row})
+        town.save_stream_quest_offers(parse_offers(offers_reply(
+            "1. Clear 2 gates (120 min), 2. Catch 300 fish (60 min)"
+        )))
+        await self.tick(town, self.offers("unused"))
+        town.watched_stream_quest_answered_at -= 16 * 60
+        return town
+
+    async def test_a_stop_is_checked_in_chat_first(self):
+        town = await self.stale_quest_town()
+        await self.tick(town, {"success": True, "responses": [running_reply("Clear 2 gates", "1", "2")]})
+        self.send.assert_awaited_once()
+        town.send_chat_message.assert_awaited_once_with("!quest stream stop")
+
+    async def test_no_stop_when_the_game_says_the_quest_is_over(self):
+        town = await self.stale_quest_town()
+        await self.tick(town, self.offers("1. Catch 300 fish (60 min)"))
+        town.send_chat_message.assert_not_awaited()
+        self.assertIsNone(town.watched_stream_quest)
+
     async def test_older_games_are_not_queried(self):
         town = self.make_town([player("Fishing")])
         town.has_new_query_tables = False
