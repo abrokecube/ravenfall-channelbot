@@ -23,6 +23,7 @@ from .messageprocessor import RavenMessage, MessageMetadata
 from .ravenfallloc import RavenfallLocalization, decode_obscured, round_skill_bonuses, FSTRINGS
 from .chatbursts import ChatBursts, BurstEntry, NAME_ARGS, ARRIVALS, DROPS
 from .ravenbotfallback import RavenBotChatFallback
+from .ravenfall import Character as GameCharacter
 from . import eventinfo
 from .eventinfo import EventInfo, EVENT_INFO_KEYS
 from .questexp import QUEST_EXP_KEYS, EXP_PERCENT_ARG, find_reward_exp, exp_percent, no_exp_key
@@ -194,6 +195,8 @@ class RFChannel:
 
         # Correlation ids of observes and !big/!small aimed at a name, whose not_playing reply is wrong
         self.named_observes: deque[str] = deque(maxlen=50)
+        # Correlation ids of !where (island_info), whose busy_in_tower reply the bot answers itself
+        self.island_info_requests: deque[str] = deque(maxlen=50)
         # !big/!small chat messages by message ID (RavenBot's CorrelationId):
         # (time seen, the named player or None). See scale_target().
         self.scale_commands: dict[str, tuple[float, str | None]] = {}
@@ -472,7 +475,9 @@ class RFChannel:
         ))
         asyncio.create_task(self.record_sender_data(message['Sender']))
 
-        if message['Identifier'] == 'task':
+        if message['Identifier'] == 'island_info':
+            self.island_info_requests.append(message['CorrelationId'])
+        elif message['Identifier'] == 'task':
             asyncio.create_task(self.fetch_training(message['Sender']['Username'], wait_first=True))
         elif message['Identifier'] == 'leave':
             await self.fetch_training(message['Sender']['Username'])
@@ -566,6 +571,12 @@ class RFChannel:
         elif key in SCROLL_USE_KEYS:
             self.scroll_uses.append(time.time())
         if key == "not_playing" and message['CorrelationId'] in self.named_observes:
+            return {'block': True}
+        if key == "busy_in_tower" and message['CorrelationId'] in self.island_info_requests:
+            # !where refuses in the tower; say where in the tower instead
+            asyncio.create_task(self.reply_tower_location(
+                message['Recipent']['PlatformUserName'], message['CorrelationId']
+            ))
             return {'block': True}
         if match is not None and key in EVENT_INFO_KEYS:
             try:
@@ -662,6 +673,21 @@ class RFChannel:
             message['Args'] = []
         return message
     
+    async def reply_tower_location(self, username: str, correlation_id: str):
+        """Answer a !where the game refused with busy_in_tower: the tower floor, or the tower town."""
+        place = "in the tower"
+        try:
+            player = await self.get_player(username)
+            if player:
+                place = GameCharacter(player).place_text() or place
+        except Exception:
+            logger.warning(f"{self.channel_name}: could not look up {username} for !where", exc_info=True)
+        await self.send_chat_message(
+            f"You are {place}. Use {self.ravenbot_prefixes[0]}tower leave to come back.",
+            reply_id=correlation_id,
+            ignore_error=True,
+        )
+
     async def suggest_clan(self, correlation_id: str):
         """Point a chatter whose !clan join failed at this town's clan.
 
