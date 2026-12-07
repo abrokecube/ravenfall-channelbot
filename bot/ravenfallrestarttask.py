@@ -202,9 +202,12 @@ class RFRestartTask:
                 try:
                     if self.channel.sub_event == RFChannelSubEvent.DUNGEON_PREPARE:
                         event_type = "dungeon_prep"
-                    if self.channel.event == RFChannelEvent.DUNGEON and self.channel.dungeon['players'] > 0:
+                    # The event routine sets dungeon and raid to None when a query fails,
+                    # before it updates event, so read them as they are now
+                    dungeon, raid = self.channel.dungeon, self.channel.raid
+                    if self.channel.event == RFChannelEvent.DUNGEON and dungeon and dungeon['players'] > 0:
                         event_type = "dungeon"
-                    elif self.channel.event == RFChannelEvent.RAID and self.channel.raid["players"] > 0:
+                    elif self.channel.event == RFChannelEvent.RAID and raid and raid["players"] > 0:
                         event_type = "raid"
                     elif self.channel.tower_boss_attempt():
                         event_type = "tower"
