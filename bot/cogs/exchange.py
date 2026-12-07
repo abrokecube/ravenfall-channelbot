@@ -72,8 +72,42 @@ class StockUnavailableError(Exception):
 # Sessions in these states when the bot stopped had items in flight
 OPEN_STATUSES = ("checking", "waiting", "paused", "sending")
 
+# Recipes that make more than one item per craft, by crafted item ID. RavenNest's
+# /Items/recipes doesn't send a recipe's amount, so they're listed here from its
+# source (GameData.Entities.cs, EnsureCookingRecipeGuaranteed calls with an amount).
+RECIPE_YIELDS: Dict[str, int] = {
+    "a316d9fd-a873-414d-9f89-0ce192e23e14": 10,  # Golden Leaf, from 1 Gold Nugget
+    "5278ad56-18fa-47f0-bc74-f4905df05dd6": 2,  # Raw Chicken Leg, from 1 Raw Chicken
+}
+
+
 def recipe_of(item: Item) -> Dict[Item, int]:
+    """Ingredients for one craft, which makes recipe_yield(item) items."""
     return {ing.item: ing.amount for ing in item.craft_ingredients}
+
+
+def recipe_yield(item: Item) -> int:
+    """How many of `item` one craft makes."""
+    return RECIPE_YIELDS.get(item.id, 1)
+
+
+def crafts_for(item: Item, count: int) -> int:
+    """Crafts that cover `count` of `item`, rounded up."""
+    y = recipe_yield(item)
+    return -(-count // y)
+
+
+def count_problem(item: Item, count: int) -> Optional[str]:
+    """Why `count` of `item` can't be exchanged, or None if it can."""
+    y = recipe_yield(item)
+    if count % y:
+        low = count - count % y
+        options = f"{low:,} or {low + y:,}" if low else f"{y:,}"
+        return (
+            f"One craft makes {y:,}× {item.name}, so exchange a multiple of {y:,} "
+            f"(like {options})."
+        )
+    return None
 
 
 def exchange_problem(item: Item) -> Optional[str]:
@@ -91,8 +125,9 @@ def exchange_problem(item: Item) -> Optional[str]:
 
 
 def sides(item: Item, count: int, direction: str) -> tuple[Dict[Item, int], Dict[Item, int]]:
-    """(what the user gives, what the bot gives)."""
-    ingredients = {ing: n * count for ing, n in recipe_of(item).items()}
+    """(what the user gives, what the bot gives) for `count` crafted items, a multiple of the yield."""
+    crafts = crafts_for(item, count)
+    ingredients = {ing: n * crafts for ing, n in recipe_of(item).items()}
     crafted = {item: count}
     if direction == "craft":
         return ingredients, crafted
@@ -774,20 +809,22 @@ class ExchangeRun:
                 )
         else:
             # Pay back what wasn't covered
+            # In whole crafts, rounded in the user's favour
+            crafts = crafts_for(self.item, self.count)
             if self.direction == "craft":
-                missing_units = failed.get(self.item, 0)
+                missing_crafts = crafts_for(self.item, failed.get(self.item, 0))
             else:
                 recipe = recipe_of(self.item)
                 covered = min(
                     (results[ing].delivered + results[ing].pending + results[ing].unconfirmed) // per
                     for ing, per in recipe.items()
                 )
-                missing_units = self.count - covered
+                missing_crafts = crafts - covered
             refund = {
-                it: n * missing_units // self.count for it, n in self.give.items()
+                it: n * missing_crafts // crafts for it, n in self.give.items()
             }
             self.log.warning(
-                f"Partial delivery: failed {by_name(failed)}; {missing_units}/{self.count} not delivered; "
+                f"Partial delivery: failed {by_name(failed)}; {missing_crafts}/{crafts} crafts not delivered; "
                 f"returning {by_name(refund)}; no fee"
             )
             self.outcome = "partial"
@@ -881,6 +918,7 @@ class ExchangeCog(Cog):
 
     - Check whether an item can be exchanged here (plus its ingredients, current town stock on both sides, and credit fee) with `!exchange <item>`.
     - Soulbound items and recipes containing soulbound ingredients cannot be exchanged.
+    - Some recipes make more than one item, like Golden Leaf (10 from 1 Gold Nugget). Those exchange in whole crafts: the count must be a multiple of what one craft makes, and leaving it out exchanges one craft.
     - **Fee:** 10 item credits per exchange command. Checked up front and deducted only once your side has been delivered or saved.
 
     **How a Session Works**
@@ -1105,8 +1143,9 @@ class ExchangeCog(Cog):
         if row.kind == "output" and ex is not None and ex.direction == "craft" and crafted is not None and crafted.id == item.id:
             # The crafted item ran out while they were away: give the ingredients back instead
             log.warning(f"Pending row {row.id}: out of {item.name}; returning the ingredients and the fee")
+            crafts = crafts_for(crafted, row.count)
             for ing, per in recipe_of(crafted).items():
-                await self._copy_row(row, per * row.count, item=ing, kind="refund", reason="output out of stock")
+                await self._copy_row(row, per * crafts, item=ing, kind="refund", reason="output out of stock")
             if ex.fee_trans_id and not ex.refund_trans_id:
                 async with get_async_session() as session:
                     trans_id = await add_credits(session, row.twitch_user_id, FEE, f"Item exchange fee refund ({row.session_id})")
@@ -1210,13 +1249,19 @@ class ExchangeCog(Cog):
         else:
             asyncio.run_coroutine_threadsafe(run.run(), loop)
 
-    async def _begin(self, ctx: CommandEvent, item: Item, count: int, channel, direction: str):
+    async def _begin(self, ctx: CommandEvent, item: Item, count: Optional[int], channel, direction: str):
         user_id = str(ctx.message.author_id)
         existing = self.active.get(user_id)
         if existing is not None:
             await ctx.message.reply(f"You already have an exchange in progress. ({existing.id})")
             return
         problem = exchange_problem(item)
+        if problem:
+            await ctx.message.reply(problem)
+            return
+        if count is None:
+            count = recipe_yield(item)
+        problem = count_problem(item, count)
         if problem:
             await ctx.message.reply(problem)
             return
@@ -1232,7 +1277,7 @@ class ExchangeCog(Cog):
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
     @parameter("count", converter=RangeInt(1, None))
     @checks(TwitchOnly)
-    async def exchange_craft(self, ctx: CommandEvent, item: Item, count: int = 1, *, channel: RFChannel = 'this'):
+    async def exchange_craft(self, ctx: CommandEvent, item: Item, count: int = None, *, channel: RFChannel = 'this'):
         """Trade crafting ingredients for a crafted item from stock.
 
         Starts a timed exchange session (10 item credit fee) where you gift the
@@ -1240,7 +1285,7 @@ class ExchangeCog(Cog):
 
         Args:
             item: Crafted item you want to receive.
-            count: Number of crafted items to exchange for.
+            count: Number of crafted items to exchange for (default one craft). Items that one craft makes several of, like Golden Leaf (10 from a Gold Nugget), take a multiple of that.
             channel: Ravenfall channel to perform the exchange in.
         """
         await self._begin(ctx, item, count, channel, "craft")
@@ -1250,7 +1295,7 @@ class ExchangeCog(Cog):
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
     @parameter("count", converter=RangeInt(1, None))
     @checks(TwitchOnly)
-    async def exchange_uncraft(self, ctx: CommandEvent, item: Item, count: int = 1, *, channel: RFChannel = 'this'):
+    async def exchange_uncraft(self, ctx: CommandEvent, item: Item, count: int = None, *, channel: RFChannel = 'this'):
         """Trade a crafted item for its crafting ingredients from stock.
 
         Starts a timed exchange session (10 item credit fee) where you gift the
@@ -1258,7 +1303,7 @@ class ExchangeCog(Cog):
 
         Args:
             item: Crafted item you are giving.
-            count: Number of crafted items to uncraft.
+            count: Number of crafted items to uncraft (default one craft). Items that one craft makes several of, like Golden Leaf (10 from a Gold Nugget), take a multiple of that.
             channel: Ravenfall channel to perform the exchange in.
         """
         await self._begin(ctx, item, count, channel, "uncraft")
@@ -1408,7 +1453,7 @@ class ExchangeCog(Cog):
         stock = await get_sendable_stock(channel, ctx.message.author_login)
         recipe = recipe_of(item)
         await ctx.message.reply(
-            f"1× {item.name} = {fmt_items(recipe)}. In stock: {stock.get(item.id, 0):,}× {item.name}; "
+            f"{recipe_yield(item):,}× {item.name} = {fmt_items(recipe)}. In stock: {stock.get(item.id, 0):,}× {item.name}; "
             + ", ".join(f"{stock.get(ing.id, 0):,}× {ing.name}" for ing in recipe)
             + f". Fee: {FEE} credits. Use !exchange craft or !exchange uncraft."
         )

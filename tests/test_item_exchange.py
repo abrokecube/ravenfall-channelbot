@@ -46,6 +46,8 @@ def pick_craftable(min_ingredients=2):
 
 ITEM = pick_craftable()
 RECIPE = {ing.item: ing.amount for ing in ITEM.craft_ingredients}
+GOLDEN_LEAF = ravenpy._items_id_data["a316d9fd-a873-414d-9f89-0ce192e23e14"]
+GOLD_NUGGET = GOLDEN_LEAF.craft_ingredients[0].item
 
 
 class FakeTown:
@@ -176,8 +178,8 @@ class SessionTestCase(DatabaseTestCase):
     def stock_everything(self, n=1000):
         self.town.stock = {ITEM.id: n, **{ing.id: n for ing in RECIPE}}
 
-    def start(self, direction="craft", count=1):
-        run = exchange.ExchangeRun(self.cog, self.town, make_message(), ITEM, count, direction)
+    def start(self, direction="craft", count=1, item=ITEM):
+        run = exchange.ExchangeRun(self.cog, self.town, make_message(), item, count, direction)
         self.cog.active[run.user_id] = run
         task = asyncio.create_task(run.run())
         return run, task
@@ -198,9 +200,9 @@ class SessionTestCase(DatabaseTestCase):
                 self.fail(f"never said {text!r}; said {self.town.said!r}")
             await asyncio.sleep(0.01)
 
-    async def started(self, direction="craft", count=1):
+    async def started(self, direction="craft", count=1, item=ITEM):
         """Start a session and wait for the instructions."""
-        run, task = self.start(direction, count)
+        run, task = self.start(direction, count, item)
         await self.wait_said("Type !exchange cancel")
         return run, task
 
@@ -221,6 +223,21 @@ class RuleTests(unittest.TestCase):
         give, get = exchange.sides(ITEM, 2, "uncraft")
         self.assertEqual(give, {ITEM: 2})
         self.assertEqual(get, {ing: n * 2 for ing, n in RECIPE.items()})
+
+    def test_recipes_that_make_several_items_trade_in_whole_crafts(self):
+        self.assertEqual(GOLD_NUGGET.name, "Gold Nugget")
+        self.assertEqual(exchange.recipe_yield(GOLDEN_LEAF), 10)
+        self.assertEqual(exchange.recipe_yield(ITEM), 1)
+        give, get = exchange.sides(GOLDEN_LEAF, 30, "craft")
+        self.assertEqual(give, {GOLD_NUGGET: 3})
+        self.assertEqual(get, {GOLDEN_LEAF: 30})
+        give, get = exchange.sides(GOLDEN_LEAF, 20, "uncraft")
+        self.assertEqual(give, {GOLDEN_LEAF: 20})
+        self.assertEqual(get, {GOLD_NUGGET: 2})
+        self.assertIsNone(exchange.count_problem(GOLDEN_LEAF, 20))
+        self.assertIn("like 10)", exchange.count_problem(GOLDEN_LEAF, 1))
+        self.assertIn("like 20 or 30)", exchange.count_problem(GOLDEN_LEAF, 25))
+        self.assertIsNone(exchange.count_problem(ITEM, 7))
 
     def test_uncraftable_and_soulbound_items_are_refused(self):
         raw = next(i for i in ravenpy.get_all_items() if not i.craft_ingredients)
@@ -476,6 +493,22 @@ class ExchangeFlowTests(SessionTestCase):
         self.assertEqual(run.outcome, "partial")
         self.assertEqual(await self.credits(), 100)
         self.assertEqual(sorted(self.sent_items()[1:]), sorted((ing.name, n * 2) for ing, n in RECIPE.items()))
+
+    async def test_multi_item_recipe_partial_refund_rounds_up_to_whole_crafts(self):
+        self.town.stock = {GOLDEN_LEAF.id: 1000, GOLD_NUGGET.id: 1000}
+        self.town.inventory = {GOLD_NUGGET.name: 5}
+
+        async def send(user, channel, name, n, **kwargs):
+            if name == GOLDEN_LEAF.name:
+                raise PartialSendError("ran out", 13)
+
+        self.send_items.side_effect = send
+        run, task = await self.started(count=20, item=GOLDEN_LEAF)
+        self.town.gift(GOLD_NUGGET, 2)
+        await asyncio.wait_for(task, 3)
+        self.assertEqual(run.outcome, "partial")
+        # 7 leaves short is part of one craft: its nugget goes back
+        self.assertEqual(self.sent_items(), [(GOLDEN_LEAF.name, 20), (GOLD_NUGGET.name, 1)])
 
     async def test_unconfirmed_gift_pings_the_owner_and_is_not_refunded(self):
         self.stock_everything()

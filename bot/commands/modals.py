@@ -86,7 +86,7 @@ class Parameter:
         if self.kind == ParameterKind.KEYWORD_ONLY:
             properties.append("keyword-only")
         out_str.append(f"{', '.join(properties)}".capitalize())
-        if self.default != inspect.Parameter.empty and self.default != False:
+        if self.default != inspect.Parameter.empty and self.default is not False and self.default is not None:
             out_str.append(f"Default: {self.default}")
         if type_help:
             out_str.append(f"Expects {self.type_title}: {type_help}")
