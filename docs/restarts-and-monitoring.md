@@ -76,7 +76,9 @@ The last entry runs `_ravenfall_pre_restart` at 20 seconds left, which saves tra
 data and sends `?randleave`.
 
 `_event_watcher` runs alongside it and pauses the countdown during a dungeon, dungeon
-preparation or raid, and when the game server or updater is down. `peers` holds the
+preparation (a v0.9.8.3a gate loading counts) or raid, a tower boss countdown or a tower
+boss fight with players in it (v0.9.8.3a, `RFChannel.tower_boss_attempt`), and when the
+game server or updater is down. `peers` holds the
 other towns' tasks during an update, so one town's event holds them all. `force`
 skips all of these checks. Resuming makes sure at least 60 seconds remain.
 
@@ -114,7 +116,9 @@ from the sandboxed folder.
 
 `stream_quest_routine` checks every minute and a second after the game announces
 that a quest ended (done, out of time or stopped), skips towns restarting within 2
-minutes, and starts a stream quest when none is running. It sends `quest_command` through the
+minutes, and starts a stream quest when none is running. On a v0.9.8.3a game it reads a
+running quest from the `streamquest` query table first, and needs nothing more while one
+runs. Otherwise it sends `quest_command` through the
 middleman to read the offers, which keeps `!quest stream` out of chat. Then
 `pick_offer` in `bot/streamquests.py` picks the offer with the highest expected
 share of its target. If no offer should reach its target within its time limit, it

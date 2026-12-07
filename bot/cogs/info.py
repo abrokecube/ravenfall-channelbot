@@ -24,7 +24,7 @@ from ..commands.converters import Glob, RFChannelConverter, TwitchUsername, RFSk
 from ..prometheus import get_prometheus_instant, get_prometheus_series
 
 from ..ravenfallmanager import RFChannelManager
-from ..models import Village, GameSession, GameMultiplier, parse_boost
+from ..models import Village, GameSession, GameMultiplier, RFChannelEvent, parse_boost
 from .. import braille, playerlist
 from ..ravenfall import Character, Skills
 
@@ -54,7 +54,7 @@ class InfoCog(Cog):
     help_doc = """
     Read-only queries for towns, active events, player stats, and bot/game health.
 
-    - **Town & event info:** `!towns` lists all active towns, `!event` shows the current event, `!eventcount` shows monthly dungeon/raid completions (UTC), `!streamquests` lists today's stream quest options and active quest, and `!mult` shows the global EXP multiplier.
+    - **Town & event info:** `!towns` lists all active towns, `!event` shows the current event, the tower climb and Ravebridge, `!eventcount` shows monthly dungeon/raid completions (UTC), `!streamquests` lists today's stream quest options, the active quest and the streamer's bounties, and `!mult` shows the global EXP multiplier.
     - **Player lookups:** `!character` inspects a player's levels and training, `!exprate` reports EXP/hour, `!highest_` finds top player(s) in a skill, and `!playerlist` lists players in a town with optional glob filtering, sorting, and grouping.
     """
     @command(name="towns")
@@ -81,26 +81,28 @@ class InfoCog(Cog):
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
     @cooldown(1, 10, [BucketType.CHANNEL])
     async def streamquests(self, ctx: CommandEvent, *, channel: RFChannel = 'this'):
-        """Show today's available stream quests and the active quest.
+        """Show today's available stream quests, the active quest, and the streamer's bounties.
 
         Args:
             channel: Ravenfall channel to check.
         """
-        quests = await channel.read_stream_quests()
+        quests, bounties = await asyncio.gather(channel.read_stream_quests(), channel.read_bounties())
         if quests is None:
             await ctx.message.reply("The game didn't answer. Try again in a bit.")
             return
-        await ctx.message.reply(format_quest_list(*quests))
+        await ctx.message.reply(format_quest_list(*quests, bounties=bounties or ()))
 
     @command(name="event")
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
     async def event(self, ctx: CommandEvent, channel: RFChannel = 'this'):
-        """Show the current town event for a channel.
+        """Show the current town event for a channel, and the tower climb and Ravebridge.
 
         Args:
             channel: Ravenfall channel to check.
         """
-        await ctx.message.reply(channel.event_text)
+        extra = await channel.get_extra_event_texts()
+        texts = [channel.event_text] if channel.event != RFChannelEvent.NONE or not extra else []
+        await ctx.message.reply(" | ".join(texts + extra))
 
     @command(name="eventcount", aliases=["eventstats", "monthlyevents"])
     @parameter("all_", display_name="all", aliases=["a"])
@@ -361,19 +363,7 @@ class InfoCog(Cog):
         char = Character(player_info)
         ferry_info = await channel.get_query("select * from ferry")
 
-        where = ""
-        if char.in_raid:
-            where = "in a raid"
-        if char.in_arena:
-            where = "in the arena"
-        if char.in_duel:
-            where = "in a duel"
-        if char.in_dungeon:
-            where = "in a dungeon"
-        if char.in_tower:
-            where = "in the tower"
-        if char.in_onsen:
-            where = "in the onsen"
+        where = char.place_text()
 
         index_and_combat_level = f"(Lv{char.combat_level})"
 
@@ -404,9 +394,11 @@ class InfoCog(Cog):
         where_island = ""
         if char.island == ravenpy.Islands.War:
             where_island = "in a raid war"
+        elif where == "on Ravebridge":
+            pass  # its island would say the same
         elif char.island:
             where_island = f"at {char.island.name.capitalize()}"
-        elif not (char.in_raid or char.in_dungeon or char.in_tower):
+        elif not (char.in_raid or char.in_dungeon or char.in_tower or char.in_ravebridge):
             where_island = "sailing the seas"
             
         rested = ""
@@ -463,7 +455,8 @@ class InfoCog(Cog):
             " ", index_and_combat_level, "is", what, where, where_island, captain, rested
         )
         out_str = utils.strjoin(
-            " – ", summary, target_item, utils.strjoin(', ', *stats), exp_per_hr, train_time, coins
+            " – ", summary, target_item, utils.strjoin(', ', *stats), exp_per_hr, train_time,
+            char.combat_text(), coins
         )
         user_name = f"{utils.unping(char.user_name)}"
         out_msgs = utils.strjoin(" ", user_name, out_str)
@@ -606,10 +599,7 @@ class InfoCog(Cog):
             # answer with an error.
             if not any(c.has_tower_columns for c in characters):
                 return None
-            tower = await channel.get_query("select * from tower")
-            if isinstance(tower, list):
-                return tower[0] if tower else None
-            return tower if isinstance(tower, dict) else None
+            return await channel.get_tower()
 
         exprate_series, tower = await asyncio.gather(get_prometheus_series(query, 10*60), get_tower())
         exp_series = {

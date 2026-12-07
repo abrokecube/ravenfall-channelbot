@@ -152,7 +152,7 @@ class RichFakeTown:
                 if p["name"].lower() == wanted:
                     return p
             return None
-        for table in ("multiplier", "dungeon", "raid", "ferry"):
+        for table in ("multiplier", "dungeon", "raid", "ferry", "tower", "pets", "equipment"):
             if f"from {table}" in low:
                 return {"table": table}
         return None
@@ -237,12 +237,28 @@ class Phase2DataAgentTests(AsyncTestCase):
         self.assertEqual(state["redeemables"][0]["name"], "Santa Hat")
         self.assertEqual(state["redeemables"][0]["cost"], 25)
 
-        # Explicitly reject 'observed' and 'settings'
+        # Explicitly reject 'observed' and 'settings', and 'meters', which freezes the game
         self.assertNotIn("observed", ALL_TOWN_TABLES)
         self.assertNotIn("settings", ALL_TOWN_TABLES)
-        for forbidden in ("observed", "settings", "unknown_table"):
+        self.assertNotIn("meters", ALL_TOWN_TABLES)
+        for forbidden in ("observed", "settings", "meters", "unknown_table"):
             with self.assertRaises(ToolError):
                 __ = await agent.get_town_state("town1", tables=[forbidden])
+
+    async def test_get_town_state_new_tables_and_player_rows(self):
+        agent = self.agent()
+        town = self.gctx.ravenfall_manager.channels[0]
+        state = await agent.get_town_state("town1", tables=["tower", "pets"])
+        self.assertEqual(state["tower"], {"table": "tower"})
+        with self.assertRaises(ToolError):
+            await agent.get_town_state("town1", tables=["equipment"])
+        town.queries.clear()
+        await agent.get_town_state("town1", tables=["equipment", "pets"], player="Alice")
+        self.assertIn("select * from equipment where player = 'Alice'", town.queries)
+        self.assertIn("select * from pets where owner = 'Alice'", town.queries)
+        with self.assertRaises(ToolError):
+            await agent.get_town_state("town1", tables=["pets"], player="x' or 1=1 --")
+        self.assertFalse(any("meters" in q for q in town.queries))
 
     async def test_get_town_players_sorting_and_player_skill_details(self):
         agent = self.agent()

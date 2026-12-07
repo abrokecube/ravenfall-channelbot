@@ -171,10 +171,10 @@ OpenCode Go enforces rolling **5-hour (20%)** and **weekly (50%)** allowance cap
 - **Read-only Tools (wrapping `RFChannelManager`, `RFChannel`, `QueryClient`, `ravenpy`, read-only MultiChat endpoints, and read-only SQLite queries):**
   - `list_towns() -> list[dict]`
     Returns managed town channel names, active village boosts/level/tier (`select * from village`), player counts and live game version (`select * from session`), `restarting` state, stale-guarded `desync_s` (MultiChat, ≤5 min), and `event_text`.
-  - `get_town_state(channel: str, tables: list[str] | None = None) -> dict`
-    Queries PipeSQL tables for one managed town. Defaults to `session`, `village`, `multiplier`, `dungeon`, `raid`, and `ferry`; `tables` also accepts `islands` (populations + skill/combat level requirements) and `redeemables` (town redeemable catalog). Explicitly rejects `observed` and `settings`.
+  - `get_town_state(channel: str, tables: list[str] | None = None, player: str | None = None) -> dict`
+    Queries PipeSQL tables for one managed town. Defaults to `session`, `village`, `multiplier`, `dungeon`, `raid`, and `ferry`; `tables` also accepts `islands` (populations + skill/combat level requirements), `redeemables` (town redeemable catalog), and the v0.9.8.3a tables `tower`, `streamquest`, `bounties`, `ravebridge`, `weather`, `pets` and `equipment`. `player` narrows `pets` and `equipment` to one player, and `equipment` needs it. Explicitly rejects `observed`, `settings` and `meters` (reading `meters` freezes the game).
   - `get_stream_quests(channel: str) -> str`
-    Calls `channel.read_stream_quests()` and formats today's offers + active quest.
+    Calls `channel.read_stream_quests()` and `channel.read_bounties()` and formats today's offers, the active quest and the streamer's bounties.
   - `get_town_players(channel: str, name_filter: str | None = None, sort: str | None = None, skill: str | None = None, limit: int = 25) -> dict`
     Queries players in the town with optional substring filter and sorting by `level_desc`, `idle_desc`, or `skill:<name>` (including per-skill level and experience).
   - `get_player_in_town(username: str, channel: str | None = None) -> dict | None`

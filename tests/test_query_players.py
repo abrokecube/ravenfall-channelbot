@@ -112,6 +112,29 @@ class QueryPlayerV0983Test(unittest.TestCase):
         self.assertTrue(char.in_tower)
         self.assertTrue(char.in_tower_town)
 
+    def test_place_text(self):
+        self.assertEqual(Character(_v0983_row(island="", away="Tower", intower=True, towerfloor=3)).place_text(),
+                         "on tower floor 3")
+        self.assertEqual(Character(_v0983_row(island="", away="Tower", intower=True, intowertown=True)).place_text(),
+                         "in the tower town")
+        self.assertEqual(Character(_v0983_row(inravebridge=True)).place_text(), "on Ravebridge")
+        self.assertEqual(Character(_v0983_row(island="", away="Dungeon")).place_text(), "in a dungeon")
+        self.assertEqual(Character(_v0983_row(resting=True)).place_text(), "in the onsen")
+        self.assertEqual(Character(_v0983_row()).place_text(), "")
+
+    def test_combat_text(self):
+        char = Character(_v0983_row(combat={
+            "dps": 1234.4, "hps": 0.0, "totaldamage": 5_600_000, "totalhealing": 0,
+            "biggesthit": 3400, "biggestheal": 0, "kills": 42}))
+        self.assertEqual(char.combat_text(), "1,234 DPS · Session: 5.6M damage, 42 kills, biggest hit 3,400")
+        self.assertEqual(Character(_v0983_row()).combat_text(), "")
+        self.assertEqual(Character(_row()).combat_text(), "")
+
+    def test_short_number(self):
+        from bot.ravenfall import short_number
+        self.assertEqual([short_number(n) for n in (950, 9_999, 12_345, 999_999, 4_560_000, 7.89e9)],
+                         ["950", "9,999", "12.3K", "1M", "4.56M", "7.89B"])
+
     def test_away_column_decides_is_away(self):
         self.assertFalse(is_away(_v0983_row(island="", away="")))
         self.assertTrue(is_away(_v0983_row(island="", away="Tower")))

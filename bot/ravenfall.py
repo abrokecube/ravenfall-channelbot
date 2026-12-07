@@ -208,6 +208,58 @@ class Character:
             skill = Skills.Health
         return self._skill_dict[skill]
 
+    def place_text(self) -> str:
+        """Where the character is away from the islands, for `!character`: "in a
+        dungeon", "on tower floor 3", "in the tower town", "on Ravebridge", ... or ""."""
+        if self.in_onsen:
+            return "in the onsen"
+        if self.in_tower:
+            if self.in_tower_town:
+                return "in the tower town"
+            if self.tower_floor:
+                return f"on tower floor {self.tower_floor:,}"
+            return "in the tower"
+        if self.in_dungeon:
+            return "in a dungeon"
+        if self.in_duel:
+            return "in a duel"
+        if self.in_arena:
+            return "in the arena"
+        if self.in_raid:
+            return "in a raid"
+        if self.in_ravebridge:
+            return "on Ravebridge"
+        return ""
+
+    def combat_text(self) -> str:
+        """The v0.9.8.3a combat columns: "1,234 DPS · Session: 5.6M damage, 42 kills,
+        biggest hit 3,400", or "" when the character hasn't fought this session."""
+        if not self.has_combat_columns:
+            return ""
+        now = " · ".join(x for x in (
+            f"{self.dps:,.0f} DPS" if self.dps >= 1 else "",
+            f"{self.hps:,.0f} HPS" if self.hps >= 1 else "",
+        ) if x)
+        session = ", ".join(x for x in (
+            f"{short_number(self.total_damage)} damage" if self.total_damage else "",
+            f"{short_number(self.total_healing)} healed" if self.total_healing else "",
+            f"{self.kills:,} {'kill' if self.kills == 1 else 'kills'}" if self.kills else "",
+            f"biggest hit {self.biggest_hit:,}" if self.biggest_hit else "",
+        ) if x)
+        return " · ".join(x for x in (now, f"Session: {session}" if session else "") if x)
+
+
+def short_number(value: float) -> str:
+    """1,234 up to 9,999, then 12.3K, 4.56M, 7.89B."""
+    if abs(value) < 10_000:
+        return f"{value:,.0f}"
+    for size, suffix in ((1e9, "B"), (1e6, "M"), (1e3, "K")):
+        # 999,999 is 1M, not 1e+03K
+        if abs(value) >= size * 0.9995:
+            return f"{value / size:.3g}{suffix}"
+    return f"{value:,.0f}"
+
+
 async def get_ravenfall_query(url: str, query: str, timeout: int = 5) -> Any | None:
     try:
         r = await get_session().get(f"{url}/{query}", timeout=aiohttp.ClientTimeout(total=timeout))

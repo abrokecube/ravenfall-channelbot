@@ -164,6 +164,7 @@ class RFRestartTask:
             "dungeon": f"{action} postponed due to dungeon.",
             "dungeon_prep": f"{action} postponed due to dungeon being prepared.",
             "raid": f"{action} postponed due to raid.",
+            "tower": f"{action} postponed due to a tower boss fight.",
             "error": f"{action} postponed due to an error while checking Ravenfall status.",
             "peer_busy": f"{action} postponed; waiting for another town to be ready.",
         }
@@ -173,6 +174,7 @@ class RFRestartTask:
             "dungeon": "dungeon",
             "dungeon_prep": "dungeon being prepared",
             "raid": "raid",
+            "tower": "tower boss fight",
             "error": "error checking status",
             "peer_busy": "waiting for another town",
         }
@@ -204,6 +206,8 @@ class RFRestartTask:
                         event_type = "dungeon"
                     elif self.channel.event == RFChannelEvent.RAID and self.channel.raid["players"] > 0:
                         event_type = "raid"
+                    elif self.channel.tower_boss_attempt():
+                        event_type = "tower"
                     # These only matter to a game that has to log back in
                     if not self.shutting_down:
                         if not self.manager.ravennest_is_online:

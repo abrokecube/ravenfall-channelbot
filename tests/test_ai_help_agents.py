@@ -74,7 +74,7 @@ from bot.commands.event_manager import EventManager
 from bot.commands.events import TwitchMessageEvent
 from bot.commands.global_context import GlobalContext
 from bot.config import Settings
-from bot.streamquests import RunningQuest, StreamQuestOffer
+from bot.streamquests import Bounty, RunningQuest, StreamQuestOffer
 from database.models import Base, User
 from tests.ai_help_fakes import ScriptedClient, calls, text
 from tests.async_case import AsyncTestCase
@@ -2146,6 +2146,9 @@ class FakeTown:
     async def read_stream_quests(self):
         return [StreamQuestOffer(1, "Defeat 10 dungeon bosses", "dungeon", 10, 30)], RunningQuest("Chop trees", "chop", 500, 120, 12)
 
+    async def read_bounties(self):
+        return [Bounty("Catch 200 fish", "Catch 200 fish", 200, 50, "500 coins")]
+
 
 class FakeManager:
     def __init__(self, *towns):
@@ -2293,6 +2296,7 @@ class DataAgentTests(AsyncTestCase):
         quests = await agent.get_stream_quests("town1")
         self.assertIn("Running: Chop trees (120/500, 12 min left)", quests)
         self.assertIn("Offer 1: Defeat 10 dungeon bosses (30 min)", quests)
+        self.assertIn("Bounty: Catch 200 fish (50/200), reward: 500 coins", quests)
         enum = lambda n: SimpleNamespace(name=n)  # noqa: E731
         sword = SimpleNamespace(
             name="Rune Sword", type=enum("TwoHandedSword"), category=enum("Weapon"), level=60,

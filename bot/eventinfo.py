@@ -14,6 +14,11 @@ as towns still on an older game don't have them.
 `EventInfo.update()` takes each game message by its `definitions.yaml` key and
 its named arguments. The text builders fall back to the query alone when the
 bot missed the announcements (it was restarted during the event).
+
+v0.9.8.3a also has the `tower` table (the stream's climb) and the `ravebridge`
+table, which `tower_text()` and `ravebridge_text()` describe for `!event`, and
+`gate.phase`, `gate.red`, `gate.redsecondsleft` and `gate.racesecondsleft`,
+which say when a gate is still loading and how long its clocks have left.
 """
 from __future__ import annotations
 
@@ -66,6 +71,13 @@ def _text(value: Any) -> str | None:
         return None
     value = str(value).strip()
     return value or None
+
+
+def _float(value: Any) -> float | None:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
 
 
 def _capitalize(text: str) -> str:
@@ -262,8 +274,39 @@ def guardian_health(row: Mapping[str, Any] | None) -> str | None:
     return f"{health:,}/{max_health:,} ({health / max_health:.1%})"
 
 
+def gate_row(dungeon: Mapping[str, Any] | None) -> Mapping[str, Any]:
+    """The `gate.*` columns of a dungeon row (v0.9.8.3a), or {}."""
+    row = (dungeon or {}).get("gate")
+    return row if isinstance(row, Mapping) else {}
+
+
+def gate_loading(dungeon: Mapping[str, Any] | None) -> bool:
+    """A gate whose place is still loading (v0.9.8.3a).
+
+    It has no enemies until its place is filled, so without `gate.phase` the
+    dungeon row looks like no event at all.
+    """
+    return bool(dungeon and dungeon.get("isgate") and gate_row(dungeon).get("phase") == "Loading")
+
+
 def gate_name(gate: GateInfo | None, dungeon: Dungeon) -> str:
     return (gate.name if gate else None) or dungeon.get("name") or "A gate"
+
+
+def gate_loading_text(gate: GateInfo | None, dungeon: Dungeon) -> str:
+    return f"GATE: {gate_name(gate, dungeon)} is being prepared..."
+
+
+def gate_is_red(gate: GateInfo | None, dungeon: Mapping[str, Any] | None) -> bool:
+    return bool((gate is not None and gate.red) or gate_row(dungeon).get("red"))
+
+
+def red_seconds_left(dungeon: Mapping[str, Any], elapsed: float) -> float:
+    """The game's own red gate clock (v0.9.8.3a), else worked out from the elapsed time."""
+    left = _float(gate_row(dungeon).get("redsecondsleft"))
+    if left is None:
+        left = RED_GATE_SECONDS - elapsed
+    return max(0.0, left)
 
 
 def gate_waiting_text(gate: GateInfo | None, dungeon: Dungeon) -> str:
@@ -281,11 +324,16 @@ def gate_waiting_text(gate: GateInfo | None, dungeon: Dungeon) -> str:
 
 
 def gate_progress(gate: GateInfo | None, dungeon: Dungeon | None = None) -> str | None:
+    # The game's own progress line ("Wave 2 of 3", "Room 1 of 4, 3:12"), v0.9.8.3a.
+    # It also says what the goal adds: the race's clock, the vault's chests, the
+    # lost villager's health.
+    game_progress = _text((dungeon or {}).get("progress"))
     if gate is None:
-        # The game's own progress line ("Wave 2 of 3", "Room 1 of 4, 3:12"), v0.9.8.3a.
-        return _text((dungeon or {}).get("progress"))
+        return game_progress
     if gate.guardian_phase:
         return f"Guardian: {gate.guardian}" if gate.guardian else "Guardian"
+    if game_progress:
+        return game_progress
     if gate.wave and gate.waves:
         return f"Wave {gate.wave}/{gate.waves}"
     if gate.goal_kind and gate.goal_kind != GOAL_WAVES:
@@ -293,7 +341,12 @@ def gate_progress(gate: GateInfo | None, dungeon: Dungeon | None = None) -> str 
     return None
 
 
-def gate_goal_state(gate: GateInfo | None, elapsed: float) -> str | None:
+def gate_goal_state(
+    gate: GateInfo | None, elapsed: float, dungeon: Mapping[str, Any] | None = None,
+    progress_shown: bool = False,
+) -> str | None:
+    """How the goal stands. With `progress_shown` the game's progress line is in
+    the text already, with the race's clock and the villager's health."""
     if gate is None:
         return None
     if gate.goal_kind == GOAL_RACE:
@@ -301,12 +354,16 @@ def gate_goal_state(gate: GateInfo | None, elapsed: float) -> str | None:
             return "Race: won"
         if gate.race_result == "lost":
             return "Race: lost"
-        if gate.race_seconds:
+        if progress_shown:
+            return None
+        left = _float(gate_row(dungeon).get("racesecondsleft"))  # v0.9.8.3a
+        if left is None and gate.race_seconds:
             left = gate.race_seconds - elapsed
+        if left is not None:
             return f"Race: {format_seconds(max(0, left))} left" if left > 0 else "Race: lost"
     elif gate.goal_kind == GOAL_VAULT and gate.vault_open:
         return "Vault: open"
-    elif gate.escort_state:
+    elif gate.escort_state and not (progress_shown and gate.escort_state != "saved"):
         who = gate.escort_name or "the villager"
         return f"Escort: {who} {gate.escort_state}"
     return None
@@ -316,12 +373,14 @@ def gate_running_text(gate: GateInfo | None, dungeon: Dungeon, time_limit: int) 
     """A gate the players are in."""
     elapsed = dungeon["elapsed"]
     parts = [f"GATE: {gate_name(gate, dungeon)}"]
-    if progress := gate_progress(gate, dungeon):
+    progress = gate_progress(gate, dungeon)
+    if progress:
         parts.append(progress)
     in_guardian_fight = dungeon.get("inbossfight", gate.guardian_phase if gate else False)
     if in_guardian_fight and (health := guardian_health(dungeon)):
         parts.append(f"Guardian HP: {health}")
-    if goal_state := gate_goal_state(gate, elapsed):
+    progress_shown = bool(progress) and progress == _text(dungeon.get("progress"))
+    if goal_state := gate_goal_state(gate, elapsed, dungeon, progress_shown):
         parts.append(goal_state)
     # The query's enemy total counts the guardian, its alive count does not,
     # and in a waves gate the total changes each wave: only the alive count
@@ -329,8 +388,8 @@ def gate_running_text(gate: GateInfo | None, dungeon: Dungeon, time_limit: int) 
     parts.append(f"Enemies: {dungeon['enemiesalive']:,}")
     parts.append(f"Players: {dungeon['playersalive']:,}/{dungeon['players']:,}")
     parts.append(f"Elapsed time: {format_seconds(elapsed)}")
-    if gate and gate.red:
-        parts.append(f"Time left: {format_seconds(max(0, RED_GATE_SECONDS - elapsed))}")
+    if gate_is_red(gate, dungeon):
+        parts.append(f"Time left: {format_seconds(red_seconds_left(dungeon, elapsed))}")
     else:
         parts.append(f"Time limit: {format_seconds(time_limit)}")
     return " – ".join(parts)
@@ -432,3 +491,93 @@ def break_available_message(brk: BreakInfo | None, raid: Raid) -> str:
     if raid["players"]:
         msg += f" {utils.pl2(raid['players'], 'player has', 'players have')} joined."
     return msg
+
+
+# The tower's phases (TowerManager.TowerPhase) with a boss attempt under way.
+TOWER_BOSS_PHASES = ("Countdown", "Fight")
+
+
+def _section(row: Mapping[str, Any] | None, name: str) -> Mapping[str, Any]:
+    value = (row or {}).get(name)
+    return value if isinstance(value, Mapping) else {}
+
+
+def tower_place(tower: Mapping[str, Any]) -> str:
+    """'Floor 2, part 4': the game's own label for the climb's part."""
+    if label := _text(tower.get("label")):
+        return label
+    floor, part = _int(tower.get("floor")) or 0, _int(tower.get("part")) or 0
+    if floor and part:
+        return f"Floor {floor}, part {part}"
+    return f"Floor {floor}" if floor else "The tower"
+
+
+def tower_boss_attempt(tower: Mapping[str, Any] | None) -> bool:
+    """Whether a tower boss attempt is called or being fought (v0.9.8.3a).
+
+    A restart would lose it: the countdown is a minute and the fight up to ten
+    (`Tower.BossCountdownSeconds`, `Tower.BossTimeLimitSeconds`). A countdown
+    counts with nobody on the floors yet, as players join during it.
+    """
+    if not isinstance(tower, Mapping):
+        return False
+    phase = tower.get("phase")
+    if phase == "Countdown":
+        return True
+    return phase == "Fight" and (_int(tower.get("playersonfloors")) or 0) > 0
+
+
+def tower_text(tower: Mapping[str, Any] | None) -> str | None:
+    """The stream's tower climb for `!event`, or None when there's nothing to say."""
+    if not isinstance(tower, Mapping):
+        return None
+    if tower.get("allcleared"):
+        return "TOWER: every floor is cleared"
+    phase = _text(tower.get("phase")) or ""
+    if phase in ("", "Closed"):
+        return None
+    on_floors = _int(tower.get("playersonfloors")) or 0
+    in_town = _int(tower.get("playersintown")) or 0
+    boss = _boss(tower)
+    kind = "Floor boss" if tower.get("isfloorboss") else "Boss"
+    level = _int(boss.get("combatlevel")) or _int(tower.get("level"))
+    parts = [f"TOWER: {tower_place(tower)}"]
+    seconds_left = _float(tower.get("secondsleft")) or 0
+    if phase in TOWER_BOSS_PHASES:
+        if guardian := _guardian(_text(boss.get("name")), level):
+            parts.append(f"{kind}: {guardian}")
+        if phase == "Countdown":
+            parts.append(f"Fight starts in {format_seconds(seconds_left)}")
+        else:
+            if health := guardian_health(tower):
+                parts.append(f"{kind} HP: {health}")
+            parts.append(f"Time left: {format_seconds(seconds_left)}")
+        parts.append(f"Players: {on_floors:,}")
+        return " – ".join(parts)
+    if guardian := _guardian(_text(boss.get("name")), level):
+        parts.append(f"Next {kind.lower()}: {guardian}")
+    players = ", ".join(p for p in (
+        f"{on_floors:,} on the floors" if on_floors else "",
+        f"{in_town:,} in town" if in_town else "",
+    ) if p)
+    if players:
+        parts.append(f"Players: {players}")
+    sigils = _section(tower, "sigils")
+    have, need = _int(sigils.get("have")) or 0, _int(sigils.get("need")) or 0
+    if need and have < need:
+        parts.append(f"Sigils: {have:,}/{need:,}")
+    return " – ".join(parts)
+
+
+def ravebridge_text(ravebridge: Mapping[str, Any] | None) -> str | None:
+    """Ravebridge while it's on (v0.9.8.3a `ravebridge` table), else None."""
+    if not isinstance(ravebridge, Mapping) or not ravebridge.get("active"):
+        return None
+    parts = ["RAVEBRIDGE"]
+    if hero := _text(ravebridge.get("hero")):
+        parts.append(f"Hero: {hero}")
+    parts.append(f"Players: {_int(ravebridge.get('players')) or 0:,}")
+    seconds_left = _float(ravebridge.get("secondsleft"))
+    if seconds_left is not None and seconds_left >= 0:
+        parts.append(f"Time left: {format_seconds(seconds_left)}")
+    return " – ".join(parts)

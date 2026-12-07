@@ -179,7 +179,14 @@ shared session), then to pastes.dev, when the configured pastebin fails.
 `update_events_routine` polls the `dungeon` and `raid` queries every second and
 sets `event`, `sub_event` and `event_text`. `RFChannelEvent` and `RFChannelSubEvent`
 in `bot/models.py` are the values. The restart task and the scroll queue both act on
-them.
+them. On a v0.9.8.3a game (its dungeon row has `isgate`, which sets
+`has_new_query_tables`) it also reads the `tower` table into `RFChannel.tower`. A
+tower boss countdown or fight holds a restart (`tower_boss_attempt`), and `!event`
+adds the climb and Ravebridge (`get_extra_event_texts`) after the gate or break.
+Older games answer the new tables with an error, so they aren't asked.
+
+Never query the `meters` table: reading it freezes the game. The `!ask` data
+agent's table allowlist leaves it out.
 
 v0.9.8 gates (dungeons) and breaks (raids) were not described by those queries
 before v0.9.8.3a: their boss columns read 0, and there were no columns for a
@@ -190,7 +197,11 @@ current gate and break, and the `GATE:` and `BREAK:` event text and notification
 are built from it and the query rows. From v0.9.8.3a the boss columns hold the
 guardian and the rows have `isgate`, `inbossfight`, `progress`, `isbreak` and
 `break.*`: those decide whether it's a gate or a break and when a gate's guardian
-fight (`DUNGEON_BOSS`) begins, and the text adds the guardian's health. On older
+fight (`DUNGEON_BOSS`) begins, and the text adds the guardian's health. A gate
+whose place is still loading (`gate.phase` is `Loading`) has no enemies yet, and
+is `DUNGEON_PREPARE`, so the scroll queue and restarts wait for it. The game's
+`progress` line and its `gate.redsecondsleft` and `gate.racesecondsleft` clocks
+take the place of the bot's own counting when they're there. On older
 games a gate's `DUNGEON_BOSS` comes from its guardian announcement, since nothing
 is alive between waves either. Without the announcements (the bot restarted
 during the event) the text uses the query alone.

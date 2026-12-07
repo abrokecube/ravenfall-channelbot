@@ -10,7 +10,7 @@ from shared_loc import shared_localization
 
 from bot import eventinfo
 from bot.eventinfo import EventInfo, parse_goal
-from bot.models import RFChannelSubEvent
+from bot.models import RFChannelEvent, RFChannelSubEvent
 from bot.ravenfallchannel import RFChannel
 
 LOC = shared_localization()
@@ -309,7 +309,101 @@ class QueryColumns(unittest.TestCase):
         )
 
 
-def make_town(dungeon=None, raid=None) -> RFChannel:
+class GateClocks(unittest.TestCase):
+    """v0.9.8.3a: the gate's clocks and phase come from the query."""
+
+    def test_loading_gate(self):
+        loading = gate_columns(enemies=0, enemiesalive=0, gate={"phase": "Loading"})
+        self.assertTrue(eventinfo.gate_loading(loading))
+        self.assertFalse(eventinfo.gate_loading(gate_columns(gate={"phase": "Waiting"})))
+        self.assertFalse(eventinfo.gate_loading(dungeon_row(enemies=0)))  # an older game
+        self.assertEqual(eventinfo.gate_loading_text(None, loading), f"GATE: {GATE} is being prepared...")
+
+    def test_red_clock_from_the_query(self):
+        row = gate_columns(started=True, elapsed=300, gate={"red": True, "redsecondsleft": 120.0})
+        self.assertTrue(eventinfo.gate_running_text(None, row, 900).endswith("Time left: 2m0s"))
+        # The announcement alone still counts down from the elapsed time.
+        info = opened_gate(red=True)
+        text = eventinfo.gate_running_text(info.gate, dungeon_row(started=True, elapsed=300), 900)
+        self.assertTrue(text.endswith("Time left: 10m0s"), text)
+
+    def test_race_clock_from_the_query(self):
+        info = opened_gate(goal="race the clock to its guardian (4:00)")
+        row = dungeon_row(started=True, elapsed=60, isgate=True, gate={"racesecondsleft": 90.0})
+        self.assertIn("Race: 1m30s left", eventinfo.gate_running_text(info.gate, row, 900))
+        # The game's progress line has the clock already: it isn't said twice.
+        row["progress"] = "Room 2 of 4, 1:30"
+        text = eventinfo.gate_running_text(info.gate, row, 900)
+        self.assertIn("– Room 2 of 4, 1:30 –", text)
+        self.assertNotIn("Race:", text)
+        feed(info, GATE_RACE_WON, "3:10")
+        self.assertIn("Race: won", eventinfo.gate_running_text(info.gate, row, 900))
+
+    def test_progress_line_beats_the_announced_waves(self):
+        info = opened_gate()
+        feed(info, GATE_WAVE, 1, 3)
+        text = eventinfo.gate_running_text(info.gate, gate_columns(started=True), 900)
+        self.assertIn("– Wave 2 of 3 –", text)
+        feed(info, GATE_GUARDIAN, "Jarl Rimebeard", 340)
+        self.assertIn("– Guardian: Jarl Rimebeard –", eventinfo.gate_running_text(info.gate, gate_columns(started=True), 900))
+
+
+def tower_row(**values):
+    row = {
+        "phase": "Open", "floor": 2, "part": 4, "step": 9, "steps": 60, "label": "Floor 2, part 4",
+        "name": "", "level": 120, "isfloorboss": False, "allcleared": False, "secondsleft": 0.0,
+        "playersonfloors": 5, "playersintown": 3, "town": "Kyo",
+        "sigils": {"have": 2, "need": 5},
+        "boss": {"name": "Grimtooth", "health": 0, "maxhealth": 0, "healthpercent": 0.0, "combatlevel": 0},
+    }
+    row.update(values)
+    return row
+
+
+class Tower(unittest.TestCase):
+    def test_climbing(self):
+        self.assertEqual(
+            eventinfo.tower_text(tower_row()),
+            "TOWER: Floor 2, part 4 – Next boss: Grimtooth (lvl 120) – Players: 5 on the floors, 3 in town – Sigils: 2/5",
+        )
+        self.assertNotIn("Sigils", eventinfo.tower_text(tower_row(sigils={"have": 5, "need": 5})))
+
+    def test_countdown_and_fight(self):
+        self.assertEqual(
+            eventinfo.tower_text(tower_row(phase="Countdown", secondsleft=40.0, playersonfloors=0, isfloorboss=True)),
+            "TOWER: Floor 2, part 4 – Floor boss: Grimtooth (lvl 120) – Fight starts in 40s – Players: 0",
+        )
+        fight = tower_row(phase="Fight", secondsleft=300.0, boss={
+            "name": "Grimtooth", "health": 500, "maxhealth": 2000, "healthpercent": 0.25, "combatlevel": 130})
+        self.assertEqual(
+            eventinfo.tower_text(fight),
+            "TOWER: Floor 2, part 4 – Boss: Grimtooth (lvl 130) – Boss HP: 500/2,000 (25.0%)"
+            " – Time left: 5m0s – Players: 5",
+        )
+
+    def test_nothing_to_say(self):
+        self.assertIsNone(eventinfo.tower_text(None))
+        self.assertIsNone(eventinfo.tower_text(tower_row(phase="Closed")))
+        self.assertEqual(eventinfo.tower_text(tower_row(allcleared=True)), "TOWER: every floor is cleared")
+
+    def test_boss_attempt_holds_a_restart(self):
+        self.assertTrue(eventinfo.tower_boss_attempt(tower_row(phase="Countdown", playersonfloors=0)))
+        self.assertTrue(eventinfo.tower_boss_attempt(tower_row(phase="Fight")))
+        self.assertFalse(eventinfo.tower_boss_attempt(tower_row(phase="Fight", playersonfloors=0)))
+        self.assertFalse(eventinfo.tower_boss_attempt(tower_row(phase="Open")))
+        self.assertFalse(eventinfo.tower_boss_attempt(None))
+
+
+class Ravebridge(unittest.TestCase):
+    def test_text(self):
+        self.assertIsNone(eventinfo.ravebridge_text({"active": False, "players": 0, "hero": "", "secondsleft": -1}))
+        self.assertEqual(
+            eventinfo.ravebridge_text({"active": True, "players": 8, "hero": "Bob", "secondsleft": 95.0}),
+            "RAVEBRIDGE – Hero: Bob – Players: 8 – Time left: 1m35s",
+        )
+
+
+def make_town(dungeon=None, raid=None, tower=None) -> RFChannel:
     town = RFChannel.__new__(RFChannel)
     town.channel_name = "town"
     town.rfloc = LOC
@@ -323,7 +417,7 @@ def make_town(dungeon=None, raid=None) -> RFChannel:
     town.update_events_routine_first_iteration = False
     town.event_notifications = True
     town.send_chat_message = mock.AsyncMock()
-    town.rows = {"dungeon": dungeon, "raid": raid}
+    town.rows = {"dungeon": dungeon, "raid": raid, "tower": tower, "ravebridge": None}
     town.get_query = mock.AsyncMock(side_effect=lambda q, *a, **k: town.rows[q.rsplit(" ", 1)[1]])
     for name in ("game_event_notification", "game_event_muted_ravenbot_notification",
                  "game_event_wake_ravenbot", "game_event_fetch_auto_raids"):
@@ -386,6 +480,26 @@ class Channel(AsyncTestCase):
         town.rows["dungeon"] = gate_columns(started=True, enemiesalive=0, inbossfight=True)
         await self.tick(town)
         self.assertEqual(town.sub_event, RFChannelSubEvent.DUNGEON_BOSS)
+
+    async def test_loading_gate_is_being_prepared(self):
+        # v0.9.8.3a: a loading gate has no enemies yet, and is still an event.
+        town = make_town(gate_columns(enemies=0, enemiesalive=0, gate={"phase": "Loading"}))
+        await self.tick(town)
+        self.assertEqual(town.event, RFChannelEvent.DUNGEON)
+        self.assertEqual(town.sub_event, RFChannelSubEvent.DUNGEON_PREPARE)
+        self.assertEqual(town.event_text, f"GATE: {GATE} is being prepared...")
+
+    async def test_tower_is_read_on_new_games_only(self):
+        town = make_town(gate_columns(), tower=tower_row(phase="Fight"))
+        await self.tick(town)
+        self.assertTrue(town.has_new_query_tables)
+        self.assertTrue(town.tower_boss_attempt())
+        self.assertEqual(await town.get_extra_event_texts(), [eventinfo.tower_text(tower_row(phase="Fight"))])
+        town = make_town(dungeon_row(), tower=tower_row(phase="Fight"))
+        await self.tick(town)
+        self.assertFalse(town.has_new_query_tables)
+        self.assertIsNone(town.tower)
+        self.assertNotIn("select * from tower", [c.args[0] for c in town.get_query.await_args_list])
 
     async def test_classic_raid_before_its_boss_is_up(self):
         town = make_town(raid=raid_row(isbreak=False))

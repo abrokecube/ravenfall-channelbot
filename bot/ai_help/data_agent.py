@@ -22,6 +22,7 @@ import ravenpy
 from sqlalchemy import func, select
 
 from bot import multichat_command
+from bot.streamquests import describe_bounty
 from bot.ai_help.client import OpenCodeGoClient, ToolError, describe_tool_exception, run_agent_loop
 from bot.ai_help.compaction import DATA_COMPACTION_PROMPT, DEFAULT_CONTEXT_LIMIT_TOKENS, ContextTracker
 from bot.ai_help.document import BORKEDBIN_MARKDOWN_GUIDE, DraftDocument, make_document_tool
@@ -45,8 +46,14 @@ QUERY_TIMEOUT = 5
 RAW_FIELD_CHARS = 1500
 PLAYER_NAME_RE = re.compile(r"^[A-Za-z0-9_]{1,25}$")
 TOWN_TABLES = ("session", "village", "multiplier", "dungeon", "raid", "ferry")
-EXTRA_TOWN_TABLES = ("islands", "redeemables")
+EXTRA_TOWN_TABLES = (
+    "islands", "redeemables",
+    # v0.9.8.3a. Never add "meters": reading it freezes the game.
+    "tower", "streamquest", "bounties", "ravebridge", "weather", "pets", "equipment",
+)
 ALL_TOWN_TABLES = TOWN_TABLES + EXTRA_TOWN_TABLES
+# Tables with a row per player, which `get_town_state` narrows to one player by this column.
+PLAYER_TABLE_COLUMNS = {"pets": "owner", "equipment": "player"}
 MONTH_NAMES = (
     "January", "February", "March", "April", "May", "June",
     "July", "August", "September", "October", "November", "December",
@@ -93,8 +100,10 @@ and game.item_value.
 Each JSON tool result is tagged [r1], [r2], ... in order; in compute you can read one by name
 (e.g. sorted(r2["players"], key=lambda p: p["level"])[:5]) instead of copying numbers by hand.
 You can look up managed towns (boosts, tiers, versions, desync, islands, town redeemables,
-dungeon/raid/ferry state), live town players (sorted by level, skill, or idle time, with skill exp),
-stream quests, town bot state (scroll queue, restart countdown, shared stock coins/items/scrolls,
+dungeon/raid/ferry state, the tower climb, Ravebridge, weather, battle pets out, worn equipment),
+live town players (sorted by level, skill, or idle time, with skill exp; where they are, tower
+floor, title, clan, pet, and session combat stats), stream quests and the streamer's bounties,
+town bot state (scroll queue, restart countdown, shared stock coins/items/scrolls,
 and the caller's own credit balance), RavenNest character profiles (all characters, skills/exp/enchants,
 training ETA/desync, equipment/sockets, status effects, auto-join/rested timers, clan, net worth,
 inspect links, and specific inventory item counts), item definitions and filtered item lists (stats,
@@ -394,7 +403,10 @@ def _player_summary(
 ) -> dict[str, Any]:
     stats = p.get("stats") or {}
     combat = stats.get("combatlevel") if isinstance(stats, dict) else None
-    flags = [flag for flag in ("sailing", "resting", "indungeon", "inraid", "inarena", "induel") if p.get(flag)]
+    flags = [flag for flag in (
+        "sailing", "resting", "indungeon", "inraid", "inarena", "induel",
+        "intower", "intowertown", "inravebridge",  # v0.9.8.3a
+    ) if p.get(flag)]
     out: dict[str, Any] = {
         "name": p.get("name"),
         "training": p.get("training"),
@@ -444,6 +456,17 @@ def _player_snapshot(p: dict[str, Any]) -> dict[str, Any]:
     })
     if skill_details:
         out["skill_details"] = skill_details
+    # v0.9.8.3a columns; older games don't have them.
+    for key, column in (("away", "away"), ("tower_floor", "towerfloor"), ("title", "title"), ("clan", "clan")):
+        if p.get(column):
+            out[key] = p[column]
+    pet = p.get("pet")
+    if isinstance(pet, dict) and pet.get("name"):
+        out["pet"] = {k: pet.get(k) for k in ("name", "species", "level")}
+    combat = p.get("combat")
+    if isinstance(combat, dict) and any(combat.values()):
+        # dps/hps are now (0 after 10 s without fighting); the rest is this session
+        out["combat"] = {k: (round(v, 1) if isinstance(v, float) else v) for k, v in combat.items()}
     return out
 
 
@@ -954,9 +977,13 @@ class DataAgent:
 
         return list(await asyncio.gather(*(one(t) for t in self._towns())))
 
-    async def get_town_state(self, channel: str, tables: list[str] | None = None) -> dict[str, Any]:
-        """One town's PipeSQL tables (default: session/village/multiplier/dungeon/raid/ferry; optional: islands, redeemables)."""
+    async def get_town_state(
+        self, channel: str, tables: list[str] | None = None, player: str | None = None,
+    ) -> dict[str, Any]:
+        """One town's PipeSQL tables (default: session/village/multiplier/dungeon/raid/ferry; optional: the others in
+        ALL_TOWN_TABLES). `player` narrows pets and equipment to one player's rows."""
         town = self._town(channel)
+        player_name = _clean_name(player) if player else None
         if tables:
             selected: list[str] = []
             unknown: list[str] = []
@@ -976,8 +1003,16 @@ class DataAgent:
             chosen = tuple(selected)
         else:
             chosen = TOWN_TABLES
+        if "equipment" in chosen and not player_name:
+            raise ToolError("The equipment table has a row per item every player wears: pass player")
 
-        results = await asyncio.gather(*(self._query(town, f"select * from {table}") for table in chosen))
+        def query_for(table: str) -> str:
+            column = PLAYER_TABLE_COLUMNS.get(table)
+            if column and player_name:
+                return f"select * from {table} where {column} = '{player_name}'"
+            return f"select * from {table}"
+
+        results = await asyncio.gather(*(self._query(town, query_for(table)) for table in chosen))
         if all(value is None for value in results):
             raise ToolError(f"{town.channel_name}'s game didn't answer{_restarting_note(town)}")
         state: dict[str, Any] = {"channel": town.channel_name, "event": town.event_text}
@@ -1008,10 +1043,19 @@ class DataAgent:
         lines = []
         if running is not None:
             left = f", {running.minutes_left} min left" if running.minutes_left is not None else ""
-            lines.append(f"Running: {running.text} ({running.progress}/{running.amount}{left})")
+            helpers = ""
+            if running.helpers:
+                top = f", top helper {running.top_helper}" if running.top_helper else ""
+                helpers = f", {running.helpers} helpers{top}"
+            lines.append(f"Running: {running.text} ({running.progress}/{running.amount}{left}{helpers})")
         for offer in offers:
             lines.append(f"Offer {offer.slot}: {offer.text} ({offer.minutes} min)")
-        return "\n".join(lines) or "No stream quests are offered today."
+        if not lines:
+            lines.append("No stream quests are offered today.")
+        for bounty in await town.read_bounties() or ():
+            reward = f", reward: {bounty.reward}" if bounty.reward else ""
+            lines.append(f"Bounty: {describe_bounty(bounty)}{reward}")
+        return "\n".join(lines)
 
     async def get_town_players(
         self,
@@ -2059,13 +2103,19 @@ class DataAgent:
             Tool("list_towns", "Managed towns: player count, village boost/level/tier, live game version, desync, restarting state, and current event.",
                  {"type": "object", "properties": {}}, self.list_towns),
             Tool("get_town_state",
-                 "One town's live PipeSQL tables. Omit tables for session, village, multiplier, dungeon, raid, and ferry; pass tables to request specific ones including 'islands' (populations + level reqs) or 'redeemables' (town redeemable catalog).",
+                 "One town's live PipeSQL tables. Omit tables for session, village, multiplier, dungeon, raid, and ferry; "
+                 "pass tables to request specific ones: 'islands' (populations + level reqs), 'redeemables' (town redeemable catalog), "
+                 "'tower' (the stream's tower climb: floor/part, phase, boss, sigils, players on floors/in town), "
+                 "'streamquest' (the running stream quest, with helpers and reward), 'bounties' (the streamer's open bounties), "
+                 "'ravebridge', 'weather', 'pets' (battle pets out, one row each), "
+                 "'equipment' (what a player wears; needs player). Pass player to narrow pets/equipment to one player.",
                  {"type": "object", "properties": {
                      "channel": string,
                      "tables": {"type": "array", "items": {"type": "string", "enum": list(ALL_TOWN_TABLES)}},
+                     "player": string,
                  }, "required": ["channel"]},
                  self.get_town_state),
-            Tool("get_stream_quests", "Today's stream quest offers and the running stream quest in a town.",
+            Tool("get_stream_quests", "Today's stream quest offers, the running stream quest, and the streamer's open bounties in a town.",
                  {"type": "object", "properties": {"channel": string}, "required": ["channel"]}, self.get_stream_quests),
             Tool("get_town_players",
                  "Players in a town, optionally filtered by name substring and sorted by level_desc, idle_desc, or skill:<name> (returns that skill's level and experience).",
@@ -2077,7 +2127,7 @@ class DataAgent:
                      "limit": {"type": "integer"},
                  }, "required": ["channel"]},
                  self.get_town_players),
-            Tool("get_player_in_town", "A player's live in-town state (training, island, dungeon/raid/sailing, rested time, coins, skill levels & experience). Searches the caller's town first when channel is omitted.",
+            Tool("get_player_in_town", "A player's live in-town state (training, island, dungeon/raid/sailing/tower/Ravebridge, tower floor, title, clan, active pet, session combat stats like dps/total damage/kills, rested time, coins, skill levels & experience). Searches the caller's town first when channel is omitted.",
                  {"type": "object", "properties": {"username": string, "channel": string}, "required": ["username"]},
                  player_in_town),
             Tool("get_town_bot_state",

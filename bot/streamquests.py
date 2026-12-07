@@ -5,6 +5,10 @@ works on against a time limit, and RavenNest scales its target to the players in
 town. This module reads the offers from the game's reply and estimates how much of
 each target the town would reach in time. The game source says how each kind of
 quest is counted: see `StreamQuestManager` and `QuestTracker` in RavenNest.
+
+Since v0.9.8.3a the game's `streamquest` query table has the running quest and
+its `bounties` table the streamer's bounties, so a running quest is read
+without asking the game in chat. The offers still come from `!quest stream`.
 """
 
 from __future__ import annotations
@@ -98,6 +102,20 @@ class RunningQuest:
     amount: int
     progress: int
     minutes_left: Optional[int] = None
+    helpers: Optional[int] = None
+    """From the `streamquest` table only, like `top_helper`."""
+    top_helper: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class Bounty:
+    """One of the streamer's open bounties, a row of the `bounties` table (v0.9.8.3a)."""
+
+    name: str
+    text: str
+    amount: int
+    progress: int
+    reward: str = ""
 
 
 @dataclass(frozen=True)
@@ -149,8 +167,53 @@ def parse_running(message: Mapping[str, Any]) -> RunningQuest:
     return RunningQuest(text, offer.objective, _number(amount), _number(progress), minutes_left)
 
 
+def parse_running_row(row: Mapping[str, Any] | None) -> Optional[RunningQuest]:
+    """The quest in a `streamquest` table row (v0.9.8.3a), or None for no row."""
+    if not isinstance(row, Mapping) or not row.get("text"):
+        return None
+    text = str(row["text"])
+    minutes_left = row.get("minutesleft")
+    return RunningQuest(
+        text,
+        parse_offer(0, text, 0).objective,
+        _int_or(row.get("amount"), 0),
+        _int_or(row.get("progress"), 0),
+        None if minutes_left is None else _int_or(minutes_left, 0),
+        _int_or(row.get("helpers"), 0),
+        str(row.get("tophelper") or "") or None,
+    )
+
+
+def parse_bounties(rows: Any) -> list[Bounty]:
+    """The `bounties` table's rows (v0.9.8.3a): the streamer's open bounties."""
+    if isinstance(rows, Mapping):
+        rows = [rows]
+    if not isinstance(rows, list):
+        return []
+    out = []
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        text = str(row.get("text") or "")
+        out.append(Bounty(
+            name=str(row.get("name") or text),
+            text=text,
+            amount=_int_or(row.get("amount"), 0),
+            progress=_int_or(row.get("progress"), 0),
+            reward=str(row.get("reward") or ""),
+        ))
+    return out
+
+
 def _number(text: Any) -> int:
     return int(str(text).replace(",", ""))
+
+
+def _int_or(value: Any, default: int) -> int:
+    try:
+        return int(float(str(value).replace(",", "")))
+    except (TypeError, ValueError):
+        return default
 
 
 def is_working(player: Mapping[str, Any]) -> bool:
@@ -273,11 +336,30 @@ def describe_running(quest: RunningQuest) -> str:
     text = f"Running now: {quest.text} ({quest.progress:,}/{quest.amount:,})"
     if quest.minutes_left is not None:
         text += f", {quest.minutes_left} min left"
+    if quest.helpers:
+        text += f", {quest.helpers:,} {'helper' if quest.helpers == 1 else 'helpers'}"
+        if quest.top_helper:
+            text += f" (top: {quest.top_helper})"
     return text
 
 
-def format_quest_list(offers: Iterable[StreamQuestOffer], running: Optional[RunningQuest] = None) -> str:
-    """Today's offers for chat, on one line, with the running quest after them."""
+def describe_bounty(bounty: Bounty) -> str:
+    title = bounty.name if bounty.name == bounty.text or not bounty.text else f"{bounty.name}: {bounty.text}"
+    return f"{title} ({bounty.progress:,}/{bounty.amount:,})"
+
+
+def describe_bounties(bounties: Iterable[Bounty]) -> str:
+    """'Bounties: Catch 200 fish (50/200); ...', or '' for none."""
+    text = "; ".join(describe_bounty(b) for b in bounties)
+    return f"Bounties: {text}" if text else ""
+
+
+def format_quest_list(
+    offers: Iterable[StreamQuestOffer],
+    running: Optional[RunningQuest] = None,
+    bounties: Iterable[Bounty] = (),
+) -> str:
+    """Today's offers for chat, on one line, with the running quest and the bounties after them."""
     parts = [f"{offer.slot}. {offer.text} ({offer.minutes} min)" for offer in offers]
     if parts:
         parts[0] = f"Today's stream quests: {parts[0]}"
@@ -287,4 +369,6 @@ def format_quest_list(offers: Iterable[StreamQuestOffer], running: Optional[Runn
         parts.append("No stream quests left today")
     if running is not None:
         parts.append(describe_running(running))
+    if bounty_text := describe_bounties(bounties):
+        parts.append(bounty_text)
     return QUEST_LIST_SEPARATOR.join(parts)

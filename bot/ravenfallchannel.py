@@ -12,7 +12,7 @@ from datetime import timedelta, timezone
 from .models import (
     Player, Village, Dungeon, Raid, GameMultiplier, GameSession, Ferry,
     RavenBotMessage, RavenfallMessage, TownBoost, RFChannelEvent, RFChannelSubEvent,
-    ScrollType, QueuedScroll, parse_boost
+    ScrollType, QueuedScroll, TowerInfo, parse_boost
 )
 from .messagewaiter import MessageWaiter, RavenBotMessageWaiter, RavenfallMessageWaiter
 from .middleman import send_to_client, send_to_server, send_to_server_and_wait_response
@@ -39,11 +39,15 @@ from .streamquests import (
     RunningQuest,
     StreamQuestOffer,
     TownActivity,
+    Bounty,
     describe_offers,
+    describe_running,
     faster_offer,
     natural_wait_minutes,
+    parse_bounties,
     parse_offers,
     parse_running,
+    parse_running_row,
     pick_offer,
 )
 from .streamquests import logger as quest_logger
@@ -136,6 +140,14 @@ class RFChannel:
             - ravenfall_start_script (str, optional): Path to Ravenfall start script. Defaults to ''
             - clan_name (str, optional): The clan a failed !clan join points to. Defaults to 'hexahedrons'
     """
+
+    # The stream's tower climb, a row of the `tower` table (v0.9.8.3a), read
+    # with the dungeon and raid each second. None on older games.
+    tower: TowerInfo | None = None
+    # Whether the game has the v0.9.8.3a query tables (tower, streamquest,
+    # bounties, ravebridge, ...). Older games answer them with an error, which
+    # would be logged each time.
+    has_new_query_tables: bool = False
 
     @property
     def event_info(self) -> EventInfo:
@@ -853,7 +865,9 @@ class RFChannel:
         if self.sub_event == RFChannelSubEvent.DUNGEON_PREPARE:
             await asyncio.sleep(0.5)
             dungeon = self.dungeon
-            if (message is not None) and dungeon and dungeon['enemies'] < 48:
+            if (message is not None) and eventinfo.gate_loading(dungeon):
+                await message.reply("(Loading) Game is busy loading a new gate... (Use !event to check progress)")
+            elif (message is not None) and dungeon and dungeon['enemies'] < 48:
                 await message.reply(f"(Loading) Game is busy preparing a new dungeon... ({dungeon['enemies']}/49) (Use !event to check progress)")
         else:
             if message is None:
@@ -888,6 +902,34 @@ class RFChannel:
 
     async def get_query(self, query: str, timeout: int = 5, suppress_timeout_error: bool = False) -> Any:
         return await self.query_client.get(query, timeout, suppress_timeout_error)
+
+    async def get_one_row(self, table: str, timeout: int = 5, suppress_timeout_error: bool = False) -> dict | None:
+        """The row of a one-row table, which the game may send alone or in a list."""
+        row = await self.get_query(f"select * from {table}", timeout, suppress_timeout_error)
+        if isinstance(row, list):
+            row = row[0] if row else None
+        return row if isinstance(row, dict) else None
+
+    async def get_tower(self) -> TowerInfo | None:
+        """The stream's tower climb (v0.9.8.3a), or None."""
+        return await self.get_one_row("tower")
+
+    async def get_ravebridge(self) -> dict | None:
+        """Ravebridge (v0.9.8.3a): active, players, hero, secondsleft. None on older games."""
+        if not self.has_new_query_tables:
+            return None
+        return await self.get_one_row("ravebridge")
+
+    def tower_boss_attempt(self) -> bool:
+        """Whether a tower boss countdown or fight is under way, which a restart would lose."""
+        return eventinfo.tower_boss_attempt(self.tower)
+
+    async def get_extra_event_texts(self) -> list[str]:
+        """What `!event` adds after the gate or break: the tower climb and Ravebridge (v0.9.8.3a)."""
+        texts = [eventinfo.tower_text(self.tower)]
+        if self.has_new_query_tables and not self.is_restarting():
+            texts.append(eventinfo.ravebridge_text(await self.get_ravebridge()))
+        return [t for t in texts if t]
 
     def _ravenbot_is_muted(self):
         if not self.manager.middleman_enabled:
@@ -936,12 +978,16 @@ class RFChannel:
             self.event_text = "Ravenfall is restarting..."
             self.dungeon = None
             self.raid = None
+            self.tower = None
             async with self.channel_restart_lock:
                 return
         dungeon: Dungeon = await self.get_query("select * from dungeon")
         raid: Raid = await self.get_query("select * from raid")
         self.dungeon = dungeon
         self.raid = raid
+        if isinstance(dungeon, dict):
+            self.has_new_query_tables = 'isgate' in dungeon
+        self.tower = await self.get_tower() if self.has_new_query_tables else None
 
         old_sub_event = self.sub_event
 
@@ -949,7 +995,12 @@ class RFChannel:
         event = RFChannelEvent.NONE
         sub_event = RFChannelSubEvent.NONE
         info = self.event_info
-        if dungeon and dungeon.get('enemies'):
+        if eventinfo.gate_loading(dungeon):
+            # Its place has no enemies until it has loaded (v0.9.8.3a).
+            event_text = eventinfo.gate_loading_text(info.gate, dungeon)
+            event = RFChannelEvent.DUNGEON
+            sub_event = RFChannelSubEvent.DUNGEON_PREPARE
+        elif dungeon and dungeon.get('enemies'):
             dungeon_name = "DUNGEON"
             if dungeon.get("name", None):
                 dungeon_name = f"DUNGEON: {dungeon['name']}"
@@ -1257,12 +1308,39 @@ class RFChannel:
             return []
         return self.saved_stream_quest_offers
 
+    async def read_running_stream_quest(self) -> tuple[bool, RunningQuest | None]:
+        """Whether the `streamquest` table (v0.9.8.3a) answered, and the running quest in it.
+
+        (False, None) on older games and when the game didn't answer.
+        """
+        if not self.has_new_query_tables:
+            return False, None
+        rows = await self.get_query("select * from streamquest", 5, True)
+        if isinstance(rows, list):
+            rows = rows[0] if rows else {}
+        if not isinstance(rows, dict):
+            return False, None
+        return True, parse_running_row(rows)
+
+    async def read_bounties(self) -> list[Bounty] | None:
+        """The streamer's open bounties (v0.9.8.3a), or None on older games or if the game didn't answer."""
+        if not self.has_new_query_tables:
+            return None
+        rows = await self.get_query("select * from bounties", 5, True)
+        if rows is None:
+            return None
+        return parse_bounties(rows)
+
     async def read_stream_quests(self) -> tuple[list[StreamQuestOffer], RunningQuest | None] | None:
         """Today's offers and the running quest, or None if the game didn't answer.
 
         While a quest runs the game names only that quest, so the offers are the ones
-        saved earlier today, if any.
+        saved earlier today, if any. A running quest is read from the query
+        (v0.9.8.3a) when it can be, without asking the game in chat.
         """
+        answered, running = await self.read_running_stream_quest()
+        if answered and running is not None:
+            return self.get_saved_stream_quest_offers(), running
         reply = await self.get_stream_quest_reply()
         if reply is None:
             return None
@@ -1334,6 +1412,11 @@ class RFChannel:
             )
         if self.channel_restart_lock.locked() or self._restart_is_imminent():
             return skip("the town is restarting")
+        answered, running = await self.read_running_stream_quest()
+        if answered and running is not None:
+            quest_logger.info(f"{self.channel_name}: no offers to start, {describe_running(running)}")
+            await self.review_running_quest(running, skip)
+            return
         reply = await self.get_stream_quest_reply()
         if reply is None:
             return

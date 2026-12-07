@@ -17,7 +17,10 @@ from bot.message_templates import RavenBotTemplates
 from bot.ravenfallchannel import RFChannel
 from bot.models import QueuedScroll, ScrollType
 from bot.streamquests import (
+    Bounty,
     RunningQuest,
+    parse_bounties,
+    parse_running_row,
     TownActivity,
     completion_ratio,
     faster_offer,
@@ -660,9 +663,84 @@ class QuestList(RoutineTestCase):
     async def test_command_replies(self):
         cog = InfoCog.__new__(InfoCog)
         ctx = SimpleNamespace(message=SimpleNamespace(reply=mock.AsyncMock()))
-        town = SimpleNamespace(read_stream_quests=mock.AsyncMock(return_value=None))
+        town = SimpleNamespace(
+            read_stream_quests=mock.AsyncMock(return_value=None), read_bounties=mock.AsyncMock(return_value=None))
         await cog.streamquests(ctx, channel=town)
         ctx.message.reply.assert_awaited_once_with("The game didn't answer. Try again in a bit.")
+
+    async def test_command_adds_the_bounties(self):
+        cog = InfoCog.__new__(InfoCog)
+        ctx = SimpleNamespace(message=SimpleNamespace(reply=mock.AsyncMock()))
+        town = SimpleNamespace(
+            read_stream_quests=mock.AsyncMock(return_value=([], None)),
+            read_bounties=mock.AsyncMock(return_value=[Bounty("Fish fest", "Catch 200 fish", 200, 50)]),
+        )
+        await cog.streamquests(ctx, channel=town)
+        ctx.message.reply.assert_awaited_once_with(
+            "No stream quests left today ✦ Bounties: Fish fest: Catch 200 fish (50/200)")
+
+
+STREAMQUEST_ROW = {
+    "text": "Win 3 breaks", "objective": "raid", "amount": 3, "progress": 1, "percent": 0.33,
+    "minutesleft": 42, "timeleft": "41:10", "helpers": 6, "tophelper": "Ada", "reward": "some coins",
+}
+
+
+class QueryTables(RoutineTestCase):
+    """v0.9.8.3a: the running quest and the bounties come from the query."""
+
+    def make_town(self, players, rows=None):
+        town = super().make_town(players)
+        town.has_new_query_tables = True
+        rows = rows or {}
+        town.get_query = mock.AsyncMock(side_effect=lambda q, *a, **k: rows.get(q.rsplit(" ", 1)[1]))
+        return town
+
+    def test_rows(self):
+        self.assertEqual(
+            parse_running_row(STREAMQUEST_ROW),
+            RunningQuest("Win 3 breaks", "raid", 3, 1, 42, 6, "Ada"),
+        )
+        self.assertIsNone(parse_running_row({}))
+        self.assertIsNone(parse_running_row(None))
+        self.assertEqual(
+            parse_bounties([{"name": "", "text": "Catch 200 fish", "amount": 200, "progress": 50, "reward": "500 coins"}]),
+            [Bounty("Catch 200 fish", "Catch 200 fish", 200, 50, "500 coins")],
+        )
+        self.assertEqual(parse_bounties(None), [])
+        self.assertEqual(
+            format_quest_list([], parse_running_row(STREAMQUEST_ROW), parse_bounties([{"text": "Catch 200 fish", "amount": 200, "progress": 50}])),
+            "The game doesn't list today's stream quests while one is running, and I haven't seen them today"
+            " ✦ Running now: Win 3 breaks (1/3), 42 min left, 6 helpers (top: Ada) ✦ Bounties: Catch 200 fish (50/200)",
+        )
+
+    async def test_running_quest_is_read_without_asking_in_chat(self):
+        town = self.make_town([], {"streamquest": STREAMQUEST_ROW})
+        send = mock.AsyncMock()
+        with mock.patch.object(ravenfallchannel, "send_to_server_and_wait_response", send):
+            offers, running = await town.read_stream_quests()
+        send.assert_not_awaited()
+        self.assertEqual(running.helpers, 6)
+        self.assertEqual(offers, [])
+
+    async def test_no_running_quest_asks_for_the_offers(self):
+        town = self.make_town([], {"streamquest": None})
+        quests = await QuestList.read(self, town, offers_reply("1. Chop 1,200 wood (60 min)"))
+        self.assertEqual(len(quests[0]), 1)
+
+    async def test_routine_reviews_the_queried_quest(self):
+        town = self.make_town([player("Fishing")], {"streamquest": STREAMQUEST_ROW})
+        await self.tick(town, self.offers("1. Catch 300 fish (60 min)"))
+        self.send.assert_not_awaited()
+        self.assertEqual(town.watched_stream_quest.text, "Win 3 breaks")
+        town.send_chat_message.assert_not_awaited()
+
+    async def test_older_games_are_not_queried(self):
+        town = self.make_town([player("Fishing")])
+        town.has_new_query_tables = False
+        self.assertEqual(await town.read_running_stream_quest(), (False, None))
+        self.assertIsNone(await town.read_bounties())
+        town.get_query.assert_not_awaited()
 
 
 class Template(unittest.TestCase):
