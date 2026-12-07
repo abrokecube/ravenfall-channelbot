@@ -103,6 +103,12 @@ SCALE_COMMAND_TTL = 30  # Seconds a !big/!small chat message is remembered
 SCALE_CHAT_WAIT = 1.5  # Seconds RavenBot's scale message waits for its chat message
 CLAN_SUGGEST_DELAY = 2  # Seconds after a failed !clan join before suggesting the town's clan
 MAX_SCROLL_QUEUE_FAILURES = 5  # Consecutive failed scroll uses before the whole queue is refunded
+# Seconds a queued scroll waits for its raid or dungeon. A game that loads a
+# dungeon answers no queries and sends its reply late, so while it hasn't
+# answered a query since the scroll was sent the wait goes on up to the max.
+SCROLL_USE_WAIT = 10
+SCROLL_USE_MAX_WAIT = 90
+SCROLL_USE_HOLD = 30  # Seconds the queue waits for the queries to show a scroll the game said it used
 
 STREAM_QUEST_LEVEL_WINDOW_SECONDS = 60 * 60
 STREAM_QUEST_CHECK_SECONDS = 60
@@ -261,6 +267,9 @@ class RFChannel:
         self.scroll_queue: deque[QueuedScroll] = deque()
         self.scroll_queue_failures = 0
         self.scroll_in_use: QueuedScroll | None = None  # Queue head the routine is currently trying to use
+        self.scroll_queue_hold_until: float = 0.0  # time.monotonic() before which no scroll is sent
+        self.events_known: bool = True  # Whether the last event queries were answered
+        self.events_answered_at: float = 0.0  # time.monotonic() at which the last answered event queries were sent
         self.next_stream_quest_check: float = time.time() + STREAM_QUEST_CHECK_SECONDS
         self.scroll_uses: deque[float] = deque(maxlen=200)
         self.saved_stream_quest_offers: list[StreamQuestOffer] = []
@@ -1007,10 +1016,16 @@ class RFChannel:
             self.tower = None
             async with self.channel_restart_lock:
                 return
+        queried_at = time.monotonic()
         dungeon: Dungeon = await self.get_query("select * from dungeon")
         raid: Raid = await self.get_query("select * from raid")
         self.dungeon = dungeon
         self.raid = raid
+        # The game answers no queries while it loads a dungeon, so then the
+        # event below reads as none whatever is going on.
+        self.events_known = dungeon is not None and raid is not None
+        if self.events_known:
+            self.events_answered_at = queried_at
         if isinstance(dungeon, dict):
             self.has_new_query_tables = 'isgate' in dungeon
         self.tower = await self.get_tower() if self.has_new_query_tables else None
@@ -1561,6 +1576,12 @@ class RFChannel:
         if len(self.scroll_queue) == 0:
             self.scroll_queue_failures = 0
             return
+        if not self.events_known:
+            # The game isn't answering queries (it may be loading a dungeon), so
+            # whether an event is on is unknown.
+            return
+        if time.monotonic() < self.scroll_queue_hold_until:
+            return
         scrolls = await get_scroll_counts(self.channel_id)
         if scrolls['status'] != 200:
             logger.error(f"Failed to fetch scroll counts for {self.channel_name}: {scrolls.get('error')}")
@@ -1595,10 +1616,16 @@ class RFChannel:
             return
         self.scroll_in_use = next_scroll
         try:
+            sent_at = time.monotonic()
+            sent_wall = time.time()
             await send_multichat_command(command, "0", self.channel_name, self.channel_id, self.channel_name)
-            for _ in range(10):
+            for waited in range(1, SCROLL_USE_MAX_WAIT + 1):
                 await asyncio.sleep(1)
-                if self.event == expected_event:
+                used = bool(self.scroll_uses) and self.scroll_uses[-1] >= sent_wall
+                if self.event == expected_event or used:
+                    if self.event != expected_event:
+                        # The game said it used a scroll before its queries show the event
+                        self.scroll_queue_hold_until = time.monotonic() + SCROLL_USE_HOLD
                     self.scroll_queue_failures = 0
                     self.scroll_queue.popleft()
                     await self.save_scroll_queue()
@@ -1610,6 +1637,8 @@ class RFChannel:
                             TwitchCustomRewardRedemptionStatus.FULFILLED
                         )
                     return
+                if waited >= SCROLL_USE_WAIT and self.events_known and self.events_answered_at > sent_at:
+                    break
         finally:
             self.scroll_in_use = None
         self.scroll_queue_failures += 1

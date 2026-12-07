@@ -309,6 +309,8 @@ def make_town(manager: FakeManager, name: str, version: str, log: list, auth_fai
     town.channel_post_restart_lock = asyncio.Lock()
     town.sub_event = RFChannelSubEvent.NONE
     town.event = RFChannelEvent.NONE
+    town.events_known = True
+    town.scroll_queue_hold_until = 0.0
     town.dungeon = {"players": 0}
     town.raid = {"players": 0}
     town.fake_version = version

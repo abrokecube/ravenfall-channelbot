@@ -8,6 +8,7 @@ import asyncio
 import json
 import os
 import tempfile
+import time
 import unittest
 from collections import deque
 from pathlib import Path
@@ -335,6 +336,10 @@ class ScrollQueue(AsyncTestCase):
         town.restart_task = None
         town.event = ravenfallchannel.RFChannelEvent.NONE
         town.scroll_queue_failures = 0
+        town.scroll_queue_hold_until = 0.0
+        town.events_known = True
+        town.events_answered_at = 0.0
+        town.scroll_uses = deque()
         town.twitch = mock.Mock(update_redemption_status=mock.AsyncMock())
         town.scroll_queue.append(entry)
         return town
@@ -361,6 +366,64 @@ class ScrollQueue(AsyncTestCase):
         self.assertEqual(add_credits.await_args.args[1:3], ("5", 12))
         town.save_scroll_queue.assert_awaited()
         self.assertIn("refunded", town.send_chat_message.await_args.args[0])
+
+    async def use_scroll(self, town, on_second):
+        """Runs one tick that sends a scroll; `on_second(n)` plays the game after the nth second."""
+        send = mock.AsyncMock(return_value={"status": 200})
+        seconds = 0
+
+        async def sleep(_seconds):
+            nonlocal seconds
+            seconds += 1
+            await real_sleep(0)
+            on_second(seconds)
+
+        with (
+            mock.patch.object(ravenfallchannel, "send_multichat_command", send),
+            mock.patch("asyncio.sleep", sleep),
+        ):
+            await self.tick(town, self.counts(5))
+        return send, seconds
+
+    async def test_nothing_is_sent_while_the_game_answers_no_queries(self):
+        town = self.make_town(QueuedScroll(ScrollType.DUNGEON, None, None, "5", 20))
+        town.events_known = False
+        counts = self.counts(5)
+        await self.tick(town, counts)
+        counts.assert_not_awaited()
+        self.assertEqual(len(town.scroll_queue), 1)
+
+    async def test_a_dungeon_that_loads_slowly_gets_one_scroll(self):
+        town = self.make_town(QueuedScroll(ScrollType.DUNGEON, None, None, "5", 20))
+        town.scroll_queue.append(QueuedScroll(ScrollType.DUNGEON, None, None, "5", 20))
+
+        def game(second):
+            town.events_known = False  # loading the dungeon
+            if second == 21:
+                town.scroll_uses.append(time.time())
+
+        send, seconds = await self.use_scroll(town, game)
+        send.assert_awaited_once()
+        self.assertEqual(seconds, 21)
+        self.assertEqual(len(town.scroll_queue), 1)
+        self.assertEqual(town.scroll_queue_failures, 0)
+        # The queries don't show the dungeon yet, but the next scroll waits
+        town.events_known = True
+        counts = self.counts(5)
+        await self.tick(town, counts)
+        counts.assert_not_awaited()
+
+    async def test_a_scroll_the_game_ignores_fails_once_it_answers(self):
+        town = self.make_town(QueuedScroll(ScrollType.RAID, None, None, "5", 12))
+
+        def game(_second):
+            town.events_answered_at = time.monotonic()
+
+        send, seconds = await self.use_scroll(town, game)
+        send.assert_awaited_once()
+        self.assertEqual(seconds, ravenfallchannel.SCROLL_USE_WAIT)
+        self.assertEqual(town.scroll_queue_failures, 1)
+        self.assertEqual(len(town.scroll_queue), 1)
 
     async def test_failed_stock_check_keeps_the_queue(self):
         town = self.make_town(QueuedScroll(ScrollType.RAID, None, None, "5", 12))

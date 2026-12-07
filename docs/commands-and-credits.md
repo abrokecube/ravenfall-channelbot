@@ -370,12 +370,19 @@ already holds all the town's stock.
 `scroll_queue_routine` runs every second:
 
 1. Skips while `holding_scrolls` or a shutdown is active, during a restart, when a
-   restart is about to start, or during an event.
+   restart is about to start, or during an event. It also skips while the game
+   doesn't answer the event queries (`events_known`): a game loading a dungeon
+   answers none, so the event reads as none then.
 2. Checks stock with `get_scroll_counts`. A failed check keeps the queue. An empty
    stock removes the entry, refunds it with `_refund_scroll` and announces that.
-3. Sends `?rs` or `?ds` through multichat with user id `"0"`, then waits up to 10
-   seconds for the event to start.
-4. On success, pops the entry and fulfills the redemption. After
+3. Sends `?rs` or `?ds` through multichat with user id `"0"`, then waits for the
+   event to start or the game to say a scroll was used (`SCROLL_USE_KEYS`). It gives
+   up after `SCROLL_USE_WAIT` (10) seconds once a query sent after the scroll has
+   been answered, and otherwise after `SCROLL_USE_MAX_WAIT` (90): the game's reply
+   comes late while it loads a dungeon.
+4. On success, pops the entry and fulfills the redemption. When only the game's
+   message showed the scroll was used, the queue waits `SCROLL_USE_HOLD` (30)
+   seconds for the queries to show the event before the next scroll. After
    `MAX_SCROLL_QUEUE_FAILURES` failures in a row it refunds the whole queue through
    `remove_scrolls_from_queue(0)`.
 
