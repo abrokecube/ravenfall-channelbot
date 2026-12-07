@@ -232,11 +232,11 @@ class Character:
         return ""
 
     def combat_text(self) -> str:
-        """The v0.9.8.3a combat columns: "1,234 DPS · Session: 5.6M damage, 42 kills,
+        """The v0.9.8.3a combat columns: "1,234 DPS • Session: 5.6M damage, 42 kills,
         biggest hit 3,400", or "" when the character hasn't fought this session."""
         if not self.has_combat_columns:
             return ""
-        now = " · ".join(x for x in (
+        now = " • ".join(x for x in (
             f"{self.dps:,.0f} DPS" if self.dps >= 1 else "",
             f"{self.hps:,.0f} HPS" if self.hps >= 1 else "",
         ) if x)
@@ -246,7 +246,7 @@ class Character:
             f"{self.kills:,} {'kill' if self.kills == 1 else 'kills'}" if self.kills else "",
             f"biggest hit {self.biggest_hit:,}" if self.biggest_hit else "",
         ) if x)
-        return " · ".join(x for x in (now, f"Session: {session}" if session else "") if x)
+        return " • ".join(x for x in (now, f"Session: {session}" if session else "") if x)
 
 
 def short_number(value: float) -> str:

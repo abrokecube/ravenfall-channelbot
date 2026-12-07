@@ -89,7 +89,7 @@ class Uptime(CogTestCase):
             await self.run_command(f"{prefix}uptime")
             self.assertEqual(len(SENT), 1, f"{prefix}uptime should be one reply")
             text = SENT[0][0]
-            self.assertEqual(text, "Ravenfall uptime: 3h 12m · Bot uptime: 2d 4h")
+            self.assertEqual(text, "Ravenfall uptime: 3h 12m • Bot uptime: 2d 4h")
 
     async def test_offline_game_still_gives_bot_uptime(self):
         self.town.get_query.return_value = None

@@ -171,7 +171,7 @@ class InfoCog(Cog):
             include_zero=False,
         )
         if not isinstance(session, dict):
-            await ctx.message.reply(f"Ravenfall is offline · Bot uptime: {bot_uptime}")
+            await ctx.message.reply(f"Ravenfall is offline • Bot uptime: {bot_uptime}")
             return
         ravenfall_uptime = format_seconds(
             session['secondssincestart'],
@@ -180,7 +180,7 @@ class InfoCog(Cog):
             include_zero=False,
         )
         await ctx.message.reply(
-            f"Ravenfall uptime: {ravenfall_uptime} · Bot uptime: {bot_uptime}"
+            f"Ravenfall uptime: {ravenfall_uptime} • Bot uptime: {bot_uptime}"
         )
     
     @command(name="system")

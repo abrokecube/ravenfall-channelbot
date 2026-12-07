@@ -126,7 +126,7 @@ class QueryPlayerV0983Test(unittest.TestCase):
         char = Character(_v0983_row(combat={
             "dps": 1234.4, "hps": 0.0, "totaldamage": 5_600_000, "totalhealing": 0,
             "biggesthit": 3400, "biggestheal": 0, "kills": 42}))
-        self.assertEqual(char.combat_text(), "1,234 DPS · Session: 5.6M damage, 42 kills, biggest hit 3,400")
+        self.assertEqual(char.combat_text(), "1,234 DPS • Session: 5.6M damage, 42 kills, biggest hit 3,400")
         self.assertEqual(Character(_v0983_row()).combat_text(), "")
         self.assertEqual(Character(_row()).combat_text(), "")
 
