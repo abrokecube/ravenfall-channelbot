@@ -796,7 +796,7 @@ class OrchestratorTests(AsyncTestCase):
         client = ScriptedClient([
             calls(
                 ("document", {"action": "write", "title": "Items", "content": "| a |\n| --- |\n| 1 |"}),
-                ("document", {"action": "append", "content": "More details"}),
+                ("document", {"action": "edit", "old_text": "| 1 |", "new_text": "| 1 |\n\nMore details"}),
             ),
             text("Full list: {{document_url}}"),
         ])

@@ -53,7 +53,7 @@ CTX = AskContext(
 
 
 class DraftDocumentTests(unittest.TestCase):
-    def test_write_append_edit_read_and_clear(self) -> None:
+    def test_write_edit_read_and_clear(self) -> None:
         doc = DraftDocument()
         self.assertTrue(doc.is_empty())
         self.assertEqual(doc.read()["exists"], False)
@@ -64,8 +64,12 @@ class DraftDocumentTests(unittest.TestCase):
         self.assertFalse(doc.is_empty())
         self.assertEqual(doc.last_edited_by, "data")
 
-        app = doc.append("## Notes\n\n- Works on all islands.", agent="orchestrator")
-        self.assertEqual(app["version"], 2)
+        added = doc.edit(
+            old_text="| Pick | +5% |",
+            new_text="| Pick | +5% |\n\n## Notes\n\n- Works on all islands.",
+            agent="orchestrator",
+        )
+        self.assertEqual(added["version"], 2)
         self.assertIn("| Pick | +5% |\n\n## Notes", doc.content)
 
         edited = doc.edit(old_text="| Pick | +5% |", new_text="| Dragon Pick | +15% |", title="Best Mining Gear", agent="orchestrator")
@@ -82,13 +86,22 @@ class DraftDocumentTests(unittest.TestCase):
 
         sliced = doc.read(start_line=1, end_line=2)
         self.assertEqual(sliced["showing_lines"], "1-2")
-        self.assertEqual(sliced["content"], "# Mining Gear\n")
+        self.assertEqual(sliced["content"], "1: # Mining Gear\n2: ")
 
         cleared = doc.clear(agent="orchestrator")
         self.assertTrue(cleared["had_content"])
         self.assertEqual(cleared["version"], 4)
         self.assertTrue(doc.is_empty())
         self.assertEqual(doc.title, "")
+
+    def test_read_numbers_lines_and_edit_rejects_copied_numbers(self) -> None:
+        doc = DraftDocument()
+        __ = doc.write("# Gear\n\n- Pick\n- Axe")
+        self.assertEqual(doc.read()["content"], "1: # Gear\n2: \n3: - Pick\n4: - Axe")
+        self.assertEqual(doc.read(start_line=3)["content"], "3: - Pick\n4: - Axe")
+        with self.assertRaisesRegex(ToolError, "leave out the line numbers"):
+            __ = doc.edit(old_text="3: - Pick", new_text="- Dragon Pick")
+        self.assertEqual(doc.content, "# Gear\n\n- Pick\n- Axe")
 
     def test_edit_errors_and_replace_all_and_title_only(self) -> None:
         doc = DraftDocument()
@@ -125,7 +138,7 @@ class DraftDocumentTests(unittest.TestCase):
         self.assertEqual(doc.content, "valid")
 
         with self.assertRaises(ToolError):
-            __ = doc.append(too_big)
+            __ = doc.edit(old_text="valid", new_text=too_big)
         self.assertEqual(doc.content, "valid")
 
         big_but_valid = "\n".join(f"line {i}: " + ("a" * 80) for i in range(200))
@@ -139,7 +152,7 @@ class DraftDocumentTests(unittest.TestCase):
         __ = doc.write("initial", title="T0", agent="orchestrator", edit_token="tok-0")
         snap = doc.snapshot()
 
-        __ = doc.append("partial from data", agent="data", edit_token="tok-data")
+        __ = doc.edit(old_text="initial", new_text="initial\n\npartial from data", agent="data", edit_token="tok-data")
         self.assertIn("partial from data", doc.content)
 
         # Wrong token does not roll back.
@@ -327,14 +340,14 @@ class AgentDocumentIntegrationTests(AsyncTestCase):
     async def asyncTearDown(self) -> None:
         self.tmp.cleanup()
 
-    async def test_orchestrator_can_write_edit_append_and_uploads_only_at_end(self) -> None:
+    async def test_orchestrator_can_write_and_edit_and_uploads_only_at_end(self) -> None:
         paste = mock.AsyncMock(return_value="https://bin.example/final")
         upload_count_during_loop: list[int] = []
 
         client = ScriptedClient([
             calls(("document", {"action": "write", "title": "Items", "content": "# Items\n\n- Sword"})),
             calls(
-                ("document", {"action": "append", "content": "- Shield"}),
+                ("document", {"action": "edit", "old_text": "- Sword", "new_text": "- Sword\n- Shield"}),
                 ("document", {"action": "edit", "old_text": "- Sword", "new_text": "- Iron Sword"}),
             ),
             lambda _msgs: (upload_count_during_loop.append(paste.await_count) or text(f"Full list: {DOCUMENT_URL_PLACEHOLDER}")),
@@ -392,8 +405,9 @@ class AgentDocumentIntegrationTests(AsyncTestCase):
             "tiny": [
                 calls(("document", {"action": "read"})),
                 calls(("document", {
-                    "action": "append",
-                    "content": "| Item | Mining |\n| --- | --- |\n| Dragon Helm | +15% |",
+                    "action": "edit",
+                    "old_text": "Intro.",
+                    "new_text": "Intro.\n\n| Item | Mining |\n| --- | --- |\n| Dragon Helm | +15% |",
                 })),
                 text("Added the mining gear table to the draft document."),
             ],
@@ -445,7 +459,8 @@ class AgentDocumentIntegrationTests(AsyncTestCase):
                 text("Got it, skipping the table — Mining is Lv 50."),
             ],
             "tiny": [
-                calls(("document", {"action": "append", "content": "Partial stale table"})),
+                calls(("document", {"action": "edit", "old_text": "Base content",
+                                    "new_text": "Base content\n\nPartial stale table"})),
                 slow_data_step,
             ],
         })
@@ -470,7 +485,7 @@ class AgentDocumentIntegrationTests(AsyncTestCase):
         self.assertTrue(cancel_result["cancelled"])
         self.assertEqual(cancel_result["cancelled_tasks"], ["t1"])
         read_tool_msg = client.tool_results(6)[0]
-        self.assertEqual(read_tool_msg["content"], "Base content")
+        self.assertEqual(read_tool_msg["content"], "1: Base content")
         self.assertNotIn("Partial stale table", read_tool_msg["content"])
 
         self.assertIsNone(result.paste_url)

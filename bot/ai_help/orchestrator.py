@@ -249,7 +249,7 @@ How to answer:
 - Don't guess game mechanics or numbers that aren't in your notes, live data, or subagent results.
 - Long-form Markdown document (`document` tool): use only when the answer truly can't fit in chat
   (long lists, tables, multi-step guides). You (and your subagents) share one mutable draft
-  document — feel free to `write`, `append`, `edit`, `read`, or `clear` it as you work. Nothing is
+  document — feel free to `write`, `edit`, `read`, or `clear` it as you work. Nothing is
   uploaded until you send your final reply; include `{{document_url}}` in your short chat reply where
   you want the link (or omit it and the link will be appended automatically). If you decide you don't
   need to send the document, call `document(action='clear')` so no link is created. When a subagent

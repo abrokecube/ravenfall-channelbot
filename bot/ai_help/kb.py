@@ -32,6 +32,7 @@ from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 
 from bot.ai_help.client import ToolError
+from bot.ai_help.document import LINE_PREFIX_RE
 from bot.ai_help.types import Note, SearchHit, Tool, WriteResult
 
 logger = logging.getLogger(__name__)
@@ -267,6 +268,55 @@ class KBStore:
                 "sources": note.sources,
                 "body": body,
             }
+        return out
+
+    async def read_note_lines_for_tool(
+        self, path: str, start_line: int | None = None, end_line: int | None = None,
+    ) -> dict[str, Any]:
+        """One note for an agent that edits it: frontmatter plus the body's numbered lines.
+
+        Each body line is prefixed `N: ` like `src_read`, and `start_line` and
+        `end_line` page through a body longer than the read cap.
+        """
+        try:
+            note = await self.read_note(str(path))
+        except KBError as e:
+            return {"error": str(e)}
+        if note is None:
+            return {"error": "No such note"}
+        lines = note.body.splitlines()
+        total = len(lines)
+        start = max(1, int(start_line)) if start_line is not None else 1
+        end = min(total, int(end_line)) if end_line is not None else total
+        if end < start and start <= total:
+            raise KBError("end_line must be >= start_line")
+        shown: list[str] = []
+        size = 0
+        last = start - 1
+        for number in range(start, end + 1):
+            text = f"{number}: {lines[number - 1]}"
+            if size + len(text) > MAX_READ_CHARS:
+                break
+            shown.append(text)
+            size += len(text) + 1
+            last = number
+        out: dict[str, Any] = {
+            "path": note.path,
+            "title": note.title,
+            "summary": note.summary,
+            "stale": note.stale,
+            "stale_reason": note.meta.get("stale_reason"),
+            "game_version": note.meta.get("game_version"),
+            "updated_at": note.meta.get("updated_at"),
+            "locked": note.locked,
+            "sources": note.sources,
+            "total_lines": total,
+            "showing_lines": f"{start}-{last}",
+            "body": "\n".join(shown),
+        }
+        if last < end:
+            out["truncated"] = True
+            out["next_start_line"] = last + 1
         return out
 
     def index_text_sync(self) -> str:
@@ -565,6 +615,11 @@ class KBStore:
                 new = str(edit["new_text"])
                 count = body.count(old)
                 if count == 0:
+                    if LINE_PREFIX_RE.match(old):
+                        raise KBError(
+                            f"Edit {i}: old_text was not found in the note body. It starts with a line number "
+                            "like 'N: '; leave out the line numbers that kb_read adds"
+                        )
                     raise KBError(f"Edit {i}: old_text was not found in the note body; kb_read it and copy the text exactly")
                 if count > 1 and not edit.get("replace_all"):
                     raise KBError(

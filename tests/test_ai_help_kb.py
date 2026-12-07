@@ -249,6 +249,36 @@ class KBStoreTests(AsyncTestCase):
         self.assertIn("error", out["../x.md"])
         self.assertNotIn("game/4.md", out)
 
+    async def test_read_note_lines_numbers_and_pages_the_body(self):
+        from bot.ai_help import kb as kb_module
+
+        await self.write(body="Loot rolls once per boss.\n\nPity after 10 runs.")
+        out = await self.kb.read_note_lines_for_tool("game/dungeons.md")
+        self.assertEqual(out["title"], "Dungeon Loot")
+        self.assertEqual(out["summary"], "How dungeon loot is rolled.")
+        self.assertEqual(out["total_lines"], 3)
+        self.assertEqual(out["body"], "1: Loot rolls once per boss.\n2: \n3: Pity after 10 runs.")
+        self.assertNotIn("truncated", out)
+        page = await self.kb.read_note_lines_for_tool("game/dungeons.md", start_line=3)
+        self.assertEqual((page["showing_lines"], page["body"]), ("3-3", "3: Pity after 10 runs."))
+        self.assertEqual(await self.kb.read_note_lines_for_tool("game/missing.md"), {"error": "No such note"})
+
+        long_body = "\n".join(f"line {i} " + "x" * 60 for i in range(1, 401))
+        await self.write(body=long_body)
+        first = await self.kb.read_note_lines_for_tool("game/dungeons.md")
+        self.assertTrue(first["truncated"])
+        self.assertLessEqual(len(first["body"]), kb_module.MAX_READ_CHARS)
+        rest = await self.kb.read_note_lines_for_tool("game/dungeons.md", start_line=first["next_start_line"])
+        self.assertTrue(rest["body"].startswith(f"{first['next_start_line']}: line {first['next_start_line']} "))
+        self.assertNotIn("truncated", rest)
+
+    async def test_edit_rejects_old_text_copied_with_line_numbers(self):
+        from bot.ai_help.kb import KBError
+
+        await self.write()
+        with self.assertRaisesRegex(KBError, "leave out the line numbers"):
+            __ = await self.edit(edits=[{"old_text": "1: Loot rolls once", "new_text": "Loot rolls twice"}])
+
     async def test_append_feedback_writes_and_commits_outside_index(self):
         from bot.ai_help.kb import FEEDBACK_NAME, KBError, make_feedback_tool
         from bot.ai_help.client import ToolError

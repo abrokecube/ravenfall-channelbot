@@ -1,7 +1,7 @@
 """Mutable in-memory Markdown draft documents with deferred paste publishing.
 
-Agents (`Orchestrator`, `DataAgent`, `CodeResearcher`) write, append, edit, read,
-and clear a session-scoped `DraftDocument` freely with zero network side effects.
+Agents (`Orchestrator`, `DataAgent`, `CodeResearcher`) write, edit, read, and
+clear a session-scoped `DraftDocument` freely with zero network side effects.
 The draft is converted to a paste link (via `upload_to_bin(..., markdown=True)`)
 at most once, right when the final reply is ready to be sent to the user.
 
@@ -35,6 +35,8 @@ logger = logging.getLogger(__name__)
 MAX_DOCUMENT_BYTES = 64 * 1024
 MAX_TITLE_CHARS = 80
 MAX_READ_CHARS = 10_000
+# The `N: ` prefix `read` puts on each line, which a model may copy into old_text.
+LINE_PREFIX_RE = re.compile(r"^\d+: ")
 DOCUMENT_URL_PLACEHOLDER = "{{document_url}}"
 
 # Single braces too: models sometimes write `{document_url}`.
@@ -368,47 +370,6 @@ class DraftDocument:
             "version": version,
         }
 
-    def append(
-        self,
-        content: str,
-        *,
-        title: str | None = None,
-        agent: str | None = None,
-        edit_token: str | None = None,
-    ) -> dict[str, Any]:
-        """Append Markdown content to the end of the document (or create it if empty)."""
-        addition = str(content)
-        if not addition.strip():
-            raise ToolError("Pass non-empty content to append")
-        clean_title = normalize_title(title) if title is not None else None
-        with self._lock:
-            if not self._content:
-                combined = addition
-            elif self._content.endswith("\n\n") or addition.startswith("\n"):
-                combined = self._content + addition
-            elif self._content.endswith("\n"):
-                combined = self._content + "\n" + addition
-            else:
-                combined = self._content + "\n\n" + addition
-            size = self._check_size(combined)
-            if clean_title is not None:
-                self._title = clean_title
-            self._content = combined
-            self._version += 1
-            self._last_edited_by = agent
-            self._last_edit_token = edit_token
-            out_title = self._title
-            version = self._version
-            lines = len(combined.splitlines())
-        return {
-            "status": "ok",
-            "action": "append",
-            "title": out_title,
-            "bytes": size,
-            "lines": lines,
-            "version": version,
-        }
-
     def edit(
         self,
         *,
@@ -437,12 +398,17 @@ class DraftDocument:
 
         with self._lock:
             if not self._content.strip():
-                raise ToolError("Document is empty; use action='write' or action='append' first")
+                raise ToolError("Document is empty; use action='write' first")
             updated = self._content
             replacements = 0
             if has_text_edit:
                 occurrences = updated.count(old)
                 if occurrences == 0:
+                    if LINE_PREFIX_RE.match(old):
+                        raise ToolError(
+                            "old_text was not found in the document. It starts with a line number like 'N: '; "
+                            "leave out the line numbers that read adds"
+                        )
                     raise ToolError("old_text was not found in the document; call document(action='read') to inspect it")
                 if occurrences > 1 and not replace_all:
                     raise ToolError(
@@ -477,7 +443,11 @@ class DraftDocument:
         }
 
     def read(self, *, start_line: int | None = None, end_line: int | None = None) -> dict[str, Any]:
-        """Read the current draft document content (optionally sliced by 1-based line numbers)."""
+        """Read the current draft (optionally sliced by 1-based line numbers).
+
+        Each line of `content` is prefixed with its line number as `N: `, like
+        `src_read`. The prefixes aren't part of the document.
+        """
         with self._lock:
             if not self._content.strip():
                 return {"exists": False, "title": "", "version": self._version, "bytes": 0, "total_lines": 0}
@@ -496,7 +466,7 @@ class DraftDocument:
         elif end < start:
             raise ToolError("end_line must be >= start_line")
         else:
-            sliced = "\n".join(all_lines[start - 1 : end])
+            sliced = number_lines(all_lines[start - 1 : end], start)
             shown_range = f"{start}-{end}"
 
         truncated = False
@@ -536,6 +506,11 @@ class DraftDocument:
         }
 
 
+def number_lines(lines: list[str], start: int = 1) -> str:
+    """Join `lines` with each one prefixed `N: `, counting from `start`."""
+    return "\n".join(f"{n}: {line}" for n, line in enumerate(lines, start))
+
+
 def make_document_tool(
     doc: DraftDocument,
     *,
@@ -552,7 +527,7 @@ def make_document_tool(
         edit_token: Optional per-call token enabling rollback if the call is cancelled.
 
     Returns:
-        A `Tool` named `"document"` supporting `write`, `append`, `edit`, `read`, and `clear`.
+        A `Tool` named `"document"` supporting `write`, `edit`, `read`, and `clear`.
     """
     _ = transcript  # tool calls are already logged by run_agent_loop
 
@@ -579,18 +554,6 @@ def make_document_tool(
                 f"reply is sent. Reference it with {DOCUMENT_URL_PLACEHOLDER} in the chat reply."
             )
             return res
-        if act == "append":
-            if content is None:
-                raise ToolError("action='append' requires content")
-            res = doc.append(content, title=title, agent=agent, edit_token=edit_token)
-            warnings = lint_borkedbin_markdown(doc.content)
-            if warnings:
-                res["warnings"] = warnings
-            res["note"] = (
-                f"Draft updated (not uploaded yet). It will be converted to a paste link when the final "
-                f"reply is sent. Reference it with {DOCUMENT_URL_PLACEHOLDER} in the chat reply."
-            )
-            return res
         if act == "edit":
             res = doc.edit(
                 old_text=old_text,
@@ -608,7 +571,7 @@ def make_document_tool(
             return doc.read(start_line=start_line, end_line=end_line)
         if act == "clear":
             return doc.clear(agent=agent, edit_token=edit_token)
-        raise ToolError(f"Unknown document action {action!r}. Use one of: write, append, edit, read, clear.")
+        raise ToolError(f"Unknown document action {action!r}. Use one of: write, edit, read, clear.")
 
     description = (
         "Draft, inspect, edit, or discard the session's Markdown document for long answers (tables, lists, guides). "
@@ -622,11 +585,13 @@ def make_document_tool(
         "properties": {
             "action": {
                 "type": "string",
-                "enum": ["write", "append", "edit", "read", "clear"],
+                "enum": ["write", "edit", "read", "clear"],
                 "description": (
-                    "write: create/replace full document; append: add Markdown to the end; "
+                    "write: create/replace full document; "
                     "edit: replace old_text with new_text (and/or rename title); "
-                    "read: inspect current draft; clear: discard draft so no paste is created."
+                    "read: inspect current draft, each line prefixed with its number as 'N: ' (the prefix "
+                    "is not part of the text, so leave it out of old_text); "
+                    "clear: discard draft so no paste is created."
                 ),
             },
             "title": {
@@ -635,11 +600,11 @@ def make_document_tool(
             },
             "content": {
                 "type": "string",
-                "description": "Markdown text for action='write' or action='append' (max 64 KB total).",
+                "description": "Markdown text for action='write' (max 64 KB total).",
             },
             "old_text": {
                 "type": "string",
-                "description": "Exact existing text to replace for action='edit'.",
+                "description": "Exact existing text to replace for action='edit', without read's 'N: ' line prefixes.",
             },
             "new_text": {
                 "type": "string",

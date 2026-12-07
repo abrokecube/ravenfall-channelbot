@@ -653,7 +653,7 @@ class DocumentStateTests(AsyncTestCase):
         back = DraftDocument.from_state(json.loads(json.dumps(doc.to_state())))
         self.assertEqual((back.title, back.content, back.version), (doc.title, doc.content, doc.version))
         self.assertTrue(back.unchanged_since_publish())
-        __ = back.append("\nmore", agent="orchestrator")
+        __ = back.edit(old_text="Dragon pick", new_text="Dragon pick\nmore", agent="orchestrator")
         self.assertFalse(back.unchanged_since_publish())
         self.assertTrue(DraftDocument.from_state(None).is_empty())
 
@@ -670,7 +670,7 @@ class DocumentStateTests(AsyncTestCase):
         reply, url = await finalize_document_reply(reply="Fishing is level 50.", **common)
         self.assertEqual((reply, url), ("Fishing is level 50.", None))
         paste.assert_not_called()
-        __ = doc.append("\n| new | row |", agent="orchestrator")
+        __ = doc.edit(old_text="Dragon pick", new_text="Dragon pick\n\n| new | row |", agent="orchestrator")
         reply, url = await finalize_document_reply(reply=f"Updated: {DOCUMENT_URL_PLACEHOLDER}", **common)
         self.assertEqual((reply, url), ("Updated: https://bin/2", "https://bin/2"))
         self.assertTrue(doc.unchanged_since_publish())

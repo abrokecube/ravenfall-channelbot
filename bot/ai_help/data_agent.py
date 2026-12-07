@@ -122,7 +122,7 @@ state that the exact mechanic needs a code lookup.
 "my"/"me" means the caller; "this town" means the caller's channel.
 Shared Markdown document (`document` tool, when available): you share a mutable draft document with
 the orchestrator (it stays in memory and is only published when the orchestrator sends its final reply).
-You may `read`, `write`, `append`, or `edit` it when the live data is a large structured list or table
+You may `read`, `write`, or `edit` it when the live data is a large structured list or table
 (e.g. many items/gear rows, rankings, full multi-character breakdowns, long marketplace listings) or
 when the question asks to populate/update the document. For small answers that easily fit in Twitch
 chat, return plain text and do not touch the document. Do not call `clear` unless explicitly asked to

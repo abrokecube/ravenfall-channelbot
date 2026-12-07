@@ -490,7 +490,8 @@ class ManagerLevelTests(AsyncTestCase):
         class DocWritingAgent(StubDataAgent):
             async def run_conversation(self, messages, ctx, *, transcript=None, session_id=None,
                                        document=None, edit_token=None, drain_steer=None, max_steps=5):
-                __ = document.append("Partial stale table", agent="data", edit_token=edit_token)
+                __ = document.edit(old_text="Base content", new_text="Base content\n\nPartial stale table",
+                                   agent="data", edit_token=edit_token)
                 await asyncio.sleep(10)
                 return "never"
 
