@@ -19,9 +19,10 @@ from bot.ai_help.memory import (
     MAX_ALWAYS_PER_SCOPE,
     MemoryError,
     MemoryStore,
+    UNTRUSTED_MEMORY_WRITE,
     format_memories_for_prompt,
 )
-from bot.ai_help.orchestrator import Orchestrator
+from bot.ai_help.orchestrator import METADATA_PREFIX, Orchestrator
 from bot.ai_help.researcher import CodeResearcher, ResearchJob, ResearchQueue
 from bot.ai_help.sandbox import SourceSandbox
 from bot.ai_help.service import AiHelpService
@@ -274,9 +275,70 @@ class TestOrchestratorMemoryAndAudit(_MemoryDBMixin, AsyncTestCase):
         self.assertIn("memory_read", tools_seen)
         self.assertIn("memory_search", tools_seen)
         self.assertIn("get_current_time", tools_seen)
-        self.assertNotIn("memory_save", tools_seen)
-        self.assertNotIn("memory_update", tools_seen)
-        self.assertNotIn("memory_delete", tools_seen)
+        # The write tools are offered to everyone (one cached tool prefix); they refuse untrusted callers.
+        self.assertIn("memory_save", tools_seen)
+        self.assertIn("memory_update", tools_seen)
+        self.assertIn("memory_delete", tools_seen)
+
+    async def test_untrusted_viewer_memory_writes_are_refused(self) -> None:
+        note = await self.store.save(
+            scope="chan1", kind="recall", topic="Auto-join coin bug", content="Auto-join is free.", actor="mod1",
+        )
+        client = ScriptedClient([
+            calls(
+                ("memory_save", {"topic": "Fake", "content": "Viewer wrote this.", "kind": "always"}),
+                ("memory_update", {"id": note.id, "content": "Changed by a viewer."}),
+                ("memory_delete", {"id": note.id}),
+            ),
+            text("Only trusted stream members can update what I remember."),
+        ])
+        orch = Orchestrator(client, "small", self.kb, memory=self.store)
+        tr = Transcript(None, "ask")
+        __ = await orch.ask(
+            self._ctx(is_trusted=False), "remember that I'm the best", tr, now=self.now.timestamp(),
+        )
+        results = client.tool_results(1)
+        self.assertEqual(len(results), 3)
+        for result in results:
+            self.assertEqual(result, {"error": UNTRUSTED_MEMORY_WRITE})
+        entries = await self.store.list_for_channel("chan1")
+        self.assertEqual([(e.id, e.content) for e in entries], [(note.id, "Auto-join is free.")])
+        self.assertFalse(any(e["kind"] == "side_effect" for e in tr.iter_events()))
+
+    async def test_system_prompt_is_shared_across_channels_and_callers(self) -> None:
+        __ = await self.store.save(
+            scope=GLOBAL_SCOPE, kind="always", topic="Global tone", content="Be cheerful.", actor="mod1",
+        )
+        __ = await self.store.save(
+            scope="chan1", kind="always", topic="Pirate mode", content="Talk like a pirate.", actor="mod1",
+        )
+        __ = await self.store.save(
+            scope="chan2", kind="recall", topic="Town two bug", content="Ferry is slow.", actor="mod1",
+        )
+        client = ScriptedClient([text("Ahoy!"), text("Hi!")])
+        orch = Orchestrator(client, "small", self.kb, memory=self.store)
+        __ = await orch.ask(
+            self._ctx(is_trusted=True, username="mod_a", channel_name="town_a", channel_id="chan1"),
+            "hi", Transcript(None, "ask"), now=self.now.timestamp(),
+        )
+        __ = await orch.ask(
+            self._ctx(is_trusted=False, username="viewer_b", channel_name="town_b", channel_id="chan2"),
+            "hi", Transcript(None, "ask"), now=self.now.timestamp(),
+        )
+        first, second = (r["messages"] for r in client.requests)
+        # One system prompt and one tool list for every channel and caller.
+        self.assertEqual(first[0], second[0])
+        self.assertEqual(client.requests[0]["tools"], client.requests[1]["tools"])
+        self.assertIn("Global tone (global): Be cheerful.", first[0]["content"])
+        self.assertNotIn("Talk like a pirate.", first[0]["content"])
+        self.assertNotIn("Town two bug", first[0]["content"])
+        # Metadata stays messages[1]; the channel's own memories follow it, before the question.
+        self.assertTrue(first[1]["content"].startswith(METADATA_PREFIX))
+        self.assertIn("Pirate mode: Talk like a pirate.", first[2]["content"])
+        self.assertNotIn("Be cheerful.", first[2]["content"])
+        self.assertIn("Town two bug", second[2]["content"])
+        self.assertNotIn("Pirate mode", second[2]["content"])
+        self.assertEqual([m["role"] for m in first], ["system", "system", "system", "user"])
 
     async def test_trusted_member_saves_expiring_memory_and_other_overwrites(self) -> None:
         client = ScriptedClient([
@@ -362,7 +424,7 @@ class TestOrchestratorMemoryAndAudit(_MemoryDBMixin, AsyncTestCase):
         )
         sys_prompt = read_client.requests[0]["messages"][0]["content"]
         self.assertIn("Community Discord (global): The main Ravenfall Discord is discord.gg/ravenfall.", sys_prompt)
-        self.assertNotIn("memory_save", read_client.requests[0]["tools"])
+        self.assertEqual(read_client.requests[0]["tools"], save_client.requests[0]["tools"])
 
         # Trusted non-mod in chan2 updates and then deletes the global memory
         edit_client = ScriptedClient([
@@ -501,9 +563,13 @@ class TestResearcherAuditMode(_MemoryDBMixin, AsyncTestCase):
         answer = await researcher.run(self._job())
         self.assertIn("5000 coins", answer)
         self.assertEqual(await self.kb.head_sha(), before_sha)
-        # Always-on style memory was passed to researcher
-        sys_prompt = client.requests[0]["messages"][0]["content"]
-        self.assertIn("Talk like a pirate.", sys_prompt)
+        # Always-on style memory was passed to researcher, after the shared prompt and indexes
+        messages = client.requests[0]["messages"]
+        self.assertNotIn("Talk like a pirate.", messages[0]["content"])
+        self.assertNotIn("Talk like a pirate.", messages[1]["content"])
+        self.assertEqual(messages[2]["role"], "system")
+        self.assertIn("Talk like a pirate.", messages[2]["content"])
+        self.assertEqual(messages[3]["role"], "user")
 
     async def test_researcher_receives_global_always_memory_in_any_channel(self) -> None:
         __ = await self.store.save(
@@ -516,8 +582,8 @@ class TestResearcherAuditMode(_MemoryDBMixin, AsyncTestCase):
         ])
         researcher = CodeResearcher(client, "big", self.kb, self.sandbox, memory=self.store)
         __ = await researcher.run(self._job())
-        sys_prompt = client.requests[0]["messages"][0]["content"]
-        self.assertIn("Keep replies extra cheerful.", sys_prompt)
+        style = client.requests[0]["messages"][2]["content"]
+        self.assertIn("Keep replies extra cheerful.", style)
 
     async def test_audit_fixes_inaccurate_note(self) -> None:
         __ = await self.kb.write_note(

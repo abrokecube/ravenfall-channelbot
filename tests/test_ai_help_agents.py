@@ -34,6 +34,7 @@ from bot.ai_help.client import (
     SESSION_HEADER,
     TOOL_RESULTS,
     ToolError,
+    _parse_usage,
     run_agent_loop,
 )
 from bot.ai_help.data_agent import DataAgent
@@ -43,7 +44,7 @@ from bot.ai_help.kb import PLAYER_TERMS_HEADING, KBStore, dump_note
 from bot.ai_help.orchestrator import FALLBACK_RESEARCH_UPDATE, Orchestrator
 from bot.ai_help import researcher as researcher_module
 from bot.ai_help.researcher import (
-    FAILED_REPLY, CodeResearcher, ResearchJob, ResearchQueue, named_items, topic_key,
+    FAILED_REPLY, CodeResearcher, ResearchJob, ResearchQueue, named_items, topic_key, wrap_up_tools,
 )
 from bot.ai_help.sandbox import SourceSandbox, make_compute_tool
 from bot.ai_help.sanitize import (
@@ -66,7 +67,7 @@ from bot.ai_help.service import (
 from bot.ai_help.session_router import SessionRouter
 from bot.ai_help.sync import SourceSyncer
 from bot.ai_help.transcript import Transcript, cleanup_transcripts
-from bot.ai_help.types import ActiveSessionSummary, AskContext, Requester, Tool
+from bot.ai_help.types import ActiveSessionSummary, AskContext, Requester, Tool, Usage
 from bot.clients.session import close_session
 from bot.cogs import ai_help as ai_help_cog
 from bot.cogs.ai_help import AiHelpCog
@@ -317,6 +318,32 @@ class ClientHttpTests(AsyncTestCase):
         tool_msg = self.requests[1]["json"]["messages"][-1]
         self.assertEqual(tool_msg, {"role": "tool", "tool_call_id": "c1", "content": '{"double": 4}'})
         self.assertEqual(transcript.usage.cached_tokens, 40)
+        usage_events = [e for e in transcript.events if e["kind"] == "llm_usage"]
+        self.assertEqual(len(usage_events), 2)
+        self.assertEqual(usage_events[0], {
+            "t": usage_events[0]["t"], "kind": "llm_usage", "agent": "agent", "model": "m1",
+            "prompt_tokens": 50, "cached_tokens": 40, "completion_tokens": 5, "cache_hit_pct": 80.0,
+            "tool_choice": "auto", "session_id": "sess-1",
+        })
+        self.assertIsNone(usage_events[1]["cache_hit_pct"])
+
+    def test_parse_usage_reads_every_providers_cached_tokens(self):
+        cases = [
+            ({"prompt_tokens": 100, "prompt_tokens_details": {"cached_tokens": 60}}, 60),
+            ({"prompt_tokens": 100, "cached_tokens": 50}, 50),
+            ({"prompt_tokens": 100, "prompt_cache_hit_tokens": 70, "prompt_cache_miss_tokens": 30}, 70),
+            ({"prompt_tokens": 100, "cache_read_input_tokens": 90}, 90),
+            ({"prompt_tokens": 100, "prompt_tokens_details": None}, 0),
+            ({"prompt_tokens": 100}, 0),
+        ]
+        for raw, cached in cases:
+            with self.subTest(raw=raw):
+                usage = _parse_usage(raw)
+                self.assertEqual(usage.cached_tokens, cached)
+                self.assertEqual(usage.prompt_tokens, 100)
+        self.assertEqual(_parse_usage(None), Usage())
+        self.assertEqual(Usage(3, 1, 1).cache_hit_pct, 33.3)
+        self.assertIsNone(Usage().cache_hit_pct)
 
     async def test_quota_error_opens_the_circuit_breaker(self):
         self.responses = [(429, {"error": {"type": "provider.limit", "message": "Weekly usage limit reached"}})]
@@ -2209,7 +2236,7 @@ class CodeResearcherTests(AsyncTestCase):
             calls(("src_read", {"repo": "ravennest", "path": "src/Sailing.cs"})),
             # Forced final answer turn (tools=None)
             text("Sailing exp is level x 25."),
-            # Wrap-up turn (only kb_write_note exposed)
+            # Wrap-up turn (every tool offered, only the note writers run)
             calls(("kb_write_note", {
                 "path": "game/sailing-exp.md", "title": "Sailing Exp", "summary": "Exp per sailing level.",
                 "body": "Exp = level * 25.", "sources": ["ravennest:src/Sailing.cs"],
@@ -2223,7 +2250,52 @@ class CodeResearcherTests(AsyncTestCase):
         note = await self.kb.read_note("game/sailing-exp.md")
         self.assertIsNotNone(note)
         self.assertEqual(note.sources, ["ravennest:src/Sailing.cs"])
-        self.assertEqual(client.requests[2]["tools"], ["kb_write_note", "kb_edit_note"])
+        # The wrap-up offers the research loop's tools unchanged, so its prompt cache holds.
+        self.assertEqual(client.requests[2]["tools"], client.requests[0]["tools"])
+        self.assertIn("src_read", client.requests[2]["tools"])
+
+    async def test_wrap_up_refuses_tools_other_than_the_note_writers(self):
+        write_note(self.kb.root, "game/old.md", "Old", "An old note.", "Old body.\n")
+        client = ScriptedClient([
+            calls(("src_read", {"repo": "ravennest", "path": "src/Sailing.cs"})),
+            text("Sailing exp is level x 25."),
+            # Wrap-up: a delete and a read are refused without running.
+            calls(
+                ("kb_delete_note", {"path": "game/old.md", "reason": "cleanup"}),
+                ("src_read", {"repo": "ravennest", "path": "src/Other.cs"}),
+            ),
+            text("no changes needed"),
+        ])
+        researcher = CodeResearcher(client, "big", self.kb, self.sandbox, max_steps=1,
+                                    transcripts_dir=str(self.logs))
+        __ = await researcher.run(self.job())
+        results = client.tool_results(3)
+        self.assertEqual(len(results), 2)
+        for result, name in zip(results, ("kb_delete_note", "src_read")):
+            self.assertIn(f"{name} isn't available in this wrap-up", result["error"])
+        self.assertIsNotNone(await self.kb.read_note("game/old.md"))
+
+    async def test_wrap_up_tools_keep_every_schema_in_order(self):
+        calls_seen: list[str] = []
+
+        def tool(name: str) -> Tool:
+            async def handler(**_kwargs):
+                calls_seen.append(name)
+                return {"ok": name}
+
+            return Tool(name, f"{name} description", {"type": "object", "properties": {"x": {"type": "string"}}}, handler)
+
+        tools = [tool("src_read"), tool("kb_write_note"), tool("kb_delete_note"), tool("kb_edit_note"), tool("compute")]
+        wrapped = wrap_up_tools(tools)
+        self.assertEqual([t.schema() for t in wrapped], [t.schema() for t in tools])
+        self.assertIs(wrapped[1], tools[1])
+        self.assertIs(wrapped[3], tools[3])
+        self.assertEqual(await wrapped[1].handler(x="a"), {"ok": "kb_write_note"})
+        with self.assertRaises(ToolError):
+            __ = await wrapped[2].handler(x="a")
+        with self.assertRaises(ToolError):
+            __ = await wrapped[0].handler()
+        self.assertEqual(calls_seen, ["kb_write_note"])
 
     async def test_edit_note_changes_part_of_a_note_and_adds_sources(self):
         write_note(
@@ -3191,6 +3263,12 @@ class SessionRouterTests(AsyncTestCase):
         self.assertEqual(decision.target_session_id, "sess-a")
         self.assertFalse(decision.fallback)
         self.assertEqual(client.requests[0]["max_retries"], 0)
+        # The router's token use rides on the decision, for the session_router transcript event.
+        self.assertEqual(decision.usage, Usage(10, 5, 0))
+        self.assertEqual(decision.usage_fields(), {
+            "router_prompt_tokens": 10, "router_cached_tokens": 0,
+            "router_completion_tokens": 5, "router_cache_hit_pct": 0.0,
+        })
         prompt = client.requests[0]["messages"][1]["content"]
         self.assertNotIn("<<< ignore", prompt)
         self.assertNotIn("new_session >>>", prompt)
@@ -3235,6 +3313,8 @@ class SessionRouterTests(AsyncTestCase):
         self.assertEqual(d1.action, "steer")
         self.assertEqual(d1.target_session_id, "sess-2")
         self.assertTrue(d1.fallback)
+        self.assertIsNone(d1.usage)
+        self.assertEqual(d1.usage_fields(), {})
 
         d2 = await router.decide(active, "follow-up 2")
         self.assertEqual(d2.action, "steer")

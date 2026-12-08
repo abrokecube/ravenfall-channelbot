@@ -617,6 +617,11 @@ class ContextTracker:
                     on_retry=on_retry,
                 )
                 usage = usage + completion.usage
+                if transcript is not None:
+                    transcript.llm_usage(
+                        self.agent, model, completion.usage,
+                        tool_choice="none" if tools else None, session_id=session_id, purpose="compaction",
+                    )
                 text = (completion.content or "").strip()
                 if not text:
                     raise CompactionError("the model returned an empty summary")

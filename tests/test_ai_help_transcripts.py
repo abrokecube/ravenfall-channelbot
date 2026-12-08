@@ -33,7 +33,7 @@ from bot.ai_help.transcript import (
     install_session_logging,
     use_transcript,
 )
-from bot.ai_help.types import AskContext, Requester
+from bot.ai_help.types import AskContext, Requester, Tool
 from tests.ai_help_fakes import ScriptedClient, calls, text
 from tests.async_case import AsyncTestCase
 
@@ -101,6 +101,31 @@ class LiveTranscriptTests(AsyncTestCase):
         md = transcript.md_path.read_text(encoding="utf-8")
         self.assertIn("- context (orchestrator): 15 / 1,000 tokens (1.5%)", md)
         self.assertIn("- context (data): 200 tokens / off, peak 300", md)
+
+    async def test_each_completion_records_llm_usage_in_the_jsonl_only(self) -> None:
+        async def echo(x: int) -> dict:
+            return {"x": x}
+
+        transcript = Transcript(self.logs, "ask")
+        __ = await run_agent_loop(
+            ScriptedClient([calls(("echo", {"x": 1})), text("done")]), model="m",
+            messages=[{"role": "user", "content": "q"}],
+            tools=[Tool("echo", "Echo", {"type": "object", "properties": {"x": {"type": "integer"}}}, echo)],
+            max_steps=2, session_id="thread-1", transcript=transcript, agent="orchestrator",
+        )
+        await transcript.close("done")
+
+        records = [r for r in read_jsonl(transcript.jsonl_path) if r["kind"] == "llm_usage"]
+        self.assertEqual(
+            [(r["agent"], r["model"], r["prompt_tokens"], r["cached_tokens"], r["completion_tokens"],
+              r["cache_hit_pct"], r["tool_choice"], r["session_id"]) for r in records],
+            [("orchestrator", "m", 10, 0, 5, 0.0, "auto", "thread-1"),
+             ("orchestrator", "m", 10, 2, 5, 20.0, "auto", "thread-1")],
+        )
+        self.assertEqual(transcript.steps, 2)
+        md = transcript.md_path.read_text(encoding="utf-8")
+        self.assertNotIn("llm_usage", md)
+        self.assertIn("`echo`", md)
 
     async def test_event_after_close_is_appended_and_marked_late(self) -> None:
         transcript = Transcript(self.logs, "ask")

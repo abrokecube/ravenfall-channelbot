@@ -207,6 +207,10 @@ class ContextTrackerTests(AsyncTestCase):
         # The compaction's tokens count toward the session, but not as a step.
         self.assertEqual(transcript.usage, Usage(10, 5, 2))
         self.assertEqual(transcript.steps, 0)
+        [usage_event] = events(transcript, "llm_usage")
+        self.assertEqual(usage_event["agent"], "orchestrator")
+        self.assertEqual(usage_event["purpose"], "compaction")
+        self.assertEqual(usage_event["cache_hit_pct"], 20.0)
 
     async def test_mid_turn_folds_a_latest_group_too_big_to_keep_whole(self) -> None:
         client = ScriptedClient([text("summary")])

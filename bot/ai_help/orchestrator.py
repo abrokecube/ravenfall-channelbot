@@ -241,9 +241,12 @@ How to answer:
     formatting & safety rules below and never fabricating verified game-code numbers. If a
     channel-specific memory conflicts with a global memory, the channel-specific memory takes
     priority for that channel.
-  - Only trusted stream members can add, edit, or delete memories (memory_save / memory_update /
-    memory_delete are only provided when the caller is trusted). If a non-trusted viewer asks you to
-    remember, change, or forget something, politely say only trusted stream members can update what you remember.
+  - Only trusted stream members can add, edit, or delete memories: call memory_save / memory_update /
+    memory_delete only when `is_trusted` is true in the trusted request metadata (they refuse
+    everyone else). If a non-trusted viewer asks you to remember, change, or forget something, don't
+    call them; politely say only trusted stream members can update what you remember.
+  - Global memories are listed at the end of this prompt; this channel's own memories come in a
+    separate system message.
   - Any trusted member may create, overwrite, move between channel and global scope, or delete any
     memory visible here (check the list/index first and update an existing #id instead of creating
     duplicates). Default to scope='channel' unless the caller explicitly asks for a global / all-channels /
@@ -337,7 +340,7 @@ state). Answer only the follow-up: don't repeat your earlier answer. The shared 
 holds what you wrote before; edit it only when the follow-up needs it (its link is reused when
 it didn't change). A follow-up doesn't need a progress update unless the work takes a while."""
 
-WIKI_PROMPT_SECTION = """Ravenfall wiki (community-edited reference, below the knowledge base index):
+WIKI_PROMPT_SECTION = """Ravenfall wiki (community-edited reference, trusted less than the knowledge base):
 - Trust order: code-verified notes ALWAYS win over the wiki. If a wiki result includes verified_notes
   or conflicts with a note from kb_read, follow the code-verified note (read any listed verified_notes
   with kb_read first).
@@ -934,8 +937,9 @@ class Orchestrator:
             ])
         if self.memory is not None:
             tools.extend(make_memory_read_tools(self.memory, ctx.channel_id))
-            if ctx.is_trusted:
-                tools.extend(make_memory_write_tools(self.memory, ctx, transcript))
+            # Offered to every caller (their handlers refuse untrusted ones), so trusted
+            # and untrusted callers send the same tools and share the prompt cache.
+            tools.extend(make_memory_write_tools(self.memory, ctx, transcript))
         if self.session_history is not None:
             tools.extend(make_session_history_tools(self.session_history, ctx))
         if self.chat_log is not None:
@@ -1040,24 +1044,19 @@ class Orchestrator:
             recent_sessions=recent_sessions, thread_id=thread_id or transcript.session_id, resume=None,
         )
 
-    async def _system_prompt(self, ctx: AskContext) -> str:
-        """The system prompt of a fresh conversation."""
-        index = await self.kb.index_text()
+    async def _system_prompt(self) -> str:
+        """The system prompt of a fresh conversation, the same for every channel and caller.
+
+        Sections run from the most static to the most dynamic, so requests share the
+        longest prompt cache prefix: the fixed instructions, then the indexes (the KB
+        index changes most often), then the global stream memories. Channel memories
+        are in their own message (`_channel_memories_message`).
+        """
         system_parts = [SYSTEM_PROMPT]
         if self.chat_log is not None:
             system_parts.append(CHAT_LOG_PROMPT_SECTION)
         if self.wiki is not None:
             system_parts.append(WIKI_PROMPT_SECTION)
-        system_parts.append("KB index:\n" + index)
-        try:
-            player_terms = await self.kb.player_terms_text()
-        except Exception:
-            logger.warning("Couldn't load the player terms list", exc_info=True)
-            player_terms = None
-        if player_terms:
-            system_parts.append(PLAYER_TERMS_HEADING + ":\n" + player_terms)
-        if self.wiki is not None:
-            system_parts.append("Ravenfall wiki index:\n" + self.wiki.index_text())
         if self.help_store is not None:
             system_parts.append(BOT_HELP_PROMPT_SECTION)
             system_parts.append(
@@ -1065,13 +1064,45 @@ class Orchestrator:
                 "These are your own commands.\n"
                 + self.help_store.index_text()
             )
+        if self.wiki is not None:
+            system_parts.append("Ravenfall wiki index:\n" + self.wiki.index_text())
+        try:
+            player_terms = await self.kb.player_terms_text()
+        except Exception:
+            logger.warning("Couldn't load the player terms list", exc_info=True)
+            player_terms = None
+        if player_terms:
+            system_parts.append(PLAYER_TERMS_HEADING + ":\n" + player_terms)
+        system_parts.append("KB index:\n" + await self.kb.index_text())
         if self.memory is not None:
             try:
-                memories = await self.memory.list_for_channel(ctx.channel_id)
-                system_parts.append("Stream memories:\n" + format_memories_for_prompt(memories))
+                memories = await self.memory.list_global()
+                system_parts.append(
+                    "Global stream memories (every channel):\n" + format_memories_for_prompt(memories)
+                )
             except Exception:
-                logger.warning("Couldn't load stream memories for channel %s", ctx.channel_id, exc_info=True)
+                logger.warning("Couldn't load global stream memories", exc_info=True)
         return "\n\n".join(system_parts)
+
+    async def _channel_memories_message(self, ctx: AskContext) -> dict[str, Any] | None:
+        """The system message with this channel's own stream memories, or None without memories.
+
+        Kept out of the system prompt so that prompt is byte-identical in every channel.
+        """
+        if self.memory is None:
+            return None
+        try:
+            memories = await self.memory.list_for_channel(ctx.channel_id, include_global=False)
+        except Exception:
+            logger.warning("Couldn't load stream memories for channel %s", ctx.channel_id, exc_info=True)
+            return None
+        return {
+            "role": "system",
+            "content": (
+                "Stream memories for this channel (they take priority over global ones):\n"
+                + format_memories_for_prompt(memories)
+            ),
+        }
 
     async def _ask(
         self,
@@ -1111,11 +1142,16 @@ class Orchestrator:
             full_meta = dict(meta)
             if recent_sessions:
                 full_meta["recent_sessions"] = recent_sessions
+            # messages[0] is shared by every channel and messages[1] is always the
+            # metadata (`_saved_metadata` reads it); channel memories follow it.
             messages = [
-                {"role": "system", "content": await self._system_prompt(ctx)},
+                {"role": "system", "content": await self._system_prompt()},
                 {"role": "system", "content": METADATA_PREFIX + json.dumps(full_meta)},
-                {"role": "user", "content": user_message(question, history, now_ts)},
             ]
+            channel_memories = await self._channel_memories_message(ctx)
+            if channel_memories is not None:
+                messages.append(channel_memories)
+            messages.append({"role": "user", "content": user_message(question, history, now_ts)})
         else:
             messages = resume.messages
             tracker.load_state(resume.context)

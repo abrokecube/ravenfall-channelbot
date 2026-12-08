@@ -120,13 +120,61 @@ def _parse_tool_calls(message: dict[str, Any]) -> tuple[ToolCall, ...]:
 
 
 def _parse_usage(raw: dict[str, Any] | None) -> Usage:
+    """Reads a completion's `usage`, finding cached tokens wherever the provider puts them.
+
+    OpenAI-style providers use `prompt_tokens_details.cached_tokens`, DeepSeek
+    `prompt_cache_hit_tokens`, and Anthropic-style ones `cache_read_input_tokens`.
+    """
     if not raw:
         return Usage()
-    details = raw.get("prompt_tokens_details") or {}
+    details = raw.get("prompt_tokens_details")
+    if not isinstance(details, dict):
+        details = {}
+    cached = (
+        details.get("cached_tokens")
+        or raw.get("cached_tokens")
+        or raw.get("prompt_cache_hit_tokens")
+        or raw.get("cache_read_input_tokens")
+        or 0
+    )
     return Usage(
         prompt_tokens=int(raw.get("prompt_tokens") or 0),
         completion_tokens=int(raw.get("completion_tokens") or 0),
-        cached_tokens=int(details.get("cached_tokens") or raw.get("cached_tokens") or 0),
+        cached_tokens=int(cached),
+    )
+
+
+def record_completion(
+    transcript: Transcript | None,
+    *,
+    agent: str,
+    model: str,
+    usage: Usage,
+    tools: list[Tool] | None,
+    tool_choice: str | None,
+    session_id: str | None,
+    count_step: bool = True,
+) -> None:
+    """Adds a completion's tokens to the session totals and records its `llm_usage` event.
+
+    Args:
+        transcript: The session transcript; nothing happens when None.
+        agent: The agent that made the request.
+        model: The model id.
+        usage: The completion's token counts.
+        tools: The tools the request offered.
+        tool_choice: The tool choice the request asked for (`"auto"` when None and
+            tools were offered, as `ProviderClient.complete` sends it).
+        session_id: The cache session id sent with the request.
+        count_step: Whether the completion is a step of the main agent.
+    """
+    if transcript is None:
+        return
+    transcript.add_usage(usage, count_step=count_step)
+    transcript.llm_usage(
+        agent, model, usage,
+        tool_choice=(tool_choice or "auto") if tools else None,
+        session_id=session_id,
     )
 
 
@@ -859,8 +907,10 @@ async def _agent_loop(
                 session_id=session_id,
                 on_retry=on_retry,
             )
-            if transcript is not None:
-                transcript.add_usage(completion.usage)
+            record_completion(
+                transcript, agent=agent, model=model, usage=completion.usage, tools=tools,
+                tool_choice=None, session_id=session_id,
+            )
             messages.append(completion.message)
             tracker.observe(messages, completion.usage)
             _note_context(transcript, agent, tracker, completion.usage)
@@ -893,8 +943,10 @@ async def _agent_loop(
             session_id=session_id,
             on_retry=on_retry,
         )
-        if transcript is not None:
-            transcript.add_usage(completion.usage)
+        record_completion(
+            transcript, agent=agent, model=model, usage=completion.usage, tools=tools,
+            tool_choice="none", session_id=session_id,
+        )
         messages.append(completion.message)
         tracker.observe(messages, completion.usage)
         _note_context(transcript, agent, tracker, completion.usage)
@@ -962,8 +1014,10 @@ async def format_overflow_document(
             session_id=session_id,
             on_retry=on_retry,
         )
-        if transcript is not None:
-            transcript.add_usage(completion.usage)
+        record_completion(
+            transcript, agent=agent, model=model, usage=completion.usage, tools=tools,
+            tool_choice=None, session_id=session_id,
+        )
         messages.append(completion.message)
         if context is not None:
             context.observe(messages, completion.usage)
@@ -1005,8 +1059,10 @@ async def format_overflow_document(
             session_id=session_id,
             on_retry=on_retry,
         )
-        if transcript is not None:
-            transcript.add_usage(headline_completion.usage)
+        record_completion(
+            transcript, agent=agent, model=model, usage=headline_completion.usage, tools=tools,
+            tool_choice="none", session_id=session_id,
+        )
         messages.append(headline_completion.message)
         if context is not None:
             context.observe(messages, headline_completion.usage)
@@ -1073,8 +1129,10 @@ async def summarize_overflow_reply(
             session_id=session_id,
             on_retry=on_retry,
         )
-        if transcript is not None:
-            transcript.add_usage(completion.usage)
+        record_completion(
+            transcript, agent=agent, model=model, usage=completion.usage, tools=tools,
+            tool_choice="none", session_id=session_id,
+        )
         messages.append(completion.message)
         if context is not None:
             context.observe(messages, completion.usage)

@@ -1135,6 +1135,7 @@ class AiHelpService:
                                         reason=decision.reason,
                                         fallback=decision.fallback,
                                         model=router_model,
+                                        **decision.usage_fields(),
                                         text=question,
                                         message_id=ctx.message_id,
                                     )
@@ -1149,6 +1150,7 @@ class AiHelpService:
                                         reason=decision.reason,
                                         fallback=decision.fallback,
                                         model=router_model,
+                                        **decision.usage_fields(),
                                         result="limit_reached",
                                         text=question,
                                         message_id=ctx.message_id,
@@ -1276,6 +1278,7 @@ class AiHelpService:
                 reason=route_decision.reason,
                 fallback=route_decision.fallback,
                 model=self.session_router.model if self.session_router is not None else None,
+                **route_decision.usage_fields(),
             )
         if session is not None:
             key = self._session_key(ctx)

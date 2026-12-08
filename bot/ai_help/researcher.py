@@ -1049,6 +1049,37 @@ def _track_item_lookups(tool: Tool, looked_up: set[str]) -> Tool:
     return Tool(tool.name, tool.description, tool.parameters, tracked)
 
 
+WRAP_UP_TOOLS = ("kb_write_note", "kb_edit_note")
+
+
+def wrap_up_tools(tools: list[Tool]) -> list[Tool]:
+    """The tools for the KB note wrap-up turn after a research answer.
+
+    Keeps every tool's schema, in the same order, so the request's prompt prefix
+    (and its KV cache) matches the research conversation's. Only the note writers
+    run: every other tool is refused with a `ToolError`, without side effects.
+
+    Args:
+        tools: The research loop's tools.
+
+    Returns:
+        A list with the same names, descriptions and parameters as `tools`.
+    """
+
+    def refuse(name: str) -> Callable[..., Awaitable[Any]]:
+        async def refused(**_kwargs: Any) -> Any:
+            raise ToolError(
+                f"{name} isn't available in this wrap-up: only kb_write_note and kb_edit_note may be called now."
+            )
+
+        return refused
+
+    return [
+        tool if tool.name in WRAP_UP_TOOLS else Tool(tool.name, tool.description, tool.parameters, refuse(tool.name))
+        for tool in tools
+    ]
+
+
 class CodeResearcher:
     """Researches one topic in the game sources and records it in the KB.
 
@@ -1476,29 +1507,33 @@ class CodeResearcher:
             system_content += "\n\n" + WIKI_RESEARCHER_PROMPT
         if has_live_data:
             system_content += "\n\n" + LIVE_DATA_RESEARCHER_PROMPT
-        if self.memory is not None and first is not None:
-            try:
-                always = await self.memory.list_always_for_channel(first.context.channel_id)
-                style_block = format_always_for_researcher(always)
-                if style_block:
-                    system_content += "\n\n" + style_block
-            except Exception:
-                logger.warning("Couldn't load always-on memories for researcher reply", exc_info=True)
-        index_block = "KB index:\n" + await self.kb.index_text()
+        # Most static first, so requests from every channel share the longest prompt
+        # cache prefix: the wiki index changes least, the KB index most, and the
+        # channel's always-on memories come after both.
+        index_parts: list[str] = []
+        if self.wiki is not None:
+            index_parts.append("Ravenfall wiki index:\n" + self.wiki.index_text())
         try:
             player_terms = await self.kb.player_terms_text()
         except Exception:
             logger.warning("Couldn't load the player terms list", exc_info=True)
             player_terms = None
         if player_terms:
-            index_block += "\n\n" + PLAYER_TERMS_HEADING + ":\n" + player_terms
-        if self.wiki is not None:
-            index_block += "\n\nRavenfall wiki index:\n" + self.wiki.index_text()
+            index_parts.append(PLAYER_TERMS_HEADING + ":\n" + player_terms)
+        index_parts.append("KB index:\n" + await self.kb.index_text())
         messages = [
             {"role": "system", "content": system_content},
-            {"role": "system", "content": index_block},
-            {"role": "user", "content": "\n\n".join(user_parts)},
+            {"role": "system", "content": "\n\n".join(index_parts)},
         ]
+        if self.memory is not None and first is not None:
+            try:
+                always = await self.memory.list_always_for_channel(first.context.channel_id)
+                style_block = format_always_for_researcher(always)
+                if style_block:
+                    messages.append({"role": "system", "content": style_block})
+            except Exception:
+                logger.warning("Couldn't load always-on memories for researcher reply", exc_info=True)
+        messages.append({"role": "user", "content": "\n\n".join(user_parts)})
         doc = DraftDocument() if self.paste is not None else None
         tools = self.tools(
             session,
@@ -1532,7 +1567,9 @@ class CodeResearcher:
             )
             has_code_read = any(f.startswith(CODE_SOURCE_PREFIXES) for f in session.read_files)
             if answer and not state["notes_written"] and has_code_read:
-                write_tools = [t for t in tools if t.name in ("kb_write_note", "kb_edit_note")]
+                # Same schemas as the research loop (only the note writers run), so the
+                # wrap-up request reuses the conversation's prompt cache.
+                write_tools = wrap_up_tools(tools)
                 if job.mode == "audit":
                     wrap_prompt = (
                         "You finished auditing without updating a knowledge base note. "

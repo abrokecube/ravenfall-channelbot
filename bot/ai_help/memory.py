@@ -51,6 +51,7 @@ MAX_RECALL_PER_SCOPE = 100
 MAX_TOPIC_CHARS = 80
 MAX_CONTENT_CHARS = 400
 MAX_EXPIRY_MINUTES = 365 * 24 * 60
+UNTRUSTED_MEMORY_WRITE = "Only trusted stream members can update stream memories."
 
 SessionFactory = Callable[[], AbstractAsyncContextManager[AsyncSession]]
 
@@ -535,8 +536,25 @@ def make_memory_write_tools(
     ctx: AskContext,
     transcript: Any | None = None,
 ) -> list[Tool]:
-    """Build memory write tools, intended ONLY when ``ctx.is_trusted`` is True."""
+    """Build the memory write tools for every caller; they refuse untrusted ones.
+
+    The tools are offered whether or not ``ctx.is_trusted`` is True, so trusted and
+    untrusted callers send the same tool schemas and share the prompt cache. Each
+    handler checks the trust itself.
+
+    Args:
+        store: The memory store.
+        ctx: The caller's trusted context.
+        transcript: Where the writes are recorded as side effects.
+
+    Returns:
+        The ``memory_save``, ``memory_update`` and ``memory_delete`` tools.
+    """
     allowed_scopes = {ctx.channel_id, GLOBAL_SCOPE}
+
+    def _require_trusted() -> None:
+        if not ctx.is_trusted:
+            raise ToolError(UNTRUSTED_MEMORY_WRITE)
 
     def _resolve_scope(scope: str | None) -> str:
         val = (scope or "channel").strip().lower()
@@ -554,6 +572,7 @@ def make_memory_write_tools(
         expires_at: str | None = None,
         expires_in_minutes: int | float | None = None,
     ) -> Any:
+        _require_trusted()
         target_scope = _resolve_scope(scope)
         entry = await store.save(
             scope=target_scope,
@@ -581,6 +600,7 @@ def make_memory_write_tools(
         expires_in_minutes: int | float | None = None,
         clear_expiry: bool = False,
     ) -> Any:
+        _require_trusted()
         target_scope = _resolve_scope(scope) if scope is not None else None
         entry = await store.update(
             id,
@@ -602,6 +622,7 @@ def make_memory_write_tools(
         return entry.as_dict()
 
     async def memory_delete(id: int) -> Any:
+        _require_trusted()
         deleted = await store.delete(id, allowed_scopes=allowed_scopes)
         if not deleted:
             return {"deleted": False, "error": f"No active memory #{id}"}

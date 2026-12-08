@@ -19,6 +19,10 @@ Each chat line the bot sends for a session is a `chat_sent` event (`text`, and
 `at`, its wall-clock send time), never folded into a tool call. `!aisessions`
 rebuilds the conversation viewers saw from these (`bot/ai_help/chat_transcript.py`).
 
+Each LLM completion is an `llm_usage` event (`agent`, `model`, token counts,
+`cache_hit_pct`, `tool_choice`, `session_id`), written to the JSONL only, so
+prompt cache hits can be checked step by step.
+
 Each session also gets a `.log` file with the ordinary Python log records
 (`bot.ai_help` and `bot.cogs.ai_help`) emitted while it ran. The session is found
 through the `CURRENT_TRANSCRIPT` context variable, which the `!ask` service, the
@@ -197,7 +201,10 @@ class ToolCallScope:
 CURRENT_TOOL_CALL: ContextVar[ToolCallScope | None] = ContextVar("ai_help_current_tool_call", default=None)
 
 # Kinds that are always lines of their own, even inside a tool call.
-UNFOLDED_KINDS = frozenset({"tool_call", "tool_start", "session_digest", "chat_sent"})
+UNFOLDED_KINDS = frozenset({"tool_call", "tool_start", "session_digest", "chat_sent", "llm_usage"})
+# Kinds written to the JSONL only: one line per completion would double the
+# Markdown timeline, and its footer already has the totals.
+JSONL_ONLY_KINDS = frozenset({"llm_usage"})
 
 
 SESSION_LOG_FORMAT = "[{asctime}.{msecs:03.0f}] [{levelname:<8}] {name}: {message}"
@@ -391,11 +398,13 @@ class Transcript:
         if paths is None:
             return
         jsonl, md = paths
+        _writer.append(jsonl, _json_line(record))
+        if record["kind"] in JSONL_ONLY_KINDS:
+            return
         md_text = self._markdown_event(record) + "\n"
         if record.get("late") and not self._late_heading_written:
             self._late_heading_written = True
             md_text = "\n## After close\n\n" + md_text
-        _writer.append(jsonl, _json_line(record))
         _writer.append(md, md_text)
 
     def event(self, kind: str, **data: Any) -> None:
@@ -480,6 +489,34 @@ class Transcript:
                 self.steps += 1
         if self.parent is not None:
             self.parent.add_usage(usage, count_step=False)
+
+    def llm_usage(
+        self,
+        agent: str,
+        model: str,
+        usage: Usage,
+        *,
+        tool_choice: str | None = None,
+        session_id: str | None = None,
+        **extra: Any,
+    ) -> None:
+        """Records one completion's token use and prompt cache hits (JSONL only).
+
+        Doesn't add to the session's totals; `add_usage` does that.
+
+        Args:
+            agent: The agent that made the request.
+            model: The model id.
+            usage: The completion's token counts.
+            tool_choice: The request's effective tool choice (`"auto"`, `"none"`), or
+                None when it offered no tools.
+            session_id: The cache session id sent with the request.
+            **extra: More fields, e.g. `purpose="compaction"`.
+        """
+        self.event(
+            "llm_usage", agent=agent, model=model, **usage.as_telemetry(),
+            tool_choice=tool_choice, session_id=session_id, **extra,
+        )
 
     def note_context(self, agent: str, tokens: int, limit: int) -> None:
         """Records the size of an agent's latest request and its compaction limit.

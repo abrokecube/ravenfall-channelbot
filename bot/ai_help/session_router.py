@@ -299,8 +299,9 @@ class SessionRouter:
             caller_username: Optional caller login for prompt context.
 
         Returns:
-            A validated `RouteDecision`. Never raises: falls back to steering the
-            newest active session, then resuming the newest saved thread.
+            A validated `RouteDecision` carrying the router completion's `usage`.
+            Never raises: falls back to steering the newest active session, then
+            resuming the newest saved thread.
         """
         saved = list(saved_sessions or [])
         if not active_sessions and not saved:
@@ -333,4 +334,4 @@ class SessionRouter:
         except (AiClientError, TimeoutError, Exception) as exc:
             logger.warning("Session router failed (%r); falling back for session %s", exc, newest_id)
             return fallback_decision(active_sessions, saved, f"router error ({exc!r})")
-        return _parse_decision(completion, active_sessions, saved)
+        return replace(_parse_decision(completion, active_sessions, saved), usage=completion.usage)

@@ -79,6 +79,22 @@ class Usage:
             self.cached_tokens + other.cached_tokens,
         )
 
+    @property
+    def cache_hit_pct(self) -> float | None:
+        """The cached share of the prompt tokens in percent (1 decimal), or None without prompt tokens."""
+        if self.prompt_tokens <= 0:
+            return None
+        return round(100 * self.cached_tokens / self.prompt_tokens, 1)
+
+    def as_telemetry(self) -> dict[str, Any]:
+        """The token counts and cache hit share, as transcript event fields."""
+        return {
+            "prompt_tokens": self.prompt_tokens,
+            "cached_tokens": self.cached_tokens,
+            "completion_tokens": self.completion_tokens,
+            "cache_hit_pct": self.cache_hit_pct,
+        }
+
 
 @dataclass(frozen=True)
 class Completion:
@@ -264,12 +280,21 @@ class RouteDecision:
             to resume.
         reason: Brief explanation from the router or fallback path.
         fallback: True if the decision came from a fallback rather than a parsed model reply.
+        usage: The router completion's token use (with its prompt cache hits), or None
+            when no router request answered.
     """
 
     action: Literal["steer", "resume", "new_session"]
     target_session_id: str | None = None
     reason: str = ""
     fallback: bool = False
+    usage: Usage | None = None
+
+    def usage_fields(self) -> dict[str, Any]:
+        """The router's token use as `router_*` transcript event fields (empty without usage)."""
+        if self.usage is None:
+            return {}
+        return {f"router_{k}": v for k, v in self.usage.as_telemetry().items()}
 
 
 class AskSession:
