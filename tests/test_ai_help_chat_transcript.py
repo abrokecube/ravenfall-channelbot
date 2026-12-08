@@ -118,6 +118,8 @@ def write_thread(d: TranscriptDir) -> None:
                 result='{"task_id": "t1", "status": "running"}',
             ),
             tool_call(7.0, "task_wait", {"task_id": "t1"}),
+            # Written after the turn closed, when the code check finished.
+            {"t": 97.0, "kind": "subagent_complete", "task_id": "t1", "agent": "researcher", "state": "completed"},
         ],
         {"finished_at": iso(T0 + timedelta(seconds=10)), "duration_s": 10.0, "outcome": "parked",
          "final_reply": None},
@@ -136,8 +138,13 @@ def write_thread(d: TranscriptDir) -> None:
         {"caller": "alice", "caller_user_id": "100", "question": "and for fishing?",
          "thread_id": "ask1", "turn": 2},
         [
+            sent(0.1, "Thinking...", turn2),
             tool_call(1.0, "wiki_search", {"query": "fishing exp"}, error="boom"),
-            sent(3.0, "[AI] Fishing is level x 20.", turn2),
+            sent(2.0, "Sending update...", turn2),
+            tool_call(2.5, "delegate_task", {"agent": "data", "title": "Fishing levels", "task": "x"},
+                      result='{"task_id": "t1", "status": "running"}'),
+            {"t": 2.8, "kind": "subagent_complete", "task_id": "t1", "agent": "data", "state": "failed"},
+            sent(3.0, "[AI] Fishing is level x 20. · Follow it with !aisessions", turn2),
         ],
         {"finished_at": iso(turn2 + timedelta(seconds=3)), "duration_s": 3.0, "final_reply": "Fishing is level x 20."},
     )
@@ -187,13 +194,14 @@ class ConversationTests(unittest.TestCase):
         lines = [(line.role, line.text) for line in conv.lines]
         self.assertEqual(lines, [
             ("question", "how does sailing exp work?"),
-            ("bot", "Thinking..."),
             ("tools", 'Searched notes for "sailing exp", read the note "Sailing"'),
             ("bot", "Checking the sailing code, I'll ping you."),
             ("tools", 'Started a code check: "Sailing exp formula", waited for it'),
             ("bot", "@alice sailing exp is level x 25."),
+            ("tools", 'Finished the code check "Sailing exp formula"'),
             ("follow_up", "and for fishing?"),
-            ("tools", 'Searched the wiki for "fishing exp" (failed)'),
+            ("tools", 'Searched the wiki for "fishing exp" (failed), started a live-data lookup: "Fishing levels", '
+                      'finished the live-data lookup "Fishing levels" (failed)'),
             ("bot", "Fishing is level x 20."),
         ])
 
@@ -330,6 +338,8 @@ class PasteTests(AsyncTestCase):
         self.assertIn("yesterday \\*bold\\*", md)
         self.assertIn("<https://example.com/x>.", md)
         self.assertNotIn("Follow it with", md)
+        self.assertNotIn("Thinking...", md)
+        self.assertIn(r"**bot:** \[AI\] Fishing is level x 20.", md)
         _title, capped = render_paste(convs, channel_name="town1", since=parse_since("7d"), now=NOW.timestamp(),
                                       label="x", char_cap=700)
         self.assertIn("1 older conversation left out (size limit)", capped)

@@ -44,9 +44,14 @@ from utils.parse_duration import parse_time
 logger = logging.getLogger(__name__)
 
 # Added to the first chat message sent after a code check starts.
-SESSIONS_HINT = " · Follow it with !aisessions"
-# What older builds added instead; the paste strips it from their lines too.
-OLD_SESSIONS_HINT = " · Follow it with !aisessions --since=1d"
+SESSIONS_HINT = " • Follow it with !aisessions"
+# What older builds added instead; the paste strips them from their lines too.
+OLD_SESSIONS_HINTS = (" · Follow it with !aisessions", " · Follow it with !aisessions --since=1d")
+# Placeholders the bot posts while it works (`!ask`, and a follow-up to a running
+# one). The paste leaves them out.
+THINKING_REPLY = "Thinking..."
+STEERING_REPLY = "Sending update..."
+PLACEHOLDER_REPLIES = frozenset({THINKING_REPLY, STEERING_REPLY})
 
 MAX_LOOKBACK_S = 7 * 86400
 DEFAULT_SINCE_S = 86400
@@ -315,8 +320,15 @@ class SessionFile:
 
 
 def _chat_text(text: str) -> str:
-    """A sent chat line without the `[AI] ` prefix and the `!aisessions` hint, which the paste doesn't need."""
-    return text.removeprefix(AI_PREFIX).removesuffix(SESSIONS_HINT).removesuffix(OLD_SESSIONS_HINT)
+    """A sent chat line without the `[AI] ` prefix and the `!aisessions` hint.
+
+    The paste puts the prefix back on every bot line (`render_conversation`), so
+    lines rebuilt from older transcripts, which never had it, get it too.
+    """
+    text = text.removeprefix(AI_PREFIX).removesuffix(SESSIONS_HINT)
+    for hint in OLD_SESSIONS_HINTS:
+        text = text.removesuffix(hint)
+    return text
 
 
 def _args_dict(value: Any) -> dict[str, Any]:
@@ -382,11 +394,24 @@ def parse_session_file(path: Path) -> SessionFile | None:
     for record in records[1:]:
         kind = record.get("kind")
         if kind == "chat_sent":
-            text = str(record.get("text") or "")
-            if text:
+            text = _chat_text(str(record.get("text") or ""))
+            if text and text.strip() not in PLACEHOLDER_REPLIES:
                 at = _epoch(record.get("at")) or at_of(record)
                 parent = str(record["parent_session_id"]) if record.get("parent_session_id") else None
-                out.sent.append((ChatLine(at, "bot", "", _chat_text(text)), parent))
+                out.sent.append((ChatLine(at, "bot", "", text), parent))
+        elif kind == "subagent_spawn":
+            task_id, title = str(record.get("task_id") or ""), str(record.get("title") or "").strip()
+            if task_id and title:
+                out.task_titles.setdefault(task_id, title)
+        elif kind == "subagent_complete":
+            task_id = str(record.get("task_id") or "")
+            state = str(record.get("state") or "completed")
+            out.calls.append(ToolCall(
+                tool="task_done" if state != "cancelled" else "task_stopped",
+                arguments={"agent": str(record.get("agent") or ""), "task_id": task_id},
+                start=at_of(record),
+                failed=state == "failed",
+            ))
         elif kind == "steer":
             text = str(record.get("text") or "")
             if text:
@@ -439,6 +464,11 @@ def parse_session_file(path: Path) -> SessionFile | None:
         except ValueError:
             arguments = {}
         out.calls.append(ToolCall(tool=name, arguments=arguments, start=start, running=True))
+    for call in out.calls:
+        # Task ids restart at `t1` every turn, so each call keeps its own turn's title.
+        task_id = str(call.arguments.get("task_id") or "")
+        if call.tool in _TASK_TOOLS and task_id in out.task_titles:
+            call.arguments = {**call.arguments, TASK_TITLE_ARG: out.task_titles[task_id]}
     out.calls.sort(key=lambda c: c.start)
     return out
 
@@ -919,6 +949,26 @@ TOOL_DESCRIPTIONS: dict[str, ToolDescription] = {
     "cancel_pending_task": ToolDescription(
         "Cancelled {}", "Cancelling {}", "Cancelled a background task", "Cancelling a background task",
     ),
+    # A background task ending: `subagent_complete` events, not tool calls.
+    "task_done:researcher": ToolDescription(
+        "Finished the code check {}", "Finishing the code check {}", "Finished a code check", "Finishing a code check",
+        plural_past="Finished the code checks {}", plural_present="Finishing the code checks {}",
+    ),
+    "task_done:audit": ToolDescription(
+        "Finished the audit {}", "Finishing the audit {}", "Finished an audit", "Finishing an audit",
+        plural_past="Finished the audits {}", plural_present="Finishing the audits {}",
+    ),
+    "task_done:data": ToolDescription(
+        "Finished the live-data lookup {}", "Finishing the live-data lookup {}",
+        "Finished a live-data lookup", "Finishing a live-data lookup",
+        plural_past="Finished the live-data lookups {}", plural_present="Finishing the live-data lookups {}",
+    ),
+    "task_done": ToolDescription(
+        "Finished {}", "Finishing {}", "Finished a background task", "Finishing a background task",
+    ),
+    "task_stopped": ToolDescription(
+        "Stopped {}", "Stopping {}", "Stopped a background task", "Stopping a background task",
+    ),
     "document:read": ToolDescription("Read the document", "Reading the document"),
     "document:write": ToolDescription(
         "Wrote the document {}", "Writing the document {}", "Wrote the document", "Writing the document",
@@ -946,7 +996,11 @@ TOOL_DESCRIPTIONS: dict[str, ToolDescription] = {
 }
 
 # Tools whose `task_id` names a background task started earlier in the thread.
-_TASK_TOOLS = frozenset({"task_wait", "task_status", "task_message", "task_cancel", "cancel_pending_task"})
+_TASK_TOOLS = frozenset({
+    "task_wait", "task_status", "task_message", "task_cancel", "cancel_pending_task", "task_done", "task_stopped",
+})
+# The argument `parse_session_file` adds to a task call: its task's title, from the same turn.
+TASK_TITLE_ARG = "_task_title"
 
 
 def _description_key(call: ToolCall) -> str:
@@ -957,6 +1011,9 @@ def _description_key(call: ToolCall) -> str:
         action = str(call.arguments.get("action") or "")
         key = f"document:{action}"
         return key if key in TOOL_DESCRIPTIONS else "document"
+    if call.tool == "task_done":
+        key = f"task_done:{call.arguments.get('agent') or ''}"
+        return key if key in TOOL_DESCRIPTIONS else "task_done"
     return call.tool
 
 
@@ -1019,7 +1076,7 @@ def _call_details(
         task_id = str(call.arguments.get("task_id") or "")
         if task_id and task_id in started_here and call.tool == "task_wait":
             return ["it"]
-        title = task_titles.get(task_id)
+        title = call.arguments.get(TASK_TITLE_ARG) or task_titles.get(task_id)
         return [f'"{_short(title)}"'] if title else []
     if call.tool == "session_read":
         start = starts.get(str(call.arguments.get("session_id") or ""))
@@ -1099,7 +1156,7 @@ def render_conversation(conv: Conversation, now: float) -> str:
         if line.role == "tools":
             lines.append(f"- {stamp} ⚙ {md_escape(line.text)}")
         elif line.role == "bot":
-            lines.append(f"- {stamp} **bot:** {md_line_text(line.text)}")
+            lines.append(f"- {stamp} **bot:** {md_line_text(AI_PREFIX + line.text)}")
         elif line.role == "follow_up":
             lines.append(f"- {stamp} **{md_escape(line.who)}** (follow-up): {md_line_text(line.text)}")
         else:

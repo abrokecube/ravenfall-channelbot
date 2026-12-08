@@ -22,6 +22,8 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable, Coroutine, TypeVar
 
 from bot.ai_help.chat_transcript import (
     SESSIONS_HINT,
+    STEERING_REPLY,
+    THINKING_REPLY,
     ChatTranscriptIndex,
     LiveJob,
     LiveRequester,
@@ -98,8 +100,6 @@ CLEANUP_INTERVAL_SECONDS = 6 * 3600
 MAX_STEERS_PER_SESSION = 3
 MAX_CONCURRENT_SESSIONS_PER_USER = 3
 MAX_WAITING_SESSIONS_PER_USER = 3
-THINKING_REPLY = "Thinking..."
-STEERING_REPLY = "Sending update..."
 STEER_LIMIT_REPLY = "Still finishing your earlier question — wait a moment before adding more."
 SESSION_LIMIT_REPLY = "You already have several questions running — wait for one to finish first."
 COOLDOWN_REPLY = "AI help is on a short break (usage limit). Try again in a few minutes."
