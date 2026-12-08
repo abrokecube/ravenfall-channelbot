@@ -20,6 +20,14 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Coroutine, TypeVar
 
+from bot.ai_help.chat_transcript import (
+    SESSIONS_HINT,
+    ChatTranscriptIndex,
+    LiveJob,
+    LiveRequester,
+    LiveState,
+    sessions_hint_len,
+)
 from bot.ai_help.client import (
     AiClientError,
     AiUnavailableError,
@@ -51,7 +59,7 @@ from bot.ai_help.memory import MemoryStore
 from bot.ai_help.orchestrator import AskResult, Orchestrator
 from bot.ai_help.researcher import CodeResearcher, ResearchQueue
 from bot.ai_help.sandbox import SourceSandbox
-from bot.ai_help.sanitize import INVISIBLE, reply_budget, sanitize, split_for_chat, with_ai_prefix
+from bot.ai_help.sanitize import AI_MAX_MESSAGE, INVISIBLE, reply_budget, sanitize, split_for_chat, with_ai_prefix
 from bot.ai_help.resumable import RESUMABLE_DIRNAME, ResumableSession, ResumableStore
 from bot.ai_help.session_router import SessionRouter, fallback_decision
 from bot.ai_help.session_store import SessionDigest, SessionHistoryStore
@@ -373,6 +381,7 @@ class AiHelpService:
             self.transcripts_dir,
             lookback_days=s.ai_help_session_history_days,
         )
+        self.chat_transcripts = ChatTranscriptIndex(self.transcripts_dir)
         self.resumable = ResumableStore(
             Path(self.transcripts_dir) / RESUMABLE_DIRNAME if self.transcripts_dir else None,
             s.ai_help_followup_window_seconds,
@@ -1234,6 +1243,8 @@ class AiHelpService:
             },
         )
         session_token = CURRENT_TRANSCRIPT.set(transcript)
+        if session is not None:
+            session.attach_transcript(transcript)
         if route_decision is not None:
             transcript.event(
                 "session_router",
@@ -1297,7 +1308,8 @@ class AiHelpService:
                     await asyncio.sleep(wait)
                 if ask_done or parked:
                     return
-                notice = sanitize(DEFERRED_REPLY, budget)
+                hint = self._sessions_hint_due(session)
+                notice = sanitize(DEFERRED_REPLY, budget - (sessions_hint_len() if hint else 0))
                 if not notice or ask_done or parked:
                     return
                 sending_defer = True
@@ -1306,6 +1318,9 @@ class AiHelpService:
                 await transcript.flush()
                 reply_fn = (session.latest_reply() if session is not None else None) or on_deferred
                 assert reply_fn is not None
+                if hint and session is not None:
+                    session.research_hint_sent = True
+                    notice += SESSIONS_HINT
                 await reply_fn(notice)
             except asyncio.CancelledError:
                 raise
@@ -1341,10 +1356,20 @@ class AiHelpService:
                 text = RESEARCH_DEFAULT_REPLY
             if result.paste_url and result.paste_url not in text:
                 text = f"{text} {result.paste_url}".strip()
-            parts = split_for_chat(text or ERROR_REPLY, budget, max_parts=2)
+            # A code check still running after the reply answers later: say where to follow it.
+            hint = self._final_hint_due(session, result.research)
+            room = sessions_hint_len() if hint else 0
+            parts = split_for_chat(
+                text or ERROR_REPLY, budget - room, continuation_budget=AI_MAX_MESSAGE - room, max_parts=2,
+            )
             if parts is None:
-                parts = [sanitize(text or ERROR_REPLY, budget)]
-            outcome.replies = tuple(p for p in parts if p)
+                parts = [sanitize(text or ERROR_REPLY, budget - room)]
+            parts = [p for p in parts if p]
+            if hint and parts:
+                parts[-1] += SESSIONS_HINT
+                if session is not None:
+                    session.research_hint_sent = True
+            outcome.replies = tuple(parts)
             reply = " ".join(outcome.replies) if outcome.replies else None
             # Saved before the session is released, so the chatter's next !ask sees it.
             saved_thread = self._save_thread(ctx, question, session, result, resume, reply, transcript)
@@ -1514,6 +1539,65 @@ class AiHelpService:
         )
 
     # !aistatus
+
+    # `!aisessions`
+
+    @staticmethod
+    def _sessions_hint_due(session: AskSession | None) -> bool:
+        """Whether the next message of this turn should point to `!aisessions` (a code check is live)."""
+        if session is None or session.research_hint_sent or session.research_live is None:
+            return False
+        try:
+            return bool(session.research_live())
+        except Exception:
+            return False
+
+    def _final_hint_due(self, session: AskSession | None, ticket: ResearchTicket | None) -> bool:
+        """Whether the final reply should point to `!aisessions`: its code check was queued and still runs."""
+        if session is not None and session.research_hint_sent:
+            return False
+        if ticket is None or ticket.status != "queued" or self.research_queue is None:
+            return False
+        return self.research_queue.get_job(ticket.job_id) is not None
+
+    def record_job_chat(self, job_id: str | None, text: str) -> None:
+        """Records a chat line sent about a research or audit job (`!aiaudit`'s acknowledgement)."""
+        if self.research_queue is None:
+            return
+        job = self.research_queue.get_job(job_id)
+        if job is not None:
+            job.record_chat(text)
+
+    def live_state(self) -> LiveState:
+        """The open `!ask` turns (by transcript session id) and the queued and running research jobs."""
+        ask_ids: set[str] = set()
+        with self._sessions_lock:
+            for entries in self._active_sessions.values():
+                for session, transcript in entries:
+                    if transcript is not None and session.snapshot_summary() is not None:
+                        ask_ids.add(transcript.session_id)
+        jobs: list[LiveJob] = []
+        if self.research_queue is not None:
+            for job, position in self.research_queue.live_jobs():
+                jobs.append(LiveJob(
+                    session_id=job.session_id,
+                    mode=job.mode,
+                    label=job.label,
+                    position=position,
+                    enqueued_at=job.enqueued_at,
+                    started_at=job.started_at,
+                    requesters=tuple(
+                        LiveRequester(
+                            channel_id=str(r.context.channel_id or ""),
+                            channel_name=r.context.channel_name,
+                            user_id=str(r.context.caller_user_id) if r.context.caller_user_id else None,
+                            login=r.context.caller_username,
+                            parent_session_id=r.parent_session_id or None,
+                        )
+                        for r in job.requesters
+                    ),
+                ))
+        return LiveState(frozenset(ask_ids), tuple(jobs))
 
     def active_session_counts(self) -> dict[str, int]:
         """Open `!ask` conversations per channel key (channel id, or name when there's no id)."""

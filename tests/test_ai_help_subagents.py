@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
+from bot.ai_help.chat_transcript import SESSIONS_HINT
 from bot.ai_help.client import ToolError
 from bot.ai_help.document import DraftDocument
 from bot.ai_help.kb import KBStore, dump_note
@@ -749,7 +750,8 @@ class ParkingAndFallbackTests(OrchestratorBase):
         # Exactly one interim ack, sanitized, through the session's reply channel.
         self.assertEqual(len(sent), 1)
         self.assertIn("checking the code", sent[0])
-        self.assertEqual(result.interim_replies, [sent[0].removeprefix("[AI] ")])
+        self.assertEqual(result.interim_replies, [sent[0].removeprefix("[AI] ").removesuffix(SESSIONS_HINT)])
+        self.assertTrue(sent[0].endswith(SESSIONS_HINT), "the park ack points to !aisessions")
         self.assertEqual(result.reply, "Your Mining is 82 and sailing exp is level x 25, verified from the code.")
         self.assertEqual(parked_children, [["t1 [researcher]: Sailing exp"]])
         self.assertEqual(session.state, "working", "state restored after the wake")
@@ -819,14 +821,14 @@ class ParkingAndFallbackTests(OrchestratorBase):
         kinds = [e["kind"] for e in transcript.events]
         self.assertIn("waiting_for_children", kinds)
         self.assertNotIn("fallback_post", kinds)
-        self.assertEqual(sent, ["[AI] Checking the item stats now, will ping you."])
+        self.assertEqual(sent, ["[AI] Checking the item stats now, will ping you." + SESSIONS_HINT])
         self.assertEqual(result.reply, "The ring has Melee Power 35, so Power +18% adds 6.")
         self.assertIn("Melee Power 35", client.requests[-1]["messages"][-1]["content"])
 
     async def test_audit_result_answers_in_session_with_default_limits(self) -> None:
         result, transcript, sent, _client = await self._ask_with_audit(max_steps=5, steps_per_wake=3)
         self.assertIn("waiting_for_children", [e["kind"] for e in transcript.events])
-        self.assertEqual(sent, ["[AI] Checking the item stats now, will ping you."])
+        self.assertEqual(sent, ["[AI] Checking the item stats now, will ping you." + SESSIONS_HINT])
         self.assertEqual(result.reply, "The ring has Melee Power 35, so Power +18% adds 6.")
 
     def test_total_steps_below_first_turn_plus_a_wake_is_raised(self) -> None:

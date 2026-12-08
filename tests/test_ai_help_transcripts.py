@@ -432,7 +432,7 @@ class ChildSessionTests(AsyncTestCase):
         self.assertEqual(header["parent_session_id"], parent.session_id)
         self.assertEqual(header["task_id"], "t1")
         self.assertIsInstance(header["queue_wait_s"], float)
-        self.assertEqual([r["kind"] for r in research[-2:]], ["footer", "posted"])
+        self.assertEqual([r["kind"] for r in research[-3:]], ["footer", "chat_sent", "posted"])
         self.assertTrue(research[-1]["late"])
         self.assertEqual(research[-1]["requester"], "alice")
 
@@ -483,7 +483,7 @@ class ChildSessionTests(AsyncTestCase):
         self.assertEqual(sent, ["[AI] Exp is level x 25."])
         late = [e["kind"] for e in parent.events if e.get("late")]
         self.assertEqual(late, ["subagent_complete", "fallback_post"])
-        self.assertEqual([e["kind"] for e in job_transcript.events if e.get("late")], ["posted"])
+        self.assertEqual([e["kind"] for e in job_transcript.events if e.get("late")], ["chat_sent", "posted"])
 
 
 if __name__ == "__main__":

@@ -254,6 +254,8 @@ class ResearchJob:
     enqueued_at: float = field(default_factory=time.time)
     started_at: float | None = None
     parent_task_id: str | None = None
+    pending_chat: list[dict[str, Any]] = field(default_factory=list, repr=False, compare=False)
+    _chat_lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
 
     @property
     def label(self) -> str:
@@ -270,6 +272,28 @@ class ResearchJob:
         if self.transcript is not None:
             self.transcript.event(kind, **data)
 
+    def record_chat(self, text: str, *, at: str | None = None, **data: Any) -> None:
+        """Records a chat line sent for this job (`chat_sent`).
+
+        A line sent while the job waits in the queue (`!aiaudit`'s acknowledgement)
+        is kept until the job's transcript opens; `attach_transcript()` writes it.
+        """
+        record = {"text": text, "at": at or datetime.now(UTC).isoformat(), **data}
+        with self._chat_lock:
+            transcript = self.transcript
+            if transcript is None:
+                self.pending_chat.append(record)
+                return
+        transcript.event("chat_sent", **record)
+
+    def attach_transcript(self, transcript: Any) -> None:
+        """Sets the job's transcript and writes the chat lines sent before it opened."""
+        with self._chat_lock:
+            self.transcript = transcript
+            pending, self.pending_chat = self.pending_chat, []
+        for record in pending:
+            transcript.event("chat_sent", **record)
+
     def drain_steers(self) -> list[str]:
         """Drain and return any steering messages queued by a parent orchestrator."""
         out: list[str] = []
@@ -282,21 +306,27 @@ class ResearchJob:
         return [sub for sub in self.subscribers if sub.is_alive()]
 
 
-def post_research_answer(requester: Requester, text: str, *, ai_written: bool = True) -> Awaitable[None]:
+def post_research_answer(
+    requester: Requester, text: str, *, ai_written: bool = True, job: ResearchJob | None = None,
+) -> Awaitable[None]:
     """Post one sanitized research answer part to a requester's chat.
 
     Args:
         requester: Who asked and how to reach them.
         text: The job's answer text (already unsanitized model output).
         ai_written: Whether the model wrote `text`; only then does it start with `[AI] `.
+        job: The job answered. Each line sent is recorded in its transcript as
+            `chat_sent`, with the requester's `!ask` session as `parent_session_id`.
 
     Returns:
         A coroutine that sends the reply (at most two Twitch messages).
     """
-    return _post_research_answer(requester, text, ai_written)
+    return _post_research_answer(requester, text, ai_written, job)
 
 
-async def _post_research_answer(requester: Requester, text: str, ai_written: bool) -> None:
+async def _post_research_answer(
+    requester: Requester, text: str, ai_written: bool, job: ResearchJob | None = None,
+) -> None:
     username = requester.context.caller_username
     budget = reply_budget(username)
     parts = split_for_chat(text, budget, max_parts=2)
@@ -305,7 +335,10 @@ async def _post_research_answer(requester: Requester, text: str, ai_written: boo
     for i, part in enumerate(parts):
         if i == 0 and not requester.context.message_id:
             part = with_mention(username, text) if len(parts) == 1 else f"@{username} {part}".rstrip()
-        await requester.send(with_ai_prefix(part) if ai_written else part)
+        line = with_ai_prefix(part) if ai_written else part
+        await requester.send(line)
+        if job is not None:
+            job.record_chat(line, parent_session_id=requester.parent_session_id or None, to=username)
 
 
 class ResearchQueue:
@@ -587,6 +620,15 @@ class ResearchQueue:
                 if job.id == clean and job.status != "cancelled":
                     return job
         return None
+
+    def live_jobs(self) -> list[tuple[ResearchJob, int]]:
+        """Every running job (position 0) and waiting job (its place in line, from 1)."""
+        with self._lock:
+            entries = [
+                *((job, 0) for job in self._active.values()),
+                *((job, idx) for idx, job in enumerate(self._queue, start=1)),
+            ]
+        return [(job, pos) for job, pos in entries if job.status != "cancelled"]
 
     def cancel(
         self,
@@ -888,7 +930,7 @@ class ResearchQueue:
             )
             error: str | None = None
             try:
-                await post_research_answer(requester, text, ai_written=ai_written)
+                await post_research_answer(requester, text, ai_written=ai_written, job=job)
             except Exception as e:
                 error = repr(e)
                 logger.warning("Couldn't post research answer to %s", requester.context.channel_name, exc_info=True)
@@ -1385,7 +1427,7 @@ class CodeResearcher:
             queue_wait_s=job.queue_wait_s,
             models={"researcher": self.model},
         )
-        job.transcript = transcript
+        job.attach_transcript(transcript)
         # The runner has its own task, so this lasts exactly as long as the job.
         __ = CURRENT_TRANSCRIPT.set(transcript)
         session = SourceSession(self.sandbox)

@@ -15,6 +15,10 @@ One action is one line: events raised while a tool call runs (the spawn a
 that call's `tool_call` record as `effects` instead of getting lines of their own.
 Tool calls are recorded when they finish; slow ones also get a `tool_start` line.
 
+Each chat line the bot sends for a session is a `chat_sent` event (`text`, and
+`at`, its wall-clock send time), never folded into a tool call. `!aisessions`
+rebuilds the conversation viewers saw from these (`bot/ai_help/chat_transcript.py`).
+
 Each session also gets a `.log` file with the ordinary Python log records
 (`bot.ai_help` and `bot.cogs.ai_help`) emitted while it ran. The session is found
 through the `CURRENT_TRANSCRIPT` context variable, which the `!ask` service, the
@@ -193,7 +197,7 @@ class ToolCallScope:
 CURRENT_TOOL_CALL: ContextVar[ToolCallScope | None] = ContextVar("ai_help_current_tool_call", default=None)
 
 # Kinds that are always lines of their own, even inside a tool call.
-UNFOLDED_KINDS = frozenset({"tool_call", "tool_start", "session_digest"})
+UNFOLDED_KINDS = frozenset({"tool_call", "tool_start", "session_digest", "chat_sent"})
 
 
 SESSION_LOG_FORMAT = "[{asctime}.{msecs:03.0f}] [{levelname:<8}] {name}: {message}"

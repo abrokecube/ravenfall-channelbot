@@ -309,7 +309,13 @@ class AskSession:
         self._closing = False
         self.steer_count = 0
         self.latest_message_id: str | None = ctx.message_id
-        self.latest_reply_fn: Callable[[str], Awaitable[None]] | None = reply_fn
+        self.transcript: Any = None
+        self._pending_chat: list[dict[str, Any]] = []
+        self.latest_reply_fn: Callable[[str], Awaitable[None]] | None = self.recorded(reply_fn)
+        # Set by the orchestrator: whether a code check (researcher or audit child) is live.
+        self.research_live: Callable[[], bool] | None = None
+        # Whether this turn already pointed the chatter to `!aisessions`.
+        self.research_hint_sent = False
         self._loop: asyncio.AbstractEventLoop | None = None
         self._steer_event: asyncio.Event | None = None
         self.state: Literal["working", "waiting_for_children"] = "working"
@@ -376,7 +382,7 @@ class AskSession:
             if message_id is not None:
                 self.latest_message_id = message_id
             if reply_fn is not None:
-                self.latest_reply_fn = reply_fn
+                self.latest_reply_fn = self.recorded(reply_fn)
             loop = self._loop
             event = self._steer_event
         if loop is not None and event is not None and not loop.is_closed():
@@ -426,6 +432,50 @@ class AskSession:
         if msg_id == self.initial_ctx.message_id:
             return self.initial_ctx
         return replace(self.initial_ctx, message_id=msg_id)
+
+    # Chat lines sent for this session
+
+    def record_chat(self, text: str) -> None:
+        """Records one chat line sent for this session as a `chat_sent` transcript event.
+
+        Lines sent before the transcript exists (the "Thinking..." line) wait here
+        with their send time until `attach_transcript()`.
+        """
+        if not text:
+            return
+        record = {"text": text, "at": datetime.now(UTC).isoformat()}
+        with self._lock:
+            transcript = self.transcript
+            if transcript is None:
+                self._pending_chat.append(record)
+                return
+        transcript.event("chat_sent", **record)
+
+    def attach_transcript(self, transcript: Any) -> None:
+        """Sets this turn's transcript and writes the chat lines sent before it existed."""
+        with self._lock:
+            self.transcript = transcript
+            pending, self._pending_chat = self._pending_chat, []
+        for record in pending:
+            transcript.event("chat_sent", **record)
+
+    def recorded(
+        self, send_fn: Callable[[str], Awaitable[None]] | None,
+    ) -> Callable[[str], Awaitable[None]] | None:
+        """`send_fn`, also recording each line it sends with `record_chat()`.
+
+        The wrapper is marked `records_chat`, so a caller wrapping it again
+        (the cog's `_recording`) doesn't record the line twice.
+        """
+        if send_fn is None or getattr(send_fn, "records_chat", False):
+            return send_fn
+
+        async def send(text: str) -> None:
+            await send_fn(text)
+            self.record_chat(text)
+
+        send.records_chat = True  # type: ignore[attr-defined]
+        return send
 
     def latest_reply(self) -> Callable[[str], Awaitable[None]] | None:
         """Return the reply callable for the caller's newest message."""

@@ -11,14 +11,38 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import time
 from datetime import UTC, datetime
 from dataclasses import dataclass
 from typing import Awaitable, Callable, Optional
 
 from twitchAPI.helper import first
 
+from bot.ai_help.chat_transcript import (
+    MAX_LOOKBACK_S,
+    SESSIONS_HINT,
+    PasteCache,
+    Scope,
+    _short,
+    build_conversations,
+    clock,
+    conversation_status,
+    day_label,
+    find_by_time,
+    job_status,
+    parse_since,
+    parse_when,
+    queued_standalone,
+    range_text,
+    render_paste,
+    render_single,
+    research_estimate,
+    scope_label,
+    select,
+    span_text,
+)
 from bot.ai_help.memory import GLOBAL_SCOPE, MemoryError
-from bot.ai_help.sanitize import AI_PREFIX
+from bot.ai_help.sanitize import AI_PREFIX, TWITCH_MAX_MESSAGE, sanitize, utf16_len
 from bot.ai_help.service import (
     MAX_CONCURRENT_SESSIONS_PER_USER,
     MAX_WAITING_SESSIONS_PER_USER,
@@ -33,9 +57,9 @@ from bot.ai_help.service import (
 from bot.ai_help.types import AskContext, AskSession, RouteDecision
 from bot.commands.checks import MinPermissionLevel
 from bot.commands.cog import Cog
-from bot.commands.converters import RFChannelConverter
-from bot.commands.decorators import checks, command, on_message, parameter
-from bot.commands.enums import UserRole
+from bot.commands.converters import RFChannelConverter, TwitchUsername
+from bot.commands.decorators import checks, command, cooldown, on_message, parameter
+from bot.commands.enums import BucketType, UserRole
 from bot.commands.events import CommandEvent, MessageEvent
 from bot.config import get_settings
 from bot.ravenfallchannel import RFChannel
@@ -59,6 +83,8 @@ logger = logging.getLogger(__name__)
 TWITCH_LOGIN_RE = re.compile(r"^[a-z0-9_]{1,25}$")
 MAX_QUESTION_CHARS = 400
 BANLIST_INLINE_CHARS = 350
+# `!aisessions` and `!aisession` reply with one chat message.
+SESSIONS_LINE_BUDGET = TWITCH_MAX_MESSAGE
 
 
 def _highest_role(roles: set[UserRole]) -> UserRole:
@@ -194,6 +220,7 @@ class AiHelpCog(Cog):
         - **Source-code checks:** If a mechanic isn't known yet or looks outdated, it checks the game/bot source code in the background and pings you when the verified answer is ready. You can also ask it to double-check something (or use `!aiaudit` if trusted).
         - **Follow-ups & long answers:** Remembers recent `!ask` exchanges in the channel — send another `!ask`, or reply to one of its answers on Twitch, to follow up or adjust an in-progress question. Long tables or guides are shared via a paste link.
         - **Stream memories:** Mods and trusted regulars (`!aitrust`) can ask the bot to remember channel-specific or global stream notes, and inspect or remove them with `!aimemories` and `!aiforget`.
+        - **Your past conversations:** `!aisessions` shows what's still running (with how long a code check usually takes) and a paste of your `!ask` conversations from the last 7 days: every line chat saw, with UTC times, and what the bot did in between. Narrow it with `--since=1d` or `--search=sailing`. `!aisession 14:32` (or `last`) reads one conversation by its UTC start time. Mods can add `@user` or `--all` to see other people's.
 
         **Limits & Controls**
 
@@ -206,6 +233,8 @@ class AiHelpCog(Cog):
         !ask how does dungeon loot work?
         !ask what's my woodcutting level and what boost is active in this town?
         !ask check the game code for the exact sailing exp formula
+        !aisessions --since=1d
+        !aisession last
         ```
         """
 
@@ -219,6 +248,7 @@ class AiHelpCog(Cog):
         self._loaded = False
         self._tasks: set[asyncio.Task] = set()
         self._rate_notified: dict[str, float] = {}
+        self._pastes = PasteCache(self._upload_transcript)
 
     async def setup(self):
         await self.service.start()
@@ -337,10 +367,20 @@ class AiHelpCog(Cog):
         session: AskSession,
         send_fn: Callable[[str], Awaitable[None]],
     ) -> Callable[[str], Awaitable[None]]:
-        """`send_fn`, also remembering each line for `session` so Twitch replies to it find the session."""
+        """`send_fn`, also remembering each line for `session` so Twitch replies to it find the session.
+
+        Each line is recorded in the session's transcript (`chat_sent`) too, unless
+        `send_fn` already records it (the session's own reply function).
+        """
+        records = getattr(send_fn, "records_chat", False)
+
         async def send(text: str) -> None:
             self.service.remember_session_reply(ask_ctx, session, text)
             await send_fn(text)
+            if not records:
+                session.record_chat(text)
+
+        send.records_chat = True  # type: ignore[attr-defined]
         return send
 
     async def _answer(
@@ -356,6 +396,7 @@ class AiHelpCog(Cog):
             self.service.remember_session_message(ask_ctx, session, msg.id)
             if self.service.breaker.retry_after() <= 0:
                 await msg.send(THINKING_REPLY)
+                session.record_chat(THINKING_REPLY)
             reply = self._recording(ask_ctx, session, msg.reply)
             outcome = await self.service.ask(
                 ask_ctx,
@@ -395,6 +436,8 @@ class AiHelpCog(Cog):
                 if session is not None:
                     self.service.remember_session_message(ask_ctx, session, msg.id)
                 await msg.send(STEERING_REPLY)
+                if session is not None:
+                    session.record_chat(STEERING_REPLY)
                 return
             if status == "limit_reached":
                 await msg.reply(STEER_LIMIT_REPLY)
@@ -909,7 +952,9 @@ class AiHelpCog(Cog):
             bypass_user_cooldown=True,
         )
         if ticket.status == "queued":
-            await msg.reply("Auditing my notes against the code now. I'll reply when I've checked it.")
+            ack = "Auditing my notes against the code now. I'll reply when I've checked it." + SESSIONS_HINT
+            await msg.reply(ack)
+            self.service.record_job_chat(ticket.job_id, ack)
         elif ticket.status == "already_in_progress":
             await msg.reply("Already auditing that topic — I'll ping you when it's done.")
         elif ticket.status == "budget_exhausted":
@@ -918,3 +963,194 @@ class AiHelpCog(Cog):
             await msg.reply("The code-check queue is full right now. Try again in a minute.")
         else:
             await msg.reply("Code auditing isn't available right now.")
+
+    # Conversation history
+
+    async def _upload_transcript(self, title: str, markdown: str) -> str | None:
+        return await upload_to_bin(markdown, markdown=True, title=title)
+
+    async def _history_checks(self, msg: MessageEvent) -> bool:
+        """The `!ask` switches and bans, for the history commands. Replies and returns False when they fail."""
+        if not self.service.settings.ai_help_enabled:
+            await msg.reply("AI help isn't turned on for this bot.")
+            return False
+        await self._ensure_loaded()
+        if self.is_banned(msg.author_login, msg.author_id):
+            await msg.reply("You can't use !ask.")
+            return False
+        if not self.is_enabled(msg.room_id):
+            await msg.reply("!ask is disabled here.")
+            return False
+        return True
+
+    async def _history_scope(self, msg: MessageEvent, user: str | None, all_: bool) -> Scope | None:
+        """Whose conversations to show: the caller's own, or (mods only) one user's or everyone's here.
+
+        Replies and returns None when a non-mod asks for someone else's.
+        """
+        is_mod = _highest_role(msg.author_roles).level() >= UserRole.MODERATOR.level()
+        if (user or all_) and not is_mod:
+            await msg.reply("Only mods can see other people's !ask conversations.")
+            return None
+        room_id, room_name = str(msg.room_id), msg.room_name
+        if user:
+            login = user.lstrip("@").lower()
+            if login == msg.author_login.lower():
+                return Scope(room_id, room_name, user_id=str(msg.author_id) if msg.author_id else None, login=login)
+            return Scope(room_id, room_name, user_id=await self._lookup_twitch_id(login), login=login)
+        if all_:
+            return Scope(room_id, room_name)
+        return Scope(room_id, room_name, user_id=str(msg.author_id) if msg.author_id else None, login=msg.author_login)
+
+    async def _paste_url(self, title: str, markdown: str) -> str | None:
+        try:
+            return await self._pastes.url(title, markdown)
+        except Exception:
+            logger.exception("Couldn't upload an !ask transcript")
+            return None
+
+    @staticmethod
+    def _whose(scope: Scope, viewer_login: str) -> tuple[bool, str]:
+        """Whether `scope` is the viewer's own conversations, and how to name them in chat."""
+        if scope.everyone:
+            return False, "all !ask conversations here"
+        if (scope.login or "").lower() == viewer_login.lower():
+            return True, "your !ask conversations"
+        return False, f"{scope.login}'s !ask conversations"
+
+    @staticmethod
+    def _no_conversations(scope: Scope, own: bool, what: str) -> str:
+        """`You have no !ask {what}`, `{login} has no !ask {what}` or `There's no !ask {what} here`."""
+        if scope.everyone:
+            return f"Nobody here has an !ask {what}"
+        if own:
+            return f"You have no !ask {what}"
+        return f"{scope.login} has no !ask {what}"
+
+    @command(name="aisessions", aliases=["aihistory"])
+    @parameter("user", converter=TwitchUsername)
+    @parameter("all_", display_name="all", aliases=["all", "a"])
+    @parameter("since", aliases=["since", "last"])
+    @parameter("search", aliases=["search", "s"])
+    @cooldown(1, 10, BucketType.USER)
+    async def aisessions(
+        self,
+        ctx: CommandEvent,
+        user: Optional[str] = None,
+        *,
+        all_: bool = False,
+        since: Optional[str] = None,
+        search: Optional[str] = None,
+    ):
+        """Show your !ask conversations: what's running now, and a paste of the last 7 days.
+
+        The paste has every line chat saw, with UTC times, and what the bot did in
+        between (searched its notes, started a code check...). Use `!aisession <time>`
+        to read one conversation.
+
+        Args:
+            user: Mods only: someone else's conversations in this channel.
+            all_: Mods only: everyone's conversations in this channel.
+            since: How far back to go, at most 7 days: `--since=12h`, `--since=1d`, `--since=2d12h`. A bare number is days.
+            search: Only conversations with a line that has this text, e.g. `--search=sailing`.
+        """
+        msg = ctx.message
+        if not await self._history_checks(msg):
+            return
+        scope = await self._history_scope(msg, user, all_)
+        if scope is None:
+            return
+        since_r = parse_since(since)
+        if since_r.error:
+            await msg.reply(since_r.error)
+            return
+        files = await self.service.chat_transcripts.load()
+        live = self.service.live_state()
+        now = time.time()
+        convs = build_conversations(files, live)
+        chosen = select(convs, scope, since_s=since_r.seconds, now=now, search=search)
+        queued = queued_standalone(live, scope, convs) if not (search or "").strip() else []
+        own, whose = self._whose(scope, msg.author_login)
+        range_label = f"last {range_text(since_r.seconds)}"
+        if not chosen and not queued:
+            found = " matching that" if (search or "").strip() else ""
+            await msg.reply(self._no_conversations(scope, own, f"conversation{found} in the {range_label} (UTC)."))
+            return
+        estimate = research_estimate(files, now)
+        items: list[str] = []
+        for conv in (c for c in chosen if c.running):
+            who = "" if own else f"{conv.owner} "
+            question = next((line.text for line in conv.lines if line.role == "question"), "")
+            items.append(f'{clock(conv.start)} {who}"{_short(question, 40)}" {conversation_status(conv, now, estimate)}')
+        for job in queued:
+            items.append(f'"{_short(job.label, 40)}" {job_status(job, now, estimate)}')
+        if chosen:
+            title, markdown = render_paste(
+                chosen, channel_name=msg.room_name, since=since_r, now=now,
+                label=scope_label(scope, msg.author_login), search=search,
+            )
+            url = await self._paste_url(title, markdown) or "couldn't upload the transcript"
+            capped = ", 7 days max" if since_r.clamped else ""
+            tail = f"{whose}, {range_label} (UTC{capped}): {url}"
+        else:
+            tail = f"nothing else in the {range_label}"
+        room = SESSIONS_LINE_BUDGET - utf16_len(tail) - 3
+        if items and room > 40:
+            running = sanitize("Running now: " + ", ".join(items), room)
+            await msg.reply(f"{running} · {tail}")
+        else:
+            await msg.reply(tail[:1].upper() + tail[1:])
+
+    @command(name="aisession", aliases=["airead"])
+    @parameter("when", greedy=True)
+    @parameter("all_", display_name="all", aliases=["all", "a"])
+    @cooldown(1, 10, BucketType.USER)
+    async def aisession(self, ctx: CommandEvent, when: Optional[str] = None, *, all_: bool = False):
+        """Read one of your !ask conversations, found by its start time (UTC), with a paste of all of it.
+
+        Args:
+            when: `14:32`, `14:32:05`, `Dec 6 22:41`, `12-06 22:41`, or `last`. Mods can add `@user`.
+            all_: Mods only: look through everyone's conversations in this channel.
+        """
+        msg = ctx.message
+        if not await self._history_checks(msg):
+            return
+        words = str(when or "").split()
+        users = [w for w in words if w.startswith("@") and len(w) > 1]
+        query = parse_when(" ".join(w for w in words if w not in users))
+        if query is None or len(users) > 1:
+            await msg.reply("Give a start time (UTC) like !aisession 14:32, !aisession Dec 6 22:41 or !aisession last.")
+            return
+        scope = await self._history_scope(msg, users[0] if users else None, all_)
+        if scope is None:
+            return
+        files = await self.service.chat_transcripts.load()
+        now = time.time()
+        convs = select(build_conversations(files, self.service.live_state()), scope, since_s=MAX_LOOKBACK_S, now=now)
+        hits = find_by_time(convs, query)
+        own, _whose = self._whose(scope, msg.author_login)
+        if not hits:
+            if query.last:
+                await msg.reply(self._no_conversations(scope, own, "conversation in the last 7 days."))
+            else:
+                await msg.reply(self._no_conversations(
+                    scope, own, f"conversation that started at {query.text()} (UTC) in the last 7 days.",
+                ))
+            return
+        if len(hits) > 1:
+            listed = ", ".join(clock(c.start, seconds=True) + ("" if own else f" {c.owner}") for c in hits[:8])
+            more = "Add the seconds" + ("" if own else " or @user")
+            await msg.reply(f"{len(hits)} conversations started then: {listed}. {more}.")
+            return
+        conv = hits[0]
+        title, markdown = render_single(conv, now)
+        url = await self._paste_url(title, markdown) or "couldn't upload the transcript"
+        head = f"{day_label(conv.start)} {clock(conv.start)} UTC · {conv.owner}"
+        if conv.running:
+            body = f"{head} · {conversation_status(conv, now, research_estimate(files, now))}"
+        else:
+            body = f"{head} · {span_text(conv.last - conv.start)} · {conv.outcome}"
+            reply = conv.last_bot_line()
+            if reply:
+                body += f": {reply}"
+        await msg.reply(sanitize(body, SESSIONS_LINE_BUDGET - utf16_len(url) - 3) + f" · {url}")

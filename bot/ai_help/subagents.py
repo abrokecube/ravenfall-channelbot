@@ -858,7 +858,7 @@ class SubagentManager:
             for requester in requesters:
                 error: str | None = None
                 try:
-                    await post_research_answer(requester, text)
+                    await post_research_answer(requester, text, job=job)
                 except Exception as e:
                     error = repr(e)
                     logger.warning(

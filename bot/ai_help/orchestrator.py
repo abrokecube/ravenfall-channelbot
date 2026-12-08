@@ -50,6 +50,7 @@ from bot.ai_help.compaction import (
     ContextTracker,
     message_tokens,
 )
+from bot.ai_help.chat_transcript import SESSIONS_HINT, sessions_hint_len
 from bot.ai_help.chatlog import CHAT_LOG_PROMPT_SECTION, ChatLogReader, make_chat_log_tool
 from bot.ai_help.data_agent import DataAgent
 from bot.ai_help.document import (
@@ -455,6 +456,9 @@ class ChatUpdates:
         nudge_after: Seconds without an update before the model is nudged (<= 0 disables).
         clock: Monotonic clock, replaceable in tests.
         on_posted: Called after each update is posted to chat.
+        session: The ask's session. Its `research_hint_sent` is shared with the
+            service's "still working" notice, so only one message per turn gets
+            `SESSIONS_HINT`.
     """
 
     def __init__(
@@ -468,8 +472,11 @@ class ChatUpdates:
         nudge_after: float = 0.0,
         clock: Callable[[], float] = time.monotonic,
         on_posted: Callable[[], None] | None = None,
+        session: AskSession | None = None,
     ):
         self._result = result
+        self._session = session
+        self._hint_sent = False
         self._on_posted = on_posted
         self._transcript = transcript
         self._budget_chars = budget
@@ -579,9 +586,25 @@ class ChatUpdates:
         self.nudged = True
         return await self.post(FALLBACK_RESEARCH_UPDATE if research else FALLBACK_UPDATE, "fallback")
 
+    def _hint_due(self) -> bool:
+        """Whether this update should point to `!aisessions`: a code check is live and no message did yet."""
+        sent = self._session.research_hint_sent if self._session is not None else self._hint_sent
+        return not sent and self._research_live()
+
+    def _mark_hint_sent(self) -> None:
+        self._hint_sent = True
+        if self._session is not None:
+            self._session.research_hint_sent = True
+
     async def post(self, text: str, kind: UpdateKind) -> str | None:
-        """Sanitize and post one update; returns the posted text, or None if empty."""
-        cleaned = sanitize(str(text or "").strip(), self._budget_chars)
+        """Sanitize and post one update; returns the posted text, or None if empty.
+
+        The first update sent while a code check is live ends with `SESSIONS_HINT`,
+        which is kept out of the text's budget so the message still fits.
+        """
+        hint = self._hint_due()
+        budget = self._budget_chars - (sessions_hint_len() if hint else 0)
+        cleaned = sanitize(str(text or "").strip(), budget)
         if not cleaned:
             return None
         self.last_sent_turn = self.turn
@@ -592,7 +615,11 @@ class ChatUpdates:
         reply_fn = self._reply_fn()
         if reply_fn is not None:
             # The fallback line is canned; every other update is the model's own text.
-            await reply_fn(cleaned if kind == "fallback" else with_ai_prefix(cleaned))
+            message = cleaned if kind == "fallback" else with_ai_prefix(cleaned)
+            if hint:
+                message += SESSIONS_HINT
+                self._mark_hint_sent()
+            await reply_fn(message)
             if self._on_posted is not None:
                 self._on_posted()
         return cleaned
@@ -1085,6 +1112,7 @@ class Orchestrator:
             manager.seed(resume.subagents)
         if session is not None and manager is not None:
             session.children_provider = manager.children_summary
+            session.research_live = manager.has_live_research_children
         updates = ChatUpdates(
             result=result,
             transcript=transcript,
@@ -1093,6 +1121,7 @@ class Orchestrator:
             research_live=lambda: manager is not None and manager.has_live_research_children(),
             nudge_after=self.update_nudge if update_nudge is None else update_nudge,
             on_posted=on_posted,
+            session=session,
         )
         tools = self.tools(
             ctx, question, transcript, result, session=session, budget=budget, doc=doc, manager=manager,
@@ -1146,6 +1175,7 @@ class Orchestrator:
                 await manager.close()
             if session is not None:
                 session.children_provider = None
+                session.research_live = None
         return result
 
     async def _append_follow_up(

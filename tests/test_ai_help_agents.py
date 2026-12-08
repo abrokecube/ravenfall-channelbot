@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.pool import StaticPool
 
 from bot.ai_help import data_agent as data_agent_module
+from bot.ai_help.chat_transcript import SESSIONS_HINT
 from bot.ai_help.client import (
     AiClientError,
     AiUnavailableError,
@@ -1123,7 +1124,7 @@ class OrchestratorTests(AsyncTestCase):
         finally:
             await queue.stop()
         self.assertIn("code check is running", client.tool_results(2)[0]["error"])
-        self.assertEqual(sent, ["[AI] Checking the code, I'll ping you shortly."], "only the park ack posts")
+        self.assertEqual(sent, ["[AI] Checking the code, I'll ping you shortly." + SESSIONS_HINT], "only the park ack posts")
         self.assertEqual(result.reply, "Sailing exp is level x 25, verified.")
         self.assertFalse(any(e["kind"] == "update_nudge" for e in self.transcript.iter_events()))
 
@@ -1156,7 +1157,7 @@ class OrchestratorTests(AsyncTestCase):
             result = await orch.ask(CTX, "sailing exp?", self.transcript, on_update=on_update)
         finally:
             await queue.stop()
-        self.assertEqual(sent, [FALLBACK_RESEARCH_UPDATE])
+        self.assertEqual(sent, [FALLBACK_RESEARCH_UPDATE + SESSIONS_HINT])
         self.assertEqual(len(client.requests), 3, "no nudge turn for a researcher park")
         self.assertEqual(result.reply, "Sailing exp is level x 25, verified.")
 
