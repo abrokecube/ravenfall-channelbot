@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from async_case import AsyncTestCase
 
 from bot.ai_help.chat_transcript import (
+    DEFAULT_SINCE_S,
     MAX_LOOKBACK_S,
     SESSIONS_HINT,
     SINCE_ERROR,
@@ -144,7 +145,8 @@ def write_thread(d: TranscriptDir) -> None:
 
 class ParseTests(unittest.TestCase):
     def test_parse_since(self) -> None:
-        self.assertEqual(parse_since(None).seconds, MAX_LOOKBACK_S)
+        self.assertEqual(parse_since(None).seconds, DEFAULT_SINCE_S)
+        self.assertEqual(DEFAULT_SINCE_S, 86400)
         self.assertEqual(parse_since("1d").seconds, 86400)
         self.assertEqual(parse_since("12h").seconds, 12 * 3600)
         self.assertEqual(parse_since("2").seconds, 2 * 86400, "a bare number is days")
@@ -443,7 +445,7 @@ class CommandTests(AsyncTestCase):
 
     async def test_aisessions_shows_only_the_callers_conversations(self) -> None:
         replies = await self.dispatch("!aisessions")
-        self.assertEqual(replies, ["Your !ask conversations, last 7 days (UTC): https://bin/1"])
+        self.assertEqual(replies, ["Your !ask conversations, last day (UTC): https://bin/1"])
         title, md = self.uploads[0]
         self.assertIn("Your conversations", md)
         self.assertIn("how does sailing exp work?", md)
@@ -464,7 +466,7 @@ class CommandTests(AsyncTestCase):
         replies = await self.dispatch("!aisessions --since=soon")
         self.assertEqual(replies, [SINCE_ERROR])
         replies = await self.dispatch("!aisessions --search=nothing-like-this", user="bob", user_id="200")
-        self.assertEqual(replies, ["You have no !ask conversation matching that in the last 7 days (UTC)."])
+        self.assertEqual(replies, ["You have no !ask conversation matching that in the last day (UTC)."])
 
     async def test_running_conversation_goes_in_the_chat_line(self) -> None:
         now = NOW.timestamp()
@@ -477,7 +479,7 @@ class CommandTests(AsyncTestCase):
         self.assertEqual(len(replies), 1)
         self.assertIn('Running now: 14:32 "how does sailing exp work?" running', replies[0].replace("󠀀", ""))
         self.assertIn("code check running 50s", replies[0].replace("󠀀", ""))
-        self.assertTrue(replies[0].endswith("· your !ask conversations, last 7 days (UTC): https://bin/1"))
+        self.assertTrue(replies[0].endswith("· your !ask conversations, last day (UTC): https://bin/1"))
         self.assertLessEqual(utf16_len(replies[0]), TWITCH_MAX_MESSAGE)
 
     async def test_aisession_by_time(self) -> None:

@@ -33,7 +33,7 @@ from bot.ai_help.chat_transcript import (
     parse_since,
     parse_when,
     queued_standalone,
-    range_text,
+    last_range_text,
     render_paste,
     render_single,
     research_estimate,
@@ -220,7 +220,7 @@ class AiHelpCog(Cog):
         - **Source-code checks:** If a mechanic isn't known yet or looks outdated, it checks the game/bot source code in the background and pings you when the verified answer is ready. You can also ask it to double-check something (or use `!aiaudit` if trusted).
         - **Follow-ups & long answers:** Remembers recent `!ask` exchanges in the channel — send another `!ask`, or reply to one of its answers on Twitch, to follow up or adjust an in-progress question. Long tables or guides are shared via a paste link.
         - **Stream memories:** Mods and trusted regulars (`!aitrust`) can ask the bot to remember channel-specific or global stream notes, and inspect or remove them with `!aimemories` and `!aiforget`.
-        - **Your past conversations:** `!aisessions` shows what's still running (with how long a code check usually takes) and a paste of your `!ask` conversations from the last 7 days: every line chat saw, with UTC times, and what the bot did in between. Narrow it with `--since=1d` or `--search=sailing`. `!aisession 14:32` (or `last`) reads one conversation by its UTC start time. Mods can add `@user` or `--all` to see other people's.
+        - **Your past conversations:** `!aisessions` shows what's still running (with how long a code check usually takes) and a paste of your `!ask` conversations from the last day: every line chat saw, with UTC times, and what the bot did in between. Go back up to 7 days with `--since=3d`, or narrow it with `--since=2h` or `--search=sailing`. `!aisession 14:32` (or `last`) reads one conversation by its UTC start time. Mods can add `@user` or `--all` to see other people's.
 
         **Limits & Controls**
 
@@ -233,7 +233,7 @@ class AiHelpCog(Cog):
         !ask how does dungeon loot work?
         !ask what's my woodcutting level and what boost is active in this town?
         !ask check the game code for the exact sailing exp formula
-        !aisessions --since=1d
+        !aisessions --since=3d
         !aisession last
         ```
         """
@@ -1042,7 +1042,7 @@ class AiHelpCog(Cog):
         since: Optional[str] = None,
         search: Optional[str] = None,
     ):
-        """Show your !ask conversations: what's running now, and a paste of the last 7 days.
+        """Show your !ask conversations: what's running now, and a paste of the last day.
 
         The paste has every line chat saw, with UTC times, and what the bot did in
         between (searched its notes, started a code check...). Use `!aisession <time>`
@@ -1051,7 +1051,7 @@ class AiHelpCog(Cog):
         Args:
             user: Mods only: someone else's conversations in this channel.
             all_: Mods only: everyone's conversations in this channel.
-            since: How far back to go, at most 7 days: `--since=12h`, `--since=1d`, `--since=2d12h`. A bare number is days.
+            since: How far back to go, 1 day by default and at most 7 days: `--since=12h`, `--since=3d`, `--since=2d12h`. A bare number is days.
             search: Only conversations with a line that has this text, e.g. `--search=sailing`.
         """
         msg = ctx.message
@@ -1071,7 +1071,7 @@ class AiHelpCog(Cog):
         chosen = select(convs, scope, since_s=since_r.seconds, now=now, search=search)
         queued = queued_standalone(live, scope, convs) if not (search or "").strip() else []
         own, whose = self._whose(scope, msg.author_login)
-        range_label = f"last {range_text(since_r.seconds)}"
+        range_label = last_range_text(since_r.seconds)
         if not chosen and not queued:
             found = " matching that" if (search or "").strip() else ""
             await msg.reply(self._no_conversations(scope, own, f"conversation{found} in the {range_label} (UTC)."))

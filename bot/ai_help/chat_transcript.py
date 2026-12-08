@@ -44,9 +44,12 @@ from utils.parse_duration import parse_time
 logger = logging.getLogger(__name__)
 
 # Added to the first chat message sent after a code check starts.
-SESSIONS_HINT = " · Follow it with !aisessions --since=1d"
+SESSIONS_HINT = " · Follow it with !aisessions"
+# What older builds added instead; the paste strips it from their lines too.
+OLD_SESSIONS_HINT = " · Follow it with !aisessions --since=1d"
 
 MAX_LOOKBACK_S = 7 * 86400
+DEFAULT_SINCE_S = 86400
 MIN_SINCE_S = 60
 PASTE_CHAR_CAP = 250_000
 MAX_RUN_CHARS = 400
@@ -139,6 +142,12 @@ def range_text(seconds: float) -> str:
     return " ".join(parts) or "1 minute"
 
 
+def last_range_text(seconds: float) -> str:
+    """`last day`, `last 7 days`, `last 12 hours`."""
+    text = range_text(seconds)
+    return "last day" if text == "1 day" else f"last {text}"
+
+
 def ordinal(n: int) -> str:
     if 10 <= n % 100 <= 20:
         suffix = "th"
@@ -154,7 +163,7 @@ def ordinal(n: int) -> str:
 class SinceResult:
     """A parsed `--since`: the range in seconds, whether it was cut to 7 days, or why it failed."""
 
-    seconds: float = MAX_LOOKBACK_S
+    seconds: float = DEFAULT_SINCE_S
     clamped: bool = False
     error: str | None = None
 
@@ -165,7 +174,7 @@ SINCE_ERROR = "Couldn't read that duration. Try --since=12h or --since=2d."
 def parse_since(value: Any) -> SinceResult:
     """Parses `--since`: `12h`, `1d`, `2d12h`, `90m`, `1w`, `2 days`; a bare number is days.
 
-    None means the default, 7 days. A range over 7 days is cut to 7 days.
+    None means the default, 1 day. A range over 7 days is cut to 7 days.
     """
     if value is None:
         return SinceResult()
@@ -307,7 +316,7 @@ class SessionFile:
 
 def _chat_text(text: str) -> str:
     """A sent chat line without the `[AI] ` prefix and the `!aisessions` hint, which the paste doesn't need."""
-    return text.removeprefix(AI_PREFIX).removesuffix(SESSIONS_HINT)
+    return text.removeprefix(AI_PREFIX).removesuffix(SESSIONS_HINT).removesuffix(OLD_SESSIONS_HINT)
 
 
 def _args_dict(value: Any) -> dict[str, Any]:
@@ -1137,7 +1146,7 @@ def render_paste(
     """The paste of `convs` (newest first, grouped by UTC day): its title and Markdown."""
     start = now - since.seconds
     window = f"{day_label(start)} {clock(start)} – {day_label(now)} {clock(now)} (UTC)"
-    title = f"!ask in {channel_name}: last {range_text(since.seconds)}, {window}"
+    title = f"!ask in {channel_name}: {last_range_text(since.seconds)}, {window}"
     head = [f"# {md_escape(title)}", "", md_escape(label) + (f" · search: \"{md_escape(_flat(search))}\"" if _flat(search) else ""), ""]
     if since.clamped:
         head += ["Only the last 7 days are kept.", ""]
