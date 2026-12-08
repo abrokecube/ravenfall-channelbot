@@ -18,7 +18,11 @@ steer. The model spends it with `send_chat_update`, or with its turn text when
 it re-parks after a steer or a nudge. Once the chatter has waited
 `update_nudge` seconds without hearing back, the next step boundary gets a
 notice telling the model to post; while parked on `data` children the park
-times out at that moment and a short nudge turn runs.
+times out at that moment and a short nudge turn runs. Each newly started
+`researcher`/`audit` child always gets a park ack when the orchestrator parks
+on it (even if an opening or steer update went out earlier in the same turn,
+falling back to `FALLBACK_RESEARCH_UPDATE` if the model wrote no text), and
+`send_chat_update` is refused while an unacknowledged code check is live.
 
 The chatter always hears something during the first turn. A first step that
 looks things up without posting gets an opening reminder after its tool
@@ -30,12 +34,14 @@ A finished ask can be resumed (`resume=`): the chatter's follow-up within the
 follow-up window continues the saved conversation byte for byte (so the KV
 prompt cache is reused), with one appended user message, the same draft
 document, and the earlier `data` children. A resumed turn doesn't owe an
-opening update. The conversation is compacted lazily (`compaction.py`) when a
+opening update (though newly started `researcher`/`audit` checks still get a
+park ack). The conversation is compacted lazily (`compaction.py`) when a
 request would reach the context limit.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import time
@@ -103,13 +109,15 @@ ORCHESTRATOR_FINAL_TURN_PROMPT = (
 )
 NUDGE_PROMPT = (
     "About {seconds} seconds have passed and the chatter hasn't heard from you. Unless your next "
-    "message is your final answer, call send_chat_update now (alongside your next tool calls) with "
-    "one short line about what you're checking. Don't answer the question or guess numbers in it."
+    "message is your final answer or you are delegating a researcher/audit child, call "
+    "send_chat_update now (alongside your next tool calls) with one short line about what you're "
+    "checking. Don't answer the question or guess numbers in it."
 )
 OPENING_REMINDER_PROMPT = (
     "You started looking things up and the chatter hasn't heard from you yet. Unless your next "
-    "message is your final answer, call send_chat_update now (alongside your next tool calls) with "
-    "one short line about what you're checking. Don't answer the question or guess numbers in it."
+    "message is your final answer or you are delegating a researcher/audit child, call "
+    "send_chat_update now (alongside your next tool calls) with one short line about what you're "
+    "checking. Don't answer the question or guess numbers in it."
 )
 FALLBACK_UPDATE = "On it, looking into that now."
 FALLBACK_RESEARCH_UPDATE = "Checking that in the game code, I'll ping you when it's done."
@@ -440,11 +448,14 @@ class ChatUpdates:
     The budget is one message. The ask starts with an opening grant, and each
     steer delivered to the model replaces whatever is left with a steer grant
     and restarts the waiting clock. `send_chat_update` and the turn text posted
-    when re-parking after a steer or a nudge spend it. The researcher park ack
-    doesn't spend it, but it stays quiet when an update already went out in the
-    same turn, and once posted it counts as the nudge for the current grant (it
-    already told the chatter they'll be pinged, so the wake after a finished
-    code check isn't nudged). The opening reminder after the first step's tool
+    when re-parking after a steer or a nudge spend it. Each newly started
+    researcher/audit child always gets a park ack (even if an opening or steer
+    update went out earlier in the same turn, falling back to
+    `FALLBACK_RESEARCH_UPDATE` if the model wrote no text); posting a park ack
+    clears the current grant and counts as its nudge (so the wake after a
+    finished code check isn't nudged). While an unacknowledged code check is
+    live, `send_chat_update` is refused so the end-of-turn park ack posts once
+    with `SESSIONS_HINT`. The opening reminder after the first step's tool
     results also counts as the opening grant's nudge.
 
     Args:
@@ -453,6 +464,8 @@ class ChatUpdates:
         budget: The chat reply budget in characters.
         reply_fn: Returns the current chat reply coroutine, or None if there is none.
         research_live: Whether a researcher/audit child is still pending.
+        research_unacked: Whether a live researcher/audit child has not yet been
+            acknowledged to chat. Defaults to `research_live`.
         nudge_after: Seconds without an update before the model is nudged (<= 0 disables).
         clock: Monotonic clock, replaceable in tests.
         on_posted: Called after each update is posted to chat.
@@ -469,6 +482,7 @@ class ChatUpdates:
         budget: int,
         reply_fn: Callable[[], Callable[[str], Awaitable[None]] | None],
         research_live: Callable[[], bool],
+        research_unacked: Callable[[], bool] | None = None,
         nudge_after: float = 0.0,
         clock: Callable[[], float] = time.monotonic,
         on_posted: Callable[[], None] | None = None,
@@ -482,6 +496,7 @@ class ChatUpdates:
         self._budget_chars = budget
         self._reply_fn = reply_fn
         self._research_live = research_live
+        self._research_unacked = research_unacked if research_unacked is not None else research_live
         self.nudge_after = nudge_after
         self._clock = clock
         self.budget = 1
@@ -494,11 +509,6 @@ class ChatUpdates:
     def available(self) -> bool:
         """Whether there is a chat channel to post updates to."""
         return self._reply_fn() is not None
-
-    @property
-    def sent_this_turn(self) -> bool:
-        """Whether an update went out during the current turn."""
-        return self.last_sent_turn == self.turn
 
     @property
     def has_posted(self) -> bool:
@@ -514,10 +524,10 @@ class ChatUpdates:
 
     def refusal(self) -> str | None:
         """Why `send_chat_update` can't post right now, or None if it can."""
+        if self._research_unacked():
+            return UPDATE_RESEARCH_ERROR
         if self.budget <= 0:
             return UPDATE_SPENT_ERROR
-        if self.kind == "opening" and self._research_live():
-            return UPDATE_RESEARCH_ERROR
         return None
 
     def consume(self) -> bool:
@@ -579,8 +589,12 @@ class ChatUpdates:
         return prompt.format(seconds=waited)
 
     async def post_fallback(self, *, research: bool) -> str | None:
-        """Post the fixed line when the model said nothing in its first turn; spends the budget."""
-        if self.has_posted or not self.available():
+        """Post the fixed line when the model said nothing before parking; spends the budget.
+
+        A researcher/audit park always gets a fallback when the model wrote no
+        park text, even if an earlier opening or steer update already posted.
+        """
+        if (not research and self.has_posted) or not self.available():
             return None
         self.budget = 0
         self.nudged = True
@@ -609,6 +623,7 @@ class ChatUpdates:
             return None
         self.last_sent_turn = self.turn
         if kind == "park":
+            self.budget = 0
             self.nudged = True
         self._transcript.event("chat_update", via=kind, text=cleaned)
         self._result.interim_replies.append(cleaned)
@@ -837,6 +852,10 @@ class Orchestrator:
         async def send_chat_update(message: str) -> Any:
             if updates is None or not updates.available():
                 raise ToolError("Chat updates are not available in this session.")
+            # Let any parallel `delegate_task(agent='researcher'|'audit')` in the
+            # same tool-call batch register first so `refusal()` sees it and defers
+            # to the end-of-turn park ack (with the `!aisessions` hint).
+            await asyncio.sleep(0)
             refusal = updates.refusal()
             if refusal is not None:
                 raise ToolError(refusal)
@@ -1113,12 +1132,23 @@ class Orchestrator:
         if session is not None and manager is not None:
             session.children_provider = manager.children_summary
             session.research_live = manager.has_live_research_children
+        acked_research_ids: set[str] = set()
+
+        def has_unacked_research() -> bool:
+            if manager is None:
+                return False
+            return any(
+                r.agent in ("researcher", "audit") and r.task_id not in acked_research_ids
+                for r in manager.live_records()
+            )
+
         updates = ChatUpdates(
             result=result,
             transcript=transcript,
             budget=budget,
             reply_fn=lambda: (session.latest_reply() if session is not None else None) or on_update,
             research_live=lambda: manager is not None and manager.has_live_research_children(),
+            research_unacked=has_unacked_research,
             nudge_after=self.update_nudge if update_nudge is None else update_nudge,
             on_posted=on_posted,
             session=session,
@@ -1145,6 +1175,7 @@ class Orchestrator:
                 messages=messages, tools=tools, drain_steer=drain_steer,
                 on_steer_delivered=on_steer_delivered, on_park=on_park,
                 cache_key=thread_id, tracker=tracker, resumed=resume is not None,
+                acked_research_ids=acked_research_ids,
             )
             final_reply, paste_url = await finalize_document_reply(
                 doc=doc,
@@ -1302,6 +1333,7 @@ class Orchestrator:
         cache_key: str | None = None,
         tracker: ContextTracker | None = None,
         resumed: bool = False,
+        acked_research_ids: set[str] | None = None,
     ) -> str:
         """Run orchestrator turns until the answer is ready, parking on subagents.
 
@@ -1311,11 +1343,13 @@ class Orchestrator:
         `messages` list and tool set are reused across turns, so the KV prompt
         cache prefix stays stable.
 
-        Chat updates on parking: the first park on a researcher/audit child posts
-        the turn text as its ack (unless an update already went out that turn).
-        Otherwise the turn text is posted when it follows a steer or a nudge and
-        the update budget allows it. A park on `data` children times out when the
-        nudge falls due and runs a nudge turn, which doesn't count against
+        Chat updates on parking: every newly started researcher/audit child
+        posts the turn text as its park ack (even if an opening or steer update
+        went out earlier in the same turn, falling back to
+        `FALLBACK_RESEARCH_UPDATE` if the turn text is empty). Otherwise the
+        turn text is posted when it follows a steer or a nudge and the update
+        budget allows it. A park on `data` children times out when the nudge
+        falls due and runs a nudge turn, which doesn't count against
         `max_total_steps`.
 
         An exhausted budget ends the ask only when no researcher/audit child is
@@ -1345,6 +1379,8 @@ class Orchestrator:
             tracker: The conversation's context tracker, shared by every turn.
             resumed: Whether this continues a saved thread: the first turn then
                 owes no opening update and gets no opening reminder.
+            acked_research_ids: Task ids of researcher/audit children already
+                acknowledged to chat (shared with `updates.refusal()`).
 
         Returns:
             The model's final text.
@@ -1353,7 +1389,8 @@ class Orchestrator:
         raw_reply = ""
         used_budget = 0
         first_turn = True
-        interim_acked = False
+        if acked_research_ids is None:
+            acked_research_ids = set()
         last_turn_nudged = False
         # The first park must leave the chatter with something in chat (not on a
         # resumed turn: the chatter just got an answer and asked a follow-up).
@@ -1382,13 +1419,15 @@ class Orchestrator:
                 # report back to this session, not straight to chat.
                 if not live or (remaining <= 0 and not long_running):
                     break
-                if long_running and not interim_acked:
-                    interim_acked = True
+                unacked_long_running = [r for r in long_running if r.task_id not in acked_research_ids]
+                if unacked_long_running:
+                    acked_research_ids.update(r.task_id for r in unacked_long_running)
                     child_labels = [f"{r.task_id} [{r.agent}]: {r.title}" for r in long_running]
                     if on_park is not None:
                         on_park(child_labels)
-                    if not updates.sent_this_turn:
-                        __ = await updates.post(raw_reply, "park")
+                    posted = await updates.post(raw_reply, "park")
+                    if not posted:
+                        __ = await updates.post_fallback(research=True)
                 elif (
                     raw_reply
                     and raw_reply.strip()

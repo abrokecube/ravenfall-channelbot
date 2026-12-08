@@ -1215,6 +1215,7 @@ class SubagentManager:
         if task is not None and not task.done():
             __ = task.cancel(reason)
         record.state = "cancelled"
+        record.delivered = True
         record.finished_at = time.monotonic()
         if self._doc is not None and record.doc_snapshot is not None and record.edit_token is not None:
             __ = self._doc.restore_if_token(record.doc_snapshot, record.edit_token)
@@ -1232,6 +1233,7 @@ class SubagentManager:
         if not res.get("cancelled"):
             return False
         record.state = "cancelled"
+        record.delivered = True
         record.finished_at = time.monotonic()
         self._drop_subscription(record.research_job_id)
         self._transcript.event(

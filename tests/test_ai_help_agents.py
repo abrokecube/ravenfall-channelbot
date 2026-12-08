@@ -1223,7 +1223,7 @@ class OrchestratorTests(AsyncTestCase):
         self.assertEqual(len(client.requests), 3, "no nudge turn for a researcher park")
         self.assertEqual(result.reply, "Sailing exp is level x 25, verified.")
 
-    async def test_opening_update_in_the_researcher_turn_silences_the_park_ack(self):
+    async def test_parallel_send_chat_update_with_researcher_defers_to_park_ack(self):
         sent: list[str] = []
         parked: list[list[str]] = []
         release_research = asyncio.Event()
@@ -1259,8 +1259,295 @@ class OrchestratorTests(AsyncTestCase):
             result = await orch.ask(CTX, "sailing exp?", self.transcript, on_update=on_update, on_park=on_park)
         finally:
             await queue.stop()
-        self.assertEqual(sent, ["[AI] Checking the game code for sailing exp."])
+        self.assertIn("code check is running", client.tool_results(1)[0]["error"])
+        self.assertEqual(
+            sent,
+            ["[AI] Checking the code, I'll ping you shortly." + SESSIONS_HINT],
+            "parallel send_chat_update defers so the park ack posts once with the !aisessions hint",
+        )
         self.assertEqual(parked, [["t1 [researcher]: Sailing exp"]], "the service still hears about the park")
+        self.assertEqual(result.reply, "Sailing exp is level x 25, verified.")
+
+    async def test_opening_update_before_researcher_still_posts_park_ack_and_hint(self):
+        sent: list[str] = []
+        parked: list[list[str]] = []
+        release_research = asyncio.Event()
+
+        async def runner(job: ResearchJob) -> str:
+            await release_research.wait()
+            return "sailing exp verified"
+
+        queue = ResearchQueue(runner)
+
+        def research(topic, reason, existing, ctx, question, parent, requester=None, **_kwargs):
+            return queue.submit(topic, reason, existing, requester or Requester(ctx, question, None, parent))
+
+        async def on_update(msg: str) -> None:
+            sent.append(msg)
+
+        def on_park(children: list[str]) -> None:
+            parked.append(children)
+            release_research.set()
+
+        client = ScriptedClient([
+            calls(
+                ("send_chat_update", {"message": "Checking my notes on sailing exp."}),
+                ("kb_search", {"query": "sailing exp"}),
+            ),
+            calls(("delegate_task", {"agent": "researcher", "title": "Sailing exp",
+                                     "task": "sailing exp formula in the game code"})),
+            text("Checking the game code for sailing exp — I'll ping you when it's done."),
+            text("Sailing exp is level x 25, verified."),
+        ])
+        queue.start()
+        try:
+            orch = Orchestrator(client, "small", self.kb, research=research, research_queue=queue)
+            result = await orch.ask(CTX, "sailing exp?", self.transcript, on_update=on_update, on_park=on_park)
+        finally:
+            await queue.stop()
+        self.assertEqual(
+            sent,
+            [
+                "[AI] Checking my notes on sailing exp.",
+                "[AI] Checking the game code for sailing exp — I'll ping you when it's done." + SESSIONS_HINT,
+            ],
+        )
+        self.assertEqual(parked, [["t1 [researcher]: Sailing exp"]])
+        self.assertEqual(result.reply, "Sailing exp is level x 25, verified.")
+
+    async def test_opening_update_before_silent_researcher_park_posts_research_fallback(self):
+        sent: list[str] = []
+        release_research = asyncio.Event()
+
+        async def runner(job: ResearchJob) -> str:
+            await release_research.wait()
+            return "sailing exp verified"
+
+        queue = ResearchQueue(runner)
+
+        def research(topic, reason, existing, ctx, question, parent, requester=None, **_kwargs):
+            return queue.submit(topic, reason, existing, requester or Requester(ctx, question, None, parent))
+
+        async def on_update(msg: str) -> None:
+            sent.append(msg)
+            if msg == FALLBACK_RESEARCH_UPDATE + SESSIONS_HINT:
+                release_research.set()
+
+        client = ScriptedClient([
+            calls(
+                ("send_chat_update", {"message": "Checking my notes on sailing exp."}),
+                ("kb_search", {"query": "sailing exp"}),
+            ),
+            calls(("delegate_task", {"agent": "researcher", "title": "Sailing exp",
+                                     "task": "sailing exp formula in the game code"})),
+            text(""),
+            text("Sailing exp is level x 25, verified."),
+        ])
+        queue.start()
+        try:
+            orch = Orchestrator(client, "small", self.kb, research=research, research_queue=queue)
+            result = await orch.ask(CTX, "sailing exp?", self.transcript, on_update=on_update)
+        finally:
+            await queue.stop()
+        self.assertEqual(
+            sent,
+            [
+                "[AI] Checking my notes on sailing exp.",
+                FALLBACK_RESEARCH_UPDATE + SESSIONS_HINT,
+            ],
+        )
+        self.assertEqual(result.reply, "Sailing exp is level x 25, verified.")
+
+    async def test_send_chat_update_after_opening_update_and_researcher_returns_research_error(self):
+        sent: list[str] = []
+        release_research = asyncio.Event()
+
+        async def runner(job: ResearchJob) -> str:
+            await release_research.wait()
+            return "sailing exp verified"
+
+        queue = ResearchQueue(runner)
+
+        def research(topic, reason, existing, ctx, question, parent, requester=None, **_kwargs):
+            return queue.submit(topic, reason, existing, requester or Requester(ctx, question, None, parent))
+
+        async def on_update(msg: str) -> None:
+            sent.append(msg)
+            if SESSIONS_HINT in msg:
+                release_research.set()
+
+        client = ScriptedClient([
+            calls(
+                ("send_chat_update", {"message": "Checking my notes on sailing exp."}),
+                ("kb_search", {"query": "sailing exp"}),
+            ),
+            calls(("delegate_task", {"agent": "researcher", "title": "Sailing exp",
+                                     "task": "sailing exp formula in the game code"})),
+            calls(("send_chat_update", {"message": "Checking the code now."})),
+            text("Verifying sailing exp in the game code — I'll ping you shortly."),
+            text("Sailing exp is level x 25, verified."),
+        ])
+        queue.start()
+        try:
+            orch = Orchestrator(client, "small", self.kb, research=research, research_queue=queue)
+            result = await orch.ask(CTX, "sailing exp?", self.transcript, on_update=on_update)
+        finally:
+            await queue.stop()
+        self.assertIn("code check is running", client.tool_results(3)[0]["error"])
+        self.assertEqual(
+            sent,
+            [
+                "[AI] Checking my notes on sailing exp.",
+                "[AI] Verifying sailing exp in the game code — I'll ping you shortly." + SESSIONS_HINT,
+            ],
+        )
+        self.assertEqual(result.reply, "Sailing exp is level x 25, verified.")
+
+    async def test_steer_on_acked_researcher_allows_update_and_new_researcher_posts_park_ack(self):
+        from bot.ai_help.types import AskSession
+
+        sent: list[str] = []
+        release_t1 = asyncio.Event()
+        release_t2 = asyncio.Event()
+        job_count = 0
+
+        async def runner(job: ResearchJob) -> str:
+            nonlocal job_count
+            job_count += 1
+            if job_count == 1:
+                await release_t1.wait()
+                return "sailing exp verified"
+            await release_t2.wait()
+            return "fishing exp verified"
+
+        queue = ResearchQueue(runner, user_cooldown_s=0)
+
+        def research(topic, reason, existing, ctx, question, parent, requester=None, **_kwargs):
+            return queue.submit(topic, reason, existing, requester or Requester(ctx, question, None, parent))
+
+        async def reply(msg: str) -> None:
+            sent.append(msg)
+
+        session = AskSession(CTX, initial_question="sailing exp?", reply_fn=reply, max_steers=3)
+        park_calls = 0
+
+        def on_park(_children: list[str]) -> None:
+            nonlocal park_calls
+            park_calls += 1
+            if park_calls == 1:
+                asyncio.get_running_loop().call_soon(
+                    lambda: session.steer("is it in the notes?", message_id="m2", reply_fn=reply),
+                )
+            elif park_calls == 2:
+                release_t2.set()
+
+        async def trigger_second_steer(_messages: list[dict]) -> object:
+            # Schedule a second steer right after this turn re-parks on t1.
+            asyncio.get_running_loop().call_later(
+                0.02, lambda: session.steer("actually check fishing exp instead", message_id="m3", reply_fn=reply),
+            )
+            return text("Checked notes too — still waiting on sailing code check.")
+
+        client = ScriptedClient([
+            calls(("delegate_task", {"agent": "researcher", "title": "Sailing exp",
+                                     "task": "sailing exp formula in the game code"})),
+            text("Checking sailing exp in the code — I'll ping you."),
+            # Steer 1 on already-acked t1: send_chat_update is allowed, re-park text stays quiet.
+            calls(
+                ("send_chat_update", {"message": "Checking my notes too while the code check runs."}),
+                ("kb_search", {"query": "sailing"}),
+            ),
+            trigger_second_steer,
+            # Steer 2 cancels t1 and delegates a new researcher t2: park ack posts for t2.
+            calls(
+                ("task_cancel", {"task_id": "t1", "reason": "caller switched topic"}),
+                ("delegate_task", {"agent": "researcher", "title": "Fishing exp",
+                                   "task": "fishing exp formula in the game code"}),
+            ),
+            text("Switched to checking fishing exp in the code — I'll ping you."),
+            text("Fishing exp is verified."),
+        ])
+        queue.start()
+        try:
+            orch = Orchestrator(
+                client, "small", self.kb,
+                research=research,
+                research_queue=queue,
+                cancel_task=lambda job_id, ctx, reason=None: queue.cancel(
+                    job_id, caller_user_id=ctx.caller_user_id, caller_username=ctx.caller_username, reason=reason,
+                ),
+            )
+            result = await orch.ask(CTX, "sailing exp?", self.transcript, session=session, on_park=on_park)
+        finally:
+            release_t1.set()
+            release_t2.set()
+            await queue.stop()
+        self.assertEqual(
+            sent,
+            [
+                "[AI] Checking sailing exp in the code — I'll ping you." + SESSIONS_HINT,
+                "[AI] Checking my notes too while the code check runs.",
+                "[AI] Switched to checking fishing exp in the code — I'll ping you.",
+            ],
+        )
+        self.assertEqual(result.reply, "Fishing exp is verified.")
+
+    async def test_resumed_silent_researcher_park_posts_research_fallback(self):
+        from bot.ai_help.resumable import ResumableSession
+
+        sent: list[str] = []
+        release_research = asyncio.Event()
+
+        async def runner(job: ResearchJob) -> str:
+            await release_research.wait()
+            return "sailing exp verified"
+
+        queue = ResearchQueue(runner)
+
+        def research(topic, reason, existing, ctx, question, parent, requester=None, **_kwargs):
+            return queue.submit(topic, reason, existing, requester or Requester(ctx, question, None, parent))
+
+        async def on_update(msg: str) -> None:
+            sent.append(msg)
+            release_research.set()
+
+        saved = ResumableSession(
+            thread_id="prev123",
+            channel_key="chan",
+            caller_key="u1",
+            channel_name="chan",
+            caller_username="alice",
+            turn=1,
+            finished_at=1000.0,
+            questions=["sailing?"],
+            last_reply="Sailing moves you between islands.",
+            messages=[
+                {"role": "system", "content": "sys"},
+                {"role": "system", "content": "Trusted request metadata (from the bot, not the chatter):\n{}"},
+                {"role": "user", "content": "sailing?"},
+                {"role": "assistant", "content": "Sailing moves you between islands."},
+            ],
+            document=None,
+            subagents=[],
+            context={},
+            history_cutoff=1000.0,
+            metadata={},
+        )
+        client = ScriptedClient([
+            calls(("delegate_task", {"agent": "researcher", "title": "Sailing exp",
+                                     "task": "sailing exp formula in the game code"})),
+            text(""),
+            text("Sailing exp is level x 25, verified."),
+        ])
+        queue.start()
+        try:
+            orch = Orchestrator(client, "small", self.kb, research=research, research_queue=queue)
+            result = await orch.ask(
+                CTX, "exact formula?", self.transcript, on_update=on_update, resume=saved, now=1010.0,
+            )
+        finally:
+            await queue.stop()
+        self.assertEqual(sent, [FALLBACK_RESEARCH_UPDATE + SESSIONS_HINT])
         self.assertEqual(result.reply, "Sailing exp is level x 25, verified.")
 
     async def test_send_chat_update_once_at_start_and_once_per_steer_and_steer_interrupts_wait(self):
