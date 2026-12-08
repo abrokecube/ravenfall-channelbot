@@ -406,13 +406,10 @@ class AiHelpCog(Cog):
                 session=session,
                 route_decision=route_decision,
             )
+            # Every part of a split answer replies to the caller's message.
             reply_fn = self._recording(ask_ctx, session, session.latest_reply() or msg.reply)
-            send_fn = self._recording(ask_ctx, session, msg.send)
-            for i, part in enumerate(outcome.messages()):
-                if i == 0:
-                    await reply_fn(part)
-                else:
-                    await send_fn(part)
+            for part in outcome.messages():
+                await reply_fn(part)
         except Exception:
             logger.error("!ask background task failed", exc_info=True)
         finally:

@@ -613,17 +613,13 @@ class AiHelpService:
         return await upload_to_bin(content, markdown=markdown, title=title)
 
     def _sender(self, ctx: AskContext) -> Callable[[str], Awaitable[None]]:
-        sent_first = False
-
         async def send(text: str) -> None:
-            nonlocal sent_first
             chat = self.global_context.twitch_chat
             if chat is None:
                 logger.warning("No Twitch chat to post the research answer in %s", ctx.channel_name)
                 return
-            reply_id = ctx.message_id if not sent_first else None
-            sent_first = True
-            await chat.send_message(ctx.channel_name, text, reply_id=reply_id)
+            # Every part replies to the asker's message, not only the first.
+            await chat.send_message(ctx.channel_name, text, reply_id=ctx.message_id or None)
             self.record_bot_reply(ctx, text)
 
         return send
