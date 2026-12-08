@@ -115,9 +115,9 @@
       "effects": [
         {
           "id": 1,
-          "duration": 0.15,
-          "percentage": 10,
-          "min_amount": 0
+          "duration": -1,
+          "percentage": 0.15,
+          "min_amount": 10
         }
       ]
     },
@@ -126,9 +126,9 @@
       "effects": [
         {
           "id": 1,
-          "duration": 0.4,
-          "percentage": 50,
-          "min_amount": 0
+          "duration": -1,
+          "percentage": 0.4,
+          "min_amount": 50
         }
       ]
     },
@@ -351,6 +351,108 @@
         }
       ]
     },
+    "Mackerel": {
+      "name": "Mackerel",
+      "effects": [
+        {
+          "id": 1,
+          "duration": -1,
+          "percentage": 0.07,
+          "min_amount": 12
+        },
+        {
+          "id": 7,
+          "duration": 90,
+          "percentage": 0.05,
+          "min_amount": 0
+        }
+      ]
+    },
+    "Tuna": {
+      "name": "Tuna",
+      "effects": [
+        {
+          "id": 1,
+          "duration": -1,
+          "percentage": 0.11,
+          "min_amount": 18
+        },
+        {
+          "id": 3,
+          "duration": 120,
+          "percentage": 0.06,
+          "min_amount": 2
+        }
+      ]
+    },
+    "Marlin": {
+      "name": "Marlin",
+      "effects": [
+        {
+          "id": 1,
+          "duration": -1,
+          "percentage": 0.2,
+          "min_amount": 28
+        },
+        {
+          "id": 8,
+          "duration": 150,
+          "percentage": 0.08,
+          "min_amount": 3
+        }
+      ]
+    },
+    "Anglerfish": {
+      "name": "Anglerfish",
+      "effects": [
+        {
+          "id": 1,
+          "duration": -1,
+          "percentage": 0.28,
+          "min_amount": 34
+        },
+        {
+          "id": 12,
+          "duration": 200,
+          "percentage": 0.1,
+          "min_amount": 4
+        }
+      ]
+    },
+    "GiantSquid": {
+      "name": "GiantSquid",
+      "effects": [
+        {
+          "id": 1,
+          "duration": -1,
+          "percentage": 0.38,
+          "min_amount": 45
+        },
+        {
+          "id": 5,
+          "duration": 200,
+          "percentage": 0.12,
+          "min_amount": 0
+        }
+      ]
+    },
+    "SeaSerpent": {
+      "name": "SeaSerpent",
+      "effects": [
+        {
+          "id": 1,
+          "duration": -1,
+          "percentage": 0.48,
+          "min_amount": 65
+        },
+        {
+          "id": 14,
+          "duration": 300,
+          "percentage": 0.14,
+          "min_amount": 0
+        }
+      ]
+    },
     "RedWine": {
       "name": "RedWine",
       "effects": [
@@ -520,6 +622,114 @@
         }
       ]
     },
+    "BananaBread": {
+      "name": "BananaBread",
+      "effects": [
+        {
+          "id": 1,
+          "duration": -1,
+          "percentage": 0.09,
+          "min_amount": 12
+        },
+        {
+          "id": 8,
+          "duration": 120,
+          "percentage": 0.05,
+          "min_amount": 2
+        }
+      ]
+    },
+    "BananaSplit": {
+      "name": "BananaSplit",
+      "effects": [
+        {
+          "id": 1,
+          "duration": -1,
+          "percentage": 0.15,
+          "min_amount": 24
+        },
+        {
+          "id": 8,
+          "duration": 180,
+          "percentage": 0.08,
+          "min_amount": 3
+        }
+      ]
+    },
+    "MangoSmoothie": {
+      "name": "MangoSmoothie",
+      "effects": [
+        {
+          "id": 1,
+          "duration": -1,
+          "percentage": 0.07,
+          "min_amount": 10
+        },
+        {
+          "id": 7,
+          "duration": 120,
+          "percentage": 0.05,
+          "min_amount": 0
+        }
+      ]
+    },
+    "MangoSalsa": {
+      "name": "MangoSalsa",
+      "effects": [
+        {
+          "id": 1,
+          "duration": -1,
+          "percentage": 0.1,
+          "min_amount": 15
+        },
+        {
+          "id": 6,
+          "duration": 120,
+          "percentage": 0.05,
+          "min_amount": 0
+        }
+      ]
+    },
+    "MangoTart": {
+      "name": "MangoTart",
+      "effects": [
+        {
+          "id": 1,
+          "duration": -1,
+          "percentage": 0.13,
+          "min_amount": 20
+        },
+        {
+          "id": 5,
+          "duration": 150,
+          "percentage": 0.06,
+          "min_amount": 0
+        }
+      ]
+    },
+    "SuuuuperJuicyMango": {
+      "name": "SuuuuperJuicyMango",
+      "effects": [
+        {
+          "id": 1,
+          "duration": -1,
+          "percentage": 0.25,
+          "min_amount": 40
+        },
+        {
+          "id": 7,
+          "duration": 300,
+          "percentage": 0.1,
+          "min_amount": 0
+        },
+        {
+          "id": 8,
+          "duration": 300,
+          "percentage": 0.1,
+          "min_amount": 0
+        }
+      ]
+    },
     "Skewers": {
       "name": "Skewers",
       "effects": [
@@ -551,6 +761,17 @@
           "duration": 120,
           "percentage": 0.05,
           "min_amount": 0
+        }
+      ]
+    },
+    "GrandmasCookies": {
+      "name": "GrandmasCookies",
+      "effects": [
+        {
+          "id": 1,
+          "duration": -1,
+          "percentage": 0.08,
+          "min_amount": 12
         }
       ]
     },
@@ -650,6 +871,28 @@
     },
     "BurnedBread": {
       "name": "BurnedBread",
+      "effects": [
+        {
+          "id": 1,
+          "duration": -1,
+          "percentage": 0.02,
+          "min_amount": 2
+        }
+      ]
+    },
+    "BurnedBananaBread": {
+      "name": "BurnedBananaBread",
+      "effects": [
+        {
+          "id": 1,
+          "duration": -1,
+          "percentage": 0.02,
+          "min_amount": 2
+        }
+      ]
+    },
+    "BurnedMangoTart": {
+      "name": "BurnedMangoTart",
       "effects": [
         {
           "id": 1,
@@ -835,6 +1078,72 @@
         }
       ]
     },
+    "BurnedMackerel": {
+      "name": "BurnedMackerel",
+      "effects": [
+        {
+          "id": 1,
+          "duration": -1,
+          "percentage": 0.014,
+          "min_amount": 2
+        }
+      ]
+    },
+    "BurnedTuna": {
+      "name": "BurnedTuna",
+      "effects": [
+        {
+          "id": 1,
+          "duration": -1,
+          "percentage": 0.022,
+          "min_amount": 3
+        }
+      ]
+    },
+    "BurnedMarlin": {
+      "name": "BurnedMarlin",
+      "effects": [
+        {
+          "id": 1,
+          "duration": -1,
+          "percentage": 0.04,
+          "min_amount": 5
+        }
+      ]
+    },
+    "BurnedAnglerfish": {
+      "name": "BurnedAnglerfish",
+      "effects": [
+        {
+          "id": 1,
+          "duration": -1,
+          "percentage": 0.056,
+          "min_amount": 6
+        }
+      ]
+    },
+    "BurnedGiantSquid": {
+      "name": "BurnedGiantSquid",
+      "effects": [
+        {
+          "id": 1,
+          "duration": -1,
+          "percentage": 0.076,
+          "min_amount": 9
+        }
+      ]
+    },
+    "BurnedSeaSerpent": {
+      "name": "BurnedSeaSerpent",
+      "effects": [
+        {
+          "id": 1,
+          "duration": -1,
+          "percentage": 0.096,
+          "min_amount": 13
+        }
+      ]
+    },
     "MuddledLeviathanBroth": {
       "name": "MuddledLeviathanBroth",
       "effects": [
@@ -906,6 +1215,17 @@
           "duration": 600,
           "percentage": 0.2,
           "min_amount": 8
+        }
+      ]
+    },
+    "FerryScroll": {
+      "name": "FerryScroll",
+      "effects": [
+        {
+          "id": 29,
+          "duration": 900,
+          "percentage": 5.0,
+          "min_amount": 500
         }
       ]
     }
@@ -1001,8 +1321,8 @@
       "tier": 0,
       "slayer_requirement": 0
     },
-    "RedOrbPet": {
-      "name": "RedOrbPet",
+    "Red Orb Pet": {
+      "name": "Red Orb Pet",
       "month_start": 0,
       "months_length": 0,
       "min_drop": 0.05,
@@ -1559,6 +1879,15 @@
       "tier": 0,
       "slayer_requirement": 0
     },
+    "FerryScroll": {
+      "name": "FerryScroll",
+      "month_start": 0,
+      "months_length": 0,
+      "min_drop": 0.02,
+      "max_drop": 0.02,
+      "tier": 0,
+      "slayer_requirement": 0
+    },
     "ExpMultiplierScroll": {
       "name": "ExpMultiplierScroll",
       "month_start": 0,
@@ -1579,6 +1908,15 @@
     },
     "DungeonScroll": {
       "name": "DungeonScroll",
+      "month_start": 0,
+      "months_length": 0,
+      "min_drop": 0.01,
+      "max_drop": 0.01,
+      "tier": 0,
+      "slayer_requirement": 0
+    },
+    "TowerBossScroll": {
+      "name": "TowerBossScroll",
       "month_start": 0,
       "months_length": 0,
       "min_drop": 0.01,
@@ -1818,6 +2156,177 @@
       "min_drop": 0.05,
       "max_drop": 0.05,
       "tier": 4,
+      "slayer_requirement": 0
+    },
+    "Elder Black Helmet": {
+      "name": "Elder Black Helmet",
+      "month_start": 0,
+      "months_length": 0,
+      "min_drop": 0.05,
+      "max_drop": 0.05,
+      "tier": 4,
+      "slayer_requirement": 100
+    },
+    "Elder Black Chest": {
+      "name": "Elder Black Chest",
+      "month_start": 0,
+      "months_length": 0,
+      "min_drop": 0.05,
+      "max_drop": 0.05,
+      "tier": 4,
+      "slayer_requirement": 100
+    },
+    "Elder Black Gloves": {
+      "name": "Elder Black Gloves",
+      "month_start": 0,
+      "months_length": 0,
+      "min_drop": 0.05,
+      "max_drop": 0.05,
+      "tier": 4,
+      "slayer_requirement": 100
+    },
+    "Elder Black Leggings": {
+      "name": "Elder Black Leggings",
+      "month_start": 0,
+      "months_length": 0,
+      "min_drop": 0.05,
+      "max_drop": 0.05,
+      "tier": 4,
+      "slayer_requirement": 100
+    },
+    "Elder Black Boots": {
+      "name": "Elder Black Boots",
+      "month_start": 0,
+      "months_length": 0,
+      "min_drop": 0.05,
+      "max_drop": 0.05,
+      "tier": 4,
+      "slayer_requirement": 100
+    },
+    "Elder Black Shield": {
+      "name": "Elder Black Shield",
+      "month_start": 0,
+      "months_length": 0,
+      "min_drop": 0.05,
+      "max_drop": 0.05,
+      "tier": 4,
+      "slayer_requirement": 100
+    },
+    "Elder Black Staff": {
+      "name": "Elder Black Staff",
+      "month_start": 0,
+      "months_length": 0,
+      "min_drop": 0.05,
+      "max_drop": 0.05,
+      "tier": 4,
+      "slayer_requirement": 100
+    },
+    "Elder Black Bow": {
+      "name": "Elder Black Bow",
+      "month_start": 0,
+      "months_length": 0,
+      "min_drop": 0.05,
+      "max_drop": 0.05,
+      "tier": 4,
+      "slayer_requirement": 100
+    },
+    "Elder Black Katana": {
+      "name": "Elder Black Katana",
+      "month_start": 0,
+      "months_length": 0,
+      "min_drop": 0.05,
+      "max_drop": 0.05,
+      "tier": 4,
+      "slayer_requirement": 100
+    },
+    "Elder Black Axe": {
+      "name": "Elder Black Axe",
+      "month_start": 0,
+      "months_length": 0,
+      "min_drop": 0.05,
+      "max_drop": 0.05,
+      "tier": 4,
+      "slayer_requirement": 100
+    },
+    "Elder Black Sword": {
+      "name": "Elder Black Sword",
+      "month_start": 0,
+      "months_length": 0,
+      "min_drop": 0.05,
+      "max_drop": 0.05,
+      "tier": 4,
+      "slayer_requirement": 100
+    },
+    "Elder Black 2h axe": {
+      "name": "Elder Black 2h axe",
+      "month_start": 0,
+      "months_length": 0,
+      "min_drop": 0.05,
+      "max_drop": 0.05,
+      "tier": 4,
+      "slayer_requirement": 100
+    },
+    "Elder Black 2h sword": {
+      "name": "Elder Black 2h sword",
+      "month_start": 0,
+      "months_length": 0,
+      "min_drop": 0.05,
+      "max_drop": 0.05,
+      "tier": 4,
+      "slayer_requirement": 100
+    },
+    "Elder Black Spear": {
+      "name": "Elder Black Spear",
+      "month_start": 0,
+      "months_length": 0,
+      "min_drop": 0.05,
+      "max_drop": 0.05,
+      "tier": 4,
+      "slayer_requirement": 100
+    },
+    "Skullcrusher": {
+      "name": "Skullcrusher",
+      "month_start": 0,
+      "months_length": 0,
+      "min_drop": 0.01,
+      "max_drop": 0.01,
+      "tier": 3,
+      "slayer_requirement": 30
+    },
+    "Gravebloom Warhammer": {
+      "name": "Gravebloom Warhammer",
+      "month_start": 0,
+      "months_length": 0,
+      "min_drop": 0.01,
+      "max_drop": 0.01,
+      "tier": 4,
+      "slayer_requirement": 65
+    },
+    "Sunstaff of the Inquisitor": {
+      "name": "Sunstaff of the Inquisitor",
+      "month_start": 0,
+      "months_length": 0,
+      "min_drop": 0.01,
+      "max_drop": 0.01,
+      "tier": 4,
+      "slayer_requirement": 70
+    },
+    "Thorn Crown": {
+      "name": "Thorn Crown",
+      "month_start": 0,
+      "months_length": 0,
+      "min_drop": 0.01,
+      "max_drop": 0.01,
+      "tier": 3,
+      "slayer_requirement": 0
+    },
+    "Grinning Skull": {
+      "name": "Grinning Skull",
+      "month_start": 0,
+      "months_length": 0,
+      "min_drop": 0.01,
+      "max_drop": 0.01,
+      "tier": 3,
       "slayer_requirement": 0
     }
   }
