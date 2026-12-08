@@ -32,7 +32,7 @@ from bot.ai_help.client import (
     AiClientError,
     AiUnavailableError,
     CircuitBreaker,
-    OpenCodeGoClient,
+    OpenCodeClient,
     QuotaExceededError,
 )
 from bot.ai_help.chatlog import (
@@ -156,6 +156,14 @@ class AskOutcome:
         return parts
 
 
+# The model settings, checked for a provider prefix at startup: (variable, Settings field).
+MODEL_SETTINGS = (
+    ("AI_HELP_ORCHESTRATOR_MODEL", "ai_help_orchestrator_model"),
+    ("AI_HELP_DATA_MODEL", "ai_help_data_model"),
+    ("AI_HELP_ROUTER_MODEL", "ai_help_router_model"),
+    ("AI_HELP_RESEARCHER_MODEL", "ai_help_researcher_model"),
+    ("AI_HELP_INVALIDATOR_MODEL", "ai_help_invalidator_model"),
+)
 SESSION_REPLY_INDEX_SIZE = 300
 """How many of the bot's `!ask` chat lines are kept for matching Twitch replies."""
 SESSION_REPLY_MAX_AGE_SECONDS = 6 * 3600
@@ -241,7 +249,7 @@ class AiHelpService:
         settings: The bot settings.
         global_context: For the town manager, RavenNest and Twitch chat.
         channelbot_root: This repo's folder, for the allowlisted docs.
-        client: Overrides the OpenCode Go client (tests).
+        client: Overrides the OpenCode client (tests).
         syncer: Overrides the source syncer (tests).
         event_manager: The bot's event manager, for live bot command helptext.
         help_store: Overrides the bot helptext store (tests).
@@ -253,7 +261,7 @@ class AiHelpService:
         global_context: GlobalContext,
         *,
         channelbot_root: str | Path | None = None,
-        client: OpenCodeGoClient | None = None,
+        client: OpenCodeClient | None = None,
         syncer: SourceSyncer | None = None,
         memory: MemoryStore | None = None,
         wiki_fetcher: AsyncWikiFetcher | None = None,
@@ -273,11 +281,29 @@ class AiHelpService:
 
         s = settings
         self.client = client or (
-            OpenCodeGoClient(s.opencode_go_api_key, s.opencode_go_base_url, s.ai_help_user_agent, breaker=self.breaker)
-            if s.opencode_go_api_key else None
+            OpenCodeClient.from_settings(
+                s.opencode_api_key, s.ai_help_user_agent,
+                go_base_url=s.opencode_go_base_url, zen_base_url=s.opencode_zen_base_url,
+            )
+            if s.opencode_api_key else None
         )
+        # A model without a usable provider prefix turns AI help off rather than failing mid-answer.
+        self.model_errors: list[str] = []
+        check_model = getattr(self.client, "check_model", None)
+        if check_model is not None:
+            for name, field in MODEL_SETTINGS:
+                model = getattr(s, field)
+                if model and (problem := check_model(model)) is not None:
+                    self.model_errors.append(f"{name}: {problem}")
+        if self.model_errors:
+            logger.error("AI help is off, bad model settings: %s", "; ".join(self.model_errors))
+            self.client = None
         if self.client is not None:
-            self.breaker = self.client.breaker
+            breaker_for = getattr(self.client, "breaker_for", None)
+            self.breaker = (
+                breaker_for(s.ai_help_orchestrator_model)
+                if breaker_for is not None and s.ai_help_orchestrator_model else self.client.breaker
+            )
         self.transcripts_dir = s.ai_help_transcripts_dir or None
         self.kb = KBStore(s.ai_help_kb_dir, auto_push=s.ai_help_kb_auto_push) if s.ai_help_kb_dir else None
         self.wiki: WikiStore | None = None
@@ -432,8 +458,9 @@ class AiHelpService:
         missing = []
         if not s.ai_help_enabled:
             missing.append("AI_HELP_ENABLED")
-        if not s.opencode_go_api_key:
-            missing.append("OPENCODE_GO_API_KEY")
+        if not s.opencode_api_key:
+            missing.append("OPENCODE_API_KEY")
+        missing.extend(self.model_errors)
         if not s.ai_help_orchestrator_model:
             missing.append("AI_HELP_ORCHESTRATOR_MODEL")
         if not s.ai_help_kb_dir:
@@ -1617,5 +1644,6 @@ class AiHelpService:
             "wiki": wiki_status,
             "research": research,
             "cooldown_s": int(self.breaker.retry_after()),
+            "cooldowns": self.client.cooldowns() if hasattr(self.client, "cooldowns") else {},
             "sessions": self.active_session_counts(),
         }

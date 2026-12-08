@@ -37,7 +37,7 @@ def calls(*specs: tuple[str, dict[str, Any]]) -> Completion:
 
 
 class ScriptedClient:
-    """Stands in for OpenCodeGoClient: returns scripted completions in order.
+    """Stands in for OpenCodeClient: returns scripted completions in order.
 
     A script step may be a Completion, an exception to raise, or a callable taking the
     messages so far and returning either. Pass a dict of {model: steps} to script

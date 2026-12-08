@@ -28,7 +28,8 @@ from bot.ai_help.chat_transcript import SESSIONS_HINT
 from bot.ai_help.client import (
     AiClientError,
     AiUnavailableError,
-    OpenCodeGoClient,
+    OpenCodeClient,
+    ProviderClient,
     QuotaExceededError,
     SESSION_HEADER,
     TOOL_RESULTS,
@@ -279,7 +280,7 @@ class ClientHttpTests(AsyncTestCase):
         port = site._server.sockets[0].getsockname()[1]
         self.port = port
         self.fake_sleep = fake_sleep
-        self.client = OpenCodeGoClient(
+        self.client = ProviderClient(
             "key123", f"http://127.0.0.1:{port}/v1/", "test-agent/1", sleep=fake_sleep,
         )
 
@@ -440,6 +441,67 @@ class ClientHttpTests(AsyncTestCase):
 
 
 # Agent loop limits
+
+
+class ProviderRoutingTests(AsyncTestCase):
+    """`OpenCodeClient` sends go/ and zen/ models to their own endpoints."""
+
+    async def asyncSetUp(self):
+        self.requests: list[tuple[str, dict]] = []
+        self.status = {"go": 200, "zen": 200}
+
+        def handler(provider: str):
+            async def handle(request: web.Request):
+                self.requests.append((provider, await request.json()))
+                if self.status[provider] == 429:
+                    return web.json_response(
+                        {"error": {"type": "provider.limit", "message": "Weekly usage limit reached"}}, status=429)
+                return web.json_response({"choices": [{"message": {"content": f"from {provider}"}}]})
+            return handle
+
+        app = web.Application()
+        app.router.add_post("/go/v1/chat/completions", handler("go"))
+        app.router.add_post("/zen/v1/chat/completions", handler("zen"))
+        self.runner = web.AppRunner(app)
+        await self.runner.setup()
+        site = web.TCPSite(self.runner, "127.0.0.1", 0)
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]
+        self.client = OpenCodeClient.from_settings(
+            "key", "test-agent/1",
+            go_base_url=f"http://127.0.0.1:{port}/go/v1", zen_base_url=f"http://127.0.0.1:{port}/zen/v1/",
+        )
+
+    async def asyncTearDown(self):
+        await close_session()
+        await self.runner.cleanup()
+
+    async def test_routes_by_prefix_and_strips_it(self):
+        go = await self.client.complete(model="go/glm-5.1#low", messages=[])
+        zen = await self.client.complete(model="zen/kimi-k2.5", messages=[])
+        self.assertEqual((go.content, zen.content), ("from go", "from zen"))
+        self.assertEqual(self.requests[0], ("go", {"model": "glm-5.1", "messages": [], "reasoning_effort": "low"}))
+        self.assertEqual(self.requests[1], ("zen", {"model": "kimi-k2.5", "messages": []}))
+
+    async def test_model_without_a_provider_is_refused(self):
+        for model in ("glm-5.1", "openai/gpt-5", "go/", "zen/ "):
+            self.assertIsNotNone(self.client.check_model(model), model)
+            with self.assertRaises(AiClientError):
+                await self.client.complete(model=model, messages=[])
+        self.assertIsNone(self.client.check_model("ZEN/kimi-k2.5"))
+        self.assertEqual(self.requests, [])
+
+    async def test_each_provider_has_its_own_breaker(self):
+        self.status["go"] = 429
+        with self.assertRaises(QuotaExceededError):
+            await self.client.complete(model="go/glm-5.1", messages=[])
+        with self.assertRaises(AiUnavailableError):
+            await self.client.complete(model="go/other", messages=[])
+        zen = await self.client.complete(model="zen/kimi-k2.5", messages=[])
+        self.assertEqual(zen.content, "from zen")
+        self.assertEqual(set(self.client.cooldowns()), {"go"})
+        self.assertGreater(self.client.breaker_for("go/x").retry_after(), 200)
+        self.assertEqual(self.client.breaker_for("zen/x").retry_after(), 0.0)
 
 
 class AgentLoopTests(AsyncTestCase):
@@ -2779,7 +2841,7 @@ class DataAgentTests(AsyncTestCase):
 def make_settings(base: Path, **overrides) -> Settings:
     values = dict(
         ai_help_enabled=True,
-        opencode_go_api_key="key",
+        opencode_api_key="key",
         ai_help_orchestrator_model="small",
         ai_help_data_model="data",
         ai_help_router_model="router",
@@ -2792,6 +2854,30 @@ def make_settings(base: Path, **overrides) -> Settings:
     )
     values.update(overrides)
     return Settings(**values)
+
+
+class ServiceModelProviderTests(unittest.TestCase):
+    def test_model_without_a_provider_turns_ai_help_off(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = make_settings(
+                Path(tmp), ai_help_orchestrator_model="go/small", ai_help_data_model="data",
+                ai_help_router_model="go/router", ai_help_researcher_model="zen/big",
+            )
+            with self.assertLogs("bot.ai_help.service", "ERROR"):
+                service = AiHelpService(settings, GlobalContext(), channelbot_root=Path(tmp))
+            self.assertFalse(service.configured)
+            self.assertIsNone(service.client)
+            self.assertEqual(service.missing_config(), ["AI_HELP_DATA_MODEL: 'data' needs a go/ or zen/ prefix"])
+
+    def test_prefixed_models_use_the_orchestrator_provider_breaker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = make_settings(
+                Path(tmp), ai_help_orchestrator_model="zen/small", ai_help_data_model="go/data",
+                ai_help_router_model="go/router#low", ai_help_researcher_model="zen/big",
+            )
+            service = AiHelpService(settings, GlobalContext(), channelbot_root=Path(tmp))
+            self.assertTrue(service.configured, service.missing_config())
+            self.assertIs(service.breaker, service.client.providers["zen"].breaker)
 
 
 class SessionRouterTests(AsyncTestCase):

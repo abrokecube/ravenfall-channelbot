@@ -1,4 +1,8 @@
-"""OpenCode Go client (OpenAI-compatible chat completions with tool calling) and the agent loop.
+"""OpenCode Go and Zen clients (OpenAI-compatible chat completions with tool calling) and the agent loop.
+
+A model names its provider: `go/<model>` or `zen/<model>`, optionally followed by
+`#<reasoning_effort>`. `OpenCodeClient` sends each request to that provider's
+`ProviderClient`. Both providers use the same API key.
 
 Requests go through `get_session()`, which keeps one aiohttp session per event loop:
 commands run on twitchAPI's loops, the researcher and sync worker on the main one.
@@ -7,7 +11,8 @@ Short-term rate limits (HTTP 429 without a long-term quota message), overloads,
 5xx responses, timeouts, and connection errors are retried with exponential backoff
 up to 5 total attempts before failing. Long-term quota errors (HTTP 429 mentioning
 quota/usage/weekly limits or asking to wait >120s, 402/403 mentioning quota, or
-exhausted 429 retries) open a process-wide circuit breaker for five minutes.
+exhausted 429 retries) open that provider's circuit breaker for five minutes, so Go
+running out of its allowance doesn't stop Zen models, or the other way round.
 """
 
 from __future__ import annotations
@@ -125,6 +130,34 @@ def _parse_usage(raw: dict[str, Any] | None) -> Usage:
     )
 
 
+PROVIDERS = ("go", "zen")
+PROVIDER_BASE_URLS = {
+    "go": "https://opencode.ai/zen/go/v1",
+    "zen": "https://opencode.ai/zen/v1",
+}
+
+
+def split_provider(model: str) -> tuple[str, str]:
+    """Split the provider off a model spec.
+
+    Args:
+        model: A model spec like `go/glm-5.1#low` or `zen/kimi-k2.5`.
+
+    Returns:
+        A tuple of `(provider, rest)`, where `rest` keeps any `#<effort>` suffix.
+
+    Raises:
+        ValueError: The spec names no provider, or one that isn't in `PROVIDERS`.
+    """
+    provider, sep, rest = model.strip().partition("/")
+    if not sep or not rest.strip():
+        raise ValueError(f"{model!r} needs a {' or '.join(p + '/' for p in PROVIDERS)} prefix")
+    provider = provider.strip().lower()
+    if provider not in PROVIDERS:
+        raise ValueError(f"{model!r} has unknown provider {provider!r}")
+    return provider, rest.strip()
+
+
 def split_model_spec(model: str) -> tuple[str, str | None]:
     """Split an optional `<model>#<reasoning_effort>` specifier.
 
@@ -218,14 +251,16 @@ def _is_rate_limited(status: int, error_type: str, message: str, retry_after: fl
     )
 
 
-class OpenCodeGoClient:
-    """Async client for OpenCode Go's chat completions endpoint.
+class ProviderClient:
+    """Async client for one OpenCode provider's chat completions endpoint (Go or Zen).
+
+    Takes model ids without the provider prefix. `OpenCodeClient` adds the routing.
 
     Args:
-        api_key: The OpenCode Go API key.
+        api_key: The OpenCode API key.
         base_url: The endpoint up to `/v1`.
         user_agent: The User-Agent sent with every request.
-        breaker: The shared quota circuit breaker.
+        breaker: This provider's quota circuit breaker.
         request_timeout: Seconds one HTTP request may take before it's retried.
         max_retries: Retries after a retryable failure (default 4 -> 5 total attempts).
         retry_backoff: Base seconds before the first retry for non-rate-limit errors; doubles after each.
@@ -245,7 +280,9 @@ class OpenCodeGoClient:
         retry_backoff: float = 2.0,
         rate_limit_backoff: tuple[float, ...] | None = None,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        name: str = "OpenCode",
     ):
+        self.name = name
         self.api_key = api_key
         self.base_url = base_url.rstrip("/")
         self.user_agent = user_agent
@@ -357,15 +394,15 @@ class OpenCodeGoClient:
                 if attempt < retries:
                     delay = self._retry_wait(attempt, rate_limited=False)
                     logger.warning(
-                        "OpenCode Go request failed (attempt %d/%d): %r; retrying in %.1fs",
-                        attempt + 1, max_attempts, e, delay,
+                        "%s request failed (attempt %d/%d): %r; retrying in %.1fs",
+                        self.name, attempt + 1, max_attempts, e, delay,
                     )
                     if on_retry is not None:
                         on_retry(attempt + 1, max_attempts, delay, repr(e))
                     if delay > 0:
                         await self._sleep(delay)
                     continue
-                raise AiClientError(f"OpenCode Go request failed: {e!r}") from e
+                raise AiClientError(f"{self.name} request failed: {e!r}") from e
 
             if status >= 400:
                 err_obj, msg, etype = _parse_error_payload(body)
@@ -384,8 +421,8 @@ class OpenCodeGoClient:
                     if attempt < retries:
                         delay = self._retry_wait(attempt, rate_limited=rate_limited, retry_after=retry_after)
                         logger.warning(
-                            "OpenCode Go returned %d (attempt %d/%d%s); retrying in %.1fs",
-                            status, attempt + 1, max_attempts, f", {etype}" if etype else "", delay,
+                            "%s returned %d (attempt %d/%d%s); retrying in %.1fs",
+                            self.name, status, attempt + 1, max_attempts, f", {etype}" if etype else "", delay,
                         )
                         if on_retry is not None:
                             reason = f"HTTP {status}: {etype or msg[:120]}"
@@ -409,8 +446,8 @@ class OpenCodeGoClient:
                 if attempt < retries:
                     delay = self._retry_wait(attempt, rate_limited=False)
                     logger.warning(
-                        "OpenCode Go returned unexpected response (attempt %d/%d); retrying in %.1fs",
-                        attempt + 1, max_attempts, delay,
+                        "%s returned unexpected response (attempt %d/%d); retrying in %.1fs",
+                        self.name, attempt + 1, max_attempts, delay,
                     )
                     if on_retry is not None:
                         on_retry(attempt + 1, max_attempts, delay, f"unexpected response: {type(e).__name__}")
@@ -435,7 +472,74 @@ class OpenCodeGoClient:
                 usage=_parse_usage(data.get("usage")),
                 finish_reason=choice.get("finish_reason"),
             )
-        raise AiClientError(f"OpenCode Go request failed: {last_error!r}")
+        raise AiClientError(f"{self.name} request failed: {last_error!r}")
+
+
+class OpenCodeClient:
+    """Sends each request to the provider its model names (`go/...` or `zen/...`).
+
+    Every agent gets this client and passes full model specs. Each provider keeps
+    its own circuit breaker.
+
+    Args:
+        providers: A `ProviderClient` for each provider name in `PROVIDERS`.
+    """
+
+    def __init__(self, providers: Mapping[str, ProviderClient]):
+        self.providers = dict(providers)
+
+    @classmethod
+    def from_settings(
+        cls,
+        api_key: str,
+        user_agent: str,
+        *,
+        go_base_url: str = PROVIDER_BASE_URLS["go"],
+        zen_base_url: str = PROVIDER_BASE_URLS["zen"],
+    ) -> OpenCodeClient:
+        """Build a client for Go and Zen on one API key."""
+        return cls({
+            "go": ProviderClient(api_key, go_base_url, user_agent, name="OpenCode Go"),
+            "zen": ProviderClient(api_key, zen_base_url, user_agent, name="OpenCode Zen"),
+        })
+
+    def check_model(self, model: str) -> str | None:
+        """Why this client can't serve `model`, or None if it can."""
+        try:
+            provider, _ = split_provider(model)
+        except ValueError as e:
+            return str(e)
+        if provider not in self.providers:
+            return f"provider {provider!r} isn't set up"
+        return None
+
+    def provider_for(self, model: str) -> ProviderClient:
+        """The provider client for a model spec.
+
+        Raises:
+            AiClientError: The model names no provider, or one that isn't set up.
+        """
+        problem = self.check_model(model)
+        if problem is not None:
+            raise AiClientError(problem)
+        return self.providers[split_provider(model)[0]]
+
+    def breaker_for(self, model: str) -> CircuitBreaker:
+        """The circuit breaker of the provider that serves `model`."""
+        return self.provider_for(model).breaker
+
+    def cooldowns(self) -> dict[str, int]:
+        """Seconds left on each provider's circuit breaker, for the ones cooling down."""
+        return {
+            name: int(wait)
+            for name, client in self.providers.items()
+            if (wait := client.breaker.retry_after()) > 0
+        }
+
+    async def complete(self, *, model: str, **kwargs: Any) -> Completion:
+        """Runs one chat completion on the model's provider. Takes `ProviderClient.complete`'s arguments."""
+        client = self.provider_for(model)
+        return await client.complete(model=split_provider(model)[1], **kwargs)
 
 
 def _serialize_result(result: Any) -> str:
@@ -582,7 +686,7 @@ def _format_steer_message(steers: list[str]) -> str:
 
 
 async def run_agent_loop(
-    client: OpenCodeGoClient,
+    client: OpenCodeClient,
     *,
     model: str,
     messages: list[dict[str, Any]],
@@ -608,7 +712,7 @@ async def run_agent_loop(
     turn and expand the step budget up to `max_total_steps`.
 
     Args:
-        client: The OpenCode Go client.
+        client: The OpenCode client.
         model: The model id.
         messages: The system and user messages; the conversation is appended to it.
         tools: The tools on offer.
@@ -661,7 +765,7 @@ def _note_context(transcript: Transcript | None, agent: str, tracker: ContextTra
 
 
 async def _agent_loop(
-    client: OpenCodeGoClient,
+    client: OpenCodeClient,
     *,
     model: str,
     messages: list[dict[str, Any]],
@@ -800,7 +904,7 @@ async def _agent_loop(
 
 
 async def format_overflow_document(
-    client: OpenCodeGoClient,
+    client: OpenCodeClient,
     *,
     model: str,
     messages: list[dict[str, Any]],
@@ -818,7 +922,7 @@ async def format_overflow_document(
     calls to `doc_tool` (other tool calls return an error without side effects).
 
     Args:
-        client: The OpenCode Go client.
+        client: The OpenCode client.
         model: Model id for the recovery turn.
         messages: Conversation history ending with the model's oversized reply.
         doc_tool: The bound `document` tool for the session's `DraftDocument`.
@@ -914,7 +1018,7 @@ async def format_overflow_document(
 
 
 async def summarize_overflow_reply(
-    client: OpenCodeGoClient,
+    client: OpenCodeClient,
     *,
     model: str,
     messages: list[dict[str, Any]],
@@ -928,7 +1032,7 @@ async def summarize_overflow_reply(
     """Ask the model to condense an oversized chat reply while pointing to an existing paste `url`.
 
     Args:
-        client: The OpenCode Go client.
+        client: The OpenCode client.
         model: The model id.
         messages: The conversation history (already ending with the model's oversized reply).
         url: Already-published paste URL to reference in the short chat reply.
@@ -987,7 +1091,7 @@ async def summarize_overflow_reply(
 
 
 async def summarize_overflow_paste(
-    client: OpenCodeGoClient,
+    client: OpenCodeClient,
     *,
     model: str,
     messages: list[dict[str, Any]],
@@ -1003,7 +1107,7 @@ async def summarize_overflow_paste(
     """Upload an oversized answer to a paste and ask the model for a short reply pointing to it.
 
     Args:
-        client: The OpenCode Go client.
+        client: The OpenCode client.
         model: The model id.
         messages: The conversation history (already ending with the model's oversized reply).
         full_text: The full uncut answer to upload.

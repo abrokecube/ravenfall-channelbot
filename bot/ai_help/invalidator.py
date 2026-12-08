@@ -14,7 +14,7 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any
 
-from bot.ai_help.client import AiClientError, OpenCodeGoClient, ToolError, run_agent_loop
+from bot.ai_help.client import AiClientError, OpenCodeClient, ToolError, run_agent_loop
 from bot.ai_help.compaction import DEFAULT_CONTEXT_LIMIT_TOKENS, INVALIDATOR_COMPACTION_PROMPT, ContextTracker
 from bot.ai_help.kb import KBStore
 from bot.ai_help.sync import SourceSyncer, SyncResult
@@ -59,7 +59,7 @@ class Invalidator:
     Args:
         kb: The knowledge base.
         syncer: For diffs and logs.
-        client: The OpenCode Go client, or None for the deterministic pass only.
+        client: The OpenCode client, or None for the deterministic pass only.
         model: The invalidator model id.
         max_steps: Tool-calling turns allowed for the invalidation pass.
         transcripts_dir: Where invalidation transcripts go.
@@ -71,7 +71,7 @@ class Invalidator:
         self,
         kb: KBStore,
         syncer: SourceSyncer,
-        client: OpenCodeGoClient | None = None,
+        client: OpenCodeClient | None = None,
         model: str = "",
         *,
         max_steps: int = MAX_STEPS,

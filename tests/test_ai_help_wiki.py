@@ -1267,7 +1267,7 @@ class WikiWiringTests(AsyncTestCase):
         self.client = ScriptedClient({"small": [], "big": []})
         settings = Settings(
             ai_help_enabled=True,
-            opencode_go_api_key="key",
+            opencode_api_key="key",
             ai_help_orchestrator_model="small",
             ai_help_researcher_model="big",
             ai_help_kb_dir=str(self.base / "kb"),

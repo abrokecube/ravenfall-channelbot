@@ -763,7 +763,10 @@ class AiHelpCog(Cog):
             )
         else:
             parts.append("research off")
-        if status["cooldown_s"]:
+        cooldowns = status.get("cooldowns") or {}
+        if cooldowns:
+            parts.append("quota cooldown " + ", ".join(f"{name} {secs}s" for name, secs in cooldowns.items()))
+        elif status["cooldown_s"]:
             parts.append(f"quota cooldown {status['cooldown_s']}s")
         await ctx.message.reply(" | ".join(parts))
 

@@ -254,7 +254,7 @@ class ServiceSyncTests(AsyncTestCase):
             first = make_repo(upstream, {"src/Loot.cs": "3"})
             syncer = SourceSyncer([SourceRepoConfig("ravennest", str(base / "clone"), str(upstream), "branch")])
             settings = Settings(
-                ai_help_enabled=True, opencode_go_api_key="k", ai_help_orchestrator_model="small",
+                ai_help_enabled=True, opencode_api_key="k", ai_help_orchestrator_model="small",
                 ai_help_kb_dir=str(base / "kb"), ai_help_transcripts_dir=str(base / "logs"),
                 ai_help_chat_log_enabled=False,
             )
@@ -303,7 +303,7 @@ class ServiceSyncTests(AsyncTestCase):
             updater = RFGameUpdater(SimpleNamespace(channels=[]))
             ctx = GlobalContext(ravenfall_manager=SimpleNamespace(game_updater=updater, channels=[]))
             settings = Settings(
-                ai_help_enabled=True, opencode_go_api_key="k", ai_help_orchestrator_model="small",
+                ai_help_enabled=True, opencode_api_key="k", ai_help_orchestrator_model="small",
                 ai_help_kb_dir=str(base / "kb"), ai_help_transcripts_dir=str(base / "logs"),
                 ai_help_chat_log_enabled=False,
             )

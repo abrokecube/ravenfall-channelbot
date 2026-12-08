@@ -16,7 +16,7 @@ import re
 from dataclasses import replace
 from typing import Any
 
-from bot.ai_help.client import AiClientError, OpenCodeGoClient
+from bot.ai_help.client import AiClientError, OpenCodeClient
 from bot.ai_help.types import ActiveSessionSummary, Completion, RouteDecision, Tool
 
 logger = logging.getLogger(__name__)
@@ -263,14 +263,14 @@ class SessionRouter:
     """Single-shot routing agent deciding whether an incoming `!ask` steers or starts fresh.
 
     Args:
-        client: OpenCode Go chat completions client.
+        client: OpenCode chat completions client.
         model: Model identifier to use for routing decisions.
         timeout: Per-request timeout in seconds for a routing decision.
     """
 
     def __init__(
         self,
-        client: OpenCodeGoClient,
+        client: OpenCodeClient,
         model: str,
         *,
         timeout: float = DEFAULT_ROUTER_TIMEOUT_SECONDS,

@@ -944,7 +944,7 @@ class OrchestratorResumeTests(AsyncTestCase):
 def make_settings(base: Path, **overrides: Any) -> Settings:
     values: dict[str, Any] = dict(
         ai_help_enabled=True,
-        opencode_go_api_key="key",
+        opencode_api_key="key",
         ai_help_orchestrator_model="small",
         ai_help_data_model="tiny",
         ai_help_router_model="router",

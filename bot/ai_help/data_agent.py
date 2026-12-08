@@ -23,7 +23,7 @@ from sqlalchemy import func, select
 
 from bot import multichat_command
 from bot.streamquests import describe_bounty
-from bot.ai_help.client import OpenCodeGoClient, ToolError, describe_tool_exception, run_agent_loop
+from bot.ai_help.client import OpenCodeClient, ToolError, describe_tool_exception, run_agent_loop
 from bot.ai_help.compaction import DATA_COMPACTION_PROMPT, DEFAULT_CONTEXT_LIMIT_TOKENS, ContextTracker
 from bot.ai_help.document import BORKEDBIN_MARKDOWN_GUIDE, DraftDocument, make_document_tool
 from bot.ai_help.kb import KBStore, make_feedback_tool
@@ -783,7 +783,7 @@ class DataAgent:
     """Answers questions about live town and character state.
 
     Args:
-        client: The OpenCode Go client.
+        client: The OpenCode client.
         model: The data model id.
         global_context: For the town manager and RavenNest client.
         item_values_path: The credit price list.
@@ -796,7 +796,7 @@ class DataAgent:
 
     def __init__(
         self,
-        client: OpenCodeGoClient | None,
+        client: OpenCodeClient | None,
         model: str,
         global_context: GlobalContext,
         *,

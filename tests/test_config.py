@@ -43,6 +43,18 @@ class SettingsFromEnv(unittest.TestCase):
         self.assertEqual(settings.ai_help_researcher_steps_per_steer, 4)
         self.assertEqual(settings.ai_help_invalidator_max_steps, 3)
 
+    def test_opencode_key_and_provider_urls(self):
+        settings = Settings.from_env({})
+        self.assertEqual(settings.opencode_go_base_url, "https://opencode.ai/zen/go/v1")
+        self.assertEqual(settings.opencode_zen_base_url, "https://opencode.ai/zen/v1")
+        settings = Settings.from_env({"OPENCODE_API_KEY": "new", "OPENCODE_ZEN_BASE_URL": "http://zen.example/v1/"})
+        self.assertEqual(settings.opencode_api_key, "new")
+        self.assertEqual(settings.opencode_zen_base_url, "http://zen.example/v1")
+        # The key's name from before Zen support still works.
+        self.assertEqual(Settings.from_env({"OPENCODE_GO_API_KEY": "old"}).opencode_api_key, "old")
+        both = Settings.from_env({"OPENCODE_API_KEY": "new", "OPENCODE_GO_API_KEY": "old"})
+        self.assertEqual(both.opencode_api_key, "new")
+
     def test_values_keep_their_env_names(self):
         settings = Settings.from_env({
             "BOT_USER_ID": "1",

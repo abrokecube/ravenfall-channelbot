@@ -1,4 +1,4 @@
-"""Compare time to first token and output speed of the OpenCode Go models.
+"""Compare time to first token and output speed of the OpenCode Go (or Zen) models.
 
 Streams the same prompt to each chat model a few times and prints a table of
 medians: time to first token (reasoning or text), time to first answer text,
@@ -7,17 +7,18 @@ output tokens per second after the first token, and total time.
 Each model is called through the API its `/models` entry recommends
 (chat completions, responses, Anthropic messages, or Gemini generate-content),
 at that entry's base URL. `--api chat` instead sends everything to
-`OPENCODE_GO_BASE_URL/chat/completions`, the way `bot/ai_help/client.py` does.
+`<base url>/chat/completions`, the way `bot/ai_help/client.py` does.
 
 Usage, from the repo root:
 
     python -m scripts.opencode_bench
     python -m scripts.opencode_bench -m glm-5.3 -m "deepseek-v4-pro#high" -n 5
     python -m scripts.opencode_bench --filter flash --concurrency 4 --csv out.csv
+    python -m scripts.opencode_bench --provider zen -m kimi-k2.5
 
 Models in BLACKLIST are left out unless named with `-m`.
 `model#effort` sets a reasoning effort, as in AI_HELP_*_MODEL. Needs
-OPENCODE_GO_API_KEY in the environment or `.env` (or `--key`).
+OPENCODE_API_KEY in the environment or `.env` (or `--key`).
 """
 
 from __future__ import annotations
@@ -36,7 +37,21 @@ from typing import Any, AsyncIterator
 import aiohttp
 from dotenv import load_dotenv
 
-DEFAULT_BASE_URL = "https://opencode.ai/zen/go/v1"
+from bot.ai_help.client import PROVIDER_BASE_URLS, PROVIDERS
+
+def strip_provider(specs: list[str] | None, provider: str, parser: argparse.ArgumentParser) -> list[str] | None:
+    """Drop a `go/` or `zen/` prefix from `-m` specs; one for another provider is an error."""
+    if not specs:
+        return specs
+    out = []
+    for spec in specs:
+        head, sep, rest = spec.partition("/")
+        if sep and head in PROVIDERS:
+            if head != provider:
+                parser.error(f"{spec} is a {head} model; pass --provider {head}")
+            spec = rest
+        out.append(spec)
+    return out
 DEFAULT_PROMPT = (
     "Write a roughly 300 word story about a blacksmith who forges a sword for a dragon. "
     "Plain prose, no title."
@@ -380,14 +395,19 @@ async def main() -> None:
     parser.add_argument("--prompt", default=DEFAULT_PROMPT)
     parser.add_argument("--api", choices=("auto", "chat"), default="auto",
                         help="auto: each model's recommended API; chat: chat completions on the base URL")
-    parser.add_argument("--base-url", default=os.getenv("OPENCODE_GO_BASE_URL") or DEFAULT_BASE_URL)
-    parser.add_argument("--key", default=os.getenv("OPENCODE_GO_API_KEY", ""))
+    parser.add_argument("--provider", choices=PROVIDERS, default="go",
+                        help="OpenCode provider to benchmark (default go); -m may also use its go/ or zen/ prefix")
+    parser.add_argument("--base-url", help="default: OPENCODE_<PROVIDER>_BASE_URL or the provider's endpoint")
+    parser.add_argument("--key", default=os.getenv("OPENCODE_API_KEY") or os.getenv("OPENCODE_GO_API_KEY", ""))
     parser.add_argument("--sort", choices=("ttft", "tok_s", "total", "model"), default="tok_s")
     parser.add_argument("--csv", help="also write the summary to this CSV file")
     args = parser.parse_args()
-    args.base_url = args.base_url.rstrip("/")
+    args.base_url = (
+        args.base_url or os.getenv(f"OPENCODE_{args.provider.upper()}_BASE_URL") or PROVIDER_BASE_URLS[args.provider]
+    ).rstrip("/")
+    args.model = strip_provider(args.model, args.provider, parser)
     if not args.key:
-        parser.error("set OPENCODE_GO_API_KEY (environment or .env) or pass --key")
+        parser.error("set OPENCODE_API_KEY (environment or .env) or pass --key")
 
     async with aiohttp.ClientSession() as session:
         try:

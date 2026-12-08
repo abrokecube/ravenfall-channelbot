@@ -489,7 +489,7 @@ class ServiceHistoryIntegrationTests(AsyncTestCase):
         )
         settings = Settings(
             ai_help_enabled=True,
-            opencode_go_api_key="key",
+            opencode_api_key="key",
             ai_help_orchestrator_model="small",
             ai_help_data_model="tiny",
             ai_help_kb_dir=str(self.kb_root),

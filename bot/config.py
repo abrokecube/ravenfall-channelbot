@@ -79,8 +79,10 @@ class Settings:
 
     # AI help (!ask). See docs/ai-help-spec.md.
     ai_help_enabled: bool = False
-    opencode_go_api_key: str = ""
+    # One key for both. Models name their provider: go/<model> or zen/<model>.
+    opencode_api_key: str = ""
     opencode_go_base_url: str = "https://opencode.ai/zen/go/v1"
+    opencode_zen_base_url: str = "https://opencode.ai/zen/v1"
     ai_help_user_agent: str = "ravenfall-channelbot/1.0"
     ai_help_orchestrator_model: str = ""
     ai_help_data_model: str = ""
@@ -204,8 +206,9 @@ class Settings:
 
 
 _AI_HELP_STR_FIELDS = (
-    ("opencode_go_api_key", "OPENCODE_GO_API_KEY"),
+    ("opencode_api_key", "OPENCODE_API_KEY"),
     ("opencode_go_base_url", "OPENCODE_GO_BASE_URL"),
+    ("opencode_zen_base_url", "OPENCODE_ZEN_BASE_URL"),
     ("ai_help_user_agent", "AI_HELP_USER_AGENT"),
     ("ai_help_orchestrator_model", "AI_HELP_ORCHESTRATOR_MODEL"),
     ("ai_help_data_model", "AI_HELP_DATA_MODEL"),
@@ -289,7 +292,11 @@ def _ai_help_from_env(env: Mapping[str, str], defaults: Settings) -> dict[str, A
     for field, name in _AI_HELP_FLOAT_FIELDS:
         value = (env.get(name) or "").strip()
         values[field] = float(value) if value else getattr(defaults, field)
+    if not values["opencode_api_key"]:
+        # The name from before Zen support.
+        values["opencode_api_key"] = (env.get("OPENCODE_GO_API_KEY") or "").strip()
     values["opencode_go_base_url"] = values["opencode_go_base_url"].rstrip("/")
+    values["opencode_zen_base_url"] = values["opencode_zen_base_url"].rstrip("/")
     values["ai_help_wiki_base_url"] = values["ai_help_wiki_base_url"].rstrip("/")
     return values
 

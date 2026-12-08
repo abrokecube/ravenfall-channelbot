@@ -377,7 +377,7 @@ class CommandTests(AsyncTestCase):
         )
         settings = Settings(
             ai_help_enabled=True,
-            opencode_go_api_key="test-key",
+            opencode_api_key="test-key",
             ai_help_orchestrator_model="small",
             ai_help_kb_dir=str(Path(self.tmp.name) / "kb"),
             ai_help_transcripts_dir=str(self.logs),

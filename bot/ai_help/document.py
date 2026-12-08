@@ -21,7 +21,7 @@ from typing import Any
 
 from bot.ai_help.client import (
     ContextTracker,
-    OpenCodeGoClient,
+    OpenCodeClient,
     ToolError,
     format_overflow_document,
     summarize_overflow_paste,
@@ -642,7 +642,7 @@ async def _publish_draft(
     paste: Callable[[str, str, bool], Awaitable[str | None]],
     fallback_title: str,
     budget: int,
-    client: OpenCodeGoClient,
+    client: OpenCodeClient,
     model: str,
     messages: list[dict[str, Any]],
     tools: list[Tool] | None,
@@ -720,7 +720,7 @@ async def finalize_document_reply(
     paste: Callable[[str, str, bool], Awaitable[str | None]] | None,
     fallback_title: str,
     budget: int,
-    client: OpenCodeGoClient,
+    client: OpenCodeClient,
     model: str,
     messages: list[dict[str, Any]],
     tools: list[Tool] | None = None,
@@ -752,7 +752,7 @@ async def finalize_document_reply(
         paste: Async callable `(title, content, markdown) -> url | None`.
         fallback_title: Title used when the draft has no title (or for overflow).
         budget: First-message UTF-16 character budget for Twitch chat.
-        client: OpenCode Go client for overflow condensation turns.
+        client: OpenCode client for overflow condensation turns.
         model: Model id for overflow condensation turns.
         messages: Conversation history ending with the agent's reply.
         tools: Tool definitions from the conversation (passed with `tool_choice="none"`

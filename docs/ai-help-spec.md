@@ -8,7 +8,7 @@ Add an AI-powered help system to `ravenfall-channelbot`, exposed to Twitch chat 
 - An optional **Ravenfall wiki mirror** (`<AI_HELP_KB_DIR>/wiki/`) scraped politely from `https://www.ravenfall.stream/wiki`, refreshed incrementally and served read-only in memory via `WikiStore` as a secondary reference beneath code-verified KB notes.
 - **Live town and character data** from the game's HTTP query server (`QueryClient`) and `ravenpy` (`RavenNest`).
 - **Auto-updated game source repositories** (`Ravenfall-Legacy` pinned to the latest release tag; `RavenBot` pinned to its last commit from before that release; `RavenNest` tracking its latest upstream branch) so deeper questions — including exact chat command names and game mechanics — can be verified directly against code and persisted back into the KB.
-- **OpenCode Go** as the inference provider, using fast/cheap models for chat orchestration, data interpretation, and staleness checks, and a larger model for code exploration and KB authoring.
+- **OpenCode Go and OpenCode Zen** as inference providers (each model names its own), using fast/cheap models for chat orchestration, data interpretation, and staleness checks, and a larger model for code exploration and KB authoring.
 
 ### Design Principles
 
@@ -109,11 +109,12 @@ Kept separate from `!ask` so longest-first command matching never collides with 
 
 ---
 
-## 4. OpenCode Go Client & Quota Management
+## 4. OpenCode Client & Quota Management
 
 ### API Client (`bot/ai_help/client.py`)
 
-- Connects to the OpenCode Go inference endpoint (`OPENCODE_GO_BASE_URL`, OpenAI-compatible chat completions with tool calling).
+- Connects to OpenCode Go (`OPENCODE_GO_BASE_URL`) and OpenCode Zen (`OPENCODE_ZEN_BASE_URL`), both OpenAI-compatible chat completions with tool calling, on one `OPENCODE_API_KEY`.
+- **Providers:** every `AI_HELP_*_MODEL` names its provider, `go/<model>` or `zen/<model>` (then an optional `#<effort>`). `OpenCodeClient` strips the prefix and sends the request to that provider's `ProviderClient`. A model with no prefix or an unknown one turns AI help off at startup and shows in `!aistatus`. Only Zen models served over chat completions work: Claude (`/messages`), GPT (`/responses`) and Gemini aren't supported.
 - **Required headers:** Sends a consistent `User-Agent` and stable `session_id` (per-request/per-job or per-agent session strategy) so requests route on the OpenCode Go subscription allowance and benefit from prompt caching.
 - **Multi-event-loop safety:** Uses `get_session()` from `bot/clients/session.py` (which maintains one `aiohttp.ClientSession` per event loop), because `twitchAPI` dispatches commands on its own thread/loop rather than the main loop.
 - **Timeouts & retries:**
@@ -133,7 +134,7 @@ OpenCode Go enforces rolling **5-hour (20%)** and **weekly (50%)** allowance cap
 | Deep research hourly/daily cap | 10/hr, 50/day | Global | Tool returns budget exhausted; Orchestrator falls back to KB |
 | Max tool-call steps | Orchestrator: 4, Data Agent: 5, Researcher: 20 | Per-run | Forces final summary turn |
 | Max pastes per `!ask` | 1 | Per-request | Prevents paste spam |
-| HTTP 429 / quota error | — | Global circuit breaker (5m backoff) | Replies cleanly that AI help is temporarily on cooldown |
+| HTTP 429 / quota error | — | Per-provider circuit breaker (5m backoff); Go running out doesn't stop Zen models | Replies cleanly that AI help is temporarily on cooldown |
 
 *(Recommendation: Keep OpenCode "Extra Usage" disabled or strictly capped on the account so chat traffic cannot spill over into unexpected pay-as-you-go billing.)*
 
@@ -377,11 +378,12 @@ All new settings live on `Settings` in `bot/config.py` (read lazily via `get_set
 ```ini
 # Master toggle & provider
 AI_HELP_ENABLED=false
-OPENCODE_GO_API_KEY=
+OPENCODE_API_KEY=
 OPENCODE_GO_BASE_URL=https://opencode.ai/zen/go/v1
+OPENCODE_ZEN_BASE_URL=https://opencode.ai/zen/v1
 AI_HELP_USER_AGENT=ravenfall-channelbot/1.0
 
-# Model selection
+# Model selection: go/<model> or zen/<model>, optionally #<effort>
 AI_HELP_ORCHESTRATOR_MODEL=
 AI_HELP_DATA_MODEL=
 AI_HELP_RESEARCHER_MODEL=
@@ -456,7 +458,7 @@ bot/
 │   └── ai_help.py            # AiHelpCog: !ask, !aisessions/!aisession, and mod commands (!aion, !aioff, !aiban, !aiunban, !aibanlist, !aisync, !aistatus)
 └── ai_help/
     ├── __init__.py
-    ├── client.py             # OpenCode Go async HTTP client (uses bot/clients/session.py)
+    ├── client.py             # OpenCode Go/Zen async HTTP clients (uses bot/clients/session.py)
     ├── types.py              # Dataclasses for messages, tool calls, KB notes, research tickets
     ├── sanitize.py           # \U000e0000 leading-symbol/unping sanitization & UTF-16 budgeting
     ├── transcript.py         # Structured JSONL + Markdown session transcript writer & retention

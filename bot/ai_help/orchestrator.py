@@ -42,7 +42,7 @@ import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Literal
 
-from bot.ai_help.client import OpenCodeGoClient, ToolError, run_agent_loop
+from bot.ai_help.client import OpenCodeClient, ToolError, run_agent_loop
 from bot.ai_help.compaction import (
     DEFAULT_CONTEXT_LIMIT_TOKENS,
     ORCHESTRATOR_COMPACTION_PROMPT,
@@ -711,7 +711,7 @@ class Orchestrator:
     """Runs the `!ask` conversation.
 
     Args:
-        client: The OpenCode Go client.
+        client: The OpenCode client.
         model: The orchestrator model id.
         kb: The knowledge base.
         data_agent: Live data lookups, or None if not configured.
@@ -739,7 +739,7 @@ class Orchestrator:
 
     def __init__(
         self,
-        client: OpenCodeGoClient,
+        client: OpenCodeClient,
         model: str,
         kb: KBStore,
         *,

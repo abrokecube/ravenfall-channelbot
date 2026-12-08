@@ -28,7 +28,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable, Literal
 
 from rapidfuzz import fuzz
 
-from bot.ai_help.client import OpenCodeGoClient, ToolError, run_agent_loop
+from bot.ai_help.client import OpenCodeClient, ToolError, run_agent_loop
 from bot.ai_help.compaction import DEFAULT_CONTEXT_LIMIT_TOKENS, RESEARCHER_COMPACTION_PROMPT, ContextTracker
 from bot.ai_help.document import (
     BORKEDBIN_MARKDOWN_GUIDE,
@@ -1053,7 +1053,7 @@ class CodeResearcher:
     """Researches one topic in the game sources and records it in the KB.
 
     Args:
-        client: The OpenCode Go client.
+        client: The OpenCode client.
         model: The researcher model id.
         kb: The knowledge base.
         sandbox: Read-only source access.
@@ -1070,7 +1070,7 @@ class CodeResearcher:
 
     def __init__(
         self,
-        client: OpenCodeGoClient,
+        client: OpenCodeClient,
         model: str,
         kb: KBStore,
         sandbox: SourceSandbox,

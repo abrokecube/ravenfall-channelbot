@@ -44,7 +44,7 @@ from bot.ai_help.errors import AiUnavailableError, QuotaExceededError
 from bot.ai_help.types import Tool, Usage
 
 if TYPE_CHECKING:
-    from bot.ai_help.client import OpenCodeGoClient
+    from bot.ai_help.client import OpenCodeClient
     from bot.ai_help.transcript import Transcript
 
 logger = logging.getLogger(__name__)
@@ -458,7 +458,7 @@ class ContextTracker:
 
     async def ensure_room(
         self,
-        client: OpenCodeGoClient,
+        client: OpenCodeClient,
         messages: list[dict[str, Any]],
         *,
         model: str,
@@ -475,7 +475,7 @@ class ContextTracker:
         just the stubbed tool outputs. Quota errors are raised.
 
         Args:
-            client: The OpenCode Go client.
+            client: The OpenCode client.
             messages: The live conversation, changed in place.
             model: The conversation's model.
             tools: The conversation's tools (sent with `tool_choice="none"`).
@@ -527,7 +527,7 @@ class ContextTracker:
 
     async def compact_between_turns(
         self,
-        client: OpenCodeGoClient,
+        client: OpenCodeClient,
         messages: list[dict[str, Any]],
         *,
         model: str,
@@ -543,7 +543,7 @@ class ContextTracker:
         inside the summary when the question is no longer known).
 
         Args:
-            client: The OpenCode Go client.
+            client: The OpenCode client.
             messages: The saved conversation, ending with the last final reply.
             model: The conversation's model.
             tools: The conversation's tools (sent with `tool_choice="none"`).
@@ -576,7 +576,7 @@ class ContextTracker:
 
     async def _compact(
         self,
-        client: OpenCodeGoClient,
+        client: OpenCodeClient,
         messages: list[dict[str, Any]],
         plan: _Plan,
         *,

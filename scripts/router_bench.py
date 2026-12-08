@@ -1,7 +1,7 @@
-"""Pick a session router model: accuracy and latency of each OpenCode Go model as the `!ask` router.
+"""Pick a session router model: accuracy and latency of each OpenCode Go (or Zen) model as the `!ask` router.
 
 Runs the real `SessionRouter` (same system prompt, `route_message` tool, chat
-completions on OPENCODE_GO_BASE_URL, 10 s timeout, no retries) over a set of
+completions on the provider's endpoint, 10 s timeout, no retries) over a set of
 labeled routing cases, and reports per model:
 
 - accuracy: the final decision has the expected action and session
@@ -15,11 +15,12 @@ Usage, from the repo root:
     python -m scripts.router_bench
     python -m scripts.router_bench --effort lowest -n 2
     python -m scripts.router_bench -m glm-5.3-flash -m "deepseek-v4.1-flash#low" -v
+    python -m scripts.router_bench --provider zen -m kimi-k2.5
 
 `model#effort` sets a reasoning effort, as in AI_HELP_ROUTER_MODEL; `--effort lowest`
 gives every model the lowest effort `/models` lists for it. Models in
 `scripts.opencode_bench.BLACKLIST` are left out unless named with `-m`. Needs
-OPENCODE_GO_API_KEY in the environment or `.env`.
+OPENCODE_API_KEY in the environment or `.env`.
 """
 
 from __future__ import annotations
@@ -36,11 +37,12 @@ from dataclasses import dataclass, field, replace
 import aiohttp
 from dotenv import load_dotenv
 
-from bot.ai_help.client import CircuitBreaker, OpenCodeGoClient
+from bot.ai_help.client import CircuitBreaker, ProviderClient
 from bot.ai_help.session_router import DEFAULT_ROUTER_TIMEOUT_SECONDS, SessionRouter
 from bot.ai_help.types import ActiveSessionSummary as S
 from bot.clients.session import close_session
-from scripts.opencode_bench import BLACKLIST, DEFAULT_BASE_URL, fetch_models
+from bot.ai_help.client import PROVIDER_BASE_URLS, PROVIDERS
+from scripts.opencode_bench import BLACKLIST, fetch_models, strip_provider
 
 
 # --- cases ------------------------------------------------------------------
@@ -184,7 +186,7 @@ class Attempt:
     completion_tokens: int | None
 
 
-class RecordingClient(OpenCodeGoClient):
+class RecordingClient(ProviderClient):
     """Remembers the usage of the last completion."""
 
     last_tokens: int | None = None
@@ -322,13 +324,18 @@ async def main() -> None:
                         help=f"router timeout in seconds (production: {DEFAULT_ROUTER_TIMEOUT_SECONDS:g})")
     parser.add_argument("--concurrency", type=int, default=3, help="models benchmarked at once (default 3)")
     parser.add_argument("-v", "--verbose", action="store_true", help="list each model's wrong routes")
-    parser.add_argument("--base-url", default=os.getenv("OPENCODE_GO_BASE_URL") or DEFAULT_BASE_URL)
-    parser.add_argument("--key", default=os.getenv("OPENCODE_GO_API_KEY", ""))
+    parser.add_argument("--provider", choices=PROVIDERS, default="go",
+                        help="OpenCode provider to benchmark (default go); -m may also use its go/ or zen/ prefix")
+    parser.add_argument("--base-url", help="default: OPENCODE_<PROVIDER>_BASE_URL or the provider's endpoint")
+    parser.add_argument("--key", default=os.getenv("OPENCODE_API_KEY") or os.getenv("OPENCODE_GO_API_KEY", ""))
     args = parser.parse_args()
-    args.base_url = args.base_url.rstrip("/")
+    args.base_url = (
+        args.base_url or os.getenv(f"OPENCODE_{args.provider.upper()}_BASE_URL") or PROVIDER_BASE_URLS[args.provider]
+    ).rstrip("/")
+    args.model = strip_provider(args.model, args.provider, parser)
     args.user_agent = os.getenv("AI_HELP_USER_AGENT") or "ravenfall-channelbot/1.0"
     if not args.key:
-        parser.error("set OPENCODE_GO_API_KEY (environment or .env) or pass --key")
+        parser.error("set OPENCODE_API_KEY (environment or .env) or pass --key")
 
     async with aiohttp.ClientSession() as session:
         try:
