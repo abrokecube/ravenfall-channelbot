@@ -42,7 +42,9 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 MAX_STEPS = 5
-QUERY_TIMEOUT = 5
+# Seconds to wait for a game query. Queries to a town go one at a time and the
+# game takes up to 5 s to give up on one (bot/clients/townquery.py).
+QUERY_TIMEOUT = 15
 RAW_FIELD_CHARS = 1500
 PLAYER_NAME_RE = re.compile(r"^[A-Za-z0-9_]{1,25}$")
 TOWN_TABLES = ("session", "village", "multiplier", "dungeon", "raid", "ferry")

@@ -3,11 +3,9 @@ from .models import *
 from datetime import datetime, timezone, timedelta
 from typing import Dict, List
 from ravenpy import Skills, Islands
-import aiohttp
 import logging
 from typing import Any, Mapping
 
-from .clients.session import get_session
 
 # Configure logger for this module
 logger = logging.getLogger(__name__)
@@ -259,14 +257,3 @@ def short_number(value: float) -> str:
             return f"{value / size:.3g}{suffix}"
     return f"{value:,.0f}"
 
-
-async def get_ravenfall_query(url: str, query: str, timeout: int = 5) -> Any | None:
-    try:
-        r = await get_session().get(f"{url}/{query}", timeout=aiohttp.ClientTimeout(total=timeout))
-    except aiohttp.ClientConnectorError as e:
-        logger.error(f"Error fetching Ravenfall query from {url}: {e}")
-        return None
-    except Exception as e:
-        logger.error(f"Error fetching Ravenfall query from {url}: {e}", exc_info=True)
-        return None
-    return await r.json()

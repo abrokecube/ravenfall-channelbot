@@ -696,7 +696,7 @@ class GameCog(Cog):
         """
         
         tasks = [
-            channel.get_query("select * from multiplier"),
+            channel.get_query("select * from multiplier", fresh=True),
             self.global_context.ravennest.get_global_mult()
         ]
         m_client, m_server = await asyncio.gather(*tasks, return_exceptions=True)
@@ -1009,7 +1009,7 @@ class GameCog(Cog):
             user: Username of the player to unstick.
             channel: Target channel (defaults to the current channel).
         """
-        query_result = await channel.get_query(f"select id, island, training, sailing, induel from players where name = '{user}'")
+        query_result = await channel.get_player(user, fresh=True)
         if not query_result:
             raise CommandError("User not found")
         if query_result['sailing']:
@@ -1029,8 +1029,9 @@ class GameCog(Cog):
             RavenBotTemplates.train(sender, query_result['training'])
         )
         while True:
-            await asyncio.sleep(0.5)
-            query2_result = await channel.get_query(f"select id, island, training, sailing from players where name = '{user}'")
+            # Each look reads every player in the game, so not too often
+            await asyncio.sleep(1)
+            query2_result = await channel.get_player(user, fresh=True)
             if not query2_result:
                 raise CommandError("User not found")
             if not query2_result['sailing']:

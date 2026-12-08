@@ -144,7 +144,7 @@ class RedeemRFCog(Cog):
         if not self.global_context.ravenfall_manager:
             return
         for ch in self.global_context.ravenfall_manager.channels:
-            chars: List[Player] = await ch.get_query("select * from players")
+            chars: List[Player] | None = await ch.get_players()
             if not chars:
                 continue
 

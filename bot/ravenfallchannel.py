@@ -58,6 +58,7 @@ from .commands.enums import TwitchCustomRewardRedemptionStatus
 from .commands.middlewares import filter_text
 from bot import middleman
 from .clients.query import QueryClient
+from .clients.townquery import TownQuery, normalize_query
 from .config import ChannelConfig, get_settings
 from .prometheus import get_prometheus_instant
 from database.session import get_async_session
@@ -76,6 +77,7 @@ from utils.strutils import split_by_utf16_bytes
 from utils import utils
 
 import asyncio
+import re
 import time
 import logging
 import json
@@ -113,6 +115,14 @@ SCROLL_USE_HOLD = 30  # Seconds the queue waits for the queries to show a scroll
 STREAM_QUEST_LEVEL_WINDOW_SECONDS = 60 * 60
 STREAM_QUEST_CHECK_SECONDS = 60
 STREAM_QUEST_END_DELAY_SECONDS = 1
+
+# How often the routines poll the game. Every query costs the game's main thread
+# (see bot/clients/townquery.py), and a few seconds' delay changes nothing here.
+EVENTS_POLL_SECONDS = 2
+MULTIPLIER_POLL_SECONDS = 10
+LOGIN_POLL_SECONDS = 2  # between session queries while a restarted game logs in
+
+_PLAYER_BY_NAME = re.compile(r"select \* from players where name = '([^']*)'", re.IGNORECASE)
 
 # Command timeout values in seconds for monitored commands
 COMMAND_TIMEOUTS = {
@@ -312,6 +322,7 @@ class RFChannel:
         await self.load_scroll_queue()        
 
         await self.chat.join_room(self.channel_name)
+        self.game_query.bind()
         self.update_mult_routine.start()
         self.update_events_routine.start()
         self.backup_state_data_routine.start(instant=False)
@@ -623,7 +634,7 @@ class RFChannel:
             if key == "join_welcome":
             #     # Auto raid is already handled in process_auto_raid_sessionless
             #     asyncio.create_task(self.restore_sailor(message['Recipent']['PlatformUserName']))
-                asyncio.create_task(self.fetch_training(message['Recipent']['PlatformUserName'], wait_first=True))
+                asyncio.create_task(self.fetch_training(message['Recipent']['PlatformUserName'], wait_first=True, game_reply=True))
             elif key == "clan_join_fail":
                 asyncio.create_task(self.suggest_clan(message['CorrelationId']))
             elif key in ("village_boost", "village_boost_no_boost"):
@@ -917,16 +928,24 @@ class RFChannel:
     async def wait_for_ravenfall_format(self, format_str: str, timeout: float = 10.0) -> Optional[RavenfallMessage]:
         return await self.ravenfall_waiter.wait_for_format_match(format_str, timeout=timeout)
 
-    async def get_player(self, name: str) -> Player | None:
-        """The player with this name, or something falsy if they aren't in the town."""
-        return await self.get_query(f"select * from players where name = '{name}'")
+    async def get_player(self, name: str, **freshness) -> Player | None:
+        """The player with this name, {} if they aren't in the town, or None if the query failed.
 
-    async def get_players(self) -> List[Player] | None:
+        It comes from the `players` table, shared with every other caller: the game
+        reads every row for `where name =` anyway. `freshness` is `get_query`'s.
+        """
+        players = await self.get_players(**freshness)
+        if players is None:
+            return None
+        wanted = name.casefold()
+        return next((p for p in players if str(p.get('name', '')).casefold() == wanted), {})
+
+    async def get_players(self, **freshness) -> List[Player] | None:
         """Every player in town as a list, or None if the query failed.
 
         The game sends {} for no players, a bare object for one and a string for a bad query.
         """
-        chars = await self.get_query("select * from players")
+        chars = await self.get_query("select * from players", **freshness)
         if chars is None:
             return None
         if isinstance(chars, dict):
@@ -935,12 +954,55 @@ class RFChannel:
             return chars
         return None
 
-    async def get_query(self, query: str, timeout: int = 5, suppress_timeout_error: bool = False) -> Any:
-        return await self.query_client.get(query, timeout, suppress_timeout_error)
+    @property
+    def game_query(self) -> TownQuery:
+        """This town's query layer: shared, cached and paced queries (bot/clients/townquery.py)."""
+        town_query = self.__dict__.get('_game_query')
+        if town_query is None or town_query.client is not self.query_client:
+            town_query = TownQuery(self.query_client, self.channel_name, paused=self._queries_paused)
+            self._game_query = town_query
+        return town_query
 
-    async def get_one_row(self, table: str, timeout: int = 5, suppress_timeout_error: bool = False) -> dict | None:
+    def _queries_paused(self) -> bool:
+        """While the game restarts or is shut down, only essential queries (login and health checks) go out."""
+        if self.channel_restart_lock.locked():
+            return True
+        return self in self.manager.town_shutdown.held
+
+    async def get_query(
+        self,
+        query: str,
+        timeout: float | None = None,
+        suppress_timeout_error: bool = False,
+        *,
+        max_age: float | None = None,
+        newer_than: float | None = None,
+        fresh: bool = False,
+        essential: bool = False,
+    ) -> Any:
+        """A query's result, or None if it failed or wasn't sent.
+
+        Queries go through `game_query`, which shares them between callers, keeps
+        answers for a few seconds and sends one at a time. By default an answer up
+        to the table's age limit will do; `fresh` asks for a request sent after the
+        call, `newer_than` for one sent after that time.monotonic(), `max_age` sets
+        the limit. `essential` queries (health and login checks) go out while the
+        town restarts or doesn't answer. `timeout` is how long to wait at most.
+        """
+        freshness = dict(max_age=max_age, newer_than=newer_than, fresh=fresh, essential=essential)
+        if match := _PLAYER_BY_NAME.fullmatch(normalize_query(query)):
+            return await self.get_player(
+                match[1], timeout=timeout, suppress_timeout_error=suppress_timeout_error, **freshness
+            )
+        return await self.game_query.get(
+            query, timeout=timeout, suppress_timeout_error=suppress_timeout_error, **freshness
+        )
+
+    async def get_one_row(
+        self, table: str, timeout: float | None = None, suppress_timeout_error: bool = False, **freshness
+    ) -> dict | None:
         """The row of a one-row table, which the game may send alone or in a list."""
-        row = await self.get_query(f"select * from {table}", timeout, suppress_timeout_error)
+        row = await self.get_query(f"select * from {table}", timeout, suppress_timeout_error, **freshness)
         if isinstance(row, list):
             row = row[0] if row else None
         return row if isinstance(row, dict) else None
@@ -983,7 +1045,7 @@ class RFChannel:
         await self.send_chat_message(msg)
         return True
 
-    @routine(delta=timedelta(seconds=3), max_attempts=99999)
+    @routine(delta=timedelta(seconds=MULTIPLIER_POLL_SECONDS), max_attempts=99999)
     async def update_mult_routine(self):
         if self.channel_restart_lock.locked():
             async with self.channel_restart_lock:
@@ -1007,7 +1069,7 @@ class RFChannel:
         
         self.current_mult = multiplier['multiplier']
 
-    @routine(delta=timedelta(seconds=1), wait_first=True, max_attempts=99999)
+    @routine(delta=timedelta(seconds=EVENTS_POLL_SECONDS), wait_first=True, max_attempts=99999)
     async def update_events_routine(self):
         if self.channel_restart_lock.locked():
             self.event_text = "Ravenfall is restarting..."
@@ -1017,8 +1079,10 @@ class RFChannel:
             async with self.channel_restart_lock:
                 return
         queried_at = time.monotonic()
-        dungeon: Dungeon = await self.get_query("select * from dungeon")
-        raid: Raid = await self.get_query("select * from raid")
+        # Fresh, since events_answered_at says when they were read. Other
+        # callers share these answers.
+        dungeon: Dungeon = await self.get_query("select * from dungeon", fresh=True)
+        raid: Raid = await self.get_query("select * from raid", fresh=True)
         self.dungeon = dungeon
         self.raid = raid
         # The game answers no queries while it loads a dungeon, so then the
@@ -1359,7 +1423,7 @@ class RFChannel:
         """
         if not self.has_new_query_tables:
             return False, None
-        rows = await self.get_query("select * from streamquest", 5, True)
+        rows = await self.get_query("select * from streamquest", suppress_timeout_error=True)
         if isinstance(rows, list):
             rows = rows[0] if rows else {}
         if not isinstance(rows, dict):
@@ -1373,7 +1437,7 @@ class RFChannel:
         """The streamer's open bounties (v0.9.8.3a), or None on older games or if the game didn't answer."""
         if not self.has_new_query_tables:
             return None
-        rows = await self.get_query("select * from bounties", 5, True)
+        rows = await self.get_query("select * from bounties", suppress_timeout_error=True)
         if rows is None:
             return None
         return parse_bounties(rows)
@@ -1768,7 +1832,7 @@ class RFChannel:
             async with self.channel_restart_lock:
                 self.last_game_answer = time.time()
                 return
-        game_session: GameSession = await self.get_query("select * from session", 5)
+        game_session: GameSession = await self.get_query("select * from session", essential=True)
         if not game_session:
             # Since v0.9.8.3a queries wait for the game's main thread (5 s at
             # most), so a few seconds' hitch fails one: ask again before
@@ -1776,7 +1840,7 @@ class RFChannel:
             await asyncio.sleep(5)
             if self.channel_restart_lock.locked():
                 return
-            game_session = await self.get_query("select * from session", 10)
+            game_session = await self.get_query("select * from session", fresh=True, essential=True)
         uptime = None
         if game_session:
             self.last_game_answer = time.time()
@@ -1889,13 +1953,21 @@ class RFChannel:
                 await self.send_chat_message("Failed to restart Ravenfall!")
             return False
 
+        # Answers from the old game say nothing about this one
+        if (town_query := self.__dict__.get('_game_query')) is not None:
+            town_query.invalidate()
         await asyncio.sleep(5)
         start_time = time.time()
         while time.time() - start_time < self.restart_timeout:
-            session: GameSession = await self.get_query("select * from session", 1, suppress_timeout_error=True)
+            # The only query sent while the game starts (the restart lock pauses
+            # the others), one at a time: a starting game is slow to answer, and
+            # a query it gave up on still runs later.
+            session: GameSession = await self.get_query(
+                "select * from session", suppress_timeout_error=True, fresh=True, essential=True,
+            )
             if session and session.get('authenticated', False):
                 break
-            await asyncio.sleep(1)
+            await asyncio.sleep(LOGIN_POLL_SECONDS)
         else:
             logger.error(f"Failed to authenticate Ravenfall for {self.channel_name}")
             return None
@@ -1943,7 +2015,9 @@ class RFChannel:
                 return
                 
             await asyncio.sleep(1)
-            session: GameSession = await self.get_query("select * from session", 5, suppress_timeout_error=True)
+            session: GameSession = await self.get_query(
+                "select * from session", suppress_timeout_error=True, fresh=True, essential=True,
+            )
             if session and session['players'] > 0:
                 break
 
@@ -1952,7 +2026,9 @@ class RFChannel:
         deadline = time.time() + self.restart_timeout
         while time.time() < deadline:
             await asyncio.sleep(2)
-            session: GameSession = await self.get_query("select * from session", 5, suppress_timeout_error=True)
+            session: GameSession = await self.get_query(
+                "select * from session", suppress_timeout_error=True, fresh=True, essential=True,
+            )
             if not session:
                 continue
             new_player_count = session['players']
@@ -2406,12 +2482,21 @@ class RFChannel:
                 char.training = training
         return True
     
-    async def fetch_training(self, username: str, wait_first: bool = False):
+    async def fetch_training(self, username: str, wait_first: bool = False, game_reply: bool = False):
+        """Records what a player trains. `game_reply`: the game has already done what the message says.
+
+        Otherwise the message is on its way to the game, so the player list has to
+        be read after `wait_first`'s second. A burst of game replies (players
+        rejoining after a restart) shares one player list.
+        """
         if not self.manager.middleman_connected:
             return
+        since = time.monotonic()
         if wait_first:
             await asyncio.sleep(1)
-        char = await self.get_player(username)
+            if not game_reply:
+                since = time.monotonic()
+        char = await self.get_player(username, newer_than=since)
         if not char:
             return
         async with get_async_session() as session:

@@ -159,7 +159,7 @@ aren't resent.
 | `?` commands through multichat | `RFChannel.multichat`, which falls back to chat, or `send_multichat_command` |
 | Middleman, to the game | `send_to_server`, `send_to_server_and_wait_response`, and `send_ravenfall` in `bot/gameio.py` |
 | Middleman, to RavenBot | `send_to_client`, `RFChannel.send_message_as_ravenbot` |
-| Game HTTP query API | `RFChannel.get_query` through `QueryClient` (`bot/clients/query.py`), for `GET {rf_query_url}/select * from session` and similar. Returns `None` on every failure. `RFChannel.get_player` looks up one player. Tables include `session`, `village`, `multiplier`, `dungeon`, `raid`, `players` |
+| Game HTTP query API | `RFChannel.get_query`, through the town's `TownQuery` (`RFChannel.game_query`, `bot/clients/townquery.py`) and `QueryClient` (`bot/clients/query.py`), for `GET {rf_query_url}/select * from session` and similar. Returns `None` on every failure, and for a query it didn't send. `RFChannel.get_player` picks one player out of the shared `players` list. Tables include `session`, `village`, `multiplier`, `dungeon`, `raid`, `players` |
 
 The middleman routes are defined in `ravenfall-middleman/middleman/main.go` and
 described in its `API.md`.
@@ -176,7 +176,7 @@ shared session), then to pastes.dev, when the configured pastebin fails.
 
 ## Town state
 
-`update_events_routine` polls the `dungeon` and `raid` queries every second and
+`update_events_routine` polls the `dungeon` and `raid` queries every 2 seconds and
 sets `event`, `sub_event` and `event_text`. `RFChannelEvent` and `RFChannelSubEvent`
 in `bot/models.py` are the values. The restart task and the scroll queue both act on
 them. On a v0.9.8.3a game (its dungeon row has `isgate`, which sets
@@ -207,8 +207,30 @@ is alive between waves either. Without the announcements (the bot restarted
 during the event) the text uses the query alone.
 
 Since v0.9.8.3a the game runs each query on its main thread and gives up after
-5 s, answering with an error string; `QueryClient.get` returns None for any
-string reply.
+5 s, answering with an error string; `QueryClient` counts any string reply as a
+failure. A query the game gave up on still runs later, its listener takes one
+request at a time, and each query reads its table once per row (`players` costs
+rows²). So every query to a town goes through its `TownQuery`
+(`bot/clients/townquery.py`), which:
+
+- sends one request to the town at a time, essential ones (health, login and
+  version checks) first;
+- shares a request between callers asking the same query, and keeps each answer
+  for a few seconds (`TABLE_MAX_AGE`: 1.5 s for `dungeon` and `raid`, 10 s for
+  `players`, 30 s for `village`). `get_query(..., fresh=True)`, `newer_than=` or
+  `max_age=` ask for a newer one;
+- waits 10 s for an answer, longer than the game's 5 s;
+- after an unanswered query (timeout, refused connection or the game's
+  `TimeoutException`), holds back all but essential queries for 2 s, doubling up
+  to 30 s;
+- sends only essential queries while `channel_restart_lock` is held or the town
+  is shut down, so the login wait is the only thing asking a starting game;
+- runs on the main loop: calls from other loops are handed to it;
+- never queries `meters`, which freezes the game.
+
+Other programs that query the same towns (borkedstream-server's dashboard polls
+`dungeon` and `raid` every 0.5 s, and every 0.1 s during events) add to this, and
+the bot can't pace them.
 
 `update_middleman_connection_status_routine` keeps the town's middleman connection
 state current. `RFChannelManager` tracks whether the processor has any connection

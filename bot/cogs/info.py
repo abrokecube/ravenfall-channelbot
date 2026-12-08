@@ -511,8 +511,8 @@ class InfoCog(Cog):
             channel: Ravenfall channel to check.
         """
         skill = skill.lower()
-        players: List[Player] = await channel.get_query("select * from players")
-        if not isinstance(players, list):
+        players: List[Player] | None = await channel.get_players()
+        if players is None:
             await ctx.message.reply("Ravenfall seems to be offline!")
             return
         if not invert_glob:
@@ -574,7 +574,7 @@ class InfoCog(Cog):
         multiplier: GameMultiplier
         village: Village
         players, multiplier, village = await asyncio.gather(
-            channel.get_query("select * from players"),
+            channel.get_players(),
             channel.get_query("select * from multiplier"),
             channel.get_query("select * from village"),
         )

@@ -422,7 +422,10 @@ class RFGameUpdater:
         """Asks each town, or only these, what it is running. Towns that are offline map to None."""
         channels = self.manager.channels if channels is None else channels
         sessions = await asyncio.gather(
-            *(channel.get_query("select * from session", 5, suppress_timeout_error=True) for channel in channels),
+            *(
+                channel.get_query("select * from session", suppress_timeout_error=True, fresh=True, essential=True)
+                for channel in channels
+            ),
             return_exceptions=True,
         )
         versions = {

@@ -352,11 +352,15 @@ class ChannelHelpers(AsyncTestCase):
             await town.multichat("?resync")
         town.send_chat_message.assert_awaited_once_with("?resync")
 
-    async def test_get_player_queries_by_name(self):
+    async def test_get_player_comes_from_the_player_list(self):
+        # The game reads every row for `where name =`, so the shared list costs no more
         town = self.town()
-        town.get_query = mock.AsyncMock(return_value={"id": "a"})
-        self.assertEqual(await town.get_player("viewer"), {"id": "a"})
-        town.get_query.assert_awaited_once_with("select * from players where name = 'viewer'")
+        town.get_query = mock.AsyncMock(return_value=[{"id": "a", "name": "Viewer"}, {"id": "b", "name": "other"}])
+        self.assertEqual(await town.get_player("viewer"), {"id": "a", "name": "Viewer"})
+        self.assertEqual(await town.get_player("nobody"), {})
+        self.assertEqual(town.get_query.await_args.args, ("select * from players",))
+        town.get_query = mock.AsyncMock(return_value=None)
+        self.assertIsNone(await town.get_player("viewer"))
 
 
 class PreRestart(AsyncTestCase):

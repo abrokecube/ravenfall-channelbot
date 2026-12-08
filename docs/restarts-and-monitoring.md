@@ -90,7 +90,11 @@ for a shutdown or `_restart_ravenfall` otherwise. `postpone`, `pause`, `unpause`
 ### The restart itself
 
 `_restart_ravenfall` holds `channel_restart_lock` and `global_restart_lock` while
-stopping and starting the game, retrying until `_launch_ravenfall` succeeds. Its
+stopping and starting the game, retrying until `_launch_ravenfall` succeeds.
+`_launch_ravenfall` forgets the town's cached query answers and polls
+`select * from session` every 2 s (`LOGIN_POLL_SECONDS`) until it says
+`authenticated`. While the channel lock is held, the town's other queries aren't
+sent (see `bot/clients/townquery.py`), so that poll is all a starting game gets. Its
 `before_start` hook runs after the stop, while the game is down, and holds the channel
 lock but not the global one. The updater uses it to install files.
 
