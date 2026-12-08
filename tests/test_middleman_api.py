@@ -99,6 +99,41 @@ class Replies(AsyncTestCase):
                 self.assertTrue(manager.middleman_connected)
 
 
+class ReconnectAfterRestart(AsyncTestCase):
+    """The middleman keeps its socket to the old game, so a restart always reconnects it."""
+
+    async def test_reconnects_without_power_saving(self):
+        town = make_town()
+        town.manager.middleman_power_saving = False
+        with api_returning({"success": True}) as api, self.assertLogs(ravenfallchannel.logger, "INFO"):
+            await town._reconnect_middleman()
+        self.assertEqual(api.await_args.args[:2], ("/api/reconnect", "POST"))
+        self.assertEqual(api.await_args.args[2], {"connectionId": "rf_town", "timeout": 0})
+
+    async def test_power_saving_keeps_the_connection_open_a_minute(self):
+        town = make_town()
+        town.manager.middleman_power_saving = True
+        with api_returning({"success": True}) as api, self.assertLogs(ravenfallchannel.logger, "INFO"):
+            await town._reconnect_middleman()
+        self.assertEqual(api.await_args.args[2]["timeout"], 60)
+
+    async def test_retries_then_gives_up(self):
+        town = make_town()
+        town.manager.middleman_power_saving = False
+        body = {"success": False, "error": "Failed to reconnect to server"}
+        with api_returning(body, 500) as api, self.assertLogs(ravenfallchannel.logger, "WARNING") as logs:
+            await town._reconnect_middleman(attempts=3, retry_delay=0)
+        self.assertEqual(api.await_count, 3)
+        self.assertIn("Gave up", logs.output[-1])
+
+    async def test_skipped_without_a_middleman(self):
+        town = make_town()
+        town.manager.middleman_connected = False
+        with api_returning({"success": True}) as api:
+            await town._reconnect_middleman()
+        api.assert_not_awaited()
+
+
 class Inspect(AsyncTestCase):
     async def test_correlation_id_is_inside_the_message(self):
         """The middleman takes it from CorrelationId in `data`, and matches replies on it."""

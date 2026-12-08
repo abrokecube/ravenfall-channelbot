@@ -1900,10 +1900,32 @@ class RFChannel:
             logger.error(f"Failed to authenticate Ravenfall for {self.channel_name}")
             return None
 
-        if self.manager.middleman_power_saving and self.manager.middleman_connected:
-            await middleman.force_reconnect(self.middleman_connection_id, 60)
+        await self._reconnect_middleman()
         logger.info(f"Restarted Ravenfall for {self.channel_name}")
         return True
+
+    async def _reconnect_middleman(self, attempts: int = 3, retry_delay: float = 5):
+        """Points the middleman at the new game process after a restart.
+
+        Middleman builds before the read-error fix keep their socket to the old
+        game and drop the next message written into it (a viewer's !join), so
+        this reconnects whether or not the middleman runs with timeouts.
+        """
+        if not self.manager.middleman_connected:
+            return
+        timeout = 60 if self.manager.middleman_power_saving else 0
+        for attempt in range(1, attempts + 1):
+            response = await middleman.force_reconnect(self.middleman_connection_id, timeout)
+            if response.get('success'):
+                logger.info(f"Reconnected the middleman to Ravenfall for {self.channel_name}")
+                return
+            logger.warning(
+                f"Failed to reconnect the middleman to Ravenfall for {self.channel_name} "
+                f"(attempt {attempt}/{attempts}): {response.get('error')}"
+            )
+            if attempt < attempts:
+                await asyncio.sleep(retry_delay)
+        logger.error(f"Gave up reconnecting the middleman to Ravenfall for {self.channel_name}")
 
     async def _stop_ravenfall(self):
         async with self.channel_restart_lock:
