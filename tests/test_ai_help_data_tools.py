@@ -5,6 +5,7 @@ Run with: uv run python -m unittest tests.test_ai_help_data_tools
 
 from __future__ import annotations
 
+import copy
 import json
 import tempfile
 import time
@@ -344,7 +345,13 @@ class Phase2DataAgentTests(AsyncTestCase):
                 currency_item=token,
             )
         ])
-        listed = await agent.list_items(redeemable_only=True)
+        # The fallback only runs when no bundled item has redeemables, and a
+        # freshly downloaded items.json has them, so strip them from a copy
+        bare_items = [copy.copy(i) for i in ravenpy.get_all_items()]
+        for i in bare_items:
+            i.redeemables = []
+        with mock.patch.object(data_agent_module.ravenpy, "get_all_items", return_value=bare_items):
+            listed = await agent.list_items(redeemable_only=True)
         self.assertEqual(listed["total"], 1)
         self.assertEqual(listed["items"][0]["name"], "Rune Sword")
         self.assertEqual(listed["items"][0]["redeemables"], [{"currency": "Christmas Token", "cost": 50, "amount": 1}])
