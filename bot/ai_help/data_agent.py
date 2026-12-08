@@ -42,6 +42,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 MAX_STEPS = 5
+DATA_CACHE_KEY = "ai-help-data"
 # Seconds to wait for a game query. Queries to a town go one at a time and the
 # game takes up to 5 s to give up on one (bot/clients/townquery.py).
 QUERY_TIMEOUT = 15
@@ -2324,7 +2325,11 @@ class DataAgent:
             messages=messages,
             tools=self.tools(ctx, transcript, document=document, edit_token=edit_token),
             max_steps=steps,
-            session_id=f"{session_id}-data" if session_id else None,
+            session_id=(
+                DATA_CACHE_KEY
+                if not session_id or session_id == DATA_CACHE_KEY
+                else (session_id if session_id.endswith("-data") else f"{session_id}-data")
+            ),
             transcript=transcript,
             agent="data",
             drain_steer=drain_steer,

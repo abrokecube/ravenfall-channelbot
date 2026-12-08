@@ -326,7 +326,7 @@ class FinalizeDocumentReplyTests(AsyncTestCase):
         self.assertEqual(reply, "Short summary here: https://bin.example/only-once")
         paste.assert_awaited_once_with("Full Guide", "# Full Guide\n\nLots of detail.", True)
         self.assertEqual(len(client.requests), 1)
-        self.assertEqual(client.requests[0]["tool_choice"], "none")
+        self.assertIsNone(client.requests[0]["tool_choice"])
         self.assertEqual(client.requests[0]["tools"], ["document"])
 
     async def test_bloated_chat_reply_with_document_is_condensed_to_one_short_message(self) -> None:
@@ -442,7 +442,7 @@ class FinalizeDocumentReplyTests(AsyncTestCase):
         paste.assert_awaited_once_with("How EXP Stacking Works", formatted, True)
         self.assertEqual(len(client.requests), 2)
         self.assertEqual(client.requests[0]["tools"], ["kb_read", "document"])
-        self.assertEqual(client.requests[1]["tool_choice"], "none")
+        self.assertIsNone(client.requests[1]["tool_choice"])
         side_effects = [e for e in transcript.events if e["kind"] == "side_effect"]
         self.assertEqual(len(side_effects), 1)
         self.assertTrue(side_effects[0].get("auto_overflow"))

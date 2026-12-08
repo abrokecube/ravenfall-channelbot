@@ -755,8 +755,8 @@ async def finalize_document_reply(
         client: OpenCode client for overflow condensation turns.
         model: Model id for overflow condensation turns.
         messages: Conversation history ending with the agent's reply.
-        tools: Tool definitions from the conversation (passed with `tool_choice="none"`
-            to preserve prompt KV cache).
+        tools: Tool definitions from the conversation (kept unchanged to preserve
+            prompt KV cache; stray tool calls are refused in Python).
         session_id: Session id for routing/caching.
         transcript: Optional session transcript.
         agent: Agent name for transcript logging.

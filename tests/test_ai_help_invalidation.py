@@ -12,7 +12,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from bot.ai_help.invalidator import Invalidator
+from bot.ai_help.invalidator import INVALIDATOR_CACHE_KEY, Invalidator
 from bot.ai_help.kb import KBStore, dump_note
 from bot.ai_help.service import AiHelpService
 from bot.ai_help.sync import SourceRepoConfig, SourceSyncer, SyncResult
@@ -209,6 +209,7 @@ class InvalidationTests(AsyncTestCase):
         self.assertEqual(sorted(result.flagged), ["game/loot.md", "game/raids.md"])
         self.assertEqual(client.tool_results(1)[0]["rejected_unknown_or_already_flagged"],
                          ["game/loot.md", "game/sailing.md", "game/made-up.md"])
+        self.assertEqual([r["session_id"] for r in client.requests], [INVALIDATOR_CACHE_KEY] * 2)
         prompt = client.requests[0]["messages"][1]["content"]
         self.assertIn("rebalance loot and sailing", prompt)
         self.assertIn("src/Loot.cs", prompt)

@@ -57,6 +57,7 @@ CODE_SOURCE_PREFIXES = tuple(f"{name}:" for name in REPO_NAMES)
 
 DEDUP_SIMILARITY = 88
 RESEARCHER_STEPS_PER_STEER = 4
+RESEARCHER_CACHE_KEY_PREFIX = "ai-help-research"
 # The researcher's compute output cap: it builds full tables for KB notes.
 RESEARCHER_COMPUTE_OUTPUT = 16_000
 FAILED_REPLY = "Sorry, I couldn't finish looking into that. Try asking again later."
@@ -254,6 +255,7 @@ class ResearchJob:
     enqueued_at: float = field(default_factory=time.time)
     started_at: float | None = None
     parent_task_id: str | None = None
+    worker_slot: int | None = None
     pending_chat: list[dict[str, Any]] = field(default_factory=list, repr=False, compare=False)
     _chat_lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
 
@@ -800,7 +802,7 @@ class ResearchQueue:
         self._loop = asyncio.get_running_loop()
         self._wake = asyncio.Event()
         self._tasks = [
-            asyncio.create_task(self._worker(), name=f"ai-help-research-{i + 1}")
+            asyncio.create_task(self._worker(i + 1), name=f"ai-help-research-{i + 1}")
             for i in range(self.max_concurrency)
         ]
         if self._queue:
@@ -832,10 +834,11 @@ class ResearchQueue:
                 return job
             return None
 
-    async def _worker(self) -> None:
+    async def _worker(self, slot: int = 1) -> None:
         assert self._wake is not None
         while True:
             while (job := self._next()) is not None:
+                job.worker_slot = slot
                 await self.run_job(job)
             self._wake.clear()
             if self._has_queued():
@@ -1549,6 +1552,7 @@ class CodeResearcher:
         # One tracker for the whole job: the main loop, the wrap-up note loop and the
         # overflow summary share the conversation. `session.read_files` (used for the
         # citation checks) lives in Python, so compaction never loses it.
+        cache_session = f"{RESEARCHER_CACHE_KEY_PREFIX}-{job.worker_slot or 1}"
         context = ContextTracker(agent="researcher", prompt=RESEARCHER_COMPACTION_PROMPT, limit=self.context_limit)
         try:
             answer = await run_agent_loop(
@@ -1557,7 +1561,7 @@ class CodeResearcher:
                 messages=messages,
                 tools=tools,
                 max_steps=self.max_steps,
-                session_id=f"research-{job.id}",
+                session_id=cache_session,
                 transcript=transcript,
                 agent="researcher",
                 name_results=True,
@@ -1599,7 +1603,7 @@ class CodeResearcher:
                         messages=messages,
                         tools=write_tools,
                         max_steps=2,
-                        session_id=f"research-{job.id}",
+                        session_id=cache_session,
                         transcript=transcript,
                         agent="researcher",
                         context=context,
@@ -1628,7 +1632,7 @@ class CodeResearcher:
                     model=self.model,
                     messages=messages,
                     tools=tools,
-                    session_id=f"research-{job.id}",
+                    session_id=cache_session,
                     transcript=transcript,
                     agent="researcher",
                     context=context,

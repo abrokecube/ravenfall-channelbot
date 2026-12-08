@@ -58,7 +58,7 @@ from bot.ai_help.compaction import (
 )
 from bot.ai_help.chat_transcript import SESSIONS_HINT, sessions_hint_len
 from bot.ai_help.chatlog import CHAT_LOG_PROMPT_SECTION, ChatLogReader, make_chat_log_tool
-from bot.ai_help.data_agent import DataAgent
+from bot.ai_help.data_agent import DATA_CACHE_KEY, DataAgent
 from bot.ai_help.document import (
     BORKEDBIN_MARKDOWN_GUIDE,
     DOCUMENT_URL_PLACEHOLDER,
@@ -95,6 +95,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 MAX_STEPS = 5
+ORCHESTRATOR_CACHE_KEY = "ai-help-orchestrator"
 STEPS_PER_STEER = 3
 STEPS_PER_WAKE = 3
 MAX_TOTAL_STEPS = 16
@@ -1162,7 +1163,8 @@ class Orchestrator:
             doc = DraftDocument.from_state(resume.document)
         else:
             doc = DraftDocument()
-        manager = self._make_manager(ctx, question, transcript, session=session, doc=doc, cache_key=thread_id)
+        cache_key = ORCHESTRATOR_CACHE_KEY
+        manager = self._make_manager(ctx, question, transcript, session=session, doc=doc, cache_key=DATA_CACHE_KEY)
         if manager is not None and resume is not None and resume.subagents:
             manager.seed(resume.subagents)
         if session is not None and manager is not None:
@@ -1203,6 +1205,7 @@ class Orchestrator:
                 await self._append_follow_up(
                     resume, messages, tracker, question, history, now_ts, meta,
                     tools=tools, transcript=transcript, recent_sessions=recent_sessions,
+                    cache_key=cache_key,
                 )
             else:
                 tracker.turn_start_index = len(messages) - 1
@@ -1210,7 +1213,7 @@ class Orchestrator:
                 transcript, session=session, manager=manager, updates=updates,
                 messages=messages, tools=tools, drain_steer=drain_steer,
                 on_steer_delivered=on_steer_delivered, on_park=on_park,
-                cache_key=thread_id, tracker=tracker, resumed=resume is not None,
+                cache_key=cache_key, tracker=tracker, resumed=resume is not None,
                 acked_research_ids=acked_research_ids,
             )
             final_reply, paste_url = await finalize_document_reply(
@@ -1223,7 +1226,7 @@ class Orchestrator:
                 model=self.model,
                 messages=messages,
                 tools=tools,
-                session_id=thread_id,
+                session_id=cache_key,
                 transcript=transcript,
                 agent="orchestrator",
                 context=tracker,
@@ -1258,6 +1261,7 @@ class Orchestrator:
         tools: list[Tool],
         transcript: Transcript,
         recent_sessions: list[dict[str, Any]] | None,
+        cache_key: str = ORCHESTRATOR_CACHE_KEY,
     ) -> None:
         """Compact the saved conversation if needed, then append the follow-up turn.
 
@@ -1275,7 +1279,7 @@ class Orchestrator:
         content = follow_up_message(question, since, now_ts, since_s=since_s, changed_metadata=changed)
         extra = message_tokens({"role": "user", "content": content})
         compacted = await tracker.compact_between_turns(
-            self.client, messages, model=self.model, tools=tools, session_id=resume.thread_id,
+            self.client, messages, model=self.model, tools=tools, session_id=cache_key,
             transcript=transcript, extra_tokens=extra,
         )
         if compacted and len(messages) > 1 and messages[1].get("role") == "system":

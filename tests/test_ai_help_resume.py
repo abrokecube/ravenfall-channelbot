@@ -27,13 +27,14 @@ from bot.ai_help.compaction import (
     estimate_tokens,
     message_tokens,
 )
-from bot.ai_help.data_agent import DataAgent
+from bot.ai_help.data_agent import DATA_CACHE_KEY, DataAgent
 from bot.ai_help.document import DOCUMENT_URL_PLACEHOLDER, DraftDocument, finalize_document_reply
 from bot.ai_help.history import ChatEntry
 from bot.ai_help.invalidator import Invalidator
 from bot.ai_help.kb import KBStore, dump_note
 from bot.ai_help.orchestrator import (
     OPENING_REMINDER_PROMPT,
+    ORCHESTRATOR_CACHE_KEY,
     Orchestrator,
     _changed_metadata,
     follow_up_message,
@@ -172,7 +173,7 @@ class ContextTrackerTests(AsyncTestCase):
         self.assertEqual(request["model"], "small")
         self.assertEqual(request["session_id"], "thread-1")
         self.assertEqual(request["tools"], ["lookup"])
-        self.assertEqual(request["tool_choice"], "none")
+        self.assertIsNone(request["tool_choice"])
         self.assertEqual(request["messages"][-1]["content"], ORCHESTRATOR_COMPACTION_PROMPT)
         # The request is the whole conversation, unchanged, plus the prompt.
         self.assertEqual(request["messages"][:-1], long_conversation(groups=4)
@@ -225,6 +226,20 @@ class ContextTrackerTests(AsyncTestCase):
         assert_groups_intact(self, messages)
         # Without tools, the request sends no tool_choice.
         self.assertIsNone(client.requests[0]["tool_choice"])
+
+    async def test_compaction_refuses_stray_tool_call_and_retries_without_tool_choice_none(self) -> None:
+        client = ScriptedClient([calls(("lookup", {})), text("Recovered summary.")])
+        transcript = Transcript(None, "ask")
+        messages = long_conversation(groups=4)
+        tracker = ContextTracker(agent="orchestrator", prompt=ORCHESTRATOR_COMPACTION_PROMPT, limit=1500)
+        changed = await tracker.ensure_room(
+            client, messages, model="small", tools=[LOOKUP], session_id=ORCHESTRATOR_CACHE_KEY, transcript=transcript,
+        )
+        self.assertTrue(changed)
+        self.assertEqual(len(client.requests), 2)
+        self.assertEqual([r["tool_choice"] for r in client.requests], [None, None])
+        self.assertIn("No tools may be called", client.requests[1]["messages"][-1]["content"])
+        self.assertIn("Recovered summary.", messages[2]["content"])
 
     async def test_merges_prompt_into_a_trailing_user_message(self) -> None:
         client = ScriptedClient([text("summary")])
@@ -397,7 +412,7 @@ class AgentLoopCompactionTests(AsyncTestCase):
             transcript=transcript, agent="data", context=tracker,
         )
         self.assertEqual(answer, "final answer")
-        self.assertEqual([r["tool_choice"] for r in client.requests], [None] * 4 + ["none", None])
+        self.assertEqual([r["tool_choice"] for r in client.requests], [None] * 6)
         self.assertEqual(client.requests[4]["messages"][-1]["content"], DATA_COMPACTION_PROMPT)
         self.assertTrue(all(r["session_id"] == "s-data" for r in client.requests))
         final_request = client.requests[5]["messages"]
@@ -426,7 +441,7 @@ class AgentLoopCompactionTests(AsyncTestCase):
         self.assertEqual(events(transcript, "compaction")[0]["trigger"], "final_turn")
         # The final-turn prompt stays as the active user turn after the summary.
         self.assertEqual(client.requests[-1]["messages"][-1]["content"], "Answer now.")
-        self.assertEqual(client.requests[-1]["tool_choice"], "none")
+        self.assertIsNone(client.requests[-1]["tool_choice"])
 
 
 class AgentTrackerWiringTests(AsyncTestCase):
@@ -831,7 +846,7 @@ class OrchestratorResumeTests(AsyncTestCase):
         first = await orch.ask(ctx_for(), "best pick?", Transcript(None, "ask"), now=1000.0,
                                history=[ChatEntry("bob", "old line", 990.0)], thread_id="th1")
         self.assertEqual(first.state["history_cutoff"], 1000.0)
-        self.assertEqual(client.requests[0]["session_id"], "th1")
+        self.assertEqual(client.requests[0]["session_id"], ORCHESTRATOR_CACHE_KEY)
         thread = thread_from(first, thread_id="th1", finished_at=1010.0, question="best pick?")
         saved = copy.deepcopy(thread.messages)
 
@@ -845,7 +860,7 @@ class OrchestratorResumeTests(AsyncTestCase):
         self.assertTrue(second.resumed)
         self.assertEqual(second.turn, 2)
         request = client.requests[1]
-        self.assertEqual(request["session_id"], "th1")
+        self.assertEqual(request["session_id"], ORCHESTRATOR_CACHE_KEY)
         self.assertEqual(json.dumps(request["messages"][:len(saved)]), json.dumps(saved))
         follow = request["messages"][len(saved)]
         self.assertEqual(len(request["messages"]), len(saved) + 1)
@@ -901,8 +916,8 @@ class OrchestratorResumeTests(AsyncTestCase):
         second = await orch.ask(ctx_for(msg="m2"), "and fishing?", transcript, resume=thread)
         self.assertEqual(second.reply, "Golden rod.")
         compaction_request = client.requests[4]
-        self.assertEqual(compaction_request["tool_choice"], "none")
-        self.assertEqual(compaction_request["session_id"], "th1")
+        self.assertIsNone(compaction_request["tool_choice"])
+        self.assertEqual(compaction_request["session_id"], ORCHESTRATOR_CACHE_KEY)
         self.assertEqual(compaction_request["messages"][-1]["content"], ORCHESTRATOR_COMPACTION_PROMPT)
         final = client.requests[5]["messages"]
         self.assertEqual([m["role"] for m in final], ["system", "system", "user", "assistant", "user", "assistant", "user"])
@@ -938,7 +953,7 @@ class OrchestratorResumeTests(AsyncTestCase):
         self.assertEqual(second.turn, 1)
         fresh = client.requests[-1]["messages"]
         self.assertEqual([m["role"] for m in fresh], ["system", "system", "user"])
-        self.assertEqual(client.requests[-1]["session_id"], transcript.session_id)
+        self.assertEqual(client.requests[-1]["session_id"], ORCHESTRATOR_CACHE_KEY)
         self.assertEqual(len(events(transcript, "resume_failed")), 1)
 
 
@@ -1033,8 +1048,8 @@ class ServiceResumeTests(AsyncTestCase):
         self.assertEqual(out2.reply, "Golden rod.")
         self.assertNotEqual(out2.session_id, out1.session_id)
         small = [r for r in self.client.requests if r["model"] == "small"]
-        self.assertEqual(small[0]["session_id"], out1.session_id)
-        self.assertEqual(small[1]["session_id"], out1.session_id, "the thread id keeps the KV cache")
+        self.assertEqual(small[0]["session_id"], ORCHESTRATOR_CACHE_KEY)
+        self.assertEqual(small[1]["session_id"], ORCHESTRATOR_CACHE_KEY, "the pooled key keeps the KV cache")
         self.assertEqual(json.dumps(small[1]["messages"][:len(saved_messages)]), json.dumps(saved_messages))
         self.assertEqual(len(small[1]["messages"]), len(saved_messages) + 1)
         self.assertIn("<<<\nand fishing?\n>>>", small[1]["messages"][-1]["content"])
@@ -1094,7 +1109,7 @@ class ServiceResumeTests(AsyncTestCase):
         out2 = await self.service.ask(ctx, "and fishing?", session=session)
         self.assertEqual(out2.reply, "Fishing is 50.")
         tiny = [r for r in self.client.requests if r["model"] == "tiny"]
-        self.assertEqual([r["session_id"] for r in tiny], [f"{out1.session_id}-data"] * 2)
+        self.assertEqual([r["session_id"] for r in tiny], [DATA_CACHE_KEY] * 2)
         first_data = tiny[0]["messages"] + [{"role": "assistant", "content": "Mining is 82."}]
         self.assertEqual(json.dumps(tiny[1]["messages"][:len(first_data)]), json.dumps(first_data))
         self.assertIn("and their fishing level?", tiny[1]["messages"][len(first_data)]["content"])
@@ -1113,7 +1128,7 @@ class ServiceResumeTests(AsyncTestCase):
         self.client.script["small"].append(text("Raids spawn bosses."))
         out2 = await self.service.ask(ctx_for(msg="m2"), "how do raids work?", session=session)
         small = [r for r in self.client.requests if r["model"] == "small"]
-        self.assertEqual(small[1]["session_id"], out2.session_id)
+        self.assertEqual(small[1]["session_id"], ORCHESTRATOR_CACHE_KEY)
         self.assertEqual(len(small[1]["messages"]), 3)
         threads = self.service.resumable.threads_for("100", "1001")
         self.assertEqual([t.thread_id for t in threads], [out1.session_id, out2.session_id])

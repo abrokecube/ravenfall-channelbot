@@ -22,6 +22,7 @@ from bot.ai_help.types import ActiveSessionSummary, Completion, RouteDecision, T
 logger = logging.getLogger(__name__)
 
 DEFAULT_ROUTER_TIMEOUT_SECONDS = 10.0
+ROUTER_CACHE_KEY = "ai-help-router"
 _FENCE_RE = re.compile(r"<{3,}|>{3,}")
 _CODE_FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE)
 
@@ -327,7 +328,7 @@ class SessionRouter:
                 model=self.model,
                 messages=messages,
                 tools=[ROUTE_TOOL],
-                session_id=f"router-{newest_id}",
+                session_id=ROUTER_CACHE_KEY,
                 request_timeout=self.timeout,
                 max_retries=0,
             )

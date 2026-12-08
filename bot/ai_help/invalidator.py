@@ -25,6 +25,7 @@ logger = logging.getLogger(__name__)
 
 MAX_LOG_CHARS = 12_000
 MAX_STEPS = 3
+INVALIDATOR_CACHE_KEY = "ai-help-invalidator"
 
 SYSTEM_PROMPT = """You keep a Ravenfall knowledge base honest. A source repository just changed.
 Read the commit log and changed files, compare them with the KB index, and call
@@ -151,7 +152,7 @@ class Invalidator:
             await run_agent_loop(
                 self.client, model=self.model, messages=messages, tools=[tool, make_time_tool()],
                 max_steps=self.max_steps,
-                session_id=transcript.session_id, transcript=transcript, agent="invalidator",
+                session_id=INVALIDATOR_CACHE_KEY, transcript=transcript, agent="invalidator",
                 context=ContextTracker(
                     agent="invalidator", prompt=INVALIDATOR_COMPACTION_PROMPT, limit=self.context_limit,
                 ),

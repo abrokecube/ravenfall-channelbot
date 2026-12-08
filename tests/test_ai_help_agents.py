@@ -37,11 +37,11 @@ from bot.ai_help.client import (
     _parse_usage,
     run_agent_loop,
 )
-from bot.ai_help.data_agent import DataAgent
+from bot.ai_help.data_agent import DATA_CACHE_KEY, DataAgent
 from bot.ai_help.document import PLAYER_TERMS_GUIDE, DraftDocument
 from bot.ai_help.history import ChatEntry, ChatHistory, clean_text, format_history
 from bot.ai_help.kb import PLAYER_TERMS_HEADING, KBStore, dump_note
-from bot.ai_help.orchestrator import FALLBACK_RESEARCH_UPDATE, Orchestrator
+from bot.ai_help.orchestrator import FALLBACK_RESEARCH_UPDATE, ORCHESTRATOR_CACHE_KEY, Orchestrator
 from bot.ai_help import researcher as researcher_module
 from bot.ai_help.researcher import (
     FAILED_REPLY, CodeResearcher, ResearchJob, ResearchQueue, named_items, topic_key, wrap_up_tools,
@@ -64,7 +64,7 @@ from bot.ai_help.service import (
     AiHelpService,
     AskOutcome,
 )
-from bot.ai_help.session_router import SessionRouter
+from bot.ai_help.session_router import ROUTER_CACHE_KEY, SessionRouter
 from bot.ai_help.sync import SourceSyncer
 from bot.ai_help.transcript import Transcript, cleanup_transcripts
 from bot.ai_help.types import ActiveSessionSummary, AskContext, Requester, Tool, Usage
@@ -543,7 +543,40 @@ class AgentLoopTests(AsyncTestCase):
         )
         self.assertEqual(answer, "final")
         self.assertEqual(client.requests[2]["tools"], ["ping"], "tools stay in prefix to preserve KV cache")
-        self.assertEqual(client.requests[2]["tool_choice"], "none")
+        self.assertIsNone(client.requests[2]["tool_choice"])
+
+    async def test_final_turn_refuses_stray_tool_calls_without_side_effects(self):
+        ran = 0
+
+        async def ping():
+            nonlocal ran
+            ran += 1
+            return "pong"
+
+        client = ScriptedClient([calls(("ping", {})), calls(("ping", {})), text("final text")])
+        messages = [{"role": "user", "content": "x"}]
+        answer = await run_agent_loop(
+            client, model="m", messages=messages,
+            tools=[Tool("ping", "", {"type": "object", "properties": {}}, ping)], max_steps=1,
+        )
+        self.assertEqual(answer, "final text")
+        self.assertEqual(ran, 1, "stray tool call on the final turn must not execute")
+        self.assertEqual([r["tool_choice"] for r in client.requests], [None, None, None])
+        self.assertIn("No tools may be called", client.tool_results(2)[0]["error"])
+        self.assertEqual(messages[-1], {"role": "assistant", "content": "final text"})
+
+    async def test_final_turn_leaves_no_dangling_tool_calls_if_retry_still_calls_tools(self):
+        async def ping():
+            return "pong"
+
+        client = ScriptedClient([calls(("ping", {})), calls(("ping", {})), calls(("ping", {}))])
+        messages = [{"role": "user", "content": "x"}]
+        answer = await run_agent_loop(
+            client, model="m", messages=messages,
+            tools=[Tool("ping", "", {"type": "object", "properties": {}}, ping)], max_steps=1,
+        )
+        self.assertEqual(answer, "")
+        self.assertEqual(messages[-1]["role"], "tool")
 
     async def test_bad_tool_calls_return_errors_to_the_model(self):
         async def needs_x(x: int):
@@ -979,7 +1012,7 @@ class OrchestratorTests(AsyncTestCase):
         self.assertEqual(len(client.requests), 3)
         self.assertEqual(client.requests[1]["tools"], client.requests[0]["tools"])
         self.assertEqual(client.requests[2]["tools"], client.requests[0]["tools"])
-        self.assertEqual(client.requests[2]["tool_choice"], "none")
+        self.assertIsNone(client.requests[2]["tool_choice"])
 
     async def test_opening_update_posts_alongside_the_first_lookup(self):
         sent: list[str] = []
@@ -2022,6 +2055,29 @@ class ResearchQueueTests(AsyncTestCase):
         self.assertEqual(daily.status, "budget_exhausted")
         self.assertGreater(daily.retry_after_s, 3600 * 20)
 
+    async def test_workers_assign_distinct_cache_slots_to_concurrent_jobs(self):
+        slots: list[int | None] = []
+        both_started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def runner(job: ResearchJob) -> str:
+            slots.append(job.worker_slot)
+            if len(slots) == 2:
+                both_started.set()
+            __ = await release.wait()
+            return "done"
+
+        queue = ResearchQueue(runner, max_concurrency=2)
+        queue.start()
+        try:
+            __ = queue.submit("mining formula", "miss", None, requester("alice", "1"))
+            __ = queue.submit("fishing formula", "miss", None, requester("bob", "2"))
+            __ = await asyncio.wait_for(both_started.wait(), timeout=2.0)
+            release.set()
+        finally:
+            await queue.stop()
+        self.assertEqual(sorted(slots), [1, 2])
+
     async def test_worker_runs_jobs_and_pings_every_requester_sanitized(self):
         sent: list[str] = []
 
@@ -2252,6 +2308,7 @@ class CodeResearcherTests(AsyncTestCase):
         self.assertEqual(note.sources, ["ravennest:src/Sailing.cs"])
         # The wrap-up offers the research loop's tools unchanged, so its prompt cache holds.
         self.assertEqual(client.requests[2]["tools"], client.requests[0]["tools"])
+        self.assertEqual([r["session_id"] for r in client.requests], ["ai-help-research-1"] * 4)
         self.assertIn("src_read", client.requests[2]["tools"])
 
     async def test_wrap_up_refuses_tools_other_than_the_note_writers(self):
@@ -3868,7 +3925,8 @@ class CogTests(AsyncTestCase):
         self.assertIn(f"session_id={thread.thread_id}", router_prompt)
         self.assertIn("state=finished", router_prompt)
         second = self.client.requests[2]
-        self.assertEqual(second["session_id"], thread.thread_id)
+        self.assertEqual(second["session_id"], ORCHESTRATOR_CACHE_KEY)
+        self.assertEqual(self.client.requests[1]["session_id"], ROUTER_CACHE_KEY)
         self.assertEqual(json.dumps(second["messages"][:len(thread.messages)]), saved)
         self.assertIn("<<<\nand for fishing?\n>>>", second["messages"][-1]["content"])
         [thread] = self.service.resumable.threads_for("100", "id-alice")

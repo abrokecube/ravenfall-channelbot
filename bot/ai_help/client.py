@@ -30,7 +30,7 @@ from typing import Any
 
 import aiohttp
 
-from bot.ai_help.compaction import CompactionTrigger, ContextTracker
+from bot.ai_help.compaction import NO_TOOLS_ERROR, CompactionTrigger, ContextTracker
 from bot.ai_help.errors import AiClientError, AiUnavailableError, QuotaExceededError
 from bot.ai_help.transcript import CURRENT_TOOL_CALL, ToolCallScope, Transcript
 from bot.ai_help.types import Completion, Tool, ToolCall, Usage
@@ -60,7 +60,7 @@ FINAL_TURN_PROMPT = (
     "Write your final answer now from what you already have."
 )
 OVERFLOW_PASTE_PROMPT = (
-    "Your previous reply was too long for Twitch chat, so the full details are at {url}. "
+    "Your previous reply was too long for Twitch chat, so the full details are at {url}. Do not call any tools. "
     "Write one short, plain-spoken headline sentence (under 200 characters, including {url}) giving "
     "the bottom line and pointing to {url}. Plain text only, no Markdown, no parenthetical lists, "
     "never starting with '/' or '.', and don't @mention anyone."
@@ -69,8 +69,8 @@ OVERFLOW_DOCUMENT_PROMPT = (
     "Your previous reply is too long for Twitch chat. Put the full answer into the `document` tool "
     "using action='write' with a clear, descriptive title and clean Markdown formatting "
     "(headings, short bullet lists, pipe tables where helpful; always put a blank line before lists "
-    "and tables; plain player-friendly language, no raw HTML). Then reply with one short headline "
-    "sentence (under 200 characters) plus {{document_url}}."
+    "and tables; plain player-friendly language, no raw HTML). Then reply with plain text only "
+    "(no more tool calls): one short headline sentence (under 200 characters) plus {{document_url}}."
 )
 
 
@@ -812,6 +812,78 @@ def _note_context(transcript: Transcript | None, agent: str, tracker: ContextTra
         transcript.note_context(agent, usage.prompt_tokens + usage.completion_tokens, tracker.limit)
 
 
+def _append_refused_tool_calls(messages: list[dict[str, Any]], tool_calls: tuple[ToolCall, ...]) -> None:
+    """Append synthetic error results for every refused tool call so `messages` stays valid."""
+    payload = json.dumps({"error": NO_TOOLS_ERROR})
+    for call in tool_calls:
+        messages.append({"role": "tool", "tool_call_id": call.id, "content": payload})
+
+
+async def complete_text_only(
+    client: OpenCodeClient,
+    *,
+    model: str,
+    messages: list[dict[str, Any]],
+    tools: list[Tool] | None = None,
+    session_id: str | None = None,
+    transcript: Transcript | None = None,
+    agent: str = "agent",
+    context: ContextTracker | None = None,
+    trigger: CompactionTrigger = "final_turn",
+    on_retry: Callable[[int, int, float, str], None] | None = None,
+) -> Completion:
+    """Run one plain-text completion while keeping `tools` and `tool_choice="auto"` intact.
+
+    Switching `tool_choice` to `"none"` causes some providers/templates to omit the
+    `tools` block from token 0, busting the entire prompt KV cache. Instead this
+    keeps the request prefix identical to normal steps and refuses any unexpected
+    tool calls in Python (zero side effects) with one retry.
+
+    Args:
+        client: The OpenCode client.
+        model: Model id.
+        messages: Conversation history; mutated in place with the assistant reply
+            (and any refused tool-call retry exchange).
+        tools: Conversation tool definitions kept in the prefix for KV cache stability.
+        session_id: Cache routing session id.
+        transcript: Optional session transcript for usage logging.
+        agent: Agent name for transcript logging.
+        context: Optional context tracker observed after each completion.
+        trigger: Compaction trigger used if a retry needs room.
+        on_retry: Optional retry callback passed to `client.complete`.
+
+    Returns:
+        The final `Completion`.
+    """
+    completion: Completion | None = None
+    for attempt in range(2):
+        if attempt > 0 and context is not None:
+            __ = await context.ensure_room(
+                client, messages, model=model, tools=tools, session_id=session_id,
+                transcript=transcript, trigger=trigger, on_retry=on_retry,
+            )
+        completion = await client.complete(
+            model=model,
+            messages=messages,
+            tools=tools or None,
+            session_id=session_id,
+            on_retry=on_retry,
+        )
+        record_completion(
+            transcript, agent=agent, model=model, usage=completion.usage, tools=tools,
+            tool_choice=None, session_id=session_id,
+        )
+        messages.append(completion.message)
+        if context is not None:
+            context.observe(messages, completion.usage)
+            _note_context(transcript, agent, context, completion.usage)
+        if not completion.tool_calls:
+            return completion
+        _append_refused_tool_calls(messages, completion.tool_calls)
+    assert completion is not None
+    return completion
+
+
 async def _agent_loop(
     client: OpenCodeClient,
     *,
@@ -935,21 +1007,18 @@ async def _agent_loop(
             transcript.event("max_steps", agent=agent, max_steps=step_limit)
         messages.append({"role": "user", "content": final_turn_prompt})
         await _ensure_room("final_turn")
-        completion = await client.complete(
+        completion = await complete_text_only(
+            client,
             model=model,
             messages=messages,
-            tools=tools or None,
-            tool_choice="none" if tools else None,
+            tools=tools,
             session_id=session_id,
+            transcript=transcript,
+            agent=agent,
+            context=tracker,
+            trigger="final_turn",
             on_retry=on_retry,
         )
-        record_completion(
-            transcript, agent=agent, model=model, usage=completion.usage, tools=tools,
-            tool_choice="none", session_id=session_id,
-        )
-        messages.append(completion.message)
-        tracker.observe(messages, completion.usage)
-        _note_context(transcript, agent, tracker, completion.usage)
         if _inject_steers() and steps_used < step_limit:
             continue
         return completion.content
@@ -1051,23 +1120,19 @@ async def format_overflow_document(
                 client, messages, model=model, tools=tools, session_id=session_id,
                 transcript=transcript, trigger="overflow", on_retry=on_retry,
             )
-        headline_completion = await client.complete(
+        headline_completion = await complete_text_only(
+            client,
             model=model,
             messages=messages,
             tools=tools,
-            tool_choice="none",
             session_id=session_id,
+            transcript=transcript,
+            agent=agent,
+            context=context,
+            trigger="overflow",
             on_retry=on_retry,
         )
-        record_completion(
-            transcript, agent=agent, model=model, usage=headline_completion.usage, tools=tools,
-            tool_choice="none", session_id=session_id,
-        )
-        messages.append(headline_completion.message)
-        if context is not None:
-            context.observe(messages, headline_completion.usage)
-            _note_context(transcript, agent, context, headline_completion.usage)
-        return (headline_completion.content or "").strip()
+        return "" if headline_completion.tool_calls else (headline_completion.content or "").strip()
     except Exception:
         logger.warning("Overflow document headline turn failed (%s); using default link reply", agent, exc_info=True)
         return ""
@@ -1092,8 +1157,8 @@ async def summarize_overflow_reply(
         model: The model id.
         messages: The conversation history (already ending with the model's oversized reply).
         url: Already-published paste URL to reference in the short chat reply.
-        tools: Optional tool definitions from the conversation, passed with `tool_choice="none"`
-            to preserve the prompt KV cache prefix.
+        tools: Optional tool definitions from the conversation, kept with `tool_choice="auto"`
+            to preserve the prompt KV cache prefix (stray tool calls are refused in Python).
         session_id: Session id for routing/caching.
         transcript: Optional session transcript.
         agent: Agent name for transcript logging.
@@ -1121,23 +1186,19 @@ async def summarize_overflow_reply(
                 client, messages, model=model, tools=tools, session_id=session_id,
                 transcript=transcript, trigger="overflow", on_retry=on_retry,
             )
-        completion = await client.complete(
+        completion = await complete_text_only(
+            client,
             model=model,
             messages=messages,
-            tools=tools or None,
-            tool_choice="none" if tools else None,
+            tools=tools,
             session_id=session_id,
+            transcript=transcript,
+            agent=agent,
+            context=context,
+            trigger="overflow",
             on_retry=on_retry,
         )
-        record_completion(
-            transcript, agent=agent, model=model, usage=completion.usage, tools=tools,
-            tool_choice="none", session_id=session_id,
-        )
-        messages.append(completion.message)
-        if context is not None:
-            context.observe(messages, completion.usage)
-            _note_context(transcript, agent, context, completion.usage)
-        summary = (completion.content or "").strip()
+        summary = "" if completion.tool_calls else (completion.content or "").strip()
     except Exception:
         logger.warning("Overflow paste summary turn failed; falling back to default link reply", exc_info=True)
         summary = ""
@@ -1171,7 +1232,7 @@ async def summarize_overflow_paste(
         full_text: The full uncut answer to upload.
         paste: Async callable `(title, content, markdown) -> url | None`.
         title: Title for the paste (truncated to 80 characters for BorkedBin).
-        tools: Optional tool definitions from the conversation, passed with `tool_choice="none"`
+        tools: Optional tool definitions from the conversation, kept with `tool_choice="auto"`
             to preserve the prompt KV cache prefix.
         session_id: Session id for routing/caching.
         transcript: Optional session transcript.
