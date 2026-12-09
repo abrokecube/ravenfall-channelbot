@@ -12,6 +12,7 @@ import dataclasses
 import json
 import random
 import tempfile
+import threading
 import unittest
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -2159,6 +2160,23 @@ class ResearchQueueTests(AsyncTestCase):
             await queue.run_job(job)
         self.assertEqual(sent, [FAILED_REPLY])
         self.assertEqual(job.status, "failed")
+
+    async def test_source_tool_that_hangs_times_out_with_a_tool_error(self):
+        # A git call stuck in its thread once held a research job, and its parent, for hours.
+        release = threading.Event()
+
+        def stuck() -> str:
+            release.wait(5)
+            return "late"
+
+        try:
+            with mock.patch.object(researcher_module, "SOURCE_TOOL_TIMEOUT_SECONDS", 0.05):
+                with self.assertLogs("bot.ai_help.researcher", "WARNING"):
+                    with self.assertRaisesRegex(ToolError, "took over 0.05 seconds"):
+                        await asyncio.wait_for(researcher_module.run_source_tool(stuck), timeout=2)
+        finally:
+            release.set()
+        self.assertEqual(await researcher_module.run_source_tool(lambda x: x * 2, 21), 42)
 
     def test_topic_key_ignores_filler_words(self):
         self.assertEqual(topic_key("What is the sailing exp formula?"), topic_key("formula for sailing exp"))

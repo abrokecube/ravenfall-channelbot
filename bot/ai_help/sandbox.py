@@ -18,6 +18,7 @@ this process.
 from __future__ import annotations
 
 import fnmatch
+import functools
 import json
 import os
 import re
@@ -68,8 +69,7 @@ MAX_DIFF_FILES = 100
 MAX_HISTORY_BLOB_BYTES = 2 * 1024 * 1024
 MAX_GIT_STDOUT_BYTES = 2 * 1024 * 1024
 _EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
-_GIT_BASE = (
-    "git",
+_GIT_OPTIONS = (
     "--no-pager",
     "--no-optional-locks",
     "-c", "core.quotepath=false",
@@ -77,6 +77,35 @@ _GIT_BASE = (
     "-c", "gc.auto=0",
     "-c", "diff.external=",
 )
+
+
+@functools.cache
+def _git_executable() -> str:
+    """The git binary itself, not the launcher that `git` on PATH may be.
+
+    Git for Windows puts `cmd\\git.exe` on PATH, a launcher that runs the real git as
+    a child. Killing the launcher leaves that child running with our pipes open, so a
+    timeout never stops it, and a read after the kill blocks until it exits. When we
+    stop reading early, the child blocks writing its output, so it never exits.
+    `git --exec-path` names the directory that holds the real binary.
+    """
+    try:
+        done = subprocess.run(
+            ["git", "--exec-path"], capture_output=True, text=True, timeout=GIT_TIMEOUT_SECONDS,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return "git"
+    exec_dir = Path(done.stdout.strip())
+    if done.returncode == 0 and exec_dir.is_dir():
+        for name in ("git.exe", "git"):
+            candidate = exec_dir / name
+            if candidate.is_file():
+                return str(candidate)
+    return "git"
+
+
+def _git_base() -> tuple[str, ...]:
+    return (_git_executable(), *_GIT_OPTIONS)
 _REF_RE = re.compile(r"^[A-Za-z0-9._/~^][A-Za-z0-9._/~^-]{0,127}$")
 _DISALLOWED_REF_PREFIXES = ("origin/", "refs/remotes/", "refs/stash")
 _ISO_DATE_RE = re.compile(
@@ -331,7 +360,7 @@ class SourceSandbox:
         """Runs a read-only git command in `root.path` with a hard timeout."""
         try:
             done = subprocess.run(
-                [*_GIT_BASE, *args],
+                [*_git_base(), *args],
                 cwd=root.path,
                 capture_output=True,
                 timeout=timeout,
@@ -374,7 +403,7 @@ class SourceSandbox:
         timed_out = False
         try:
             proc = subprocess.Popen(
-                [*_GIT_BASE, *args],
+                [*_git_base(), *args],
                 cwd=root.path,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -414,6 +443,9 @@ class SourceSandbox:
                     break
                 chunks.append(chunk)
                 total += len(chunk)
+            # Close stdout first: a git that is still writing (we stopped reading, and
+            # the kill missed it) then fails its write and exits, so stderr reaches EOF.
+            proc.stdout.close()
             stderr = proc.stderr.read(4096) if proc.stderr is not None else b""
             rc = proc.wait()
         finally:
@@ -700,7 +732,7 @@ class SourceSandbox:
         last_err = ""
         for mode_flags, pat in attempts:
             cmd = [
-                *_GIT_BASE, "grep", "-n", "-I", "--no-color", "-z",
+                *_git_base(), "grep", "-n", "-I", "--no-color", "-z",
                 *mode_flags, "-e", pat, full_sha, *path_args,
             ]
             timed_out = False
@@ -772,6 +804,8 @@ class SourceSandbox:
                         except OSError:
                             pass
                         break
+                # Close stdout first, as in `_git_stream_bytes`.
+                proc.stdout.close()
                 stderr = proc.stderr.read(4096) if proc.stderr is not None else b""
                 rc = proc.wait()
             finally:

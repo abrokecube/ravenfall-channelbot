@@ -61,6 +61,10 @@ RESEARCHER_CACHE_KEY_PREFIX = "ai-help-research"
 # The researcher's compute output cap: it builds full tables for KB notes.
 RESEARCHER_COMPUTE_OUTPUT = 16_000
 FAILED_REPLY = "Sorry, I couldn't finish looking into that. Try asking again later."
+# Longest a source tool (src_glob, src_grep, ...) may take. Its git commands have their
+# own 20 s limits, and one tool runs at most four of them; this catches anything that
+# still hangs, so the job carries on with an error instead of waiting forever.
+SOURCE_TOOL_TIMEOUT_SECONDS = 120.0
 _STOPWORDS = frozenset("a an the of to in on for how what is are does do i my me and or with check game code exact".split())
 
 SYSTEM_PROMPT = """You are the Code Researcher for a Ravenfall Twitch help bot.
@@ -1055,6 +1059,24 @@ def _track_item_lookups(tool: Tool, looked_up: set[str]) -> Tool:
 WRAP_UP_TOOLS = ("kb_write_note", "kb_edit_note")
 
 
+async def run_source_tool(func: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+    """Runs a blocking `SourceSession` call in a thread, for at most `SOURCE_TOOL_TIMEOUT_SECONDS`.
+
+    A thread can't be stopped, so on timeout it is left to finish on its own.
+
+    Raises:
+        ToolError: The call took too long.
+    """
+    try:
+        return await asyncio.wait_for(asyncio.to_thread(func, *args, **kwargs), SOURCE_TOOL_TIMEOUT_SECONDS)
+    except TimeoutError:
+        logger.warning("AI help source tool %s took over %gs", getattr(func, "__name__", func), SOURCE_TOOL_TIMEOUT_SECONDS)
+        raise ToolError(
+            f"This source lookup took over {SOURCE_TOOL_TIMEOUT_SECONDS:g} seconds and was abandoned. "
+            "Narrow the path, ref, or pattern, or try a different lookup."
+        ) from None
+
+
 def wrap_up_tools(tools: list[Tool]) -> list[Tool]:
     """The tools for the KB note wrap-up turn after a research answer.
 
@@ -1175,7 +1197,7 @@ class CodeResearcher:
                 )
 
         async def src_glob(repo: str, pattern: str, limit: int = 50, ref: str | None = None) -> Any:
-            return await asyncio.to_thread(session.glob, repo, pattern, limit, ref)
+            return await run_source_tool(session.glob, repo, pattern, limit, ref)
 
         async def src_grep(
             repo: str,
@@ -1185,7 +1207,7 @@ class CodeResearcher:
             path: str | None = None,
             ref: str | None = None,
         ) -> Any:
-            return await asyncio.to_thread(session.grep, repo, pattern, path_glob or path, limit, ref)
+            return await run_source_tool(session.grep, repo, pattern, path_glob or path, limit, ref)
 
         async def src_read(
             repo: str,
@@ -1194,10 +1216,10 @@ class CodeResearcher:
             end_line: int = 200,
             ref: str | None = None,
         ) -> Any:
-            return await asyncio.to_thread(session.read, repo, path, start_line, end_line, ref)
+            return await run_source_tool(session.read, repo, path, start_line, end_line, ref)
 
         async def src_refs(repo: str, query: str | None = None, limit: int = 30) -> Any:
-            return await asyncio.to_thread(session.refs, repo, query, limit)
+            return await run_source_tool(session.refs, repo, query, limit)
 
         async def src_log(
             repo: str,
@@ -1210,7 +1232,7 @@ class CodeResearcher:
             search: str | None = None,
             limit: int = 20,
         ) -> Any:
-            return await asyncio.to_thread(
+            return await run_source_tool(
                 session.log,
                 repo,
                 path,
@@ -1234,7 +1256,7 @@ class CodeResearcher:
             start_line: int = 1,
             end_line: int = 250,
         ) -> Any:
-            return await asyncio.to_thread(
+            return await run_source_tool(
                 session.diff,
                 repo,
                 from_ref,

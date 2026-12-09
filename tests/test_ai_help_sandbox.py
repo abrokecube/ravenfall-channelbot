@@ -9,6 +9,8 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import sys
+import threading
 import tempfile
 import textwrap
 import time
@@ -1431,6 +1433,46 @@ class SandboxHistoryTests(unittest.TestCase):
 
         __ = session.read("ravenfall_legacy", "Assets/Scripts/Combat.cs")
         self.assertEqual(session.read_files, {"ravenfall_legacy:Assets/Scripts/Combat.cs"})
+
+
+# Stands in for Git for Windows' `cmd\git.exe`: a launcher whose child holds the same pipes
+# and keeps writing, so killing the launcher alone leaves them open.
+_LAUNCHER = (
+    "import subprocess, sys\n"
+    "child = 'import sys\\nwhile True:\\n    sys.stdout.buffer.write(b\"x\" * 65536)\\n    sys.stdout.flush()\\n'\n"
+    "subprocess.run([sys.executable, '-c', child])\n"
+)
+
+
+class GitProcessTests(unittest.TestCase):
+    def test_git_executable_is_the_real_binary(self):
+        from bot.ai_help import sandbox
+
+        exe = sandbox._git_executable()
+        self.assertNotIn(os.path.join("Git", "cmd"), exe)
+        done = sandbox.subprocess.run([exe, "--version"], capture_output=True, text=True, timeout=20)
+        self.assertEqual(done.returncode, 0)
+        self.assertIn("git version", done.stdout)
+
+    def test_capped_output_returns_when_a_child_holds_the_pipes(self):
+        from bot.ai_help import sandbox
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = sandbox.SourceRoot("ravennest", Path(tmp))
+            box = SourceSandbox({})
+            result: dict[str, object] = {}
+
+            def run() -> None:
+                result["out"] = box._git_stream_bytes(root, max_bytes=1000, timeout=60)
+
+            with patch.object(sandbox, "_git_base", lambda: (sys.executable, "-c", _LAUNCHER)):
+                thread = threading.Thread(target=run, daemon=True)
+                thread.start()
+                thread.join(15)
+            self.assertFalse(thread.is_alive(), "reading git's output hung after the kill")
+            out, capped, _rc, _err = result["out"]
+            self.assertTrue(capped)
+            self.assertEqual(len(out), 1000)
 
 
 class AskDeadlineTests(AsyncTestCase):
