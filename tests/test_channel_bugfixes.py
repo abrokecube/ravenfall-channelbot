@@ -905,10 +905,11 @@ class TowerScrollCommand(AsyncTestCase):
         with self.assertRaises(CommandError):
             await self.run_ts({"Tower Boss Scroll": 2})
 
-    async def test_read_reports_the_bosses_called_back(self):
+    async def test_read_stays_quiet(self):
+        # the game's announcement already says the bosses are back
         sender = await self.run_ts({"Tower Boss Scroll": 2}, self.message(self.READ, "helper", 3))
         self.assertEqual(sender.await_args.args[:3], ("?ts", "0", ""))
-        self.reply.assert_awaited_once_with("Read a Tower Boss Scroll: 3 tower bosses called back!")
+        self.reply.assert_not_awaited()
 
     async def test_kept_scroll_is_reported(self):
         await self.run_ts({"Tower Boss Scroll": 1}, self.message(self.BACK))

@@ -48,9 +48,10 @@ from typing import Dict
 import re
 
 # The game's answers to !tower scroll (TowerCommand.Scroll), and what !ts says
-# for each. Only tower_scroll_read uses the scroll.
-TOWER_SCROLL_REPLIES = {
-    "tower_scroll_read": "Read a Tower Boss Scroll: every beaten tower boss is back!",
+# for each. Only tower_scroll_read uses the scroll, and !ts says nothing for it
+# since the game already announces it in chat.
+TOWER_SCROLL_REPLIES: dict[str, str | None] = {
+    "tower_scroll_read": None,
     "tower_scroll_back": "Every beaten tower boss is back already. The scroll was kept.",
     "tower_scroll_not_beaten": "This town hasn't beaten a tower boss yet. The scroll was kept.",
     "tower_scroll_none": "The helper character had no Tower Boss Scroll. Try again in a few seconds.",
@@ -812,13 +813,8 @@ class GameCog(Cog):
         finally:
             waiter.cancel()
         reply = TOWER_SCROLL_REPLIES[response.response_id]
-        if response.response_id == "tower_scroll_read":
-            args = response.response.get("Args") or []
-            count = args[1] if len(args) > 1 else None
-            if isinstance(count, str) and count.isdigit():
-                count = int(count)
-            if isinstance(count, int) and not isinstance(count, bool):
-                reply = f"Read a Tower Boss Scroll: {count:,} tower {'boss' if count == 1 else 'bosses'} called back!"
+        if reply is None:
+            return  # the game's own announcement says it
         await ctx.message.reply(reply)
 
     @command(name="channelscrolls", aliases=['sharedscrolls'])

@@ -349,7 +349,8 @@ game command as it.
 tower boss that is still away. No query shows the tower, so `!ts` checks only the
 stock and the restart. The game keeps the scroll when no boss is away. `!ts`
 listens for the game's answer (the `tower_scroll_*` keys and `tower_not_ready`)
-for 15 seconds and replies with it. It doesn't know which helper read the scroll,
+for 15 seconds and replies when the scroll was kept or not read. When it was read,
+`!ts` says nothing: the game's own announcement says so. It doesn't know which helper read the scroll,
 so the same answer to anyone in the town would count.
 
 ## Scroll queue
