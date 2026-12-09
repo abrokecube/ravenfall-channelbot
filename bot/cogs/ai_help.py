@@ -20,10 +20,10 @@ from twitchAPI.helper import first
 
 from bot.ai_help.chat_transcript import (
     MAX_LOOKBACK_S,
-    SESSIONS_HINT,
+    sessions_hint,
     PasteCache,
+    RunningItem,
     Scope,
-    _short,
     build_conversations,
     clock,
     conversation_status,
@@ -34,9 +34,11 @@ from bot.ai_help.chat_transcript import (
     parse_when,
     queued_standalone,
     last_range_text,
+    live_link,
     render_paste,
     render_single,
     research_estimate,
+    running_line,
     scope_label,
     select,
     span_text,
@@ -973,7 +975,10 @@ class AiHelpCog(Cog):
             bypass_user_cooldown=True,
         )
         if ticket.status == "queued":
-            ack = "Auditing my notes against the code now. I'll reply when I've checked it." + SESSIONS_HINT
+            job = self.service.research_queue.get_job(ticket.job_id) if self.service.research_queue else None
+            ack = "Auditing my notes against the code now. I'll reply when I've checked it." + sessions_hint(
+                job.session_id if job is not None else None,
+            )
             await msg.reply(ack)
             self.service.record_job_chat(ticket.job_id, ack)
         elif ticket.status == "already_in_progress":
@@ -1098,13 +1103,16 @@ class AiHelpCog(Cog):
             await msg.reply(self._no_conversations(scope, own, f"conversation{found} in the {range_label} (UTC)."))
             return
         estimate = research_estimate(files, now)
-        items: list[str] = []
+        items: list[RunningItem] = []
         for conv in (c for c in chosen if c.running):
             who = "" if own else f"{conv.owner} "
             question = next((line.text for line in conv.lines if line.role == "question"), "")
-            items.append(f'{clock(conv.start)} {who}"{_short(question, 40)}" {conversation_status(conv, now, estimate)}')
+            items.append(RunningItem(
+                f"{clock(conv.start)} {who}", question, conversation_status(conv, now, estimate), live_link(conv.key),
+            ))
         for job in queued:
-            items.append(f'"{_short(job.label, 40)}" {job_status(job, now, estimate)}')
+            # A standalone `!aiaudit` waiting in line: its own session id is its conversation.
+            items.append(RunningItem("", job.label, job_status(job, now, estimate), live_link(job.session_id)))
         if chosen:
             title, markdown = render_paste(
                 chosen, channel_name=msg.room_name, since=since_r, now=now,
@@ -1116,8 +1124,8 @@ class AiHelpCog(Cog):
         else:
             tail = f"nothing else in the {range_label}"
         room = SESSIONS_LINE_BUDGET - utf16_len(tail) - 3
-        if items and room > 40:
-            running = sanitize("Running now: " + ", ".join(items), room)
+        running = running_line(items, room, clean=lambda text: sanitize(text, SESSIONS_LINE_BUDGET)) if items else None
+        if running:
             await msg.reply(f"{running} · {tail}")
         else:
             await msg.reply(tail[:1].upper() + tail[1:])
@@ -1167,6 +1175,8 @@ class AiHelpCog(Cog):
         title, markdown = render_single(conv, now)
         url = await self._paste_url(title, markdown) or "couldn't upload the transcript"
         head = f"{day_label(conv.start)} {clock(conv.start)} UTC · {conv.owner}"
+        link = live_link(conv.key) if conv.running else None
+        suffix = f" · {url}" + (f" · Live: {link}" if link else "")
         if conv.running:
             body = f"{head} · {conversation_status(conv, now, research_estimate(files, now))}"
         else:
@@ -1174,4 +1184,4 @@ class AiHelpCog(Cog):
             reply = conv.last_bot_line()
             if reply:
                 body += f": {reply}"
-        await msg.reply(sanitize(body, SESSIONS_LINE_BUDGET - utf16_len(url) - 3) + f" · {url}")
+        await msg.reply(sanitize(body, SESSIONS_LINE_BUDGET - utf16_len(suffix)) + suffix)

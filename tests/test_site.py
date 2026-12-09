@@ -17,6 +17,7 @@ from async_case import AsyncTestCase
 
 from bot.ai_help.chat_transcript import build_conversations, parse_session_file, render_single
 from bot.sitepush import SitePublisher
+from tests.test_channel_bugfixes import set_env
 from web import mdlite
 from web.app import Limits, Site, SiteConfig
 from web.index import TranscriptIndex
@@ -240,8 +241,10 @@ class Live(SiteCase):
         path = self.t.write("ask", ASK, START, {"question": "how?", "thread_id": ASK}, [sent(1.0, "[AI] Thinking...")])
         self.live(asks=[{"session_id": ASK, "thread_id": ASK}])
         await self.refreshed()
+        set_env(self, SITE_PUBLIC_URL="https://rf.example")
         page = await (await self.client.get("/s/" + ASK)).text()
         self.assertIn("live.js", page)
+        self.assertNotIn("Live:", page, "the page doesn't link to itself")
         self.assertIn("[live]", page)
         resp = await self.client.get(f"/s/{ASK}/events")
         self.assertEqual(resp.headers["Content-Type"], "text/event-stream")

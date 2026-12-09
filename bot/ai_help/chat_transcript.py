@@ -43,8 +43,14 @@ from utils.parse_duration import parse_time
 
 logger = logging.getLogger(__name__)
 
-# Added to the first chat message sent after a code check starts.
+# Added to the first chat message sent after a code check starts: a live link to the
+# conversation (`sessions_hint()`), or this when the site is off.
 SESSIONS_HINT = " • Follow it with !aisessions"
+LIVE_HINT_PREFIX = " • Live: "
+# A conversation's link id: `new_session_id()`, 12 lowercase hex characters.
+THREAD_ID_RE = re.compile(r"[0-9a-f]{12}")
+# The live link hint, as `_chat_text` strips it from sent lines.
+_LIVE_HINT_RE = re.compile(r" • Live: (?:https?://)?\S+/s/[0-9a-f]{12}$")
 # What older builds added instead; the paste strips them from their lines too.
 OLD_SESSIONS_HINTS = (" · Follow it with !aisessions", " · Follow it with !aisessions --since=1d")
 # Placeholders the bot posts while it works (`!ask`, and a follow-up to a running
@@ -84,9 +90,50 @@ _MONTHS = {
 }
 
 
-def sessions_hint_len() -> int:
-    """UTF-16 units `SESSIONS_HINT` takes in a chat message."""
-    return utf16_len(SESSIONS_HINT)
+def _site_settings() -> tuple[str, str]:
+    """(public URL, chat link base), read when needed: nothing here reads settings at import."""
+    from bot.config import get_settings
+
+    settings = get_settings()
+    return settings.site_public_url, settings.site_link_base
+
+
+def live_link(thread_id: str | None) -> str | None:
+    """`rf.borkedcube.moe/s/<thread_id>` for chat (no scheme, Twitch links it), or None when the site is off.
+
+    The thread id is the link's only secret, so it appears in public only inside these links.
+    """
+    if not thread_id or not THREAD_ID_RE.fullmatch(thread_id):
+        return None
+    _url, base = _site_settings()
+    return f"{base}/s/{thread_id}" if base else None
+
+
+def live_url(thread_id: str | None) -> str | None:
+    """`https://rf.borkedcube.moe/s/<thread_id>` for pastes, or None when the site is off."""
+    if not thread_id or not THREAD_ID_RE.fullmatch(thread_id):
+        return None
+    url, _base = _site_settings()
+    return f"{url}/s/{thread_id}" if url else None
+
+
+def sessions_hint(thread_id: str | None) -> str:
+    """What the first message after a code check starts ends with: the live link, or `SESSIONS_HINT`."""
+    link = live_link(thread_id)
+    return f"{LIVE_HINT_PREFIX}{link}" if link else SESSIONS_HINT
+
+
+def sessions_hint_len(thread_id: str | None) -> int:
+    """UTF-16 units `sessions_hint(thread_id)` takes in a chat message."""
+    return utf16_len(sessions_hint(thread_id))
+
+
+def transcript_thread(transcript: Any) -> str | None:
+    """The conversation a session's transcript belongs to: its `thread_id`, else its session id."""
+    if transcript is None:
+        return None
+    header = getattr(transcript, "header", None) or {}
+    return str(header.get("thread_id") or getattr(transcript, "session_id", "") or "") or None
 
 
 # Time helpers
@@ -320,12 +367,12 @@ class SessionFile:
 
 
 def _chat_text(text: str) -> str:
-    """A sent chat line without the `[AI] ` prefix and the `!aisessions` hint.
+    """A sent chat line without the `[AI] ` prefix and the live link or `!aisessions` hint.
 
     The paste puts the prefix back on every bot line (`render_conversation`), so
     lines rebuilt from older transcripts, which never had it, get it too.
     """
-    text = text.removeprefix(AI_PREFIX).removesuffix(SESSIONS_HINT)
+    text = _LIVE_HINT_RE.sub("", text.removeprefix(AI_PREFIX).removesuffix(SESSIONS_HINT))
     for hint in OLD_SESSIONS_HINTS:
         text = text.removesuffix(hint)
     return text
@@ -1149,8 +1196,12 @@ def conversation_heading(conv: Conversation, now: float) -> str:
     return f"### {clock(conv.start)} · {md_escape(conv.owner or 'someone')} · {span_text(span)} · {conv.outcome}"
 
 
-def render_conversation(conv: Conversation, now: float) -> str:
+def render_conversation(conv: Conversation, now: float, *, live_links: bool = True) -> str:
+    """One conversation in Markdown. A running one gets a `Live:` link to the site (unless `live_links` is off)."""
     lines = [conversation_heading(conv, now), ""]
+    url = live_url(conv.key) if live_links and conv.running else None
+    if url:
+        lines += [f"Live: <{url}>", ""]
     for line in conv.lines:
         stamp = f"`{clock(line.at, seconds=True)}`"
         if line.role == "tools":
@@ -1231,9 +1282,10 @@ def render_paste(
     return title, "\n".join(head) + "\n" + "".join(body)
 
 
-def render_single(conv: Conversation, now: float) -> tuple[str, str]:
+def render_single(conv: Conversation, now: float, *, live_links: bool = True) -> tuple[str, str]:
+    """The `!aisession` paste. The site renders it too, without the link to itself."""
     title = f"!ask conversation: {day_label(conv.start)} {clock(conv.start)} (UTC), {conv.owner}"
-    return title, f"# {md_escape(title)}\n\n{render_conversation(conv, now)}"
+    return title, f"# {md_escape(title)}\n\n{render_conversation(conv, now, live_links=live_links)}"
 
 
 # Running status
@@ -1267,6 +1319,44 @@ def conversation_status(conv: Conversation, now: float, estimate: float | None) 
     parts = [f"running {span_text(now - conv.turn_started)}"]
     parts += [job_status(job, now, estimate) for job in conv.jobs]
     return ", ".join(parts)
+
+
+@dataclass(frozen=True)
+class RunningItem:
+    """One entry of `!aisessions`' "Running now:" line. `link` is the live link, never shortened."""
+
+    lead: str
+    question: str
+    status: str
+    link: str | None = None
+
+    def text(self, question_chars: int) -> str:
+        """The entry without its link, with the question cut to `question_chars` (0 leaves it out)."""
+        q = _short(self.question, question_chars) if question_chars else ""
+        return f'{self.lead}"{q}" {self.status}' if q else f"{self.lead}{self.status}"
+
+
+RUNNING_PREFIX = "Running now: "
+QUESTION_STEPS = (40, 25, 15, 0)
+
+
+def running_line(
+    items: list[RunningItem], room: int, *, clean: Callable[[str], str] = lambda text: text,
+) -> str | None:
+    """The "Running now:" line in `room` UTF-16 units, or None if not even one entry fits.
+
+    Links are never cut: questions get shorter first, then whole entries go,
+    counted as "+N more". `clean` makes each entry's text safe for chat (links
+    are added after it).
+    """
+    for keep in range(len(items), 0, -1):
+        more = len(items) - keep
+        for chars in QUESTION_STEPS:
+            parts = [clean(item.text(chars)) + (f" {item.link}" if item.link else "") for item in items[:keep]]
+            text = RUNNING_PREFIX + ", ".join(parts) + (f", +{more} more" if more else "")
+            if utf16_len(text) <= room:
+                return text
+    return None
 
 
 def queued_standalone(live: LiveState, scope: Scope, convs: list[Conversation]) -> list[LiveJob]:

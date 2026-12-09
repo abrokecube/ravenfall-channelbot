@@ -56,7 +56,7 @@ from bot.ai_help.compaction import (
     ContextTracker,
     message_tokens,
 )
-from bot.ai_help.chat_transcript import SESSIONS_HINT, sessions_hint_len
+from bot.ai_help.chat_transcript import sessions_hint, transcript_thread
 from bot.ai_help.chatlog import CHAT_LOG_PROMPT_SECTION, ChatLogReader, make_chat_log_tool
 from bot.ai_help.data_agent import DATA_CACHE_KEY, DataAgent
 from bot.ai_help.prometheus import PROMETHEUS_ORCHESTRATOR_PROMPT
@@ -78,7 +78,7 @@ from bot.ai_help.memory import (
     make_memory_write_tools,
 )
 from bot.ai_help.sandbox import make_compute_tool
-from bot.ai_help.sanitize import reply_budget, sanitize, with_ai_prefix
+from bot.ai_help.sanitize import reply_budget, sanitize, utf16_len, with_ai_prefix
 from bot.ai_help.session_store import SessionHistoryStore, make_session_history_tools
 from bot.ai_help.subagents import (
     SubagentManager,
@@ -460,7 +460,7 @@ class ChatUpdates:
     clears the current grant and counts as its nudge (so the wake after a
     finished code check isn't nudged). While an unacknowledged code check is
     live, `send_chat_update` is refused so the end-of-turn park ack posts once
-    with `SESSIONS_HINT`. The opening reminder after the first step's tool
+    with `sessions_hint()` (the live link). The opening reminder after the first step's tool
     results also counts as the opening grant's nudge.
 
     Args:
@@ -476,7 +476,7 @@ class ChatUpdates:
         on_posted: Called after each update is posted to chat.
         session: The ask's session. Its `research_hint_sent` is shared with the
             service's "still working" notice, so only one message per turn gets
-            `SESSIONS_HINT`.
+            `sessions_hint()`.
     """
 
     def __init__(
@@ -618,11 +618,12 @@ class ChatUpdates:
     async def post(self, text: str, kind: UpdateKind) -> str | None:
         """Sanitize and post one update; returns the posted text, or None if empty.
 
-        The first update sent while a code check is live ends with `SESSIONS_HINT`,
-        which is kept out of the text's budget so the message still fits.
+        The first update sent while a code check is live ends with `sessions_hint()`
+        (the conversation's live link), which is kept out of the text's budget so the
+        message still fits.
         """
-        hint = self._hint_due()
-        budget = self._budget_chars - (sessions_hint_len() if hint else 0)
+        hint_text = sessions_hint(transcript_thread(self._transcript)) if self._hint_due() else ""
+        budget = self._budget_chars - utf16_len(hint_text)
         cleaned = sanitize(str(text or "").strip(), budget)
         if not cleaned:
             return None
@@ -636,8 +637,8 @@ class ChatUpdates:
         if reply_fn is not None:
             # The fallback line is canned; every other update is the model's own text.
             message = cleaned if kind == "fallback" else with_ai_prefix(cleaned)
-            if hint:
-                message += SESSIONS_HINT
+            if hint_text:
+                message += hint_text
                 self._mark_hint_sent()
             await reply_fn(message)
             if self._on_posted is not None:

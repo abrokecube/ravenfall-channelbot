@@ -24,7 +24,12 @@ from bot.ai_help.chat_transcript import (
     LiveRequester,
     LiveState,
     PasteCache,
+    RunningItem,
     Scope,
+    live_link,
+    parse_session_file,
+    running_line,
+    sessions_hint,
     ToolCall,
     build_conversations,
     conversation_status,
@@ -34,6 +39,7 @@ from bot.ai_help.chat_transcript import (
     parse_when,
     queued_standalone,
     render_paste,
+    render_single,
     research_estimate,
     select,
 )
@@ -53,6 +59,7 @@ from bot.ai_help.service import AiHelpService
 from ai_help_fakes import ScriptedClient
 from bot.ai_help.memory import MemoryStore
 from database.models import Base
+from tests.test_channel_bugfixes import set_env
 
 T0 = datetime(2026, 12, 6, 14, 32, 5, tzinfo=UTC)
 NOW = T0 + timedelta(hours=2)
@@ -506,6 +513,134 @@ class CommandTests(AsyncTestCase):
         self.assertEqual(replies, ["You have no !ask conversation that started at 09:00 (UTC) in the last 7 days."])
         replies = await self.dispatch("!aisession whenever")
         self.assertIn("Give a start time (UTC)", replies[0])
+
+
+LIVE_THREAD = "a1b2c3d4e5f6"
+QUEUED_AUDIT = "cccccccccccc"
+
+
+class LiveLinkTests(AsyncTestCase):
+    def test_hint_is_the_live_link_or_the_old_hint(self) -> None:
+        set_env(self, SITE_PUBLIC_URL="")
+        self.assertEqual(sessions_hint(LIVE_THREAD), SESSIONS_HINT)
+        set_env(self, SITE_PUBLIC_URL="https://rf.example/")
+        self.assertEqual(sessions_hint(LIVE_THREAD), " • Live: rf.example/s/a1b2c3d4e5f6")
+        self.assertEqual(sessions_hint("ask1"), SESSIONS_HINT, "only real thread ids make links")
+        self.assertIsNone(live_link("A1B2C3D4E5F6"))
+
+    def test_sent_lines_lose_the_link(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = TranscriptDir(Path(tmp)).write(
+                "ask", LIVE_THREAD, T0, {"caller": "alice", "question": "q", "thread_id": LIVE_THREAD},
+                [sent(1.0, "[AI] Checking the code. • Live: rf.example/s/a1b2c3d4e5f6", T0),
+                 sent(2.0, "[AI] Checking more. • Live: https://rf.other/s/a1b2c3d4e5f6", T0)],
+            )
+            parsed = parse_session_file(path)
+        self.assertEqual([line.text for line, _ in parsed.sent], ["Checking the code.", "Checking more."])
+
+    def test_running_line_never_cuts_a_link(self) -> None:
+        link = "rf.example/s/a1b2c3d4e5f6"
+        items = [
+            RunningItem(f"14:3{i} ", "a fairly long question about sailing experience " * 2, "running 1m", link)
+            for i in range(4)
+        ]
+        full = running_line(items, 1000)
+        self.assertEqual(full.count(link), 4)
+        self.assertIn("a fairly long question about sailing", full)
+        # Shorter questions come first...
+        tight = running_line(items, 250)
+        self.assertEqual(tight.count(link), 4, tight)
+        self.assertLessEqual(utf16_len(tight), 250)
+        # ...then whole entries go.
+        fewer = running_line(items, 130)
+        self.assertIn("+", fewer)
+        self.assertLessEqual(utf16_len(fewer), 130)
+        for part in fewer.removeprefix("Running now: ").split(", "):
+            if not part.startswith("+"):
+                self.assertTrue(part.endswith(link), part)
+        self.assertIsNone(running_line(items, 20))
+
+    async def test_paste_links_running_conversations_only(self) -> None:
+        set_env(self, SITE_PUBLIC_URL="https://rf.example")
+        with tempfile.TemporaryDirectory() as tmp:
+            d = TranscriptDir(Path(tmp))
+            d.write("ask", LIVE_THREAD, NOW - timedelta(minutes=1),
+                    {"caller": "alice", "question": "live one", "thread_id": LIVE_THREAD}, [])
+            d.write("ask", "0a0b0c0d0e0f", NOW - timedelta(minutes=9),
+                    {"caller": "alice", "question": "done one", "thread_id": "0a0b0c0d0e0f"}, [],
+                    {"finished_at": iso(NOW - timedelta(minutes=8)), "duration_s": 60.0})
+            files = ChatTranscriptIndex(tmp, now=lambda: NOW.timestamp()).scan()
+        convs = build_conversations(files, LiveState(ask_session_ids=frozenset({LIVE_THREAD})))
+        _title, md = render_paste(convs, channel_name="town1", since=parse_since(None), now=NOW.timestamp(),
+                                  label="All")
+        self.assertEqual(md.count("Live: <https://rf.example/s/"), 1)
+        self.assertIn("Live: <https://rf.example/s/a1b2c3d4e5f6>", md)
+        self.assertNotIn("0a0b0c0d0e0f", md)
+        running = next(c for c in convs if c.running)
+        self.assertNotIn("Live:", render_single(running, NOW.timestamp(), live_links=False)[1])
+
+
+class LiveLinkCommandTests(AsyncTestCase):
+    """`!aisessions` and `!aisession` with the site on."""
+
+    async def asyncSetUp(self) -> None:
+        await CommandTests.asyncSetUp(self)
+        set_env(self, SITE_PUBLIC_URL="https://rf.example")
+        started = NOW - timedelta(minutes=1)
+        TranscriptDir(self.logs).write(
+            "ask", LIVE_THREAD, started,
+            {"caller": "alice", "caller_user_id": "100", "question": "how do pets level " * 6,
+             "thread_id": LIVE_THREAD},
+            [sent(1.0, "[AI] Checking the code. • Live: rf.example/s/a1b2c3d4e5f6", started)],
+        )
+        now = NOW.timestamp()
+        req = LiveRequester("chan1", "town1", "100", "alice", None)
+        self.service.live_state = lambda: LiveState(
+            ask_session_ids=frozenset({LIVE_THREAD}),
+            jobs=(LiveJob(QUEUED_AUDIT, "audit", "fishing audit", 1, now - 5, None, (req,)),),
+        )
+
+    asyncTearDown = CommandTests.asyncTearDown
+    dispatch = CommandTests.dispatch
+
+    async def test_aisessions_links_running_and_queued(self) -> None:
+        replies = await self.dispatch("!aisessions")
+        self.assertEqual(len(replies), 1)
+        reply = replies[0]
+        self.assertIn("rf.example/s/a1b2c3d4e5f6", reply)
+        self.assertIn("rf.example/s/cccccccccccc", reply)
+        self.assertNotIn("https://rf.example", reply, "chat links have no scheme")
+        self.assertLessEqual(utf16_len(reply), TWITCH_MAX_MESSAGE)
+        md = self.uploads[0][1]
+        self.assertEqual(md.count("Live: <https://rf.example/s/"), 1, "finished conversations get no link")
+        self.assertIn("Checking the code.", md)
+        self.assertNotIn("Checking the code. • Live", md)
+
+    async def test_aisession_links_a_running_conversation(self) -> None:
+        replies = await self.dispatch("!aisession last")
+        self.assertTrue(replies[0].endswith(" · https://bin/1 · Live: rf.example/s/a1b2c3d4e5f6"), replies[0])
+        self.assertIn("Live: <https://rf.example/s/a1b2c3d4e5f6>", self.uploads[0][1])
+        replies = await self.dispatch("!aisession 14:32:05")
+        self.assertNotIn("Live:", replies[0], "a finished conversation gets no link")
+
+
+class LiveHintTests(AsyncTestCase):
+    async def test_park_ack_carries_the_live_link(self) -> None:
+        set_env(self, SITE_PUBLIC_URL="https://rf.example")
+        posted: list[str] = []
+
+        async def send(text: str) -> None:
+            posted.append(text)
+
+        session = AskSession(CTX_FOR_HINTS, initial_question="q", reply_fn=send)
+        updates = ChatUpdates(
+            result=AskResult(reply=""), budget=AI_MAX_MESSAGE, reply_fn=lambda: send,
+            transcript=Transcript(None, "ask", "0a0b0c0d0e0f", thread_id=LIVE_THREAD),
+            research_live=lambda: True, session=session,
+        )
+        await updates.post("x" * 600, "park")
+        self.assertTrue(posted[0].endswith(" • Live: rf.example/s/a1b2c3d4e5f6"), "the thread's link, not the turn's")
+        self.assertEqual(utf16_len(posted[0]), TWITCH_MAX_MESSAGE)
 
 
 if __name__ == "__main__":

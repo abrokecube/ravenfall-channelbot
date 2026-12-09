@@ -21,14 +21,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Coroutine, TypeVar
 
 from bot.ai_help.chat_transcript import (
-    SESSIONS_HINT,
     STEERING_REPLY,
     THINKING_REPLY,
     ChatTranscriptIndex,
     LiveJob,
     LiveRequester,
     LiveState,
-    sessions_hint_len,
+    sessions_hint,
 )
 from bot.ai_help.client import (
     AiClientError,
@@ -64,7 +63,7 @@ from bot.ai_help.orchestrator import AskResult, Orchestrator
 from bot.ai_help.prometheus import PrometheusReader
 from bot.ai_help.researcher import CodeResearcher, ResearchQueue
 from bot.ai_help.sandbox import SourceSandbox
-from bot.ai_help.sanitize import AI_MAX_MESSAGE, INVISIBLE, reply_budget, sanitize, split_for_chat, with_ai_prefix
+from bot.ai_help.sanitize import AI_MAX_MESSAGE, INVISIBLE, reply_budget, sanitize, split_for_chat, utf16_len, with_ai_prefix
 from bot.ai_help.resumable import RESUMABLE_DIRNAME, ResumableSession, ResumableStore
 from bot.ai_help.session_router import SessionRouter, fallback_decision
 from bot.ai_help.session_store import SessionDigest, SessionHistoryStore
@@ -1393,7 +1392,8 @@ class AiHelpService:
                 if ask_done or parked:
                     return
                 hint = self._sessions_hint_due(session)
-                notice = sanitize(DEFERRED_REPLY, budget - (sessions_hint_len() if hint else 0))
+                hint_text = sessions_hint(thread_id) if hint else ""
+                notice = sanitize(DEFERRED_REPLY, budget - utf16_len(hint_text))
                 if not notice or ask_done or parked:
                     return
                 sending_defer = True
@@ -1404,7 +1404,7 @@ class AiHelpService:
                 assert reply_fn is not None
                 if hint and session is not None:
                     session.research_hint_sent = True
-                    notice += SESSIONS_HINT
+                    notice += hint_text
                 await reply_fn(notice)
             except asyncio.CancelledError:
                 raise
@@ -1442,7 +1442,8 @@ class AiHelpService:
                 text = f"{text} {result.paste_url}".strip()
             # A code check still running after the reply answers later: say where to follow it.
             hint = self._final_hint_due(session, result.research)
-            room = sessions_hint_len() if hint else 0
+            hint_text = sessions_hint(thread_id) if hint else ""
+            room = utf16_len(hint_text)
             parts = split_for_chat(
                 text or ERROR_REPLY, budget - room, continuation_budget=AI_MAX_MESSAGE - room, max_parts=2,
             )
@@ -1450,7 +1451,7 @@ class AiHelpService:
                 parts = [sanitize(text or ERROR_REPLY, budget - room)]
             parts = [p for p in parts if p]
             if hint and parts:
-                parts[-1] += SESSIONS_HINT
+                parts[-1] += hint_text
                 if session is not None:
                     session.research_hint_sent = True
             outcome.replies = tuple(parts)

@@ -179,7 +179,7 @@ def build_view(thread_id: str, index: TranscriptIndex, cache: ParseCache, store:
                 status=_status_text(None, info, now), live=True, known=True, found=True,
             )
         return View(title="", heading="", lines=[], status="", live=False, known=info.known, found=False)
-    title, markdown = render_single(conv, now)
+    title, markdown = render_single(conv, now, live_links=False)
     blocks = mdlite.blocks(markdown)
     heading = next((b.html for b in blocks if b.tag == "h3"), "")
     lines = [b.html for b in blocks if b.tag == "li"]
