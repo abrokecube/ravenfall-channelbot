@@ -1177,16 +1177,19 @@ class ComputePoolTests(AsyncTestCase):
 class SandboxHistoryTests(unittest.TestCase):
     """Read-only git history access on game repos (refs, log, diff, read/glob/grep at ref)."""
 
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        base = Path(self.tmp.name)
-        self.legacy = base / "Ravenfall-Legacy"
-        self.nest = base / "RavenNest"
-        self.bot = base / "channelbot"
+    @classmethod
+    def setUpClass(cls):
+        # The tests only read these repos, so they are built once: each git command
+        # takes ~75 ms on Windows, and building them took ~2.5 s per test.
+        cls.tmp = tempfile.TemporaryDirectory()
+        base = Path(cls.tmp.name)
+        cls.legacy = base / "Ravenfall-Legacy"
+        cls.nest = base / "RavenNest"
+        cls.bot = base / "channelbot"
 
         # Legacy repo: v0.9.6 -> hotfix side-branch v0.9.6.2a -> v0.9.8 (HEAD) -> unreleased commit on main
-        self.sha_v096 = make_repo(
-            self.legacy,
+        cls.sha_v096 = make_repo(
+            cls.legacy,
             {
                 "Assets/Scripts/Combat.cs": "float ArmorMitigation(float a) => a / (a + 100f);\n",
                 "Assets/Scripts/OldOnly.cs": "// removed later\nint OldConst = 42;\n",
@@ -1202,24 +1205,24 @@ class SandboxHistoryTests(unittest.TestCase):
             message="initial combat formula",
             date="2026-10-01T12:00:00Z",
         )
-        __ = git(self.legacy, "tag", "v0.9.6.0a-alpha")
+        __ = git(cls.legacy, "tag", "v0.9.6.0a-alpha")
 
         # Side-branch hotfix tag committed before v0.9.8
-        __ = git(self.legacy, "checkout", "-q", "-b", "hotfix-096")
-        self.sha_hotfix = commit(
-            self.legacy,
+        __ = git(cls.legacy, "checkout", "-q", "-b", "hotfix-096")
+        cls.sha_hotfix = commit(
+            cls.legacy,
             {"Assets/Scripts/Combat.cs": "float ArmorMitigation(float a) => a / (a + 120f);\n"},
             message="hotfix 0.9.6.2a armor tweak",
             date="2026-11-01T12:00:00Z",
         )
-        __ = git(self.legacy, "tag", "v0.9.6.2a-alpha")
+        __ = git(cls.legacy, "tag", "v0.9.6.2a-alpha")
 
         # Back on main: rename, delete, update formula for v0.9.8
-        __ = git(self.legacy, "checkout", "-q", "main")
-        (self.legacy / "Assets/Scripts/OldOnly.cs").unlink()
-        (self.legacy / "Assets/Scripts/RenamedOld.cs").rename(self.legacy / "Assets/Scripts/SailingFormula.cs")
-        self.sha_v098 = commit(
-            self.legacy,
+        __ = git(cls.legacy, "checkout", "-q", "main")
+        (cls.legacy / "Assets/Scripts/OldOnly.cs").unlink()
+        (cls.legacy / "Assets/Scripts/RenamedOld.cs").rename(cls.legacy / "Assets/Scripts/SailingFormula.cs")
+        cls.sha_v098 = commit(
+            cls.legacy,
             {
                 "Assets/Scripts/Combat.cs": "float ArmorMitigation(float a) => 640f / (640f + a);\n",
                 "Assets/Scripts/SailingFormula.cs": (
@@ -1234,29 +1237,29 @@ class SandboxHistoryTests(unittest.TestCase):
             message="Combat v2: armor as 640 / (640 + armor)",
             date="2026-12-06T12:00:00Z",
         )
-        __ = git(self.legacy, "tag", "-a", "v0.9.8.3a-alpha", "-m", "Release v0.9.8.3a")
+        __ = git(cls.legacy, "tag", "-a", "v0.9.8.3a-alpha", "-m", "Release v0.9.8.3a")
 
         # Unreleased commit AFTER v0.9.8.3a on main, plus a future tag
-        self.sha_future = commit(
-            self.legacy,
+        cls.sha_future = commit(
+            cls.legacy,
             {"Assets/Scripts/Combat.cs": "float ArmorMitigation(float a) => 999f / (999f + a);\n"},
             message="unreleased future combat experiment",
             date="2026-12-10T12:00:00Z",
         )
-        __ = git(self.legacy, "tag", "v0.9.9.0-pre")
+        __ = git(cls.legacy, "tag", "v0.9.9.0-pre")
 
         # Detach HEAD at the released tag, matching SourceSyncer release_tag mode
-        __ = git(self.legacy, "checkout", "-q", "--detach", "refs/tags/v0.9.8.3a-alpha")
+        __ = git(cls.legacy, "checkout", "-q", "--detach", "refs/tags/v0.9.8.3a-alpha")
 
         # Tagless RavenNest repo
-        self.nest_old = make_repo(
-            self.nest,
+        cls.nest_old = make_repo(
+            cls.nest,
             {"src/Exp.cs": "int DropRoll() => 100;\n"},
             message="old drop roll",
             date="2026-10-15T12:00:00Z",
         )
-        self.nest_new = commit(
-            self.nest,
+        cls.nest_new = commit(
+            cls.nest,
             {"src/Exp.cs": "int DropRoll() => 250;\n"},
             message="buff drop roll for v0.9.8",
             date="2026-12-05T12:00:00Z",
@@ -1264,20 +1267,22 @@ class SandboxHistoryTests(unittest.TestCase):
 
         # channelbot repo (must NOT get history access)
         __ = make_repo(
-            self.bot,
+            cls.bot,
             {"docs/architecture.md": "# Arch\n", ".env": "SECRET=hunter2\n"},
             message="bot init",
             date="2026-11-01T12:00:00Z",
         )
 
+    def setUp(self):
         self.sandbox = SourceSandbox.from_paths(
             ravenfall_legacy=self.legacy,
             ravennest=self.nest,
             channelbot=self.bot,
         )
 
-    def tearDown(self):
-        self.tmp.cleanup()
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
 
     def test_refs_lists_released_tags_and_hides_future_tags(self):
         res = self.sandbox.refs("ravenfall_legacy")

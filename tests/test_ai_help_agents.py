@@ -80,7 +80,7 @@ from bot.commands.global_context import GlobalContext
 from bot.config import Settings
 from bot.streamquests import Bounty, RunningQuest, StreamQuestOffer
 from database.models import Base, User
-from tests.ai_help_fakes import ScriptedClient, calls, text
+from tests.ai_help_fakes import ScriptedClient, calls, seed_kb, text
 from tests.async_case import AsyncTestCase
 
 CTX = AskContext(
@@ -3404,6 +3404,7 @@ class CogTests(AsyncTestCase):
         nest = self.base / "RavenNest"
         (nest / "src").mkdir(parents=True)
         (nest / "src" / "Loot.cs").write_text("int Rolls = 3;\n", encoding="utf-8")
+        __ = seed_kb(self.base / "kb")
         self.engine = create_async_engine("sqlite+aiosqlite://", poolclass=StaticPool)
         async with self.engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)

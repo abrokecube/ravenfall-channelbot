@@ -77,10 +77,11 @@ class RfLogsCommand(AsyncTestCase):
         self.ctx.message.reply.assert_awaited_once_with(
             "ravenfall.log: https://paste/ravenfall.log • town • Player.log: https://paste/Player.log • town"
         )
-        texts = [call.args[0] for call in self.upload.await_args_list]
-        self.assertTrue(texts[0].startswith("ravenfall.log • town • last written "))
-        self.assertTrue(texts[0].endswith("\n\ngame log\n"))
-        self.assertTrue(texts[1].endswith("\n\nunity log\n"))
+        # The two logs are read and uploaded concurrently, so match them by title, not order.
+        texts = {call.kwargs["title"]: call.args[0] for call in self.upload.await_args_list}
+        self.assertTrue(texts["ravenfall.log • town"].startswith("ravenfall.log • town • last written "))
+        self.assertTrue(texts["ravenfall.log • town"].endswith("\n\ngame log\n"))
+        self.assertTrue(texts["Player.log • town"].endswith("\n\nunity log\n"))
 
     async def test_prev_uploads_the_last_sessions_logs_and_says_which_are_missing(self):
         (self.logs / "ravenfall-prev.log").write_bytes(b"old\n")

@@ -7,7 +7,9 @@ import inspect
 import json
 import os
 import re
+import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +17,26 @@ from bot.ai_help.client import CircuitBreaker
 from bot.ai_help.types import Completion, ToolCall, Usage
 
 GIT_ID = ("-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false")
+
+
+def _disable_git_auto_maintenance() -> None:
+    """Stops every git command in the tests from starting `git maintenance run --auto`.
+
+    `git commit` (and fetch, merge) start it as a separate process each time, which
+    costs ~45 ms on Windows. Test repos are thrown away, so they never need it. This
+    goes through the environment so it also reaches the git that `KBStore`,
+    `SourceSyncer` and the sandbox run.
+    """
+    count = int(os.environ.get("GIT_CONFIG_COUNT", "0") or 0)
+    keys = {os.environ.get(f"GIT_CONFIG_KEY_{i}") for i in range(count)}
+    if "maintenance.auto" in keys:
+        return
+    os.environ[f"GIT_CONFIG_KEY_{count}"] = "maintenance.auto"
+    os.environ[f"GIT_CONFIG_VALUE_{count}"] = "false"
+    os.environ["GIT_CONFIG_COUNT"] = str(count + 1)
+
+
+_disable_git_auto_maintenance()
 
 
 def text(content: str) -> Completion:
@@ -122,3 +144,24 @@ def commit(path: Path, files: dict[str, str], message: str, date: str | None = N
     git(path, "commit", "-q", "-m", message, env=env)
     return git(path, "rev-parse", "HEAD")
 
+
+
+_KB_TEMPLATE: tempfile.TemporaryDirectory[str] | None = None
+
+
+def seed_kb(path: str | Path) -> Path:
+    """Copies an initialized, empty KB repo to `path`, for tests where the KB is only scenery.
+
+    `KBStore.ensure_repo()` on a new folder runs five git commands (~0.4 s on Windows).
+    The template is built once per test run with the real `ensure_repo`, so the copy is
+    what it would have made, and `ensure_repo` on it finds nothing to commit.
+    """
+    global _KB_TEMPLATE
+    from bot.ai_help.kb import KBStore
+
+    if _KB_TEMPLATE is None:
+        _KB_TEMPLATE = tempfile.TemporaryDirectory()
+        KBStore(Path(_KB_TEMPLATE.name) / "kb")._ensure_repo()
+    target = Path(path)
+    shutil.copytree(Path(_KB_TEMPLATE.name) / "kb", target)
+    return target
