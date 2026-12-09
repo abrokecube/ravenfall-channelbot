@@ -1,0 +1,277 @@
+"""The bot's one-way push channel to the public site (`python -m web`).
+
+The site runs as its own process on the same computer. The bot connects to the
+site's push listener on `127.0.0.1:<SITE_PUSH_PORT>` and sends JSON lines:
+
+- `{"type": "auth", "token": ..., "v": 1}` first,
+- then every snapshot it holds, and `{"type": "synced"}` once they're all sent,
+- then `{"type": "snapshot", "topic", "key", "payload", "at"}` as they change
+  (`payload` null removes the key), and `{"type": "ping"}` when idle.
+
+A snapshot is the whole current state for one (topic, key), so the site keeps the
+latest one per key and nothing is lost by coalescing or by a reconnect: after
+reconnecting the bot resends the latest snapshot of every key.
+
+`publish()` never blocks and is safe from any thread or event loop (twitchAPI
+runs commands on its own loops). It serializes the payload right away, coalesces
+with an update to the same key that hasn't gone out yet, and drops the update
+when `max_pending` other keys are already waiting. The sender is one task on the
+main loop. When the site is down it retries with backoff and nothing else
+happens.
+
+Topics:
+
+- `ai.jobs` (key `all`): the open `!ask` turns and the queued and running
+  research and audit jobs. See `AiHelpService.live_payload()`.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import random
+import threading
+import time
+from collections import OrderedDict
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+PROTOCOL_VERSION = 1
+DEFAULT_MAX_PENDING = 256
+DEFAULT_MAX_KEYS = 1024
+PING_INTERVAL_S = 15.0
+CONNECT_TIMEOUT_S = 5.0
+WRITE_TIMEOUT_S = 10.0
+MIN_BACKOFF_S = 1.0
+MAX_BACKOFF_S = 30.0
+
+Key = tuple[str, str]
+
+
+class SitePublisher:
+    """Sends snapshots to the site, reconnecting as needed.
+
+    Args:
+        host: The site's push listener host (127.0.0.1).
+        port: Its port.
+        token: The shared token the listener checks.
+        max_pending: Keys that may wait to be sent; more are dropped.
+        max_keys: Keys whose latest snapshot is kept for resending.
+    """
+
+    def __init__(
+        self,
+        host: str,
+        port: int,
+        token: str,
+        *,
+        max_pending: int = DEFAULT_MAX_PENDING,
+        max_keys: int = DEFAULT_MAX_KEYS,
+        ping_interval: float = PING_INTERVAL_S,
+        min_backoff: float = MIN_BACKOFF_S,
+        max_backoff: float = MAX_BACKOFF_S,
+    ):
+        self.host = host
+        self.port = port
+        self.token = token
+        self.max_pending = max_pending
+        self.max_keys = max_keys
+        self.ping_interval = ping_interval
+        self.min_backoff = min_backoff
+        self.max_backoff = max_backoff
+        self._lock = threading.Lock()
+        self._pending: OrderedDict[Key, str] = OrderedDict()
+        self._latest: dict[Key, str] = {}
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._wake: asyncio.Event | None = None
+        self._task: asyncio.Task[None] | None = None
+        self.dropped = 0
+        self.connected = False
+        self.connections = 0
+
+    # Any thread
+
+    def publish(self, topic: str, key: str, payload: Any) -> bool:
+        """Queues the latest `payload` for (topic, key); None removes the key. Returns False if dropped."""
+        k = (str(topic), str(key))
+        try:
+            line = json.dumps(
+                {"type": "snapshot", "topic": k[0], "key": k[1], "payload": payload, "at": time.time()},
+                ensure_ascii=False, default=str, separators=(",", ":"),
+            )
+        except (TypeError, ValueError):
+            logger.warning("Couldn't serialize a %s snapshot", topic, exc_info=True)
+            return False
+        with self._lock:
+            if payload is None:
+                self._latest.pop(k, None)
+            elif k in self._latest or len(self._latest) < self.max_keys:
+                self._latest[k] = line
+            if k in self._pending:
+                self._pending[k] = line
+            elif len(self._pending) >= self.max_pending:
+                self.dropped += 1
+                return False
+            else:
+                self._pending[k] = line
+        self._signal()
+        return True
+
+    def latest(self, topic: str, key: str) -> Any:
+        """The payload last published for (topic, key), or None (for tests and status)."""
+        with self._lock:
+            line = self._latest.get((topic, key))
+        return json.loads(line)["payload"] if line is not None else None
+
+    def _signal(self) -> None:
+        loop, wake = self._loop, self._wake
+        if loop is None or wake is None or loop.is_closed():
+            return
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is loop:
+            wake.set()
+            return
+        try:
+            loop.call_soon_threadsafe(wake.set)
+        except RuntimeError:
+            pass  # The loop closed meanwhile
+
+    def _take_pending(self) -> list[str]:
+        with self._lock:
+            lines = list(self._pending.values())
+            self._pending.clear()
+        return lines
+
+    def _take_resync(self) -> list[str]:
+        """Every latest snapshot, for a new connection; what was pending goes out with it."""
+        with self._lock:
+            self._pending.clear()
+            return list(self._latest.values())
+
+    # Main loop
+
+    def start(self) -> None:
+        """Starts the sender on the running loop."""
+        if self._task is not None and not self._task.done():
+            return
+        self._loop = asyncio.get_running_loop()
+        self._wake = asyncio.Event()
+        self._task = asyncio.create_task(self._run(), name="site-push")
+
+    async def stop(self) -> None:
+        task, self._task = self._task, None
+        if task is not None:
+            task.cancel()
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):
+                pass
+        self.connected = False
+
+    async def _run(self) -> None:
+        backoff = self.min_backoff
+        while True:
+            try:
+                reader, writer = await asyncio.wait_for(
+                    asyncio.open_connection(self.host, self.port), CONNECT_TIMEOUT_S,
+                )
+            except (OSError, asyncio.TimeoutError) as e:
+                logger.debug("Site push: can't connect to %s:%s (%r)", self.host, self.port, e)
+            else:
+                before = self.connections
+                try:
+                    await self._serve(reader, writer)
+                except (OSError, asyncio.TimeoutError, ConnectionError) as e:
+                    logger.info("Site push connection lost: %r", e)
+                finally:
+                    self.connected = False
+                    if self.connections > before:
+                        backoff = self.min_backoff
+                    writer.close()
+                    try:
+                        await asyncio.wait_for(writer.wait_closed(), 2)
+                    except (OSError, asyncio.TimeoutError, ConnectionError):
+                        pass
+            await asyncio.sleep(backoff * random.uniform(0.8, 1.2))
+            backoff = min(backoff * 2, self.max_backoff)
+
+    async def _send(self, writer: asyncio.StreamWriter, lines: list[str]) -> None:
+        if not lines:
+            return
+        writer.write(("\n".join(lines) + "\n").encode("utf-8"))
+        await asyncio.wait_for(writer.drain(), WRITE_TIMEOUT_S)
+
+    async def _serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        """Runs one connection until it fails."""
+        assert self._wake is not None
+        auth = json.dumps({"type": "auth", "token": self.token, "v": PROTOCOL_VERSION})
+        await self._send(writer, [auth, *self._take_resync(), json.dumps({"type": "synced"})])
+        self.connected = True
+        self.connections += 1
+        logger.info("Site push connected to %s:%s", self.host, self.port)
+        # The site never sends anything; a read that ends means it closed the connection.
+        closed = asyncio.create_task(reader.read(1))
+        try:
+            while True:
+                waiter = asyncio.create_task(self._wake.wait())
+                done, _ = await asyncio.wait({waiter, closed}, timeout=self.ping_interval,
+                                             return_when=asyncio.FIRST_COMPLETED)
+                if waiter not in done:
+                    waiter.cancel()
+                if closed in done:
+                    raise ConnectionError("the site closed the connection")
+                self._wake.clear()
+                lines = self._take_pending()
+                await self._send(writer, lines or [json.dumps({"type": "ping"})])
+        finally:
+            closed.cancel()
+
+
+_publisher: SitePublisher | None = None
+
+
+def publisher() -> SitePublisher | None:
+    """The process's publisher, or None when the site is off."""
+    return _publisher
+
+
+def enabled() -> bool:
+    return _publisher is not None
+
+
+def publish(topic: str, key: str, payload: Any) -> bool:
+    """Publishes through the process's publisher; does nothing (False) when the site is off."""
+    pub = _publisher
+    return pub.publish(topic, key, payload) if pub is not None else False
+
+
+def start_publisher(settings: Any) -> SitePublisher | None:
+    """Starts the publisher on the running loop if the site is configured (`SITE_PUBLIC_URL` and the token)."""
+    global _publisher
+    if not getattr(settings, "site_public_url", ""):
+        return None
+    if not settings.site_push_token:
+        logger.warning("SITE_PUBLIC_URL is set but SITE_PUSH_TOKEN isn't: the live site gets no updates")
+        return None
+    if _publisher is None:
+        _publisher = SitePublisher("127.0.0.1", settings.site_push_port, settings.site_push_token)
+    _publisher.start()
+    return _publisher
+
+
+async def stop_publisher() -> None:
+    global _publisher
+    pub, _publisher = _publisher, None
+    if pub is not None:
+        await pub.stop()
+
+
+def set_publisher(pub: SitePublisher | None) -> None:
+    """Replaces the process's publisher (tests)."""
+    global _publisher
+    _publisher = pub

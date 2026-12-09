@@ -26,6 +26,7 @@ from bot.commands.dispatchers import CommandDispatcher, TwitchRedeemDispatcher
 from bot.commands.enums import Dispatcher
 
 from bot.clients.session import close_session
+from bot import sitepush
 from bot.config import get_settings, load_channels
 from bot.models import *
 from bot.ravenfallmanager import RFChannelManager
@@ -288,6 +289,9 @@ async def run():
     
     logger.info("Checking db")
     await update_schema()
+
+    # Before the cogs, so the AI help service finds it when it starts
+    sitepush.start_publisher(settings)
         
     rf = ravenpy.RavenNest(settings.ravenfall_api_user, settings.ravenfall_api_pass)
     asyncio.create_task(rf.login())
@@ -388,6 +392,7 @@ async def run():
                 if isinstance(r, Exception):
                     logging.error(f"Error occurred while shutting down: {r}")
         finally:
+            await sitepush.stop_publisher()
             await close_session()
 
 if __name__ == "__main__":

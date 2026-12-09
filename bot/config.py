@@ -30,6 +30,14 @@ def _flag(env: Mapping[str, str], name: str, default: bool) -> bool:
     return value.strip().lower() in ("1", "true", "yes", "on")
 
 
+def _site_url(value: str | None) -> str:
+    """`SITE_PUBLIC_URL` with a scheme and no trailing slash: `https://rf.borkedcube.moe`."""
+    url = (value or "").strip().rstrip("/")
+    if url and "://" not in url:
+        url = "https://" + url
+    return url
+
+
 @dataclass(frozen=True)
 class Settings:
     log_level: str = "info"
@@ -76,6 +84,12 @@ class Settings:
     max_ravenfall_total_mib: int = 10240
     max_ravenfall_mib: int = 5120
     item_values_path: str = "data/item_values.json"
+
+    # The public site (`python -m web`). An empty public URL turns the live links off.
+    site_public_url: str = ""
+    site_port: int = 7300
+    site_push_port: int = 7301
+    site_push_token: str = ""
 
     # AI help (!ask). See docs/ai-help-spec.md.
     ai_help_enabled: bool = False
@@ -214,8 +228,17 @@ class Settings:
             max_ravenfall_total_mib=int(env.get("MAX_RAVENFALL_TOTAL_MIB", defaults.max_ravenfall_total_mib)),
             max_ravenfall_mib=int(env.get("MAX_RAVENFALL_MIB", defaults.max_ravenfall_mib)),
             item_values_path=env.get("ITEM_VALUES_PATH", defaults.item_values_path),
+            site_public_url=_site_url(env.get("SITE_PUBLIC_URL")),
+            site_port=int((env.get("SITE_PORT") or "").strip() or defaults.site_port),
+            site_push_port=int((env.get("SITE_PUSH_PORT") or "").strip() or defaults.site_push_port),
+            site_push_token=(env.get("SITE_PUSH_TOKEN") or "").strip(),
             **_ai_help_from_env(env, defaults),
         )
+
+    @property
+    def site_link_base(self) -> str:
+        """The public URL without its scheme, for chat (Twitch links a bare domain): `rf.borkedcube.moe`."""
+        return self.site_public_url.split("://", 1)[-1]
 
     @property
     def multichat_url(self) -> str:

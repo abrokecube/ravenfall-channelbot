@@ -13,7 +13,7 @@ import asyncio
 import logging
 import threading
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from concurrent.futures import Future
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
@@ -53,6 +53,7 @@ from bot.ai_help.chatlog import (
     WRITER_TICK_SECONDS,
     normalize_timestamp,
 )
+from bot import sitepush
 from bot.ai_help.data_agent import DataAgent
 from bot.ai_help.help_store import BotHelpStore
 from bot.ai_help.history import ChatHistory
@@ -99,6 +100,10 @@ T = TypeVar("T")
 
 SYNC_TICK_SECONDS = 60
 CLEANUP_INTERVAL_SECONDS = 6 * 3600
+# How often the live job state is checked for changes to push to the site.
+LIVE_PUBLISH_INTERVAL_S = 1.0
+# `!ask` session ids whose thread is remembered for the site.
+SESSION_THREADS_KEPT = 2000
 MAX_STEERS_PER_SESSION = 3
 MAX_CONCURRENT_SESSIONS_PER_USER = 3
 MAX_WAITING_SESSIONS_PER_USER = 3
@@ -306,6 +311,8 @@ class AiHelpService:
         self._sync_lock: asyncio.Lock | None = None
         self._sessions_lock = threading.Lock()
         self._active_sessions: dict[tuple[str, str], list[tuple[AskSession, Transcript | None]]] = {}
+        # Each recent `!ask` session's thread, so a research job outliving its turn still names it.
+        self._session_threads: OrderedDict[str, str] = OrderedDict()
         self._route_locks: dict[tuple[int, tuple[str, str]], tuple[asyncio.Lock, int]] = {}
         self.last_sync_report: list[str] = []
 
@@ -542,6 +549,8 @@ class AiHelpService:
         if self.research_queue is not None:
             self.research_queue.start()
         self._tasks.append(asyncio.create_task(self._background(), name="ai-help-background"))
+        if self.settings.site_public_url:
+            self._tasks.append(asyncio.create_task(self._publish_live_loop(), name="ai-help-site-push"))
         if self.chat_log_buffer is not None:
             self._tasks.append(asyncio.create_task(self._chat_log_writer(), name="ai-help-chat-log-writer"))
         updater = getattr(self.global_context.ravenfall_manager, "game_updater", None)
@@ -1304,6 +1313,7 @@ class AiHelpService:
         if session is not None:
             session.thread_id = thread_id
             session.turn = turn
+        self._remember_thread(session_id, thread_id)
         transcript = Transcript(
             self.transcripts_dir, "ask", session_id,
             channel=ctx.channel_name, caller=ctx.caller_username, caller_role=ctx.caller_role,
@@ -1672,6 +1682,62 @@ class AiHelpService:
                     ),
                 ))
         return LiveState(frozenset(ask_ids), tuple(jobs))
+
+    def _remember_thread(self, session_id: str, thread_id: str) -> None:
+        with self._sessions_lock:
+            self._session_threads[session_id] = thread_id
+            while len(self._session_threads) > SESSION_THREADS_KEPT:
+                self._session_threads.popitem(last=False)
+
+    def live_payload(self) -> dict[str, Any]:
+        """The `ai.jobs` snapshot for the site: open `!ask` turns and queued and running jobs.
+
+        A job's `thread_ids` are the conversations it belongs to: the threads of the
+        `!ask` sessions that asked for it, or its own session id when nobody did
+        (`!aiaudit`). `parent_session_ids` lets the site find the rest from the
+        transcripts. Times are epoch seconds.
+        """
+        asks: list[dict[str, str]] = []
+        with self._sessions_lock:
+            for entries in self._active_sessions.values():
+                for session, transcript in entries:
+                    if transcript is not None and session.snapshot_summary() is not None:
+                        thread = str(transcript.header.get("thread_id") or transcript.session_id)
+                        asks.append({"session_id": transcript.session_id, "thread_id": thread})
+            threads = dict(self._session_threads)
+        jobs: list[dict[str, Any]] = []
+        if self.research_queue is not None:
+            for job, position in self.research_queue.live_jobs():
+                parents = [r.parent_session_id for r in job.requesters if r.parent_session_id]
+                thread_ids = [threads[p] for p in parents if p in threads]
+                if not parents or any(not r.parent_session_id for r in job.requesters):
+                    thread_ids.append(job.session_id)
+                jobs.append({
+                    "session_id": job.session_id,
+                    "thread_ids": list(dict.fromkeys(thread_ids)),
+                    "parent_session_ids": list(dict.fromkeys(parents)),
+                    "mode": job.mode,
+                    "position": position,
+                    "enqueued_at": job.enqueued_at,
+                    "started_at": job.started_at,
+                })
+        asks.sort(key=lambda a: a["session_id"])
+        return {"asks": asks, "jobs": jobs}
+
+    async def _publish_live_loop(self) -> None:
+        """Publishes `ai.jobs` to the site whenever it changes (checked every `LIVE_PUBLISH_INTERVAL_S`)."""
+        last: dict[str, Any] | None = None
+        while True:
+            try:
+                if sitepush.enabled():
+                    payload = self.live_payload()
+                    if payload != last and sitepush.publish("ai.jobs", "all", payload):
+                        last = payload
+                else:
+                    last = None
+            except Exception:
+                logger.warning("Couldn't publish the AI job state", exc_info=True)
+            await asyncio.sleep(LIVE_PUBLISH_INTERVAL_S)
 
     def active_session_counts(self) -> dict[str, int]:
         """Open `!ask` conversations per channel key (channel id, or name when there's no id)."""
