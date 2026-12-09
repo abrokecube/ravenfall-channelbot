@@ -122,6 +122,7 @@ Added in this order in `main.py`:
 | `HelperRavenInfoCog` | `bot/cogs/helper/raveninfo.py` | `?multiplier`, `?ravenresponsetime` (owner) |
 | `HelperItemsCog` | `bot/cogs/helper/items.py` | `?wood`, `?fish`, `?crops`, `?forage`, `?ores`, `?item`, `?req`, `?uses`, `?search`, `?value`, `?vendor`, `?fetchitems` (owner) |
 | `HelperMarketCog` | `bot/cogs/helper/market.py` | `?market <item>` and `?market list` (newest, oldest, cheapest, expensive) |
+| `AiHelpCog` | `bot/cogs/ai_help.py` | `!ask`, `!aisessions`/`!aisession`, AI help mod commands |
 
 The `helper/` cogs are ravenhelper-bot components ported onto `?`: each sets
 `Cog.default_dispatchers = Prefixes.HELPER`, `ctx.send` becomes
@@ -133,6 +134,21 @@ listener that calls `execute_text`.
 
 `uptime` and `ping` answer on both prefixes. `uptime` is one reply with the town's
 Ravenfall session and the bot process, both from `GlobalContext.started_at`.
+
+## `!ask` conversations across channels
+
+The bot runs only in its owner's channels, so a chatter's `!ask` conversations
+belong to the chatter, not the channel. A follow-up (another `!ask`, or a Twitch
+reply to one of its answers) in any channel can steer a running conversation or
+resume a saved one that started in another; the update and answer go to the
+channel the follow-up came from, and the model is told the conversation moved
+(with the new channel's stream memories and chat). `!aisessions` and
+`!aisession` show conversations from every channel, labelling each line with its
+channel when a conversation spans several. The channel rate limit, the
+`!aion`/`!aioff` switch, `!aistatus` counts and stream memories stay per channel.
+The model's `chat_log` tool reads the asking channel by default and can read the
+bot's other channels (the `channels.json` towns and the channels `!ask` is on
+in), never any other. Details are in [ai-help-spec.md](ai-help-spec.md).
 
 ## Reminders
 
