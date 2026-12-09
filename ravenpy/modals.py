@@ -182,6 +182,28 @@ class RFItemValueResultJson(TypedDict):
     costForAmount: float
 
 
+class RFVendorStockItemJson(TypedDict):
+    itemId: str
+    name: str
+    type: str
+    category: str
+    enchantment: str | None
+    stock: int
+    buyPrice: int
+    sellPrice: int
+    marketPrice: int | None
+    marketSales: int
+
+
+class RFPatreonThanksJson(TypedDict):
+    userId: str
+    name: str
+    tier: int
+    tierName: str
+    since: int
+    active: bool
+
+
 class FuzzResult(NamedTuple):
     string: str
     score: int

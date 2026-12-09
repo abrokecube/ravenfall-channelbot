@@ -38,6 +38,8 @@ class FakeRavenNest:
             eventName="Double EXP",
         )
         self.market: tuple = ()
+        self.vendor: list = []
+        self.vendor_requests = 0
         self.characters: dict = {}
         self.refresh_count = 0
         self.mult_requests = 0
@@ -54,6 +56,10 @@ class FakeRavenNest:
 
     async def get_marketplace(self):
         return self.market
+
+    async def get_vendor_stock(self):
+        self.vendor_requests += 1
+        return self.vendor
 
     async def get_character_from_id(self, char_id):
         return self.characters.get(char_id)

@@ -13,7 +13,6 @@ import ravenpy
 
 from bot.cogs.helper import items as helper_items
 from bot.cogs.helper.items import HelperItemsCog
-from bot.rf_webops_client import WebOpsClient
 from tests.helper_case import FakeListing, HelperCogCase
 from tests.test_channel_bugfixes import set_env
 
@@ -25,6 +24,8 @@ class HelperItemsTests(HelperCogCase):
         await super().asyncSetUp()
         helper_items.clear_item_list_cache()
         self.addCleanup(helper_items.clear_item_list_cache)
+        helper_items.clear_vendor_cache()
+        self.addCleanup(helper_items.clear_vendor_cache)
 
     async def test_gathering_lists(self):
         wood = await self.dispatch_joined("?wood")
@@ -136,15 +137,21 @@ class HelperItemsTests(HelperCogCase):
             "No results for 'zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz.'", none
         )
 
-    def patch_vendor(self, result):
-        if isinstance(result, Exception):
-            lookup = mock.AsyncMock(side_effect=result)
-        else:
-            lookup = mock.AsyncMock(return_value=result)
-        patcher = mock.patch.object(WebOpsClient, "get_shop_item", lookup)
-        patcher.start()
-        self.addCleanup(patcher.stop)
-        return lookup
+    @staticmethod
+    def vendor_row(item, *, stock, buy_price, enchantment=None):
+        return ravenpy.VendorStockItem(
+            item_id=item.id,
+            name=item.name,
+            type="OneHandedSword",
+            category="Weapon",
+            enchantment=enchantment,
+            stock=stock,
+            buy_price=buy_price,
+            sell_price=item.sell_price,
+            market_price=None,
+            market_sales=0,
+            item=item,
+        )
 
     async def test_value(self):
         sword = ravenpy.get_item("Rune Sword")
@@ -153,7 +160,11 @@ class HelperItemsTests(HelperCogCase):
             FakeListing(sword, price_per_item=1200, amount=10),
             FakeListing(ravenpy.get_item("Rune Axe"), price_per_item=1),
         )
-        lookup = self.patch_vendor({"name": "Rune Sword", "stock": 1234, "price": 3306})
+        self.rf.vendor = [
+            self.vendor_row(ravenpy.get_item("Rune Axe"), stock=5, buy_price=1),
+            self.vendor_row(sword, stock=7, buy_price=9999, enchantment="Power+5%"),
+            self.vendor_row(sword, stock=1234, buy_price=3306),
+        ]
         out = await self.dispatch_joined("?value rune sword")
         self.assertEqual(
             out,
@@ -161,11 +172,11 @@ class HelperItemsTests(HelperCogCase):
             "Vendor sells it for 3,306c (1,234 in stock). "
             "Marketplace: 1,200c-2,500c (13 in stock, 2 listings).",
         )
-        lookup.assert_awaited_with("Rune Sword")
         self.assertEqual(await self.dispatch_joined("?worth rune sword"), out)
+        # The second lookup within a minute reuses the vendor stock.
+        self.assertEqual(self.rf.vendor_requests, 1)
 
     async def test_value_without_vendor_or_listings(self):
-        self.patch_vendor(None)
         out = await self.dispatch_joined("?value rune sword")
         self.assertEqual(
             out,
@@ -174,7 +185,7 @@ class HelperItemsTests(HelperCogCase):
         )
 
     async def test_value_when_lookups_fail(self):
-        self.patch_vendor(ConnectionError("webops down"))
+        self.rf.get_vendor_stock = mock.AsyncMock(side_effect=ConnectionError("api down"))
         self.rf.get_marketplace = mock.AsyncMock(side_effect=ConnectionError("api down"))
         with self.assertLogs("bot.cogs.helper.items", "WARNING"):
             out = await self.dispatch_joined("?value rune sword")

@@ -4,7 +4,8 @@ Unit tests for Phase 1 ravenpy enhancements:
 - Persisting redeemables on InternalItemData and Item (single & multiple entries)
 - Backwards-compatible loading of legacy item JSON without redeemables
 - Public RavenNest read endpoints: get_redeemables, get_highscore,
-  get_hero_leaderboard, get_item_value, and get_latest_game_version export.
+  get_hero_leaderboard, get_item_value, get_vendor_stock, get_patreon_thanks,
+  and get_latest_game_version export.
 """
 
 from __future__ import annotations
@@ -24,8 +25,10 @@ from ravenpy import (
     Item,
     ItemRedeemable,
     MarketplaceItemValue,
+    PatreonThanks,
     RavenNest,
     Skills,
+    VendorStockItem,
 )
 from ravenpy.modals import InternalItemData, RFItemJson, RFItemRedeemableJson
 from ravenpy.ravenpy import _fetch_raw_item_data, _load_item_data
@@ -479,6 +482,118 @@ class RavenNestPublicEndpointsTests(AsyncTestCase):
         m2.assert_awaited_once_with(f"/Marketplace/v2/value/{item_id}/1")
         self.assertEqual(val_from_item.available_amount, 0)
         self.assertIs(val_from_item.item, loaded_item)
+
+    async def test_get_vendor_stock(self) -> None:
+        item_id = "20000000-0000-0000-0000-000000000002"
+        _load_item_data([_make_legacy_internal_item(item_id, "Rune Sword")])
+        loaded_item = ravenpy.get_item(item_id)
+        assert loaded_item is not None
+
+        payload: list[dict[str, Any]] = [
+            {
+                "itemId": item_id,
+                "name": "Rune Sword",
+                "type": "OneHandedSword",
+                "category": "Weapon",
+                "enchantment": None,
+                "stock": 479,
+                "buyPrice": 4959,
+                "sellPrice": 1653,
+                "marketPrice": None,
+                "marketSales": 0,
+            },
+            {
+                "itemId": "30000000-0000-0000-0000-000000000003",
+                "name": "Not Loaded",
+                "type": "Chest",
+                "category": "Armor",
+                "enchantment": "Power+5%",
+                "stock": 3692,
+                "buyPrice": 20800,
+                "sellPrice": 2021,
+                "marketPrice": 18000,
+                "marketSales": 3,
+            },
+        ]
+        rf = RavenNest()
+
+        with mock.patch.object(rf, "_get", new=mock.AsyncMock(return_value=payload)) as m:
+            stock = await rf.get_vendor_stock()
+
+        m.assert_awaited_once_with("/Vendor")
+        self.assertEqual(
+            stock[0],
+            VendorStockItem(
+                item_id=item_id,
+                name="Rune Sword",
+                type="OneHandedSword",
+                category="Weapon",
+                enchantment=None,
+                stock=479,
+                buy_price=4959,
+                sell_price=1653,
+                market_price=None,
+                market_sales=0,
+                item=loaded_item,
+            ),
+        )
+        self.assertEqual(stock[1].enchantment, "Power+5%")
+        self.assertEqual(stock[1].market_price, 18000)
+        self.assertEqual(stock[1].market_sales, 3)
+        self.assertIsNone(stock[1].item)
+
+        with mock.patch.object(rf, "_get", new=mock.AsyncMock(return_value={})):
+            self.assertEqual(await rf.get_vendor_stock(), [])
+
+    async def test_get_patreon_thanks(self) -> None:
+        payload: list[dict[str, Any]] = [
+            {
+                "userId": "40000000-0000-0000-0000-000000000004",
+                "name": "SomePatron",
+                "tier": 5,
+                "tierName": "Phantom",
+                "since": 2021,
+                "active": False,
+            },
+            {
+                "userId": "50000000-0000-0000-0000-000000000005",
+                "name": "Unknown",
+                "tier": 0,
+                "tierName": None,
+                "since": 0,
+                "active": True,
+            },
+        ]
+        rf = RavenNest()
+
+        with mock.patch.object(rf, "_get", new=mock.AsyncMock(return_value=payload)) as m:
+            thanks = await rf.get_patreon_thanks()
+
+        m.assert_awaited_once_with("/Patreon/thanks")
+        self.assertEqual(
+            thanks,
+            [
+                PatreonThanks(
+                    user_id="40000000-0000-0000-0000-000000000004",
+                    name="SomePatron",
+                    tier=5,
+                    tier_name="Phantom",
+                    since=2021,
+                    active=False,
+                ),
+                PatreonThanks(
+                    user_id="50000000-0000-0000-0000-000000000005",
+                    name="Unknown",
+                    tier=0,
+                    tier_name="",
+                    since=0,
+                    active=True,
+                ),
+            ],
+        )
+
+        with mock.patch.object(rf, "_get", new=mock.AsyncMock(return_value={})):
+            self.assertEqual(await rf.get_patreon_thanks(), [])
 
     def test_public_exports_and_game_version_method(self) -> None:
         self.assertIs(ravenpy.GameUpdateCheckResult, GameUpdateCheckResult)

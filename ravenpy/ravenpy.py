@@ -48,7 +48,9 @@ if TYPE_CHECKING:
         RFItemJson,
         RFItemRedeemableJson,
         RFItemValueResultJson,
+        RFPatreonThanksJson,
         RFRecipeJson,
+        RFVendorStockItemJson,
     )
 
 dirname = Path(__file__).parent
@@ -1366,6 +1368,61 @@ class HeroLeaderboard:
     entries: list[HeroRunRecord]
 
 
+@dataclass
+class VendorStockItem:
+    """One row of the vendor's stock (``/api/vendor``), the numbers the site's ``/vendor`` page shows.
+
+    The vendor lists an item once per enchantment on its copies, so an item can have more than one row.
+
+    Attributes:
+        item_id: UUID of the item.
+        name: Item name.
+        type: Item type name (``"OneHandedSword"``).
+        category: Item category name (``"Weapon"``).
+        enchantment: The enchantment on the vendor's copies, or ``None``.
+        stock: How many the vendor has.
+        buy_price: What a player pays the vendor for one.
+        sell_price: What the vendor pays a player for one.
+        market_price: Median price players paid each other lately, or ``None``
+            when there is too little trading to say.
+        market_sales: How many recent sales ``market_price`` comes from.
+        item: Resolved ``Item`` instance, if loaded in the local item table.
+    """
+
+    item_id: str
+    name: str
+    type: str
+    category: str
+    enchantment: str | None
+    stock: int
+    buy_price: int
+    sell_price: int
+    market_price: int | None
+    market_sales: int
+    item: Item | None = None
+
+
+@dataclass
+class PatreonThanks:
+    """A name on the patron thank-you boards (``/api/patreon/thanks``). No amounts or Patreon names.
+
+    Attributes:
+        user_id: RavenNest user UUID.
+        name: The account's Twitch name.
+        tier: Highest tier seen: 1 Mithril, 2 Rune, 3 Dragon, 4 Abraxas, 5 Phantom, 0 unknown.
+        tier_name: The tier's name, empty when unknown.
+        since: Year the support began, 0 when unknown.
+        active: Whether they are a patron now.
+    """
+
+    user_id: str
+    name: str
+    tier: int
+    tier_name: str
+    since: int
+    active: bool
+
+
 class UnexpectedStatusCodeError(Exception):
     """Raised when the RavenNest API returns an unexpected status code."""
 
@@ -1726,6 +1783,61 @@ class RavenNest:
             cost_for_amount=float(result.get("costForAmount", 0.0)),
             item=resolved_item,
         )
+
+    async def _get_vendor_stock(self) -> list[RFVendorStockItemJson]:
+        return cast("list[RFVendorStockItemJson]", await self._get("/Vendor"))
+
+    async def _get_patreon_thanks(self) -> list[RFPatreonThanksJson]:
+        return cast("list[RFPatreonThanksJson]", await self._get("/Patreon/thanks"))
+
+    async def get_vendor_stock(self) -> list[VendorStockItem]:
+        """Get everything the vendor has in stock, with its prices, ordered by name.
+
+        Returns:
+            One ``VendorStockItem`` per item and enchantment the vendor lists.
+        """
+        result = await self._get_vendor_stock()
+        if not result:
+            return []
+        return [
+            VendorStockItem(
+                item_id=row["itemId"],
+                name=row["name"],
+                type=row.get("type") or "",
+                category=row.get("category") or "",
+                enchantment=row.get("enchantment") or None,
+                stock=int(row.get("stock", 0)),
+                buy_price=int(row.get("buyPrice", 0)),
+                sell_price=int(row.get("sellPrice", 0)),
+                market_price=(
+                    None if row.get("marketPrice") is None else int(row["marketPrice"])  # pyright: ignore[reportArgumentType]
+                ),
+                market_sales=int(row.get("marketSales", 0)),
+                item=_items_id_data.get(row["itemId"]),
+            )
+            for row in result
+        ]
+
+    async def get_patreon_thanks(self) -> list[PatreonThanks]:
+        """Get the patron thank-you list, highest tier first.
+
+        Returns:
+            Every patron, current or past, by the Twitch name of their account.
+        """
+        result = await self._get_patreon_thanks()
+        if not result:
+            return []
+        return [
+            PatreonThanks(
+                user_id=row["userId"],
+                name=row["name"],
+                tier=int(row.get("tier", 0)),
+                tier_name=row.get("tierName") or "",
+                since=int(row.get("since", 0)),
+                active=bool(row.get("active", False)),
+            )
+            for row in result
+        ]
 
     async def get_latest_game_version(self) -> GameUpdateCheckResult:
         """Get the latest game version info."""

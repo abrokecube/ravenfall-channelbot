@@ -16,8 +16,6 @@ from datetime import timedelta
 import ravenpy
 from ravenpy import Skills
 
-from ...config import get_settings
-from ...rf_webops_client import WebOpsClient
 from ...commands.cog import Cog
 from ...commands.checks import FunctionCheck
 from ...commands.decorators import checks, command, parameter
@@ -128,14 +126,43 @@ def get_ores() -> str:
     return _cached_list("ores", build)
 
 
-def _vendor_text(vendor) -> str:
-    """The vendor's buy price and stock, from webops' ``/shop/item`` row."""
+# RavenNest's /api/vendor lists the whole stock (about 200 KB), so ?value reuses one answer for a while.
+VENDOR_CACHE_SECONDS = 60
+_vendor_cache: tuple[float, list[ravenpy.VendorStockItem]] | None = None
+
+
+async def get_vendor_stock(rf: ravenpy.RavenNest) -> list[ravenpy.VendorStockItem]:
+    """The vendor's stock from RavenNest, cached for ``VENDOR_CACHE_SECONDS``."""
+    global _vendor_cache
+    now = time.monotonic()
+    if _vendor_cache is not None and now - _vendor_cache[0] < VENDOR_CACHE_SECONDS:
+        return _vendor_cache[1]
+    stock = await rf.get_vendor_stock()
+    _vendor_cache = (now, stock)
+    return stock
+
+
+def clear_vendor_cache() -> None:
+    global _vendor_cache
+    _vendor_cache = None
+
+
+def _vendor_text(item: ravenpy.Item, vendor) -> str:
+    """The vendor's buy price and stock for the item, from RavenNest's vendor stock.
+
+    The vendor lists an item once per enchantment; the plain copies come first.
+    """
     if isinstance(vendor, BaseException):
         logger.warning("Vendor lookup failed: %r", vendor)
         return "Vendor price unavailable."
-    if vendor is None:
+    rows = sorted(
+        (x for x in vendor if x.item_id == item.id),
+        key=lambda x: x.enchantment is not None,
+    )
+    if not rows:
         return "Not sold by the vendor."
-    return f"Vendor sells it for {vendor['price']:,}c ({vendor['stock']:,} in stock)."
+    row = rows[0]
+    return f"Vendor sells it for {row.buy_price:,}c ({row.stock:,} in stock)."
 
 
 def _market_text(item: ravenpy.Item, market) -> str:
@@ -464,11 +491,11 @@ class HelperItemsCog(Cog):
             return
         market, vendor = await asyncio.gather(
             self.g_ctx.ravennest.get_marketplace(),
-            WebOpsClient(get_settings().webops_url).get_shop_item(item.name),
+            get_vendor_stock(self.g_ctx.ravennest),
             return_exceptions=True,
         )
         parts = [f"{item.name} can be vendored for {item.sell_price:,} coins."]
-        parts.append(_vendor_text(vendor))
+        parts.append(_vendor_text(item, vendor))
         parts.append(_market_text(item, market))
         await ctx.message.send(" ".join(p for p in parts if p), me=True)
 
