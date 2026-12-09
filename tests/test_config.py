@@ -102,6 +102,48 @@ class SettingsFromEnv(unittest.TestCase):
         self.assertEqual(settings.ai_help_invalidator_max_steps, 9)
         self.assertEqual(Settings.from_env({"AI_HELP_UPDATE_NUDGE_SECONDS": "0"}).ai_help_update_nudge_seconds, 0.0)
 
+    def test_prometheus_url_is_normalized(self):
+        self.assertIsNone(Settings.from_env({}).prometheus_url)
+        self.assertIsNone(Settings.from_env({"PROMETHEUS_URL": "  "}).prometheus_url)
+        self.assertEqual(
+            Settings.from_env({"PROMETHEUS_URL": " http://127.0.0.1:9090// "}).prometheus_url,
+            "http://127.0.0.1:9090",
+        )
+
+    def test_ai_help_prometheus_settings(self):
+        defaults = Settings.from_env({})
+        self.assertTrue(defaults.ai_help_prometheus_enabled)
+        self.assertEqual(defaults.ai_help_prometheus_timeout_seconds, 10)
+        self.assertEqual(defaults.ai_help_prometheus_max_range_days, 90)
+        self.assertEqual(defaults.ai_help_prometheus_max_series, 25)
+        self.assertEqual(defaults.ai_help_prometheus_max_points, 120)
+        self.assertEqual(defaults.ai_help_prometheus_cache_seconds, 300)
+        self.assertEqual(defaults.ai_help_prometheus_max_bytes, 2_097_152)
+        self.assertEqual(defaults.ai_help_prometheus_allowed_prefixes, "rf_,rf_ext_")
+        custom = Settings.from_env({
+            "AI_HELP_PROMETHEUS_ENABLED": "false",
+            "AI_HELP_PROMETHEUS_TIMEOUT_SECONDS": "5",
+            "AI_HELP_PROMETHEUS_MAX_RANGE_DAYS": "30",
+            "AI_HELP_PROMETHEUS_MAX_SERIES": "10",
+            "AI_HELP_PROMETHEUS_MAX_POINTS": "60",
+            "AI_HELP_PROMETHEUS_CACHE_SECONDS": "0",
+            "AI_HELP_PROMETHEUS_MAX_BYTES": "1024",
+            "AI_HELP_PROMETHEUS_ALLOWED_PREFIXES": "rf_",
+        })
+        self.assertFalse(custom.ai_help_prometheus_enabled)
+        self.assertEqual(custom.ai_help_prometheus_timeout_seconds, 5)
+        self.assertEqual(custom.ai_help_prometheus_max_range_days, 30)
+        self.assertEqual(custom.ai_help_prometheus_max_series, 10)
+        self.assertEqual(custom.ai_help_prometheus_max_points, 60)
+        self.assertEqual(custom.ai_help_prometheus_cache_seconds, 0)
+        self.assertEqual(custom.ai_help_prometheus_max_bytes, 1024)
+        self.assertEqual(custom.ai_help_prometheus_allowed_prefixes, "rf_")
+        # An empty variable keeps the default.
+        self.assertEqual(
+            Settings.from_env({"AI_HELP_PROMETHEUS_ALLOWED_PREFIXES": ""}).ai_help_prometheus_allowed_prefixes,
+            "rf_,rf_ext_",
+        )
+
     def test_command_prefixes_have_their_own_env_names(self):
         settings = Settings.from_env({
             "BOT_COMMAND_PREFIX": "!",

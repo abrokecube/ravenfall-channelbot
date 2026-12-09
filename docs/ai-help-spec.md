@@ -214,6 +214,8 @@ OpenCode Go enforces rolling **5-hour (20%)** and **weekly (50%)** allowance cap
     Returns a paged global RavenNest highscore leaderboard (overall or per skill, capped at 25 per page).
   - `document(action: "write" | "edit" | "read" | "clear", ...)` *(when delegated from an Orchestrator session with paste upload configured)*
     Shares the Orchestrator's in-memory Markdown draft so large tables/lists can be written directly without hitting the 12 KB tool-result truncation cap (rolled back automatically if the child is cancelled).
+  - `prometheus_metrics(search?: str, metric?: str, label?: str, lookback?: str = "24h", limit?: int = 40)` & `prometheus_query(query: str, mode?: "instant" | "range" = "instant", time?: str, start?: str, end?: str, duration?: str, step?: str, max_series?: int = 25)` *(when `AI_HELP_PROMETHEUS_ENABLED=true` and `PROMETHEUS_URL` is set; `bot/ai_help/prometheus.py`)*
+    Read-only recorded history: exp/hr, levels gained, dungeons/raids finished, player counts, desync and item-count trends. `PrometheusReader` only calls `/api/v1/query`, `/api/v1/query_range`, `/api/v1/metadata`, `/api/v1/series` and `/api/v1/label/<label>/values`, through `get_session()`. Every metric a query reads (bare names, quoted names, `__name__` matchers) must start with an allowed prefix (`AI_HELP_PROMETHEUS_ALLOWED_PREFIXES`, default `rf_,rf_ext_`, so no `windows_*`, `go_*`, `prometheus_*`, `scrape_*` or `up`); selectors without a metric name and negative `__name__` matchers are refused. Queries are capped at 1500 characters, ranges at `AI_HELP_PROMETHEUS_MAX_RANGE_DAYS`, points at `AI_HELP_PROMETHEUS_MAX_POINTS` (the step is chosen for ~48 points, or raised), series at `AI_HELP_PROMETHEUS_MAX_SERIES` (hard cap 50, with an aggregation hint when cut) and the body at `AI_HELP_PROMETHEUS_MAX_BYTES`. Results drop the `instance`/`job`/`exported_*` labels, turn NaN/Inf into `null`, give range series a `summary` (count/min/max/avg/first/last) next to `[iso_utc, value]` points, and errors never name the server. Metric lists and label lookups are cached for `AI_HELP_PROMETHEUS_CACHE_SECONDS`; per-player label values (`player_name`, `username`, ...) are only listed when that `label` is asked for. Whether the tools and the `PROMETHEUS_DATA_PROMPT` section are present is decided once at startup, so prompts and tool lists stay byte-identical; the Orchestrator gets `PROMETHEUS_ORCHESTRATOR_PROMPT` and the researcher `PROMETHEUS_RESEARCHER_PROMPT` under the same condition.
   - `get_current_time()`, `compute(expression: str)` (the shared script tool, with `[rN]` result names — no Python runs), & `leave_feedback(...)` *(when `kb` is configured)*.
 - **Conversation API:** `build_initial_messages(...)` plus `run_conversation(messages, ctx, ..., drain_steer=...)` let the `SubagentManager` start a `data` child, steer it mid-run (its steer inbox is drained on the next step, granting extra tool steps), and resume its saved conversation after completion with the KV cache prefix intact.
 - **Data source coverage:** Pure read-only access across PipeSQL query-server tables (`session`, `village`, `multiplier`, `dungeon`, `raid`, `ferry`, `players`, `islands`, `redeemables`; `observed` and `settings` excluded), RavenNest/`ravenpy` public & auth-token endpoints, and read-only MultiChat/channelbot state. Direct in-game command execution is intentionally excluded from the Data Agent.
@@ -424,6 +426,16 @@ AI_HELP_CHAT_LOG_MAX_DAYS_PER_QUERY=3
 AI_HELP_CHAT_LOG_TOOL_MAX_LINES=200
 AI_HELP_CHAT_LOG_TOOL_MAX_CHARS=20000
 
+# Read-only recorded history for the data agent (on only when PROMETHEUS_URL is set too)
+AI_HELP_PROMETHEUS_ENABLED=true
+AI_HELP_PROMETHEUS_TIMEOUT_SECONDS=10
+AI_HELP_PROMETHEUS_MAX_RANGE_DAYS=90
+AI_HELP_PROMETHEUS_MAX_SERIES=25
+AI_HELP_PROMETHEUS_MAX_POINTS=120
+AI_HELP_PROMETHEUS_CACHE_SECONDS=300
+AI_HELP_PROMETHEUS_MAX_BYTES=2097152
+AI_HELP_PROMETHEUS_ALLOWED_PREFIXES=rf_,rf_ext_
+
 # Upstream git URLs for auto-sync
 AI_HELP_RAVENFALL_LEGACY_REPO=https://github.com/zerratar/Ravenfall-Legacy.git
 AI_HELP_RAVENNEST_REPO=https://github.com/zerratar/RavenNest.git
@@ -475,6 +487,7 @@ bot/
     ├── session_store.py      # SessionHistoryStore: hot ring buffer + disk backfill, session_list/session_read
     ├── session_router.py     # Fast router deciding steer-vs-new-session for overlapping !asks
     ├── data_agent.py         # Data Agent loop & QueryClient/ravenpy read-only tool wrappers
+    ├── prometheus.py         # PrometheusReader + prometheus_metrics/prometheus_query: read-only, rf_/rf_ext_ metrics only
     ├── researcher.py         # Async ResearchQueue + Code Researcher agent loop
     ├── sync.py               # Git release/branch updater for Ravenfall-Legacy, RavenNest & RavenBot
     ├── invalidator.py        # Deterministic source diff + Invalidation Agent
@@ -522,5 +535,6 @@ Using the repo's existing `unittest` runner (`uv run --no-sync python -m unittes
 - `tests/test_ai_help_session_history.py` — `SessionDigest` roundtrips and privacy redaction, the hot ring buffer with keyword/caller filters and channel isolation, lazy disk backfill (fresh and legacy transcripts, invalidation/old-day skipping), the `session_list`/`session_read` tools, the `recent_sessions` hint, and a service-level follow-up `!ask` that reads an earlier session's document.
 - `tests/test_ai_help_chat_transcript.py` — `--since` and start-time parsing, building conversations from transcripts (merged turns, late research answers, tool runs, legacy transcripts, standalone audits, live and stopped state), tool-call descriptions, the paste (day groups, escaping, size cap), the paste cache, the `!aisessions` hint on chat updates, and the `!aisessions`/`!aisession` commands (scope, mod-only `@user`/`--all`, `--since`, `--search`, running status, time lookup).
 - `tests/test_ai_help_chatlog.py` — The local 24-hour store (dedupe by message id, filters, pruning), the mirror parser and ordered failover/cache, the reader's local/mirror merge, filters, limits and channel isolation, the `chat_log` tool error handling, and service-level recording (including the bot-reply echo dedupe).
+- `tests/test_ai_help_prometheus.py` — `bot/prometheus.py` URL encoding and unset URL, duration/time parsing, PromQL guardrails (allowlist, `__name__` matchers, wildcard scans, length and control characters), instant/range/scalar formatting, NaN/Inf, internal label stripping, series and byte caps, step and range limits, error pass-through without the server's address, discovery with the metadata fallback and TTL cache, per-player label hiding, and the DataAgent/researcher/Orchestrator/service/`!aistatus` wiring.
 - `tests/test_ai_help_invalidation.py` — Temp git repo diffs verifying deterministic `sources:` invalidation + mocked Invalidation Agent flagging indirect impacts.
 - `tests/test_ai_help_wiki.py` — Offline tests for wiki HTML parsing/Markdown conversion, async dumping, incremental sync (recent-changes cursor, deleted/new pages, fallbacks) and KB git swap/commit semantics, `KBStore` `wiki/` isolation, `WikiStore` sectioning/aliases/outlines/search/`verified_notes`, researcher wiki+code citation rules, orchestrator tool gating, and `!aisync wiki` / `!aistatus`.

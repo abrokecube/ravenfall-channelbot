@@ -27,6 +27,7 @@ from bot.ai_help.client import OpenCodeClient, ToolError, describe_tool_exceptio
 from bot.ai_help.compaction import DATA_COMPACTION_PROMPT, DEFAULT_CONTEXT_LIMIT_TOKENS, ContextTracker
 from bot.ai_help.document import BORKEDBIN_MARKDOWN_GUIDE, DraftDocument, make_document_tool
 from bot.ai_help.kb import KBStore, make_feedback_tool
+from bot.ai_help.prometheus import PROMETHEUS_DATA_PROMPT, PrometheusReader, make_prometheus_tools
 from bot.ai_help.sandbox import make_compute_tool
 from bot.ai_help.transcript import Transcript
 from bot.ai_help.types import AskContext, Tool, make_time_tool
@@ -795,6 +796,8 @@ class DataAgent:
         max_steps: Tool-calling turns allowed per data conversation by default.
         context_limit: Compact a conversation before a request estimated at this
             many tokens or more (0 disables compaction).
+        prometheus: Optional reader for recorded metric history. Decided once at
+            startup, so the prompt and tool list stay the same for every conversation.
     """
 
     def __init__(
@@ -808,9 +811,13 @@ class DataAgent:
         marketplace_cache_ttl: float = MARKETPLACE_CACHE_TTL,
         max_steps: int = MAX_STEPS,
         context_limit: int = DEFAULT_CONTEXT_LIMIT_TOKENS,
+        prometheus: PrometheusReader | None = None,
     ):
         self.client = client
         self.context_limit = context_limit
+        self.prometheus = prometheus
+        # Static for the process's lifetime, so every conversation shares the prompt cache prefix.
+        self._system_prompt = SYSTEM_PROMPT + ("\n\n" + PROMETHEUS_DATA_PROMPT if prometheus is not None else "")
         self.model = model
         self.global_context = global_context
         self.item_values_path = item_values_path
@@ -820,6 +827,11 @@ class DataAgent:
         self._item_values: dict[str, int] | None = None
         self._marketplace_cache: tuple[float, tuple[Any, ...]] | None = None
         self._redeemables_cache: tuple[float, tuple[Any, ...]] | None = None
+
+    @property
+    def has_prometheus(self) -> bool:
+        """Whether the recorded-history tools are on."""
+        return self.prometheus is not None
 
     # Helpers
 
@@ -2102,7 +2114,7 @@ class DataAgent:
                 username, item_query, char_index, _prefer=prefer, _caller_username=caller_user, _caller_user_id=caller_uid,
             )
 
-        return [
+        tools = [
             Tool("list_towns", "Managed towns: player count, village boost/level/tier, live game version, desync, restarting state, and current event.",
                  {"type": "object", "properties": {}}, self.list_towns),
             Tool("get_town_state",
@@ -2204,6 +2216,9 @@ class DataAgent:
                  }},
                  self.get_highscore),
         ]
+        if self.prometheus is not None:
+            tools.extend(make_prometheus_tools(self.prometheus))
+        return tools
 
     def tools(
         self,
@@ -2274,7 +2289,7 @@ class DataAgent:
         if document is not None:
             trusted["document"] = document.summary()
         return [
-            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "system", "content": self._system_prompt},
             {"role": "system", "content": "Trusted request metadata (from the bot, not the chatter):\n" + json.dumps(trusted)},
             {"role": "user", "content": f"Question:\n<<<\n{question}\n>>>"},
         ]

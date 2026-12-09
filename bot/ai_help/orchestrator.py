@@ -59,6 +59,7 @@ from bot.ai_help.compaction import (
 from bot.ai_help.chat_transcript import SESSIONS_HINT, sessions_hint_len
 from bot.ai_help.chatlog import CHAT_LOG_PROMPT_SECTION, ChatLogReader, make_chat_log_tool
 from bot.ai_help.data_agent import DATA_CACHE_KEY, DataAgent
+from bot.ai_help.prometheus import PROMETHEUS_ORCHESTRATOR_PROMPT
 from bot.ai_help.document import (
     BORKEDBIN_MARKDOWN_GUIDE,
     DOCUMENT_URL_PLACEHOLDER,
@@ -1058,6 +1059,8 @@ class Orchestrator:
             system_parts.append(CHAT_LOG_PROMPT_SECTION)
         if self.wiki is not None:
             system_parts.append(WIKI_PROMPT_SECTION)
+        if getattr(self.data_agent, "has_prometheus", False) is True:
+            system_parts.append(PROMETHEUS_ORCHESTRATOR_PROMPT)
         if self.help_store is not None:
             system_parts.append(BOT_HELP_PROMPT_SECTION)
             system_parts.append(

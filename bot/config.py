@@ -160,6 +160,15 @@ class Settings:
     ai_help_chat_log_max_days_per_query: int = 3
     ai_help_chat_log_tool_max_lines: int = 200
     ai_help_chat_log_tool_max_chars: int = 20000
+    # Read-only Prometheus history for the data agent; needs PROMETHEUS_URL too.
+    ai_help_prometheus_enabled: bool = True
+    ai_help_prometheus_timeout_seconds: int = 10
+    ai_help_prometheus_max_range_days: int = 90
+    ai_help_prometheus_max_series: int = 25
+    ai_help_prometheus_max_points: int = 120
+    ai_help_prometheus_cache_seconds: int = 300
+    ai_help_prometheus_max_bytes: int = 2_097_152
+    ai_help_prometheus_allowed_prefixes: str = "rf_,rf_ext_"
 
 
     @classmethod
@@ -191,7 +200,7 @@ class Settings:
             private_server_port=int(env.get("PRIVATE_SERVER_PORT", defaults.private_server_port)),
             rf_middleman_processor_host=env.get("RF_MIDDLEMAN_PROCESSOR_HOST"),
             rf_middleman_processor_port=env.get("RF_MIDDLEMAN_PROCESSOR_PORT"),
-            prometheus_url=env.get("PROMETHEUS_URL"),
+            prometheus_url=(env.get("PROMETHEUS_URL") or "").strip().rstrip("/") or None,
             multichat_command_server_host=env.get("MULTICHAT_COMMAND_SERVER_HOST"),
             multichat_command_server_port=_optional_int(env, "MULTICHAT_COMMAND_SERVER_PORT"),
             rf_middleman_host=env.get("RF_MIDDLEMAN_HOST"),
@@ -241,6 +250,7 @@ _AI_HELP_STR_FIELDS = (
     ("ai_help_ravenfall_legacy_repo", "AI_HELP_RAVENFALL_LEGACY_REPO"),
     ("ai_help_ravennest_repo", "AI_HELP_RAVENNEST_REPO"),
     ("ai_help_ravenbot_repo", "AI_HELP_RAVENBOT_REPO"),
+    ("ai_help_prometheus_allowed_prefixes", "AI_HELP_PROMETHEUS_ALLOWED_PREFIXES"),
 )
 
 _AI_HELP_INT_FIELDS = (
@@ -283,6 +293,12 @@ _AI_HELP_INT_FIELDS = (
     ("ai_help_chat_log_max_days_per_query", "AI_HELP_CHAT_LOG_MAX_DAYS_PER_QUERY"),
     ("ai_help_chat_log_tool_max_lines", "AI_HELP_CHAT_LOG_TOOL_MAX_LINES"),
     ("ai_help_chat_log_tool_max_chars", "AI_HELP_CHAT_LOG_TOOL_MAX_CHARS"),
+    ("ai_help_prometheus_timeout_seconds", "AI_HELP_PROMETHEUS_TIMEOUT_SECONDS"),
+    ("ai_help_prometheus_max_range_days", "AI_HELP_PROMETHEUS_MAX_RANGE_DAYS"),
+    ("ai_help_prometheus_max_series", "AI_HELP_PROMETHEUS_MAX_SERIES"),
+    ("ai_help_prometheus_max_points", "AI_HELP_PROMETHEUS_MAX_POINTS"),
+    ("ai_help_prometheus_cache_seconds", "AI_HELP_PROMETHEUS_CACHE_SECONDS"),
+    ("ai_help_prometheus_max_bytes", "AI_HELP_PROMETHEUS_MAX_BYTES"),
 )
 
 
@@ -313,6 +329,9 @@ def _ai_help_from_env(env: Mapping[str, str], defaults: Settings) -> dict[str, A
         "ai_help_wiki_enabled": _flag(env, "AI_HELP_WIKI_ENABLED", defaults.ai_help_wiki_enabled),
         "ai_help_chat_log_enabled": _flag(env, "AI_HELP_CHAT_LOG_ENABLED", defaults.ai_help_chat_log_enabled),
         "ai_help_streaming": _flag(env, "AI_HELP_STREAMING", defaults.ai_help_streaming),
+        "ai_help_prometheus_enabled": _flag(
+            env, "AI_HELP_PROMETHEUS_ENABLED", defaults.ai_help_prometheus_enabled,
+        ),
     }
     for field, name in _AI_HELP_STR_FIELDS:
         value = (env.get(name) or "").strip()

@@ -233,6 +233,7 @@ class AiHelpCog(Cog):
         **What It Can Do**
 
         - **Game, bot & live info:** Answers questions about Ravenfall mechanics, bot commands, and live town, player, item, and marketplace data (including your own credit balance).
+        - **History & trends:** Answers questions about the past from recorded stats: EXP per hour, levels gained over a day or week, dungeons and raids finished, and town trends like player counts and desync.
         - **Source-code checks:** If a mechanic isn't known yet or looks outdated, it checks the game/bot source code in the background and pings you when the verified answer is ready. You can also ask it to double-check something (or use `!aiaudit` if trusted).
         - **Follow-ups & long answers:** Remembers recent `!ask` exchanges in the channel — send another `!ask`, or reply to one of its answers on Twitch, to follow up or adjust an in-progress question. Long tables or guides are shared via a paste link.
         - **Stream memories:** Mods and trusted regulars (`!aitrust`) can ask the bot to remember channel-specific or global stream notes, and inspect or remove them with `!aimemories` and `!aiforget`.
@@ -765,6 +766,7 @@ class AiHelpCog(Cog):
             parts.append(" ".join(wiki_bits))
         else:
             parts.append("wiki off")
+        parts.append("prometheus on" if status.get("prometheus") else "prometheus off")
         research = status["research"]
         if research is not None:
             active_jobs = research.get("active_jobs") or ([research["active"]] if research.get("active") else [])

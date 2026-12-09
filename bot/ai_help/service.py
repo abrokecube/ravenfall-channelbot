@@ -60,6 +60,7 @@ from bot.ai_help.invalidator import InvalidationResult, Invalidator
 from bot.ai_help.kb import KBStore
 from bot.ai_help.memory import MemoryStore
 from bot.ai_help.orchestrator import AskResult, Orchestrator
+from bot.ai_help.prometheus import PrometheusReader
 from bot.ai_help.researcher import CodeResearcher, ResearchQueue
 from bot.ai_help.sandbox import SourceSandbox
 from bot.ai_help.sanitize import AI_MAX_MESSAGE, INVISIBLE, reply_budget, sanitize, split_for_chat, with_ai_prefix
@@ -402,11 +403,27 @@ class AiHelpService:
             BotHelpStore(event_manager, prefix=s.bot_command_prefix) if event_manager is not None else None
         )
 
+        # Decided once here, so the data agent's prompt and tools never change while running.
+        self.prometheus: PrometheusReader | None = None
+        if s.ai_help_prometheus_enabled and s.prometheus_url:
+            self.prometheus = PrometheusReader(
+                s.prometheus_url,
+                timeout_seconds=s.ai_help_prometheus_timeout_seconds,
+                max_range_days=s.ai_help_prometheus_max_range_days,
+                max_series=s.ai_help_prometheus_max_series,
+                max_points=s.ai_help_prometheus_max_points,
+                cache_seconds=s.ai_help_prometheus_cache_seconds,
+                max_bytes=s.ai_help_prometheus_max_bytes,
+                allowed_prefixes=tuple(
+                    part.strip() for part in s.ai_help_prometheus_allowed_prefixes.split(",") if part.strip()
+                ),
+            )
         self.data_agent = (
             DataAgent(self.client, s.ai_help_data_model or s.ai_help_orchestrator_model, global_context,
                       item_values_path=s.item_values_path, kb=self.kb,
                       max_steps=s.ai_help_data_max_steps,
-                      context_limit=s.ai_help_context_limit_tokens)
+                      context_limit=s.ai_help_context_limit_tokens,
+                      prometheus=self.prometheus)
             if self.client is not None else None
         )
         router_model = s.ai_help_router_model or s.ai_help_data_model or s.ai_help_orchestrator_model
@@ -1676,6 +1693,7 @@ class AiHelpService:
             "missing": self.missing_config(),
             "versions": versions,
             "wiki": wiki_status,
+            "prometheus": self.prometheus is not None,
             "research": research,
             "cooldown_s": int(self.breaker.retry_after()),
             "cooldowns": self.client.cooldowns() if hasattr(self.client, "cooldowns") else {},

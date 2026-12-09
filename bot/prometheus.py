@@ -1,34 +1,56 @@
+"""Small Prometheus helpers for the bot's own commands and monitors.
+
+AI help has its own, guarded reader in `bot/ai_help/prometheus.py`.
+"""
+
 import time
 from typing import List, TypedDict
 
 from .clients.session import get_session
-from .config import get_settings
+from .config import ConfigError, get_settings
+
 
 class PrometheusMetric(TypedDict):
     __name__: str
     job: str
     instance: str
 
+
 class PromethusInstantResult(TypedDict):
     metric: PrometheusMetric
     value: List[float | str]
 
+
+def _base_url() -> str:
+    """`PROMETHEUS_URL` without a trailing slash.
+
+    Raises:
+        ConfigError: `PROMETHEUS_URL` isn't set.
+    """
+    url = (get_settings().prometheus_url or "").strip().rstrip("/")
+    if not url:
+        raise ConfigError("PROMETHEUS_URL must be set")
+    return url
+
+
 async def get_prometheus_series(query: str, duration_s: int, step_s: int = 20):
-    url = get_settings().prometheus_url
+    """The `result` of a range query over the last `duration_s` seconds."""
+    url = _base_url()
     now = time.time()
     start = now - duration_s
     async with get_session().get(
-        f"{url}/api/v1/query_range?query={query}&start={start}&end={now}&step={step_s}"
+        f"{url}/api/v1/query_range",
+        params={"query": query, "start": str(start), "end": str(now), "step": str(step_s)},
     ) as r:
         result = await r.json()
     data = result['data']['result']
     return data
-    
+
+
 async def get_prometheus_instant(query: str) -> List[PromethusInstantResult] | None:
-    url = get_settings().prometheus_url
-    async with get_session().get(
-        f"{url}/api/v1/query?query={query}"
-    ) as r:
+    """The `result` of an instant query."""
+    url = _base_url()
+    async with get_session().get(f"{url}/api/v1/query", params={"query": query}) as r:
         result = await r.json()
     data = result['data']['result']
     return data
