@@ -1,12 +1,14 @@
 """Item answers carried over from ravenhelper-bot's ``components/items.py``.
 
 Gathering-level lists, item lookup, crafting requirements, recipe uses, a plain
-name search and the vendor value. ``?fetchitems`` refetches RavenNest's item
+name search and the item's value (vendor sell and buy prices, marketplace range). ``?fetchitems`` refetches RavenNest's item
 table and stays restricted to the bot owner.
 """
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import random
 import time
 from datetime import timedelta
@@ -14,6 +16,8 @@ from datetime import timedelta
 import ravenpy
 from ravenpy import Skills
 
+from ...config import get_settings
+from ...rf_webops_client import WebOpsClient
 from ...commands.cog import Cog
 from ...commands.checks import FunctionCheck
 from ...commands.decorators import checks, command, parameter
@@ -36,6 +40,8 @@ from .itemsearch import search_item
 
 MIN_SEARCH_THRESHOLD = 10
 MAX_MSG_LENGTH = 485
+
+logger = logging.getLogger(__name__)
 
 # Owner-only, hidden from the help listing for everyone else.
 _OWNER_ONLY = FunctionCheck(is_bot_owner())
@@ -122,6 +128,31 @@ def get_ores() -> str:
     return _cached_list("ores", build)
 
 
+def _vendor_text(vendor) -> str:
+    """The vendor's buy price and stock, from webops' ``/shop/item`` row."""
+    if isinstance(vendor, BaseException):
+        logger.warning("Vendor lookup failed: %r", vendor)
+        return "Vendor price unavailable."
+    if vendor is None:
+        return "Not sold by the vendor."
+    return f"Vendor sells it for {vendor['price']:,}c ({vendor['stock']:,} in stock)."
+
+
+def _market_text(item: ravenpy.Item, market) -> str:
+    """The price range and total stock of the item's marketplace listings."""
+    if isinstance(market, BaseException):
+        logger.warning("Marketplace lookup failed: %r", market)
+        return "Marketplace unavailable."
+    listings = [x for x in market if x.item == item]
+    if not listings:
+        return "No marketplace listings."
+    low = min(x.price_per_item for x in listings)
+    high = max(x.price_per_item for x in listings)
+    price = f"{low:,}c" if low == high else f"{low:,}c-{high:,}c"
+    stock = sum(x.amount for x in listings)
+    return f"Marketplace: {price} ({stock:,} in stock, {pl(len(listings), 'listing')})."
+
+
 class HelperItemsCog(Cog):
     """Item lookups: gathering levels, details, requirements, uses and value."""
 
@@ -130,7 +161,7 @@ class HelperItemsCog(Cog):
     help_doc = """
     Look up Ravenfall items, crafting recipes, recipe uses, vendor prices, and gathering level requirements.
 
-    - **Item lookup:** `?item <name>` shows full details, `?req <name> [count]` shows crafting levels and scaled ingredients, `?uses <name>` lists recipes that use an item, `?value <name>` shows vendor sell price, and `?search <text>` finds matching item names.
+    - **Item lookup:** `?item <name>` shows full details, `?req <name> [count]` shows crafting levels and scaled ingredients, `?uses <name>` lists recipes that use an item, `?value <name>` shows the vendor sell price, the vendor's buy price and stock, and the marketplace price range and stock, and `?search <text>` finds matching item names.
     - **Gathering tables:** `?wood`, `?fish`, `?crops`, `?forage`, and `?ores` list the skill levels required to gather each resource.
     - Item names use fuzzy matching, so partial names and minor typos usually work.
     """
@@ -419,7 +450,8 @@ class HelperItemsCog(Cog):
     @command(aliases=["worth", "vendor"])
     @parameter("item_name", greedy=True)
     async def value(self, ctx: CommandEvent, item_name: str = ""):
-        """Show how many coins an item sells for at a vendor.
+        """Show an item's vendor sell price, the vendor's current buy price and
+        stock, and its marketplace price range and stock.
 
         Args:
             item_name: Item name to look up, or `rand`/`random` for a random item.
@@ -430,9 +462,15 @@ class HelperItemsCog(Cog):
             item = await self.search_item(ctx, item_name)
         if not item:
             return
-        await ctx.message.send(
-            f"{item.name} can be vendored for {item.sell_price} coins.", me=True
+        market, vendor = await asyncio.gather(
+            self.g_ctx.ravennest.get_marketplace(),
+            WebOpsClient(get_settings().webops_url).get_shop_item(item.name),
+            return_exceptions=True,
         )
+        parts = [f"{item.name} can be vendored for {item.sell_price:,} coins."]
+        parts.append(_vendor_text(vendor))
+        parts.append(_market_text(item, market))
+        await ctx.message.send(" ".join(p for p in parts if p), me=True)
 
     @command(aliases=["reloaditems", "refreshitems"])
     @checks(_OWNER_ONLY)

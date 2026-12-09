@@ -7,10 +7,14 @@ The ported ravenhelper-bot item commands: gathering lists, `?item`, `?req`,
 from __future__ import annotations
 
 import unittest
+from unittest import mock
+
+import ravenpy
 
 from bot.cogs.helper import items as helper_items
 from bot.cogs.helper.items import HelperItemsCog
-from tests.helper_case import HelperCogCase
+from bot.rf_webops_client import WebOpsClient
+from tests.helper_case import FakeListing, HelperCogCase
 from tests.test_channel_bugfixes import set_env
 
 
@@ -132,12 +136,52 @@ class HelperItemsTests(HelperCogCase):
             "No results for 'zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz.'", none
         )
 
+    def patch_vendor(self, result):
+        if isinstance(result, Exception):
+            lookup = mock.AsyncMock(side_effect=result)
+        else:
+            lookup = mock.AsyncMock(return_value=result)
+        patcher = mock.patch.object(WebOpsClient, "get_shop_item", lookup)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return lookup
+
     async def test_value(self):
+        sword = ravenpy.get_item("Rune Sword")
+        self.rf.market = (
+            FakeListing(sword, price_per_item=2500, amount=3),
+            FakeListing(sword, price_per_item=1200, amount=10),
+            FakeListing(ravenpy.get_item("Rune Axe"), price_per_item=1),
+        )
+        lookup = self.patch_vendor({"name": "Rune Sword", "stock": 1234, "price": 3306})
         out = await self.dispatch_joined("?value rune sword")
-        self.assertEqual(out, "/me Rune Sword can be vendored for 1653 coins.")
         self.assertEqual(
-            await self.dispatch_joined("?worth rune sword"),
             out,
+            "/me Rune Sword can be vendored for 1,653 coins. "
+            "Vendor sells it for 3,306c (1,234 in stock). "
+            "Marketplace: 1,200c-2,500c (13 in stock, 2 listings).",
+        )
+        lookup.assert_awaited_with("Rune Sword")
+        self.assertEqual(await self.dispatch_joined("?worth rune sword"), out)
+
+    async def test_value_without_vendor_or_listings(self):
+        self.patch_vendor(None)
+        out = await self.dispatch_joined("?value rune sword")
+        self.assertEqual(
+            out,
+            "/me Rune Sword can be vendored for 1,653 coins. "
+            "Not sold by the vendor. No marketplace listings.",
+        )
+
+    async def test_value_when_lookups_fail(self):
+        self.patch_vendor(ConnectionError("webops down"))
+        self.rf.get_marketplace = mock.AsyncMock(side_effect=ConnectionError("api down"))
+        with self.assertLogs("bot.cogs.helper.items", "WARNING"):
+            out = await self.dispatch_joined("?value rune sword")
+        self.assertEqual(
+            out,
+            "/me Rune Sword can be vendored for 1,653 coins. "
+            "Vendor price unavailable. Marketplace unavailable.",
         )
 
     async def test_fetchitems_is_owner_only(self):
