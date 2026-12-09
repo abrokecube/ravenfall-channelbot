@@ -1,0 +1,75 @@
+"""Runs the site: `python -m web` from the repo root.
+
+Reads the bot's `.env` (`SITE_PORT`, `SITE_PUSH_PORT`, `SITE_PUSH_TOKEN`,
+`AI_HELP_TRANSCRIPTS_DIR`, `AI_HELP_TRANSCRIPT_RETENTION_DAYS`). Both ports bind
+to 127.0.0.1 only. Like the bot, it takes a single-instance lock and writes its
+pid (to `site.pid`) for the watchdog.
+"""
+
+from dotenv import load_dotenv
+load_dotenv()
+
+import asyncio
+import logging
+import os
+import sys
+
+from utils.single_instance import acquire_single_instance
+
+# Comes before the pid file, because the watchdog stops whichever pid is in it
+if not acquire_single_instance("ravenfall-site"):
+    sys.exit("The site is already running on this machine")
+
+with open("site.pid", "w") as f:
+    f.write(str(os.getpid()))
+
+from aiohttp import web
+
+from bot.config import get_settings
+from utils.logging_fomatter import setup_logging
+from web.app import Site, SiteConfig
+from web.push import PushListener, PushStore
+
+logger = logging.getLogger("web")
+
+
+async def serve() -> None:
+    settings = get_settings()
+    if not settings.site_push_token:
+        logger.warning("SITE_PUSH_TOKEN isn't set: the bot can't push, so live state stays unknown")
+    store = PushStore()
+    listener = PushListener(store, settings.site_push_token, settings.site_push_port)
+    site = Site(
+        SiteConfig(settings.ai_help_transcripts_dir, settings.ai_help_transcript_retention_days), store,
+    )
+    runner = web.AppRunner(
+        site.app(), access_log=logging.getLogger("web.access"),
+        access_log_format='%{CF-Connecting-IP}i "%r" %s %b %Tfs',
+    )
+    await runner.setup()
+    await listener.start()
+    tcp = web.TCPSite(runner, "127.0.0.1", settings.site_port)
+    await tcp.start()
+    logger.info("Site on http://127.0.0.1:%s, transcripts in %s", settings.site_port,
+                settings.ai_help_transcripts_dir)
+    try:
+        await asyncio.Event().wait()
+    finally:
+        await listener.stop()
+        await runner.cleanup()
+
+
+def main() -> None:
+    setup_logging(level=logging.INFO, loggers_config={
+        "web": {"filename": "site.log", "console_level": logging.INFO},
+        "web.access": {"filename": "site_access.log", "console_level": logging.WARNING},
+        "aiohttp": {"filename": "site.log", "console_level": logging.WARNING},
+    })
+    try:
+        asyncio.run(serve())
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()

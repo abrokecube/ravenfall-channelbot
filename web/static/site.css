@@ -1,0 +1,150 @@
+/* Adapted from BorkedBin's public_styles.css (the paste site the !aisessions
+   pastes go to): the top bar title, the Markdown page column, and the live parts. */
+
+.top-bar .item-title-wrap {
+    min-width: 0;
+    flex: 1 1 12rem;
+    overflow: hidden;
+}
+
+.top-bar .item-title {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.top-bar .item-title-wrap + .right {
+    flex: 0 0 auto;
+}
+
+.top-bar.single-line {
+    flex-wrap: nowrap;
+}
+
+.top-bar.single-line .item-title-wrap {
+    flex-basis: 0;
+}
+
+[hidden] {
+    display: none !important;
+}
+
+.markdown-content {
+    width: min(800px, calc(100% - 24px));
+    margin: 0 auto;
+    padding: calc(1.5rem + 12px) 0 25vh;
+    line-height: 1.55;
+    overflow-wrap: break-word;
+}
+
+.markdown-content > :first-child {
+    margin-top: 0;
+}
+
+.markdown-content h1,
+.markdown-content h2,
+.markdown-content h3 {
+    margin: 1.5em 0 0.5em;
+    padding-bottom: 0.2em;
+    border-bottom: 1px solid var(--line);
+    line-height: 1.25;
+}
+
+.markdown-content h1 {
+    font-size: 1.6em;
+}
+
+.markdown-content h2 {
+    font-size: 1.35em;
+}
+
+.markdown-content h3 {
+    font-size: 1.15em;
+}
+
+.markdown-content a {
+    text-decoration: underline;
+    text-underline-offset: 0.15em;
+}
+
+.markdown-content code {
+    padding: 0.1em 0.25em;
+    background: var(--hover);
+}
+
+/* The conversation */
+
+.conversation #conv-lines {
+    padding-left: 1.4em;
+}
+
+.conversation #conv-lines > li {
+    margin: 0.15em 0;
+}
+
+.conversation #conv-lines > li.fresh {
+    animation: fresh 2.5s ease-out;
+}
+
+@keyframes fresh {
+    from {
+        background: var(--success-bg);
+    }
+
+    to {
+        background: transparent;
+    }
+}
+
+/* The live status line: the same muted text as the bar's info, with a dot
+   while the conversation is running. */
+.live-status {
+    margin: -0.25em 0 0;
+    color: var(--muted);
+}
+
+.live-status[data-state="live"]::before,
+.live-badge[data-state="live"]::before {
+    content: "";
+    display: inline-block;
+    width: 0.5em;
+    height: 0.5em;
+    margin-right: 0.45em;
+    vertical-align: 0.08em;
+    background: var(--success);
+    animation: pulse 1.6s ease-in-out infinite;
+}
+
+.live-badge[data-state="live"] {
+    color: var(--success);
+}
+
+.live-badge[data-state="unknown"],
+.live-badge[data-state="offline"],
+.live-status[data-state="unknown"] {
+    color: var(--error);
+}
+
+@keyframes pulse {
+    50% {
+        opacity: 0.25;
+    }
+}
+
+.page-note {
+    margin-top: 2rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .conversation #conv-lines > li.fresh,
+    .live-status[data-state="live"]::before,
+    .live-badge[data-state="live"]::before {
+        animation: none;
+    }
+}
+
+@media (max-width: 560px) {
+    .markdown-content {
+        width: calc(100% - 12px);
+    }
+}

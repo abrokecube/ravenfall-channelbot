@@ -177,3 +177,4 @@ config.toml
 docs/superpowers/
 *.db-shm
 *.db-wal
+site.pid

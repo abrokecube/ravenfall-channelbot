@@ -1,0 +1,372 @@
+"""Tests for the public site (`web/`): ids, the index, the page, live updates, the push listener and the limits."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import tempfile
+import time
+import unittest
+import unittest.mock
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from aiohttp.test_utils import TestClient, TestServer
+
+from async_case import AsyncTestCase
+
+from bot.ai_help.chat_transcript import build_conversations, parse_session_file, render_single
+from bot.sitepush import SitePublisher
+from web import mdlite
+from web.app import Limits, Site, SiteConfig
+from web.index import TranscriptIndex
+from web.push import PushListener, PushStore
+
+ASK = "a1b2c3d4e5f6"
+ASK2 = "0a1b2c3d4e5f"
+RES = "bbbbbbbbbbbb"
+AUDIT = "cccccccccccc"
+START = datetime.now(UTC).replace(microsecond=0) - timedelta(minutes=5)
+
+
+def iso(dt: datetime) -> str:
+    return dt.isoformat()
+
+
+class Transcripts:
+    def __init__(self, root: Path) -> None:
+        self.root = root
+
+    def path(self, trigger: str, session_id: str, started: datetime) -> Path:
+        day = self.root / started.strftime("%Y-%m-%d")
+        day.mkdir(parents=True, exist_ok=True)
+        return day / f"{started.strftime('%H%M%S')}_{trigger}_{session_id}.jsonl"
+
+    def write(self, trigger: str, session_id: str, started: datetime, header: dict, events: list[dict],
+              footer: dict | None = None) -> Path:
+        path = self.path(trigger, session_id, started)
+        records = [{
+            "kind": "header", "session_id": session_id, "trigger": trigger, "started_at": iso(started),
+            "channel": "town1", "channel_id": "chan1", "caller": "alice", "caller_user_id": "100", **header,
+        }, *events]
+        if footer is not None:
+            records.append({"kind": "footer", **footer})
+        path.write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
+        return path
+
+    @staticmethod
+    def append(path: Path, *records: dict) -> None:
+        with path.open("a", encoding="utf-8") as f:
+            f.write("".join(json.dumps(r) + "\n" for r in records))
+
+
+def sent(t: float, text: str, started: datetime = START, **extra) -> dict:
+    return {"t": t, "kind": "chat_sent", "text": text, "at": iso(started + timedelta(seconds=t)), **extra}
+
+
+def footer(started: datetime, seconds: float) -> dict:
+    return {"finished_at": iso(started + timedelta(seconds=seconds)), "duration_s": seconds, "outcome": "answered",
+            "final_reply": "done"}
+
+
+class MdLite(unittest.TestCase):
+    def test_subset(self):
+        md = "# T\\_x\n\n### 14:32 · al\\*ice\n\n- `14:32:05` **bob:** see <https://a.b/c?d=1&e=2> <script>\n"
+        out = mdlite.to_html(md)
+        self.assertIn("<h1>T_x</h1>", out)
+        self.assertIn("<h3>14:32 · al*ice</h3>", out)
+        self.assertIn("<code>14:32:05</code> <strong>bob:</strong>", out)
+        self.assertIn('<a href="https://a.b/c?d=1&amp;e=2"', out)
+        self.assertIn("&lt;script&gt;", out)
+        self.assertNotIn("<script>", out)
+
+    def test_only_http_links(self):
+        self.assertNotIn("<a", mdlite.inline("<javascript:alert(1)>"))
+
+
+class Index(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.t = Transcripts(Path(self.tmp.name))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_threads_across_days(self):
+        yesterday = START - timedelta(days=1)
+        self.t.write("ask", ASK, yesterday, {"question": "q1", "thread_id": ASK, "turn": 1}, [], footer(yesterday, 3))
+        self.t.write("ask", ASK2, START, {"question": "q2", "thread_id": ASK, "turn": 2}, [])
+        self.t.write("research", RES, START, {"question": "r", "parent_session_id": ASK2}, [])
+        self.t.write("audit", AUDIT, START, {"question": "a"}, [])
+        self.t.write("data", "dddddddddddd", START, {"question": "d", "parent_session_id": ASK2}, [])
+        index = TranscriptIndex(self.tmp.name)
+        self.assertTrue(index.refresh())
+        self.assertEqual(len(index.files_for(ASK)), 3)
+        self.assertEqual(len(index.files_for(AUDIT)), 1)
+        self.assertFalse(index.known(ASK2), "a later turn's session id isn't a link")
+        self.assertFalse(index.refresh(), "nothing changed")
+
+    def test_new_and_deleted_files(self):
+        index = TranscriptIndex(self.tmp.name)
+        index.refresh()
+        self.assertFalse(index.known(ASK))
+        self.t.write("ask", ASK, START, {"question": "q", "thread_id": ASK}, [])
+        self.assertTrue(index.refresh())
+        self.assertTrue(index.known(ASK))
+        import shutil
+        shutil.rmtree(Path(self.tmp.name) / START.strftime("%Y-%m-%d"))
+        self.assertTrue(index.refresh())
+        self.assertFalse(index.known(ASK))
+
+    def test_half_written_header_is_read_later(self):
+        path = self.t.path("ask", ASK, START)
+        path.write_text('{"kind": "header", "session_id"', encoding="utf-8")
+        index = TranscriptIndex(self.tmp.name)
+        index.refresh()
+        self.assertFalse(index.known(ASK))
+        path.write_text(json.dumps({"kind": "header", "session_id": ASK, "trigger": "ask",
+                                    "started_at": iso(START), "thread_id": ASK}) + "\n", encoding="utf-8")
+        index.refresh()
+        self.assertTrue(index.known(ASK))
+
+
+class SiteCase(AsyncTestCase):
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.t = Transcripts(Path(self.tmp.name))
+        self.store = PushStore()
+        self.limits = Limits()
+        self.site = Site(SiteConfig(self.tmp.name, 30), self.store, limits=self.limits, index_refresh_s=0.05,
+                         keepalive_s=0.3)
+        self.client = TestClient(TestServer(self.site.app()))
+        await self.client.start_server()
+
+    async def asyncTearDown(self):
+        await self.client.close()
+        self.tmp.cleanup()
+
+    def live(self, asks=(), jobs=()):
+        self.store.begin_sync()
+        self.store.put("ai.jobs", "all", {"asks": list(asks), "jobs": list(jobs)})
+        self.store.synced()
+
+    async def refreshed(self):
+        await asyncio.to_thread(self.site.index.refresh)
+
+    async def events(self, resp, until: str, timeout: float = 5.0) -> list[tuple[str, dict]]:
+        out: list[tuple[str, dict]] = []
+        name = None
+        deadline = time.monotonic() + timeout
+        while True:
+            line = await asyncio.wait_for(resp.content.readline(), max(0.01, deadline - time.monotonic()))
+            if not line:
+                return out
+            text = line.decode().rstrip("\n")
+            if text.startswith("event: "):
+                name = text[7:]
+            elif text.startswith("data: ") and name:
+                out.append((name, json.loads(text[6:])))
+                if name == until:
+                    return out
+                name = None
+
+
+class Pages(SiteCase):
+    async def test_rejected_ids(self):
+        self.t.write("ask", ASK, START, {"question": "q", "thread_id": ASK}, [], footer(START, 2))
+        await self.refreshed()
+        for path in ("/s/A1B2C3D4E5F6", "/s/a1b2c3d4e5f", "/s/a1b2c3d4e5f60", "/s/..%2F..%2Fpid",
+                     "/s/ffffffffffff", "/s/ffffffffffff/events", "/nope", "/s/" + ASK + "x"):
+            resp = await self.client.get(path)
+            self.assertEqual(resp.status, 404, path)
+        resp = await self.client.get("/s/" + ASK)
+        self.assertEqual(resp.status, 200)
+        self.assertIn("no-referrer", resp.headers["Referrer-Policy"])
+
+    async def test_not_found_page_says_how_long_they_are_kept(self):
+        resp = await self.client.get("/s/ffffffffffff")
+        self.assertIn("kept for 30 days", await resp.text())
+
+    async def test_page_matches_the_paste(self):
+        path = self.t.write(
+            "ask", ASK, START, {"question": "how does *sailing* work? <b>", "thread_id": ASK},
+            [
+                {"t": 1.0, "kind": "tool_call", "agent": "orchestrator", "tool": "kb_search",
+                 "arguments": {"query": "sailing", "secret_arg": "hidden-value"}, "duration_s": 0.5,
+                 "result": "private-result"},
+                sent(2.0, "[AI] It's level x 25 https://example.com/x"),
+            ],
+            footer(START, 3),
+        )
+        await self.refreshed()
+        resp = await self.client.get("/s/" + ASK)
+        page = await resp.text()
+        conv = build_conversations([parse_session_file(path)])[0]
+        _title, markdown = render_single(conv, time.time())
+        for block in mdlite.blocks(markdown):
+            if block.tag in ("h1", "li"):
+                self.assertIn(block.html, page)
+        self.assertNotIn("hidden-value", page)
+        self.assertNotIn("private-result", page)
+        self.assertNotIn("<b>", page.split("<body>")[1])
+        self.assertIn("[finished]", page)
+        self.assertNotIn("live.js", page, "a finished page needs no script")
+
+    async def test_finished_render_is_cached(self):
+        self.t.write("ask", ASK, START, {"question": "q", "thread_id": ASK}, [], footer(START, 2))
+        await self.refreshed()
+        await self.client.get("/s/" + ASK)
+        with unittest.mock.patch("web.app.build_view", side_effect=AssertionError("rebuilt")):
+            resp = await self.client.get("/s/" + ASK)
+        self.assertEqual(resp.status, 200)
+
+    async def test_queued_audit_without_a_transcript(self):
+        self.live(jobs=[{"session_id": AUDIT, "thread_ids": [AUDIT], "parent_session_ids": [], "mode": "audit",
+                         "position": 2, "enqueued_at": time.time(), "started_at": None}])
+        resp = await self.client.get("/s/" + AUDIT)
+        self.assertEqual(resp.status, 200)
+        self.assertIn("audit queued, 2nd", await resp.text())
+
+    async def test_static_and_methods(self):
+        self.assertEqual((await self.client.get("/static/site.css")).status, 200)
+        self.assertEqual((await self.client.get("/favicon.ico")).status, 200)
+        self.assertEqual((await self.client.post("/s/" + ASK)).status, 405)
+        resp = await self.client.get("/", data=b"x" * 10)
+        self.assertEqual(resp.status, 413)
+
+
+class Live(SiteCase):
+    async def test_follows_a_growing_transcript(self):
+        path = self.t.write("ask", ASK, START, {"question": "how?", "thread_id": ASK}, [sent(1.0, "[AI] Thinking...")])
+        self.live(asks=[{"session_id": ASK, "thread_id": ASK}])
+        await self.refreshed()
+        page = await (await self.client.get("/s/" + ASK)).text()
+        self.assertIn("live.js", page)
+        self.assertIn("[live]", page)
+        resp = await self.client.get(f"/s/{ASK}/events")
+        self.assertEqual(resp.headers["Content-Type"], "text/event-stream")
+        self.assertEqual(resp.headers["Cache-Control"], "no-cache")
+        state = await self.events(resp, "state")
+        self.assertEqual(state[-1][1]["lines"].__len__(), 1)
+        self.assertTrue(state[-1][1]["live"])
+
+        Transcripts.append(path, sent(3.0, "[AI] Checking the code."))
+        got = await self.events(resp, "lines")
+        self.assertIn("Checking the code.", got[-1][1]["html"][-1])
+        self.assertEqual(got[-1][1]["from"], 1)
+
+        # A second viewer shares the watcher.
+        resp2 = await self.client.get(f"/s/{ASK}/events")
+        await self.events(resp2, "state")
+        self.assertEqual(len(self.site.hub.watchers), 1)
+
+        Transcripts.append(path, {"kind": "footer", **footer(START, 4)})
+        self.live()
+        got = await self.events(resp, "done")
+        self.assertEqual(got[-1][0], "done")
+        await self.events(resp2, "done")
+        self.assertEqual((await resp.content.read()).strip(), b"", "the stream closes")
+
+    async def test_queue_position_and_keepalive(self):
+        self.t.write("ask", ASK, START, {"question": "how?", "thread_id": ASK}, [], footer(START, 2))
+        job = {"session_id": RES, "thread_ids": [ASK], "parent_session_ids": [ASK], "mode": "research",
+               "position": 2, "enqueued_at": time.time() - 5, "started_at": None}
+        self.live(jobs=[job])
+        await self.refreshed()
+        resp = await self.client.get(f"/s/{ASK}/events")
+        state = await self.events(resp, "state")
+        self.assertIn("code check queued, 2nd", state[-1][1]["status"])
+        line = b""
+        while not line.startswith(b": keepalive"):
+            line = await asyncio.wait_for(resp.content.readline(), 3)
+        self.live(jobs=[{**job, "position": 1}])
+        got = await self.events(resp, "status")
+        self.assertIn("1st", got[-1][1]["status"])
+        self.store.disconnected()
+        got = await self.events(resp, "status")
+        self.assertFalse(got[-1][1]["known"])
+        self.assertNotIn("1st", got[-1][1]["status"], "no stale positions")
+
+    async def test_finished_conversation_closes_at_once(self):
+        self.t.write("ask", ASK, START, {"question": "q", "thread_id": ASK}, [], footer(START, 2))
+        self.live()
+        await self.refreshed()
+        resp = await self.client.get(f"/s/{ASK}/events")
+        got = await self.events(resp, "done")
+        self.assertEqual([n for n, _ in got], ["state", "done"])
+
+
+class Limited(SiteCase):
+    async def test_sse_caps(self):
+        self.limits.sse_per_ip = 2
+        self.t.write("ask", ASK, START, {"question": "q", "thread_id": ASK}, [])
+        self.live(asks=[{"session_id": ASK, "thread_id": ASK}])
+        await self.refreshed()
+        headers = {"CF-Connecting-IP": "1.2.3.4"}
+        a = await self.client.get(f"/s/{ASK}/events", headers=headers)
+        b = await self.client.get(f"/s/{ASK}/events", headers=headers)
+        c = await self.client.get(f"/s/{ASK}/events", headers=headers)
+        self.assertEqual((a.status, b.status, c.status), (200, 200, 429))
+        other = await self.client.get(f"/s/{ASK}/events", headers={"CF-Connecting-IP": "5.6.7.8"})
+        self.assertEqual(other.status, 200)
+        self.limits.sse_total = 3
+        d = await self.client.get(f"/s/{ASK}/events", headers={"CF-Connecting-IP": "9.9.9.9"})
+        self.assertEqual(d.status, 429)
+        a.close()
+        await asyncio.sleep(0.2)
+        e = await self.client.get(f"/s/{ASK}/events", headers=headers)
+        self.assertEqual(e.status, 200, "a closed stream frees its slot")
+        for r in (b, other, e):
+            r.close()
+
+    async def test_request_rate(self):
+        self.limits.per_minute = 3
+        statuses = [(await self.client.get("/", headers={"CF-Connecting-IP": "1.1.1.1"})).status for _ in range(4)]
+        self.assertEqual(statuses, [200, 200, 200, 429])
+        self.assertEqual((await self.client.get("/", headers={"CF-Connecting-IP": "2.2.2.2"})).status, 200)
+
+
+class PushChannel(AsyncTestCase):
+    async def test_token_sync_and_disconnect(self):
+        store = PushStore()
+        changes: list[str] = []
+        store.subscribe(changes.append)
+        listener = PushListener(store, "secret", 0)
+        await listener.start()
+        try:
+            bad = SitePublisher("127.0.0.1", listener.port, "wrong", min_backoff=0.05, max_backoff=0.1)
+            bad.publish("ai.jobs", "all", {"jobs": [1]})
+            bad.start()
+            await asyncio.sleep(0.3)
+            self.assertFalse(store.live)
+            self.assertIsNone(store.get("ai.jobs", "all"))
+            await bad.stop()
+
+            pub = SitePublisher("127.0.0.1", listener.port, "secret", min_backoff=0.05, max_backoff=0.1)
+            pub.publish("ai.jobs", "all", {"jobs": [1]})
+            pub.start()
+            for _ in range(100):
+                if store.live:
+                    break
+                await asyncio.sleep(0.02)
+            self.assertEqual(store.get("ai.jobs", "all"), {"jobs": [1]})
+            pub.publish("ai.jobs", "all", {"jobs": [2]})
+            for _ in range(100):
+                if store.get("ai.jobs", "all") == {"jobs": [2]}:
+                    break
+                await asyncio.sleep(0.02)
+            self.assertEqual(store.get("ai.jobs", "all"), {"jobs": [2]})
+            await pub.stop()
+            for _ in range(100):
+                if not store.live:
+                    break
+                await asyncio.sleep(0.02)
+            self.assertFalse(store.live)
+            self.assertIsNone(store.get("ai.jobs", "all"), "unknown, not stale")
+            self.assertIn("*", changes)
+        finally:
+            await listener.stop()
+
+
+if __name__ == "__main__":
+    unittest.main()
