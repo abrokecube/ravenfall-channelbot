@@ -152,6 +152,8 @@ def home_page() -> str:
 
 
 def _badge(view: View) -> tuple[str, str]:
+    if view.waiting:
+        return "waiting", "[finished]"
     if not view.live:
         return "finished", "[finished]"
     if not view.known:
@@ -163,7 +165,7 @@ def conversation_page(thread_id: str, view: View) -> str:
     state, label = _badge(view)
     status = html.escape(view.status)
     body = f"""    <main class="markdown-content conversation" id="conversation"
-        data-events="/s/{thread_id}/events" data-live="{'1' if view.live else '0'}">
+        data-events="/s/{thread_id}/events" data-live="{'1' if view.following else '0'}">
         <h1 id="conv-title">{html.escape(view.title)}</h1>
         <p class="live-status" id="live-status" data-state="{state}"{'' if status else ' hidden'}>{status}</p>
         {view.body_html()}
@@ -171,7 +173,7 @@ def conversation_page(thread_id: str, view: View) -> str:
     </main>"""
     top_left = f'<span class="item-title" id="bar-title" title="{html.escape(view.title)}">{html.escape(view.title)}</span>'
     top_right = f'<span class="info live-badge" id="live-badge" data-state="{state}">{label}</span>'
-    return _page(view.title, body, top_left=top_left, top_right=top_right, script=view.live)
+    return _page(view.title, body, top_left=top_left, top_right=top_right, script=view.following)
 
 
 # The app
@@ -324,7 +326,7 @@ class Site:
                 await _send(resp, "gone", {})
                 return
             await _send(resp, *state_event(view))
-            if not view.live:
+            if not view.following:
                 self.renders.put(thread_id, view)
                 await _send(resp, "done", {})
                 return
@@ -335,7 +337,11 @@ class Site:
                     await resp.write(b": keepalive\n\n")
                     continue
                 if event is None:
-                    return  # Finished, or this viewer fell behind and reconnects for a fresh state
+                    # Finished, or this viewer fell behind and reconnects for a fresh state.
+                    final = watcher.view
+                    if watcher.done and final is not None and not final.following:
+                        self.renders.put(thread_id, final)
+                    return
                 await _send(resp, *event)
         finally:
             watcher.unsubscribe(q)

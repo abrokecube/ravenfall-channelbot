@@ -1691,12 +1691,14 @@ class AiHelpService:
                 self._session_threads.popitem(last=False)
 
     def live_payload(self) -> dict[str, Any]:
-        """The `ai.jobs` snapshot for the site: open `!ask` turns and queued and running jobs.
+        """The `ai.jobs` snapshot for the site: open `!ask` turns, queued and running jobs, and resumable threads.
 
         A job's `thread_ids` are the conversations it belongs to: the threads of the
         `!ask` sessions that asked for it, or its own session id when nobody did
         (`!aiaudit`). `parent_session_ids` lets the site find the rest from the
-        transcripts. Times are epoch seconds.
+        transcripts. `resumable` maps each thread a follow-up can still continue to
+        the time its window closes, so the page keeps following until then. Times
+        are epoch seconds.
         """
         asks: list[dict[str, str]] = []
         with self._sessions_lock:
@@ -1723,7 +1725,9 @@ class AiHelpService:
                     "started_at": job.started_at,
                 })
         asks.sort(key=lambda a: a["session_id"])
-        return {"asks": asks, "jobs": jobs}
+        resumable = getattr(self, "resumable", None)
+        open_until = resumable.open_until() if resumable is not None else {}
+        return {"asks": asks, "jobs": jobs, "resumable": dict(sorted(open_until.items()))}
 
     async def _publish_live_loop(self) -> None:
         """Publishes `ai.jobs` to the site whenever it changes (checked every `LIVE_PUBLISH_INTERVAL_S`)."""

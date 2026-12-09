@@ -287,6 +287,20 @@ class ResumableStore:
             self._delete_file(tid)
         return sorted(out, key=lambda s: s.finished_at)
 
+    def open_until(self) -> dict[str, float]:
+        """Each thread that can still be resumed, and the wall-clock time its window closes.
+
+        Doesn't load or prune: threads not loaded yet are left out.
+        """
+        if not self.enabled:
+            return {}
+        now = self._clock()
+        with self._lock:
+            return {
+                tid: s.finished_at + self.window
+                for tid, s in self._sessions.items() if not s.expired(now, self.window)
+            }
+
     def has_any(self, channel_key: str, caller_key: str) -> bool:
         """Whether the caller has a live thread in this channel."""
         return bool(self.threads_for(channel_key, caller_key))

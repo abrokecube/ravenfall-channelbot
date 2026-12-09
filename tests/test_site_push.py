@@ -198,6 +198,12 @@ class LivePayload(unittest.TestCase):
         service._sessions_lock = threading.Lock()
         service._session_threads = __import__("collections").OrderedDict()
         service.research_queue = SimpleNamespace(live_jobs=lambda: jobs)
+        from bot.ai_help.resumable import ResumableSession, ResumableStore
+        service.resumable = ResumableStore(None, 1800, clock=lambda: 1000.0)
+        for tid, finished in (("ask000000001", 900.0), ("old000000001", -1000.0)):
+            session = ResumableSession.__new__(ResumableSession)
+            session.thread_id, session.finished_at = tid, finished
+            service.resumable._sessions[tid] = session
         transcript = SimpleNamespace(session_id="ask000000002", header={"thread_id": "ask000000001"})
         session = SimpleNamespace(snapshot_summary=lambda: object())
         service._active_sessions = {("c", "u"): [(session, transcript)]}
@@ -208,6 +214,7 @@ class LivePayload(unittest.TestCase):
         self.assertEqual(payload["jobs"][0]["position"], 0)
         self.assertEqual(payload["jobs"][1]["thread_ids"], ["aud000000001"])
         self.assertEqual(payload["jobs"][1]["parent_session_ids"], [])
+        self.assertEqual(payload["resumable"], {"ask000000001": 2700.0}, "expired threads are left out")
         json.dumps(payload)
 
 

@@ -146,9 +146,9 @@ class SiteCase(AsyncTestCase):
         await self.client.close()
         self.tmp.cleanup()
 
-    def live(self, asks=(), jobs=()):
+    def live(self, asks=(), jobs=(), resumable=None):
         self.store.begin_sync()
-        self.store.put("ai.jobs", "all", {"asks": list(asks), "jobs": list(jobs)})
+        self.store.put("ai.jobs", "all", {"asks": list(asks), "jobs": list(jobs), "resumable": resumable or {}})
         self.store.synced()
 
     async def refreshed(self):
@@ -215,6 +215,7 @@ class Pages(SiteCase):
 
     async def test_finished_render_is_cached(self):
         self.t.write("ask", ASK, START, {"question": "q", "thread_id": ASK}, [], footer(START, 2))
+        self.live()
         await self.refreshed()
         await self.client.get("/s/" + ASK)
         with unittest.mock.patch("web.app.build_view", side_effect=AssertionError("rebuilt")):
@@ -289,6 +290,43 @@ class Live(SiteCase):
         got = await self.events(resp, "status")
         self.assertFalse(got[-1][1]["known"])
         self.assertNotIn("1st", got[-1][1]["status"], "no stale positions")
+
+    async def test_follow_up_turns_show_up_on_the_same_page(self):
+        self.t.write("ask", ASK, START, {"question": "first?", "thread_id": ASK, "turn": 1},
+                     [sent(1.0, "[AI] First answer.")], footer(START, 2))
+        self.live(resumable={ASK: time.time() + 1500})
+        await self.refreshed()
+        page = await (await self.client.get("/s/" + ASK)).text()
+        self.assertIn("live.js", page, "a resumable conversation keeps listening")
+        self.assertIn("[finished]", page)
+        self.assertIn("follow-ups show up here for another 2", page)
+        resp = await self.client.get(f"/s/{ASK}/events")
+        state = await self.events(resp, "state")
+        self.assertTrue(state[-1][1]["waiting"])
+        self.assertFalse(state[-1][1]["live"])
+
+        # The follow-up: a new turn of the same thread, in its own file.
+        later = START + timedelta(minutes=2)
+        path = self.t.write("ask", ASK2, later, {"question": "and then?", "thread_id": ASK, "turn": 2}, [])
+        self.live(asks=[{"session_id": ASK2, "thread_id": ASK}])
+        # The bot may name the turn before the site has indexed its file: it's live at once...
+        got = await self.events(resp, "status")
+        self.assertTrue(got[-1][1]["live"])
+        # ...and its lines follow.
+        got = await self.events(resp, "lines")
+        self.assertIn("and then?", got[-1][1]["html"][-1])
+
+        Transcripts.append(path, sent(1.0, "[AI] Second answer.", later), {"kind": "footer", **footer(later, 2)})
+        self.live(resumable={ASK: time.time() + 1800})
+        got: list[tuple[str, dict]] = []
+        while not (got and got[-1][1]["waiting"]):
+            got += await self.events(resp, "status")
+        self.assertTrue(any("Second answer." in h for n, d in got if n == "lines" for h in d["html"]), got)
+
+        # The window closes: the stream ends.
+        self.live()
+        await self.events(resp, "done")
+        self.assertIsNotNone(self.site.renders.get(ASK, self.site.index, self.site.hub.parse_cache))
 
     async def test_finished_conversation_closes_at_once(self):
         self.t.write("ask", ASK, START, {"question": "q", "thread_id": ASK}, [], footer(START, 2))

@@ -1,5 +1,6 @@
 // Live updates for a conversation page. The page works without this script;
-// it only follows the conversation while it runs. The server sends HTML it has
+// it only follows the conversation while it runs, or while a follow-up can
+// still continue it (a follow-up's turn shows up on the same page). The server sends HTML it has
 // already escaped (the same Markdown subset as the !aisessions paste).
 (function () {
     var main = document.getElementById("conversation");
@@ -25,12 +26,12 @@
     }
 
     function setStatus(data) {
-        var state = !data.live ? "finished" : (data.known ? "live" : "unknown");
+        var state = data.waiting ? "waiting" : (!data.live ? "finished" : (data.known ? "live" : "unknown"));
         status.textContent = data.status || "";
         status.hidden = !data.status;
         status.setAttribute("data-state", state);
-        if (state === "finished") {
-            setBadge("finished", "[finished]");
+        if (state === "finished" || state === "waiting") {
+            setBadge(state, "[finished]");
         } else if (state === "unknown") {
             setBadge("unknown", "[live?]");
         } else {

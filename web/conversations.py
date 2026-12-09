@@ -7,6 +7,10 @@ that someone is watching, however many viewers it has. It checks the
 conversation's files every second (a `stat` each), re-parses only files that
 changed, and sends each viewer what changed: the heading, the lines from the
 first one that differs, and the live status from the bot's `ai.jobs` snapshot.
+
+A finished conversation stays followed while the bot can still resume it (its
+follow-up window, from the snapshot's `resumable`): a follow-up's turn is a new
+file of the same thread, so it streams into the same page.
 """
 
 from __future__ import annotations
@@ -86,6 +90,7 @@ class LiveInfo:
     known: bool  # The bot is connected and has sent its state
     jobs: list[dict[str, Any]] = field(default_factory=list)
     ask_session_ids: set[str] = field(default_factory=set)
+    follow_until: float | None = None  # When the thread's follow-up window closes, if it can be resumed
 
 
 def live_info(store: PushStore, thread_id: str, index: TranscriptIndex) -> LiveInfo:
@@ -96,6 +101,9 @@ def live_info(store: PushStore, thread_id: str, index: TranscriptIndex) -> LiveI
     for ask in payload.get("asks") or ():
         if isinstance(ask, dict) and ask.get("thread_id") == thread_id:
             info.ask_session_ids.add(str(ask.get("session_id")))
+    resumable = payload.get("resumable")
+    if isinstance(resumable, dict) and isinstance(resumable.get(thread_id), (int, float)):
+        info.follow_until = float(resumable[thread_id])
     for job in payload.get("jobs") or ():
         if not isinstance(job, dict):
             continue
@@ -140,20 +148,28 @@ class View:
     title: str
     heading: str  # HTML of the conversation heading
     lines: list[str]  # HTML of each line
-    status: str  # Plain text: running time and queue positions, or "" when finished
-    live: bool  # Still running or queued: keep following
+    status: str  # Plain text: running time and queue positions, the follow-up window, or ""
+    live: bool  # Still running or queued
     known: bool  # Whether the bot's live state is known
     found: bool  # False when there's nothing on disk or queued for this id
     finished_stamp: tuple | None = None
+    waiting: bool = False  # Finished, but a follow-up can still continue it: keep following
+
+    @property
+    def following(self) -> bool:
+        """Whether the page keeps listening for changes."""
+        return self.live or self.waiting
 
     def body_html(self) -> str:
         items = "\n".join(f"<li>{line}</li>" for line in self.lines)
         return f'<h3 id="conv-heading">{self.heading}</h3>\n<ul id="conv-lines">\n{items}\n</ul>'
 
 
-def _status_text(conv: Conversation | None, info: LiveInfo, now: float) -> str:
+def _status_text(conv: Conversation | None, info: LiveInfo, now: float, *, waiting: bool = False) -> str:
     if not info.known:
         return "live status unknown (the bot isn't connected)"
+    if waiting and info.follow_until is not None:
+        return f"finished · follow-ups show up here for another {span_text(info.follow_until - now)}"
     parts: list[str] = []
     if conv is not None and conv.running:
         parts.append(f"running {span_text(now - conv.turn_started)}")
@@ -184,11 +200,16 @@ def build_view(thread_id: str, index: TranscriptIndex, cache: ParseCache, store:
     heading = next((b.html for b in blocks if b.tag == "h3"), "")
     lines = [b.html for b in blocks if b.tag == "li"]
     unfinished = any(f.finished is None for f in files)
-    live = conv.running or bool(info.jobs) or (not info.known and unfinished)
-    stamp = None if live else tuple((p, cache.stamp(p)) for p in paths)
+    # An open turn the bot names counts even before its file is indexed (a follow-up just started).
+    live = conv.running or bool(info.ask_session_ids) or bool(info.jobs) or (not info.known and unfinished)
+    waiting = not live and info.follow_until is not None and info.follow_until > now
+    # Only a conversation the bot says is over (and can't be resumed) is cached as final.
+    final = not live and not waiting and info.known
+    stamp = tuple((p, cache.stamp(p)) for p in paths) if final else None
+    status = _status_text(conv, info, now, waiting=waiting) if live or waiting else ""
     return View(
-        title=title, heading=heading, lines=lines, status=_status_text(conv, info, now) if live else "",
-        live=live, known=info.known, found=True, finished_stamp=stamp,
+        title=title, heading=heading, lines=lines, status=status,
+        live=live, known=info.known, found=True, finished_stamp=stamp, waiting=waiting,
     )
 
 
@@ -226,7 +247,7 @@ Event = tuple[str, dict[str, Any]]
 def state_event(view: View) -> Event:
     return "state", {
         "title": view.title, "heading": view.heading, "lines": view.lines,
-        "status": view.status, "live": view.live, "known": view.known,
+        "status": view.status, "live": view.live, "known": view.known, "waiting": view.waiting,
     }
 
 
@@ -239,8 +260,8 @@ def diff_events(old: View, new: View) -> list[Event]:
         first += 1
     if first < len(old.lines) or first < len(new.lines):
         out.append(("lines", {"from": first, "html": new.lines[first:]}))
-    if (new.status, new.live, new.known) != (old.status, old.live, old.known):
-        out.append(("status", {"status": new.status, "live": new.live, "known": new.known}))
+    if (new.status, new.live, new.known, new.waiting) != (old.status, old.live, old.known, old.waiting):
+        out.append(("status", {"status": new.status, "live": new.live, "known": new.known, "waiting": new.waiting}))
     return out
 
 
@@ -297,7 +318,7 @@ class ConversationWatcher:
             events = diff_events(old, new)
             if events:
                 self._broadcast(events)
-        if not new.live:
+        if not new.following:
             self.done = True
             self._broadcast([("done", {}), None])
 

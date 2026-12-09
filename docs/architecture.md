@@ -252,8 +252,9 @@ lock (`ravenfall-site`) and writes its pid to `site.pid` for the watchdog.
   and a ping when idle. A snapshot is the whole state of one (topic, key), so the site
   keeps the latest per key and a reconnect just resends them. `publish()` never blocks,
   works from any thread or loop, coalesces per key and drops when its queue is full.
-  The first topic is `ai.jobs` (`AiHelpService.live_payload()`: open `!ask` turns and
-  queued and running research and audit jobs, checked for changes every second). When
+  The first topic is `ai.jobs` (`AiHelpService.live_payload()`: open `!ask` turns,
+  queued and running research and audit jobs, and the threads a follow-up can still
+  resume with when their window closes, checked for changes every second). When
   the bot isn't connected the site shows the live state as unknown, not stale.
 - **Transcripts.** The site reads the `!ask` transcripts (`AI_HELP_TRANSCRIPTS_DIR`)
   from disk. `web/index.py` maps thread id → files across every day folder, re-listing
@@ -265,8 +266,12 @@ lock (`ravenfall-site`) and writes its pid to `site.pid` for the watchdog.
 - **Live updates.** `GET /s/<thread_id>/events` is a server-sent event stream. One
   watcher per followed conversation, however many viewers, stats its files every
   second and sends the changed lines, the heading and the queue status; a keepalive
-  goes out every 30 s. The stream closes once the conversation has finished and no job
-  for it is queued. Viewers never cause bot work or game queries.
+  goes out every 30 s. A finished conversation stays followed while the bot can still
+  resume it (`AI_HELP_FOLLOWUP_WINDOW_SECONDS` after its latest reply): a follow-up's
+  turn is a new file of the same thread, so it streams into the same page and the
+  same link. The stream closes once that window is over and no job for it is queued.
+  (A question the router sends to a new session gets its own link.) Viewers never
+  cause bot work or game queries.
 - **Links.** With `SITE_PUBLIC_URL` set, the first message after a code check starts
   ends with ` • Live: rf.borkedcube.moe/s/<thread_id>` (`sessions_hint()`), and
   `!aisessions` and `!aisession` link running conversations. Without it the old
