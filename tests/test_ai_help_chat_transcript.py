@@ -256,9 +256,9 @@ class ConversationTests(unittest.TestCase):
     def test_queued_standalone_audit_shows_before_its_transcript_exists(self) -> None:
         req = LiveRequester("chan1", "town1", "1", "mod1", None)
         live = LiveState(jobs=(LiveJob("aud9", "audit", "fishing", 2, NOW.timestamp(), None, (req,)),))
-        mine = queued_standalone(live, Scope("chan1", "town1", user_id="1", login="mod1"), [])
+        mine = queued_standalone(live, Scope(user_id="1", login="mod1"), [])
         self.assertEqual([j.session_id for j in mine], ["aud9"])
-        self.assertEqual(queued_standalone(live, Scope("chan1", "town1", user_id="2", login="x"), []), [])
+        self.assertEqual(queued_standalone(live, Scope(user_id="2", login="x"), []), [])
 
     def test_scope_since_and_search(self) -> None:
         write_thread(self.dir)
@@ -268,13 +268,13 @@ class ConversationTests(unittest.TestCase):
                                          "channel": "town2"}, [], {"duration_s": 1.0})
         convs = build_conversations(self.index().scan())
         now = NOW.timestamp()
-        everyone = select(convs, Scope("chan1", "town1"), since_s=MAX_LOOKBACK_S, now=now)
-        self.assertEqual([c.owner for c in everyone], ["bob", "alice"], "newest first, this channel only")
-        alice = select(convs, Scope("chan1", "town1", user_id="100", login="alice"), since_s=MAX_LOOKBACK_S, now=now)
+        everyone = select(convs, Scope(), since_s=MAX_LOOKBACK_S, now=now)
+        self.assertEqual([c.owner for c in everyone], ["bob", "alice", "carol"], "newest first, every channel")
+        alice = select(convs, Scope(user_id="100", login="alice"), since_s=MAX_LOOKBACK_S, now=now)
         self.assertEqual([c.owner for c in alice], ["alice"])
-        recent = select(convs, Scope("chan1", "town1"), since_s=3600, now=now)
+        recent = select(convs, Scope(), since_s=3600, now=now)
         self.assertEqual([c.owner for c in recent], ["bob"])
-        found = select(convs, Scope("chan1", "town1"), since_s=MAX_LOOKBACK_S, now=now, search="LEVEL X 25")
+        found = select(convs, Scope(), since_s=MAX_LOOKBACK_S, now=now, search="LEVEL X 25")
         self.assertEqual([c.owner for c in found], ["alice"])
 
     def test_find_by_time(self) -> None:
@@ -335,11 +335,11 @@ class PasteTests(AsyncTestCase):
                                                          "question": "yesterday *bold*"},
                     [sent(1.0, "see https://example.com/x.", T0 - timedelta(days=1))], {"duration_s": 1.0})
             convs = build_conversations(ChatTranscriptIndex(tmp, now=lambda: NOW.timestamp()).scan())
-        title, md = render_paste(convs, channel_name="town1", since=parse_since("7d"), now=NOW.timestamp(),
+        title, md = render_paste(convs, since=parse_since("7d"), now=NOW.timestamp(),
                                  label="Your conversations")
-        self.assertTrue(title.startswith("!ask in town1: last 7 days"))
+        self.assertTrue(title.startswith("!ask conversations: last 7 days"))
         self.assertLess(md.index("## Sunday, Dec 6"), md.index("## Saturday, Dec 5"))
-        self.assertIn("### 14:32 · alice · 5m03s · answered", md)
+        self.assertIn("### 14:32 · alice · #town1 · 5m03s · answered", md)
         self.assertIn('- `14:32:10` ⚙ Started a code check: "Sailing exp formula", waited for it', md)
         self.assertIn("**alice** (follow-up): and for fishing?", md)
         self.assertIn("yesterday \\*bold\\*", md)
@@ -347,10 +347,44 @@ class PasteTests(AsyncTestCase):
         self.assertNotIn("Follow it with", md)
         self.assertNotIn("Thinking...", md)
         self.assertIn(r"**bot:** \[AI\] Fishing is level x 20.", md)
-        _title, capped = render_paste(convs, channel_name="town1", since=parse_since("7d"), now=NOW.timestamp(),
+        _title, capped = render_paste(convs, since=parse_since("7d"), now=NOW.timestamp(),
                                       label="x", char_cap=700)
         self.assertIn("1 older conversation left out (size limit)", capped)
         self.assertNotIn("yesterday", capped)
+
+    def test_conversation_across_channels_is_labelled(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            d = TranscriptDir(Path(tmp))
+            d.write("ask", "m1", T0, {"caller": "alice", "caller_user_id": "100", "question": "my level?",
+                                      "thread_id": "m1", "turn": 1},
+                    [sent(1.0, "[AI] You're level 50.", T0)],
+                    {"duration_s": 1.0, "final_reply": "You're level 50."})
+            turn2 = T0 + timedelta(minutes=2)
+            d.write("ask", "m2", turn2, {"caller": "alice", "caller_user_id": "100", "question": "and here?",
+                                         "thread_id": "m1", "turn": 2, "channel": "town2", "channel_id": "chan2"},
+                    [{"t": 0.5, "kind": "steer", "text": "the dungeon one", "channel": "town2"},
+                     sent(1.0, "[AI] Here you're 60.", turn2, channel="town2")],
+                    {"duration_s": 1.0, "final_reply": "Here you're 60."})
+            d.write("ask", "o1", T0 + timedelta(minutes=10), {"caller": "bob", "caller_user_id": "200",
+                                                             "question": "hi"},
+                    [sent(1.0, "[AI] hello", T0 + timedelta(minutes=10))], {"duration_s": 1.0})
+            convs = build_conversations(ChatTranscriptIndex(tmp, now=lambda: NOW.timestamp()).scan())
+        moved = next(c for c in convs if c.owner == "alice")
+        self.assertEqual(moved.channels, ["town1", "town2"])
+        self.assertTrue(moved.spans_channels)
+        self.assertEqual(
+            [(line.role, line.channel) for line in moved.lines],
+            [("question", "town1"), ("bot", "town1"), ("follow_up", "town2"), ("follow_up", "town2"),
+             ("bot", "town2")],
+        )
+        # Both channels' conversations show up wherever the history is read.
+        self.assertEqual(select(convs, Scope(), since_s=MAX_LOOKBACK_S, now=NOW.timestamp()), convs)
+        _title, md = render_paste(convs, since=parse_since("7d"), now=NOW.timestamp(), label="All conversations")
+        self.assertIn("### 14:32 · alice · #town1, #town2 · ", md)
+        self.assertIn("`14:32:06` \[#town1\] **bot:**", md)
+        self.assertIn("`14:34:06` \[#town2\] **bot:**", md)
+        self.assertIn("### 14:42 · bob · #town1 · ", md)
+        self.assertNotIn("\[#town1\] **bob", md, "one-channel conversations aren't labelled")
 
     async def test_paste_cache_uploads_once(self) -> None:
         upload = mock.AsyncMock(side_effect=["https://bin/1", "https://bin/2"])
@@ -477,7 +511,7 @@ class CommandTests(AsyncTestCase):
     async def test_mod_all_and_since(self) -> None:
         replies = await self.dispatch("!aisessions --all --since=30d", user="mod1", user_id="1",
                                       roles={UserRole.MODERATOR})
-        self.assertEqual(replies, ["All !ask conversations here, last 7 days (UTC, 7 days max): https://bin/1"])
+        self.assertEqual(replies, ["All !ask conversations, last 7 days (UTC, 7 days max): https://bin/1"])
         self.assertIn("hello bob", self.uploads[0][1])
         self.assertIn("how does sailing exp work?", self.uploads[0][1])
         replies = await self.dispatch("!aisessions --since=soon")
@@ -571,7 +605,7 @@ class LiveLinkTests(AsyncTestCase):
                     {"finished_at": iso(NOW - timedelta(minutes=8)), "duration_s": 60.0})
             files = ChatTranscriptIndex(tmp, now=lambda: NOW.timestamp()).scan()
         convs = build_conversations(files, LiveState(ask_session_ids=frozenset({LIVE_THREAD})))
-        _title, md = render_paste(convs, channel_name="town1", since=parse_since(None), now=NOW.timestamp(),
+        _title, md = render_paste(convs, since=parse_since(None), now=NOW.timestamp(),
                                   label="All")
         self.assertEqual(md.count("Live: <https://rf.example/s/"), 1)
         self.assertIn("Live: <https://rf.example/s/a1b2c3d4e5f6>", md)

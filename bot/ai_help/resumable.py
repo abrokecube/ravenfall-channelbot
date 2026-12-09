@@ -43,9 +43,11 @@ class ResumableSession:
 
     Attributes:
         thread_id: The thread's id (the first turn's session id).
-        channel_key: The channel part of the service's session key.
-        caller_key: The caller part of the service's session key.
-        channel_name: The channel's name, for logs.
+        channel_key: The channel the thread was last active in (its id, or name
+            without one), updated on each save. Threads belong to the caller,
+            so a follow-up from any channel can resume them.
+        caller_key: The service's session key (the caller).
+        channel_name: That channel's name, for the router and logs.
         caller_username: The caller's login, for logs.
         turn: The number of the latest turn (1 after the first).
         finished_at: Wall-clock time the latest turn answered.
@@ -119,6 +121,7 @@ class ResumableSession:
             can_steer=False,
             state="finished",
             last_reply=reply,
+            channel_name=self.channel_name,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -264,12 +267,11 @@ class ResumableStore:
             self._delete_file(tid)
         return len(expired)
 
-    def threads_for(self, channel_key: str, caller_key: str) -> list[ResumableSession]:
-        """A caller's live threads in one channel, oldest reply first (not copies).
+    def threads_for(self, caller_key: str) -> list[ResumableSession]:
+        """A caller's live threads in every channel, oldest reply first (not copies).
 
         Args:
-            channel_key: The channel part of the session key.
-            caller_key: The caller part of the session key.
+            caller_key: The service's session key (the caller).
 
         Returns:
             The threads; treat them as read-only.
@@ -279,10 +281,7 @@ class ResumableStore:
         with self._lock:
             __ = self._load_locked()
             expired = self._prune_locked()
-            out = [
-                s for s in self._sessions.values()
-                if s.channel_key == channel_key and s.caller_key == caller_key
-            ]
+            out = [s for s in self._sessions.values() if s.caller_key == caller_key]
         for tid in expired:
             self._delete_file(tid)
         return sorted(out, key=lambda s: s.finished_at)
@@ -301,9 +300,9 @@ class ResumableStore:
                 for tid, s in self._sessions.items() if not s.expired(now, self.window)
             }
 
-    def has_any(self, channel_key: str, caller_key: str) -> bool:
-        """Whether the caller has a live thread in this channel."""
-        return bool(self.threads_for(channel_key, caller_key))
+    def has_any(self, caller_key: str) -> bool:
+        """Whether the caller has a live thread in any channel."""
+        return bool(self.threads_for(caller_key))
 
     def get_copy(self, thread_id: str) -> ResumableSession | None:
         """A deep copy of one live thread, safe to change, or None.

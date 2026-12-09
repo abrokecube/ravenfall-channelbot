@@ -42,6 +42,11 @@ class AskContext:
     message_id: str | None = None
     is_trusted: bool = False
 
+    @property
+    def channel_key(self) -> str:
+        """The channel's id, or its name when there's no id."""
+        return str(self.channel_id or self.channel_name)
+
     def as_metadata(self) -> dict[str, Any]:
         """The fields the agents see, without the message id."""
         return {
@@ -242,13 +247,29 @@ class Requester:
     parent_session_id: str | None = None
 
 
+def channel_changed(before: AskContext, after: AskContext) -> bool:
+    """Whether `after` was asked in a different channel than `before`."""
+    if before.channel_id and after.channel_id:
+        return str(before.channel_id) != str(after.channel_id)
+    return before.channel_name.lower() != after.channel_name.lower()
+
+
 @dataclass(frozen=True)
 class SteerMessage:
-    """One follow-up or clarification steered into an active `!ask` session."""
+    """One follow-up or clarification steered into an active `!ask` session.
+
+    Attributes:
+        text: The caller's untrusted text.
+        message_id: Its Twitch message id, if any.
+        received_at: Monotonic time it arrived.
+        note: A trusted note from the bot that goes with it (the conversation
+            moved to another channel), or None.
+    """
 
     text: str
     message_id: str | None = None
     received_at: float = 0.0
+    note: str | None = None
 
 
 @dataclass(frozen=True)
@@ -266,6 +287,7 @@ class ActiveSessionSummary:
             age is the time since its latest reply).
         active_children: Compact descriptions of this session's live subagents.
         last_reply: For a finished thread, the start of its latest reply.
+        channel_name: The channel the session was last active in.
     """
 
     session_id: str
@@ -276,6 +298,7 @@ class ActiveSessionSummary:
     state: str = "working"
     active_children: tuple[str, ...] = ()
     last_reply: str = ""
+    channel_name: str = ""
 
 
 @dataclass(frozen=True)
@@ -334,6 +357,8 @@ class AskSession:
         max_steers: int = 3,
     ):
         self.initial_ctx = ctx
+        # The newest message's context: a follow-up from another channel moves the session there.
+        self._latest_ctx = ctx
         self.initial_question = initial_question
         self.session_id = session_id or uuid.uuid4().hex[:8]
         self.started_at = time.monotonic()
@@ -378,6 +403,7 @@ class AskSession:
                 can_steer=self.steer_count < self.max_steers,
                 state=self.state,
                 active_children=children,
+                channel_name=self._latest_ctx.channel_name,
             )
 
     def bind_loop(self) -> None:
@@ -395,6 +421,8 @@ class AskSession:
         *,
         message_id: str | None = None,
         reply_fn: Callable[[str], Awaitable[None]] | None = None,
+        ctx: AskContext | None = None,
+        note: str | None = None,
     ) -> SteerStatus:
         """Queue a steering message into this session if it is still open.
 
@@ -402,6 +430,9 @@ class AskSession:
             text: The caller's new follow-up/clarification text.
             message_id: Twitch message id of the new `!ask`, if any.
             reply_fn: Reply coroutine for the new message, if any.
+            ctx: The new message's context. One from another channel moves the
+                session there: its updates and answer go to that channel.
+            note: A trusted note delivered with the steer, or None.
 
         Returns:
             `"steered"`, `"closing"`, or `"limit_reached"`.
@@ -411,9 +442,13 @@ class AskSession:
                 return "closing"
             if self.steer_count >= self.max_steers:
                 return "limit_reached"
-            self._inbox.append(SteerMessage(text=text, message_id=message_id, received_at=time.monotonic()))
+            self._inbox.append(SteerMessage(
+                text=text, message_id=message_id, received_at=time.monotonic(), note=note,
+            ))
             self._steered_texts.append(text)
             self.steer_count += 1
+            if ctx is not None:
+                self._latest_ctx = ctx
             if message_id is not None:
                 self.latest_message_id = message_id
             if reply_fn is not None:
@@ -461,12 +496,13 @@ class AskSession:
         __ = await event.wait()
 
     def latest_context(self) -> AskContext:
-        """Return the caller context updated with the newest message id."""
+        """Return the newest message's caller context (its channel and message id)."""
         with self._lock:
             msg_id = self.latest_message_id
-        if msg_id == self.initial_ctx.message_id:
-            return self.initial_ctx
-        return replace(self.initial_ctx, message_id=msg_id)
+            ctx = self._latest_ctx
+        if msg_id == ctx.message_id:
+            return ctx
+        return replace(ctx, message_id=msg_id)
 
     # Chat lines sent for this session
 
@@ -480,6 +516,10 @@ class AskSession:
             return
         record = {"text": text, "at": datetime.now(UTC).isoformat()}
         with self._lock:
+            # Lines go to the newest message's channel; the paste labels a line sent
+            # after a follow-up from another channel moved the session.
+            if self._latest_ctx is not self.initial_ctx and channel_changed(self.initial_ctx, self._latest_ctx):
+                record["channel"] = self._latest_ctx.channel_name
             transcript = self.transcript
             if transcript is None:
                 self._pending_chat.append(record)

@@ -163,21 +163,21 @@ class RichDigestTests(AsyncTestCase):
         out = await store.read_session(old.session_id, CTX_ALICE)
         self.assertEqual(out["subagents"][0]["summary"], "Dragon pick.")
         self.assertNotIn("runs", out["subagents"][0])
-        self.assertEqual(len(await store.list_sessions("100", "town1", query="mining")), 1)
+        self.assertEqual(len(await store.list_sessions(query="mining")), 1)
 
     async def test_search_finds_a_word_only_in_a_run_answer(self) -> None:
         store = SessionHistoryStore(None)
         digest = make_digest(subagents=[rich_subagent(answer="Alice holds 3 teleport scrolls.")])
         __ = store.record(digest)
-        found = await store.list_sessions("100", "town1", query="teleport")
+        found = await store.list_sessions(query="teleport")
         self.assertEqual([s["session_id"] for s in found], [digest.session_id])
 
         private = make_digest(has_private_caller_data=True,
                               subagents=[rich_subagent(answer="Alice holds 7 raid scrolls.")])
         __ = store.record(private)
-        self.assertEqual(await store.list_sessions("100", "town1", query="raid scrolls", reader_user_id="2002"), [],
+        self.assertEqual(await store.list_sessions(query="raid scrolls", reader_user_id="2002"), [],
                          "other viewers can't probe a private run answer")
-        self.assertEqual(len(await store.list_sessions("100", "town1", query="raid scrolls", reader_user_id="1001")), 1)
+        self.assertEqual(len(await store.list_sessions(query="raid scrolls", reader_user_id="1001")), 1)
 
     async def test_session_read_shows_run_ages_and_can_skip_children(self) -> None:
         store = SessionHistoryStore(None)
@@ -201,9 +201,9 @@ class RichDigestTests(AsyncTestCase):
     async def test_recent_sessions_reply_is_redacted_for_other_viewers(self) -> None:
         store = SessionHistoryStore(None)
         __ = store.record(make_digest(has_private_caller_data=True, final_reply="You have 12,345 credits. " * 10))
-        alice = (await store.recent_sessions("100", "town1", "1001"))[0]
+        alice = (await store.recent_sessions("1001"))[0]
         self.assertEqual(alice["reply"], " ".join(("You have 12,345 credits. " * 10).split()))
-        bob = (await store.recent_sessions("100", "town1", "2002"))[0]
+        bob = (await store.recent_sessions("2002"))[0]
         self.assertEqual(bob["reply"], REDACTED_PRIVATE_NOTE)
 
 
@@ -220,33 +220,52 @@ class StoreBufferTests(AsyncTestCase):
         __ = store.record(make_digest(question="dungeon loot", document_title=None, document_content=None,
                                        paste_url=None, subagents=[], final_reply="3 rolls per boss."))
 
-        all_sessions = await store.list_sessions("100", "town1")
+        all_sessions = await store.list_sessions()
         self.assertEqual(len(all_sessions), 3)
         self.assertEqual(all_sessions[0]["question"], "dungeon loot", "newest first")
 
-        mining = await store.list_sessions("100", "town1", query="mining")
+        mining = await store.list_sessions(query="mining")
         self.assertEqual(len(mining), 1)
         self.assertEqual(mining[0]["question"], "best mining gear?")
         self.assertTrue(mining[0]["has_document"])
         self.assertEqual(mining[0]["document_title"], "Mining Gear")
 
-        bobs = await store.list_sessions("100", "town1", caller="bob")
+        bobs = await store.list_sessions(caller="bob")
         self.assertEqual([s["caller"] for s in bobs], ["bob"])
-        self.assertEqual(len(await store.list_sessions("100", "town1", limit=2)), 2)
+        self.assertEqual(len(await store.list_sessions(limit=2)), 2)
 
-        # Other channels see nothing.
-        self.assertEqual(await store.list_sessions("200", "town2"), [])
-        with self.assertRaises(ToolError):
-            __ = await store.read_session(
-                all_sessions[0]["session_id"], ctx_for("bob", "2002", channel="town2", cid="200"),
-            )
+        # Every channel's sessions are visible, each with its channel.
+        self.assertEqual({s["channel"] for s in all_sessions}, {"#town1"})
+        out = await store.read_session(
+            all_sessions[0]["session_id"], ctx_for("bob", "2002", channel="town2", cid="200"),
+        )
+        self.assertEqual(out["channel"], "#town1")
+        self.assertEqual(out["question"], "dungeon loot")
+
+    async def test_sessions_of_other_channels_are_listed_with_their_channel(self) -> None:
+        store = SessionHistoryStore(None)
+        earlier = (datetime.now(UTC) - timedelta(minutes=1)).isoformat()
+        __ = store.record(make_digest(question="asked in town1", finished_at=earlier))
+        __ = store.record(make_digest(question="asked in town2", channel_name="town2", channel_id="200"))
+        listed = await store.list_sessions()
+        self.assertEqual(
+            [(s["question"], s["channel"]) for s in listed],
+            [("asked in town2", "#town2"), ("asked in town1", "#town1")],
+        )
+        recent = await store.recent_sessions("1001")
+        self.assertEqual({r["channel"] for r in recent}, {"#town1", "#town2"})
+        tools = {t.name: t for t in make_session_history_tools(store, CTX_ALICE)}
+        result = await tools["session_list"].handler()
+        self.assertEqual([s["channel"] for s in result["sessions"]], ["#town2", "#town1"])
+        read = await tools["session_read"].handler(session_id=listed[0]["session_id"])
+        self.assertEqual(read["channel"], "#town2")
 
     async def test_recent_sessions_prefers_callers_own(self) -> None:
         store = SessionHistoryStore(None)
         __ = store.record(make_digest(question="bob asks", caller_username="bob", caller_user_id="2002"))
         __ = store.record(make_digest(question="alice asks"))
         __ = store.record(make_digest(question="alice asks again"))
-        recent = await store.recent_sessions("100", "town1", "1001")
+        recent = await store.recent_sessions("1001")
         self.assertEqual(len(recent), 3)
         self.assertEqual(recent[0]["question"], "alice asks again", "caller's own sessions come first")
         self.assertEqual(recent[1]["question"], "alice asks")
@@ -260,7 +279,7 @@ class StoreBufferTests(AsyncTestCase):
         __ = store.record(make_digest(finished_at=datetime.now(UTC).isoformat()))
         stale = (datetime.now(UTC) - timedelta(hours=3)).isoformat()
         __ = store.record(make_digest(question="stale question", finished_at=stale))
-        recent = await store.recent_sessions("100", "town1", "1001", max_age_s=7200)
+        recent = await store.recent_sessions("1001", max_age_s=7200)
         self.assertEqual([r["question"] for r in recent], ["best mining gear?"])
 
     async def test_read_session_full_digest_with_paginated_document(self) -> None:
@@ -293,14 +312,14 @@ class StoreBufferTests(AsyncTestCase):
         )
         __ = store.record(digest)
         # Other viewers cannot see or query-probe the private reply via session_list.
-        bob_list = await store.list_sessions("100", "town1", reader_user_id=CTX_BOB.caller_user_id)
+        bob_list = await store.list_sessions(reader_user_id=CTX_BOB.caller_user_id)
         self.assertEqual(bob_list[0]["reply"], REDACTED_PRIVATE_NOTE)
         self.assertEqual(
-            await store.list_sessions("100", "town1", query="12,345", reader_user_id=CTX_BOB.caller_user_id),
+            await store.list_sessions(query="12,345", reader_user_id=CTX_BOB.caller_user_id),
             [],
         )
         # Original caller still sees everything.
-        alice_list = await store.list_sessions("100", "town1", query="12,345", reader_user_id=CTX_ALICE.caller_user_id)
+        alice_list = await store.list_sessions(query="12,345", reader_user_id=CTX_ALICE.caller_user_id)
         self.assertEqual(len(alice_list), 1)
 
         bob_view = await store.read_session(digest.session_id, CTX_BOB)
@@ -321,7 +340,7 @@ class StoreBufferTests(AsyncTestCase):
         with store._lock:
             buffered = len(store._hot["100"])
         self.assertEqual(buffered, MAX_HOT_SESSIONS_PER_CHANNEL)
-        listed = await store.list_sessions("100", "town1")
+        listed = await store.list_sessions()
         self.assertEqual(listed[0]["question"], f"question {MAX_HOT_SESSIONS_PER_CHANNEL + 4}")
 
 
@@ -355,7 +374,7 @@ class DiskBackfillTests(AsyncTestCase):
         await transcript.close("Dragon Pick.")
 
         fresh = SessionHistoryStore(self.base / "logs")
-        listed = await fresh.list_sessions("100", "town1")
+        listed = await fresh.list_sessions()
         self.assertEqual(len(listed), 1)
         self.assertEqual(listed[0]["session_id"], transcript.session_id)
         out = await fresh.read_session(transcript.session_id, CTX_ALICE)
@@ -379,7 +398,7 @@ class DiskBackfillTests(AsyncTestCase):
 
         fresh = SessionHistoryStore(self.base / "logs")
         __ = fresh.record(make_digest(question="newer hot question", caller_username="bob", caller_user_id="2002"))
-        recent = await fresh.recent_sessions("100", "town1", "2002")
+        recent = await fresh.recent_sessions("2002")
         self.assertEqual([r["question"] for r in recent], ["newer hot question", "best mining gear?"])
         self.assertEqual(recent[1]["session_id"], transcript.session_id)
         self.assertEqual(recent[1]["reply"], "Dragon Pick.")
@@ -401,7 +420,7 @@ class DiskBackfillTests(AsyncTestCase):
         __ = path.write_text("\n".join(json.dumps(r) for r in records), encoding="utf-8")
 
         store = SessionHistoryStore(self.base / "logs")
-        listed = await store.list_sessions("100", "town1")
+        listed = await store.list_sessions()
         self.assertEqual([s["session_id"] for s in listed], ["legacy1"])
         out = await store.read_session("legacy1", CTX_ALICE)
         self.assertEqual(out["question"], "old mining question")
@@ -424,11 +443,11 @@ class DiskBackfillTests(AsyncTestCase):
             encoding="utf-8",
         )
         store = SessionHistoryStore(self.base / "logs", lookback_days=7)
-        self.assertEqual(await store.list_sessions("100", "town1"), [])
+        self.assertEqual(await store.list_sessions(), [])
 
 
 class SessionToolsTests(AsyncTestCase):
-    async def test_session_list_and_read_tools_are_channel_scoped(self) -> None:
+    async def test_session_list_and_read_tools_cover_every_channel(self) -> None:
         store = SessionHistoryStore(None)
         mine = make_digest(question="my mining gear question")
         other_channel = make_digest(question="other channel", channel_name="town9", channel_id="900")
@@ -438,11 +457,15 @@ class SessionToolsTests(AsyncTestCase):
 
         tools = {t.name: t for t in make_session_history_tools(store, CTX_ALICE)}
         listed = await tools["session_list"].handler()
-        self.assertEqual(listed["count"], 2)
-        self.assertNotIn(other_channel.session_id, [s["session_id"] for s in listed["sessions"]])
+        self.assertEqual(listed["count"], 3)
+        by_id = {s["session_id"]: s for s in listed["sessions"]}
+        self.assertEqual(by_id[other_channel.session_id]["channel"], "#town9")
 
         mine_only = await tools["session_list"].handler(caller="me")
-        self.assertEqual([s["caller"] for s in mine_only["sessions"]], ["alice"])
+        self.assertEqual([s["caller"] for s in mine_only["sessions"]], ["alice", "alice"])
+
+        read_other = await tools["session_read"].handler(session_id=other_channel.session_id)
+        self.assertEqual(read_other["channel"], "#town9")
 
         hits = await tools["session_list"].handler(query="fishing")
         self.assertEqual([s["caller"] for s in hits["sessions"]], ["bob"])
@@ -524,7 +547,7 @@ class ServiceHistoryIntegrationTests(AsyncTestCase):
         self.assertEqual(first.reply, "Full mining gear table: https://bin.example/doc1")
 
         # The digest is in the hot store and in the transcript before the footer.
-        listed = await self.service.session_history.list_sessions("100", "town1")
+        listed = await self.service.session_history.list_sessions()
         self.assertEqual(len(listed), 1)
         self.assertEqual(listed[0]["session_id"], first.session_id)
         self.assertTrue(listed[0]["has_document"])
@@ -561,11 +584,11 @@ class ServiceHistoryIntegrationTests(AsyncTestCase):
         self.assertEqual(read_result["document_title"], "Mining Gear")
         self.assertIn("| Dragon Pick | +15% |", read_result["document"]["content"])
 
-        # Both sessions are now listed, newest first, and other channels still see nothing.
-        listed = await self.service.session_history.list_sessions("100", "town1")
+        # Both sessions are now listed, newest first, with their channel.
+        listed = await self.service.session_history.list_sessions()
         self.assertEqual(len(listed), 2)
         self.assertEqual(listed[0]["session_id"], second.session_id)
-        self.assertEqual(await self.service.session_history.list_sessions("900", "town9"), [])
+        self.assertEqual(listed[0]["channel"], "#town1")
 
     async def test_private_credit_session_is_redacted_for_other_viewers(self) -> None:
         engine = create_async_engine("sqlite+aiosqlite://", poolclass=StaticPool)
@@ -605,7 +628,7 @@ class ServiceHistoryIntegrationTests(AsyncTestCase):
         await engine.dispose()
         self.assertEqual(first.reply, "You have 12,345 credits.")
 
-        listed = await self.service.session_history.list_sessions("100", "town1")
+        listed = await self.service.session_history.list_sessions()
         self.assertEqual(len(listed), 1)
         bob_tools = make_session_history_tools(self.service.session_history, CTX_BOB)
         bob_view = await bob_tools[1].handler(session_id=first.session_id)

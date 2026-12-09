@@ -311,13 +311,16 @@ class ChatLine:
     """One line of a conversation.
 
     `role` is `question` (the line that opened the conversation or a turn),
-    `follow_up`, `bot` or `tools` (a described run of tool calls).
+    `follow_up`, `bot` or `tools` (a described run of tool calls). `channel` is
+    the channel it was posted in (a conversation can move between channels),
+    empty for tool runs and when unknown.
     """
 
     at: float
     role: str
     who: str
     text: str
+    channel: str = ""
 
 
 @dataclass
@@ -433,10 +436,14 @@ def parse_session_file(path: Path) -> SessionFile | None:
     def at_of(record: dict[str, Any]) -> float:
         return started + float(record.get("t") or 0.0)
 
+    def channel_of(record: dict[str, Any]) -> str:
+        # Lines record their channel when a follow-up moved the turn to another one.
+        return str(record.get("channel") or out.channel_name)
+
     def take_update(record: dict[str, Any]) -> None:
         text = str(record.get("text") or "")
         if text:
-            out.updates.append(ChatLine(at_of(record), "bot", "", text))
+            out.updates.append(ChatLine(at_of(record), "bot", "", text, channel_of(record)))
 
     for record in records[1:]:
         kind = record.get("kind")
@@ -445,7 +452,7 @@ def parse_session_file(path: Path) -> SessionFile | None:
             if text and text.strip() not in PLACEHOLDER_REPLIES:
                 at = _epoch(record.get("at")) or at_of(record)
                 parent = str(record["parent_session_id"]) if record.get("parent_session_id") else None
-                out.sent.append((ChatLine(at, "bot", "", text), parent))
+                out.sent.append((ChatLine(at, "bot", "", text, channel_of(record)), parent))
         elif kind == "subagent_spawn":
             task_id, title = str(record.get("task_id") or ""), str(record.get("title") or "").strip()
             if task_id and title:
@@ -462,7 +469,7 @@ def parse_session_file(path: Path) -> SessionFile | None:
         elif kind == "steer":
             text = str(record.get("text") or "")
             if text:
-                out.steers.append(ChatLine(at_of(record), "follow_up", caller, text))
+                out.steers.append(ChatLine(at_of(record), "follow_up", caller, text, channel_of(record)))
         elif kind in UPDATE_KINDS:
             take_update(record)
         elif kind == "tool_start":
@@ -629,7 +636,11 @@ class LiveState:
 
 @dataclass
 class Conversation:
-    """One `!ask` thread or standalone audit, with the lines chat saw."""
+    """One `!ask` thread or standalone audit, with the lines chat saw.
+
+    `channel_id` and `channel_name` are where it started; `channels` lists every
+    channel it was in, in order (a follow-up can come from another channel).
+    """
 
     key: str
     channel_id: str
@@ -644,6 +655,11 @@ class Conversation:
     outcome: str = "answered"
     turn_started: float = 0.0
     jobs: list[LiveJob] = field(default_factory=list)
+    channels: list[str] = field(default_factory=list)
+
+    @property
+    def spans_channels(self) -> bool:
+        return len(self.channels) > 1
 
     @property
     def last(self) -> float:
@@ -662,21 +678,18 @@ class Conversation:
 
 @dataclass(frozen=True)
 class Scope:
-    """Whose conversations to show, in one channel. No user means everyone's."""
+    """Whose conversations to show, in every channel. No user means everyone's.
 
-    channel_id: str
-    channel_name: str
+    A chatter's conversations follow them across the bot's channels, so the
+    history commands show all of them wherever they're used.
+    """
+
     user_id: str | None = None
     login: str | None = None
 
     @property
     def everyone(self) -> bool:
         return self.user_id is None and self.login is None
-
-    def in_channel(self, channel_id: str, channel_name: str) -> bool:
-        if channel_id and self.channel_id:
-            return str(channel_id) == str(self.channel_id)
-        return bool(channel_name) and channel_name.lower() == self.channel_name.lower()
 
     def owns(self, user_id: str | None, login: str) -> bool:
         if self.everyone:
@@ -686,7 +699,7 @@ class Scope:
         return bool(self.login) and bool(login) and login.lower() == str(self.login).lower()
 
     def matches(self, conv: Conversation) -> bool:
-        return self.in_channel(conv.channel_id, conv.channel_name) and self.owns(conv.owner_id, conv.owner)
+        return self.owns(conv.owner_id, conv.owner)
 
 
 def build_conversations(files: Iterable[SessionFile], live: LiveState | None = None) -> list[Conversation]:
@@ -739,7 +752,7 @@ def build_conversations(files: Iterable[SessionFile], live: LiveState | None = N
         )
         conv.children.append(f)
         command = "!aiaudit " if f.trigger == "audit" else ""
-        conv.lines.append(ChatLine(conv.start, "question", f.caller, command + f.question))
+        conv.lines.append(ChatLine(conv.start, "question", f.caller, command + f.question, f.channel_name))
         conv.lines.extend(own_lines)
         convs[conv.key] = conv
     live_ids = live.live_ids()
@@ -748,6 +761,7 @@ def build_conversations(files: Iterable[SessionFile], live: LiveState | None = N
             _ask_lines(conv)
         conv.lines.extend(routed.get(conv.key, ()))
         conv.lines.sort(key=lambda line: line.at)
+        conv.channels = _channels_of(conv)
         _add_tool_runs(conv, starts)
         conv.running = bool(conv.session_ids & live_ids)
         conv.jobs = [
@@ -769,16 +783,30 @@ def build_conversations(files: Iterable[SessionFile], live: LiveState | None = N
     return sorted(convs.values(), key=lambda c: c.start, reverse=True)
 
 
+def _channels_of(conv: Conversation) -> list[str]:
+    """Every channel `conv` was in, in the order it got there (each turn's own channel too)."""
+    seen: dict[str, None] = {}
+    for f in conv.sessions or conv.children[:1]:
+        if f.channel_name:
+            seen.setdefault(f.channel_name.lstrip("#").lower(), None)
+    for line in conv.lines:
+        if line.channel:
+            seen.setdefault(line.channel.lstrip("#").lower(), None)
+    return list(seen)
+
+
 def _ask_lines(conv: Conversation) -> None:
     for i, f in enumerate(conv.sessions):
-        conv.lines.append(ChatLine(f.started, "question" if i == 0 else "follow_up", f.caller, f.question))
+        conv.lines.append(ChatLine(
+            f.started, "question" if i == 0 else "follow_up", f.caller, f.question, f.channel_name,
+        ))
         conv.lines.extend(f.steers)
         if f.sent:
             conv.lines.extend(line for line, _parent in f.sent)
         else:
             conv.lines.extend(f.updates)
             if f.final_reply and f.finished is not None:
-                conv.lines.append(ChatLine(f.finished, "bot", "", f.final_reply))
+                conv.lines.append(ChatLine(f.finished, "bot", "", f.final_reply, f.channel_name))
 
 
 def _add_tool_runs(conv: Conversation, starts: dict[str, float]) -> None:
@@ -1191,9 +1219,18 @@ def md_line_text(text: str) -> str:
     return "".join(out)
 
 
+def channel_tag(channel: str) -> str:
+    """`#name`."""
+    return "#" + channel.lstrip("#").lower()
+
+
 def conversation_heading(conv: Conversation, now: float) -> str:
     span = (now - conv.start) if conv.running else (conv.last - conv.start)
-    return f"### {clock(conv.start)} · {md_escape(conv.owner or 'someone')} · {span_text(span)} · {conv.outcome}"
+    where = f" · {md_escape(', '.join(channel_tag(c) for c in conv.channels))}" if conv.channels else ""
+    return (
+        f"### {clock(conv.start)} · {md_escape(conv.owner or 'someone')}{where} · "
+        f"{span_text(span)} · {conv.outcome}"
+    )
 
 
 def render_conversation(conv: Conversation, now: float, *, live_links: bool = True) -> str:
@@ -1204,6 +1241,9 @@ def render_conversation(conv: Conversation, now: float, *, live_links: bool = Tr
         lines += [f"Live: <{url}>", ""]
     for line in conv.lines:
         stamp = f"`{clock(line.at, seconds=True)}`"
+        # A conversation that moved between channels labels each chat line with its channel.
+        if conv.spans_channels and line.role != "tools" and line.channel:
+            stamp += f" {md_escape('[' + channel_tag(line.channel) + ']')}"
         if line.role == "tools":
             lines.append(f"- {stamp} ⚙ {md_escape(line.text)}")
         elif line.role == "bot":
@@ -1235,7 +1275,7 @@ def select(
 
 def scope_label(scope: Scope, viewer_login: str) -> str:
     if scope.everyone:
-        return "All conversations here"
+        return "All conversations"
     if scope.login and scope.login.lower() == viewer_login.lower():
         return "Your conversations"
     return f"{scope.login}'s conversations"
@@ -1244,17 +1284,16 @@ def scope_label(scope: Scope, viewer_login: str) -> str:
 def render_paste(
     convs: list[Conversation],
     *,
-    channel_name: str,
     since: SinceResult,
     now: float,
     label: str,
     search: str | None = None,
     char_cap: int = PASTE_CHAR_CAP,
 ) -> tuple[str, str]:
-    """The paste of `convs` (newest first, grouped by UTC day): its title and Markdown."""
+    """The paste of `convs` (newest first, grouped by UTC day), from every channel: its title and Markdown."""
     start = now - since.seconds
     window = f"{day_label(start)} {clock(start)} – {day_label(now)} {clock(now)} (UTC)"
-    title = f"!ask in {channel_name}: {last_range_text(since.seconds)}, {window}"
+    title = f"!ask conversations: {last_range_text(since.seconds)}, {window}"
     head = [f"# {md_escape(title)}", "", md_escape(label) + (f" · search: \"{md_escape(_flat(search))}\"" if _flat(search) else ""), ""]
     if since.clamped:
         head += ["Only the last 7 days are kept.", ""]
@@ -1367,7 +1406,7 @@ def queued_standalone(live: LiveState, scope: Scope, convs: list[Conversation]) 
         if job.session_id in known or job.position == 0:
             continue
         if any(
-            not r.parent_session_id and scope.in_channel(r.channel_id, r.channel_name) and scope.owns(r.user_id, r.login)
+            not r.parent_session_id and scope.owns(r.user_id, r.login)
             for r in job.requesters
         ):
             out.append(job)

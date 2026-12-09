@@ -8,6 +8,7 @@ import json
 import tempfile
 import time
 import unittest
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -32,6 +33,7 @@ from bot.ai_help.document import DOCUMENT_URL_PLACEHOLDER, DraftDocument, finali
 from bot.ai_help.history import ChatEntry
 from bot.ai_help.invalidator import Invalidator
 from bot.ai_help.kb import KBStore, dump_note
+from bot.ai_help.memory import MemoryEntry
 from bot.ai_help.orchestrator import (
     OPENING_REMINDER_PROMPT,
     ORCHESTRATOR_CACHE_KEY,
@@ -54,11 +56,16 @@ from tests.ai_help_fakes import ScriptedClient, calls, text
 from tests.async_case import AsyncTestCase
 
 
-def ctx_for(user: str = "alice", user_id: str = "1001", msg: str = "m1") -> AskContext:
+def ctx_for(
+    user: str = "alice", user_id: str = "1001", msg: str = "m1", channel: tuple[str, str] = ("town1", "100"),
+) -> AskContext:
     return AskContext(
         caller_username=user, caller_user_id=user_id, caller_role="user",
-        channel_name="town1", channel_id="100", is_managed_town=True, message_id=msg,
+        channel_name=channel[0], channel_id=channel[1], is_managed_town=True, message_id=msg,
     )
+
+
+TOWN2 = ("town2", "200")
 
 
 def big_text(content: str, prompt_tokens: int) -> Completion:
@@ -530,7 +537,7 @@ class ResumableStoreTests(AsyncTestCase):
         self.assertEqual(list(self.dir.glob("*.tmp")), [])
         reloaded = self.store()
         self.assertEqual(reloaded.load(), 1)
-        [back] = reloaded.threads_for("100", "1001")
+        [back] = reloaded.threads_for("1001")
         self.assertEqual(json.dumps(back.messages), json.dumps(thread.messages))
         self.assertEqual(back.compaction_count, 1)
         self.assertEqual(back.prompt_tokens, 100)
@@ -550,20 +557,20 @@ class ResumableStoreTests(AsyncTestCase):
         store = self.store()
         store.put(saved_thread("t1", finished_at=self.now))
         self.assertTrue(store.persist("t1"))
-        self.assertTrue(store.has_any("100", "1001"))
+        self.assertTrue(store.has_any("1001"))
         self.now += 1801
-        self.assertFalse(store.has_any("100", "1001"))
+        self.assertFalse(store.has_any("1001"))
         self.assertIsNone(store.get_copy("t1"))
         self.assertFalse((self.dir / "t1.json").exists())
 
-    def test_threads_are_per_caller_and_channel_oldest_first(self) -> None:
+    def test_threads_are_per_caller_in_every_channel_oldest_first(self) -> None:
         store = self.store()
         store.put(saved_thread("b", finished_at=self.now - 5))
         store.put(saved_thread("a", finished_at=self.now - 50))
         store.put(saved_thread("other", caller_key="2002"))
-        store.put(saved_thread("elsewhere", channel_key="200"))
-        self.assertEqual([t.thread_id for t in store.threads_for("100", "1001")], ["a", "b"])
-        self.assertEqual([t.thread_id for t in store.threads_for("100", "2002")], ["other"])
+        store.put(saved_thread("elsewhere", channel_key="200", finished_at=self.now - 20))
+        self.assertEqual([t.thread_id for t in store.threads_for("1001")], ["a", "elsewhere", "b"])
+        self.assertEqual([t.thread_id for t in store.threads_for("2002")], ["other"])
 
     def test_get_copy_is_independent(self) -> None:
         store = self.store()
@@ -577,7 +584,7 @@ class ResumableStoreTests(AsyncTestCase):
         store = self.store(window=0)
         store.put(saved_thread("t1", finished_at=self.now))
         self.assertFalse(store.enabled)
-        self.assertEqual(store.threads_for("100", "1001"), [])
+        self.assertEqual(store.threads_for("1001"), [])
         self.assertFalse(store.persist("t1"))
 
     def test_summary_is_the_routers_finished_view(self) -> None:
@@ -603,7 +610,7 @@ class ResumableStoreTests(AsyncTestCase):
 
 ACTIVE = ActiveSessionSummary(session_id="act1", initial_question="mining gear?", age_seconds=5.0)
 SAVED = ActiveSessionSummary(session_id="sav1", initial_question="best pick?", age_seconds=120.0,
-                             can_steer=False, state="finished", last_reply="Dragon pick.")
+                             can_steer=False, state="finished", last_reply="Dragon pick.", channel_name="town2")
 SAVED_OLD = ActiveSessionSummary(session_id="sav0", initial_question="old q", age_seconds=900.0,
                                  can_steer=False, state="finished")
 
@@ -624,11 +631,15 @@ class RouterResumeTests(AsyncTestCase):
         self.assertEqual((decision.action, decision.target_session_id, decision.fallback), ("resume", "sav1", False))
         prompt = client.requests[0]["messages"][1]["content"]
         self.assertIn("Active sessions for this chatter: none", prompt)
-        self.assertIn("session_id=sav1 (age=120s, state=finished) [newest]", prompt)
+        self.assertIn("session_id=sav1 (age=120s, state=finished, channel=#town2) [newest]", prompt)
+        self.assertIn("session_id=sav0 (age=900s, state=finished, channel=unknown)", prompt)
+        self.assertIn("Context: channel=#town1, caller=alice", prompt)
+        self.assertIn("New !ask message from the same chatter, asked in #town1:", prompt)
         self.assertIn("last_reply:\n<<<\nDragon pick.\n>>>", prompt)
         system = client.requests[0]["messages"][0]["content"]
         self.assertIn('"resume"', system)
         self.assertIn("Short follow-ups almost always", system)
+        self.assertIn("A follow-up may come from a different channel than the session started in", system)
 
     def test_ids_decide_between_steer_and_resume(self) -> None:
         decision = _parse_decision(route("steer", "sav1"), [ACTIVE], [SAVED])
@@ -831,6 +842,24 @@ def thread_from(result, *, thread_id: str, finished_at: float, question: str) ->
     )
 
 
+class FakeMemory:
+    """Stream memories by channel id, none global."""
+
+    def __init__(self, by_channel: dict[str, list[MemoryEntry]]) -> None:
+        self.by_channel = by_channel
+
+    async def list_global(self, *, kind: str | None = None) -> list[MemoryEntry]:
+        return []
+
+    async def list_for_channel(self, channel_id: str, *, include_global: bool = True) -> list[MemoryEntry]:
+        return list(self.by_channel.get(str(channel_id), []))
+
+
+def memory_entry(memory_id: int, content: str) -> MemoryEntry:
+    at = datetime(2026, 12, 1, tzinfo=UTC)
+    return MemoryEntry(memory_id, "channel", "always", f"topic{memory_id}", content, None, None, at, at)
+
+
 class OrchestratorResumeTests(AsyncTestCase):
     async def asyncSetUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
@@ -876,6 +905,56 @@ class OrchestratorResumeTests(AsyncTestCase):
         # The new state ends on the new reply and remembers the new metadata.
         self.assertEqual(second.state["messages"][-1]["content"], "It mines 15% faster.")
         self.assertEqual(second.state["metadata"]["pending_tasks"], [{"job_id": "j1", "topic": "mining"}])
+
+    async def test_follow_up_from_another_channel_says_it_moved_with_that_channels_memories(self) -> None:
+        memory = FakeMemory({
+            "100": [memory_entry(1, "Town1 raids at night.")],
+            "200": [memory_entry(2, "Town2 is a fishing town.")],
+        })
+        client = ScriptedClient([text("Dragon pick."), text("Golden rod.")])
+        orch = Orchestrator(client, "small", self.kb, memory=memory)
+        first = await orch.ask(ctx_for(), "best pick?", Transcript(None, "ask"), now=1000.0,
+                               history=[ChatEntry("bob", "town1 line", 990.0)], thread_id="th1")
+        thread = thread_from(first, thread_id="th1", finished_at=1010.0, question="best pick?")
+        saved = copy.deepcopy(thread.messages)
+        self.assertIn("Town1 raids at night.", json.dumps(saved))
+
+        transcript = Transcript(None, "ask")
+        second = await orch.ask(
+            ctx_for(msg="m2", channel=TOWN2), "and here?", transcript, now=1100.0, resume=thread,
+            history=[ChatEntry("carol", "town2 line", 950.0)],
+        )
+        self.assertEqual(second.reply, "Golden rod.")
+        request = client.requests[1]
+        # Appended only: the saved conversation stays byte for byte for the KV cache.
+        self.assertEqual(json.dumps(request["messages"][:len(saved)]), json.dumps(saved))
+        self.assertEqual(len(request["messages"]), len(saved) + 1)
+        follow = request["messages"][-1]["content"]
+        self.assertIn("This conversation moved from #town1 to #town2; earlier answers about the town refer to "
+                      "#town1.", follow)
+        self.assertIn("#town1's stream memories above no longer apply.", follow)
+        self.assertIn("Town2 is a fishing town.", follow)
+        self.assertNotIn("Town1 raids at night.", follow)
+        # The new channel's whole recent chat, not only the lines since the last reply.
+        self.assertIn("Recent chat in this channel", follow)
+        self.assertIn("carol: town2 line", follow)
+        self.assertIn('"channel_name": "town2"', follow)
+        [event] = events(transcript, "resume")
+        self.assertEqual(event["moved_from"], "town1")
+        self.assertEqual(second.state["metadata"]["channel_name"], "town2")
+
+    async def test_follow_up_in_the_same_channel_has_no_moved_note(self) -> None:
+        memory = FakeMemory({"100": [memory_entry(1, "Town1 raids at night.")]})
+        client = ScriptedClient([text("Dragon pick."), text("Golden rod.")])
+        orch = Orchestrator(client, "small", self.kb, memory=memory)
+        first = await orch.ask(ctx_for(), "best pick?", Transcript(None, "ask"), now=1000.0, thread_id="th1")
+        thread = thread_from(first, thread_id="th1", finished_at=1010.0, question="best pick?")
+        transcript = Transcript(None, "ask")
+        await orch.ask(ctx_for(msg="m2"), "and fishing?", transcript, now=1100.0, resume=thread)
+        follow = client.requests[1]["messages"][-1]["content"]
+        self.assertNotIn("moved", follow)
+        self.assertNotIn("Town1 raids at night.", follow)
+        self.assertIsNone(events(transcript, "resume")[0]["moved_from"])
 
     async def test_resumed_turn_owes_no_opening_update(self) -> None:
         posted: list[str] = []
@@ -1026,7 +1105,7 @@ class ServiceResumeTests(AsyncTestCase):
 
     async def test_answered_turn_is_saved_and_resumed_with_the_same_messages(self) -> None:
         out1 = await self.first_turn()
-        [thread] = self.service.resumable.threads_for("100", "1001")
+        [thread] = self.service.resumable.threads_for("1001")
         self.assertEqual(thread.thread_id, out1.session_id)
         self.assertEqual(thread.turn, 1)
         self.assertEqual(thread.last_reply, "Dragon pick.")
@@ -1062,11 +1141,11 @@ class ServiceResumeTests(AsyncTestCase):
         self.assertEqual((digest["thread_id"], digest["turn"]), (out1.session_id, 2))
         first_digest = next(r for r in read_records(self.base, out1.session_id) if r["kind"] == "session_digest")
         self.assertEqual((first_digest["thread_id"], first_digest["turn"]), (out1.session_id, 1))
-        listed = await self.service.session_history.list_sessions("100", "town1")
+        listed = await self.service.session_history.list_sessions()
         turn_two = next(e for e in listed if e["session_id"] == out2.session_id)
         self.assertEqual((turn_two["thread_id"], turn_two["turn"]), (out1.session_id, 2))
 
-        [thread] = self.service.resumable.threads_for("100", "1001")
+        [thread] = self.service.resumable.threads_for("1001")
         self.assertEqual(thread.turn, 2)
         self.assertEqual(thread.questions, ["best pick?", "and fishing?"])
         self.assertEqual(thread.last_reply, "Golden rod.")
@@ -1075,6 +1154,86 @@ class ServiceResumeTests(AsyncTestCase):
         reloaded = ResumableStore(self.base / "logs" / "resumable", 1800)
         self.assertEqual(reloaded.load(), 1)
         self.assertEqual(json.dumps(reloaded.get_copy(out1.session_id).messages), json.dumps(thread.messages))
+
+    async def test_a_thread_resumed_in_another_channel_moves_there(self) -> None:
+        out1 = await self.first_turn()
+        self.client.script["router"].append(route("resume", out1.session_id))
+        ctx = ctx_for(msg="m2", channel=TOWN2)
+        status, session, _decision = await self.service.route_or_begin(ctx, "and here?")
+        self.assertEqual(status, "resumed")
+        prompt = self.client.requests[-1]["messages"][1]["content"]
+        self.assertIn(f"session_id={out1.session_id} (age=", prompt)
+        self.assertIn("channel=#town1)", prompt)
+        self.assertIn("asked in #town2", prompt)
+
+        self.client.script["small"].append(text("Golden rod."))
+        out2 = await self.service.ask(ctx, "and here?", session=session)
+        self.assertEqual(out2.reply, "Golden rod.")
+        follow = [r for r in self.client.requests if r["model"] == "small"][-1]["messages"][-1]["content"]
+        self.assertIn("This conversation moved from #town1 to #town2", follow)
+        [thread] = self.service.resumable.threads_for("1001")
+        self.assertEqual((thread.channel_key, thread.channel_name, thread.turn), ("200", "town2", 2))
+
+    async def test_a_thread_being_resumed_in_one_channel_cant_be_resumed_in_another(self) -> None:
+        out1 = await self.first_turn()
+        self.client.script["router"].append(route("resume", out1.session_id))
+        status, session, _decision = await self.service.route_or_begin(
+            ctx_for(msg="m2", channel=TOWN2), "and here?",
+        )
+        self.assertEqual(status, "resumed")
+        # town1 sees the running turn as active, not as a saved thread, so it steers that turn.
+        self.client.script["router"].append(route("resume", out1.session_id))
+        status2, session2, decision2 = await self.service.route_or_begin(ctx_for(msg="m3"), "also mining?")
+        prompt = self.client.requests[-1]["messages"][1]["content"]
+        self.assertNotIn("state=finished", prompt)
+        self.assertIn("channel=#town2", prompt)
+        self.assertEqual((status2, decision2.action), ("steered", "steer"))
+        self.assertIs(session2, session)
+        self.assertEqual(session.latest_context().channel_name, "town1")
+        self.service.release_session(ctx_for(), session)
+
+    async def test_a_session_steered_from_another_channel_answers_there(self) -> None:
+        posted: list[str] = []
+
+        async def reply_town2(line: str) -> None:
+            posted.append(line)
+
+        chat = mock.Mock()
+        chat.send_message = mock.AsyncMock()
+        self.service.global_context.twitch_chat = chat
+        ctx2 = ctx_for(msg="m2", channel=TOWN2)
+        session = self.service.try_open_if_idle(ctx_for(), "best pick?")
+        assert session is not None
+        steered: list[str] = []
+
+        async def steer_from_town2(_messages: list[dict[str, Any]]) -> Completion:
+            summary = session.snapshot_summary()
+            assert summary is not None
+            self.client.script["router"].append(route("steer", summary.session_id))
+            status, target, _decision = await self.service.route_or_begin(ctx2, "and here?", reply_fn=reply_town2)
+            steered.append(status)
+            self.assertIs(target, session)
+            return calls(("get_current_time", {}))
+
+        self.client.script["small"] += [steer_from_town2, text("Golden rod.")]
+        out = await self.service.ask(ctx_for(), "best pick?", session=session)
+        self.assertEqual(steered, ["steered"])
+        self.assertEqual(out.reply, "Golden rod.")
+        steer_message = [r for r in self.client.requests if r["model"] == "small"][-1]["messages"][-1]["content"]
+        self.assertIn("and here?", steer_message)
+        self.assertIn("System notice (from the bot, not the chatter): This conversation moved from #town1 to "
+                      "#town2", steer_message)
+        # The answer, and late research answers, go to the newer channel's message.
+        latest = session.latest_reply()
+        assert latest is not None
+        await latest("[AI] Golden rod.")
+        self.assertEqual(posted, ["[AI] Golden rod."])
+        self.assertEqual(session.latest_context().channel_name, "town2")
+        send = self.service._sender(ctx_for(), out.session_id)
+        await send("[AI] research done")
+        chat.send_message.assert_awaited_once_with("town2", "[AI] research done", reply_id="m2")
+        [thread] = self.service.resumable.threads_for("1001")
+        self.assertEqual((thread.channel_key, thread.channel_name), ("200", "town2"))
 
     async def test_a_failed_resumed_turn_keeps_the_saved_thread(self) -> None:
         out1 = await self.first_turn()
@@ -1087,7 +1246,7 @@ class ServiceResumeTests(AsyncTestCase):
             out = await self.service.ask(ctx, "and fishing?", session=session)
             self.assertEqual(out.reason, reason)
             self.service.breaker = self.client.breaker = type(self.client.breaker)()
-            [thread] = self.service.resumable.threads_for("100", "1001")
+            [thread] = self.service.resumable.threads_for("1001")
             self.assertEqual(thread.turn, 1)
             self.assertEqual(path.read_text(encoding="utf-8"), before)
 
@@ -1097,7 +1256,7 @@ class ServiceResumeTests(AsyncTestCase):
             calls(("delegate_task", {"agent": "data", "title": "Mining", "task": "my mining level", "mode": "wait"})),
             text("Your mining is 82."),
         )
-        [thread] = self.service.resumable.threads_for("100", "1001")
+        [thread] = self.service.resumable.threads_for("1001")
         self.assertEqual([s["task_id"] for s in thread.subagents], ["t1"])
         status, session, _decision, ctx = await self.resume(out1.session_id, "and fishing?")
         self.assertEqual(status, "resumed")
@@ -1116,7 +1275,7 @@ class ServiceResumeTests(AsyncTestCase):
         digest = next(r for r in read_records(self.base, out2.session_id) if r["kind"] == "session_digest")
         [entry] = digest["subagents"]
         self.assertEqual([run["question"] for run in entry["runs"]], ["and their fishing level?"])
-        [thread] = self.service.resumable.threads_for("100", "1001")
+        [thread] = self.service.resumable.threads_for("1001")
         self.assertEqual(len(thread.subagents[0]["runs"]), 2)
 
     async def test_router_can_start_a_new_thread_instead(self) -> None:
@@ -1130,7 +1289,7 @@ class ServiceResumeTests(AsyncTestCase):
         small = [r for r in self.client.requests if r["model"] == "small"]
         self.assertEqual(small[1]["session_id"], ORCHESTRATOR_CACHE_KEY)
         self.assertEqual(len(small[1]["messages"]), 3)
-        threads = self.service.resumable.threads_for("100", "1001")
+        threads = self.service.resumable.threads_for("1001")
         self.assertEqual([t.thread_id for t in threads], [out1.session_id, out2.session_id])
 
     async def test_a_thread_being_resumed_is_not_offered_again(self) -> None:
@@ -1267,7 +1426,7 @@ class ServiceResumeTests(AsyncTestCase):
         self.service = make_service(make_settings(self.base, ai_help_followup_window_seconds=0), self.client)
         out1 = await self.first_turn()
         self.assertEqual(out1.reply, "Dragon pick.")
-        self.assertEqual(self.service.resumable.threads_for("100", "1001"), [])
+        self.assertEqual(self.service.resumable.threads_for("1001"), [])
         self.assertFalse((self.base / "logs" / "resumable").exists())
         self.assertIsNotNone(self.service.try_open_if_idle(ctx_for(msg="m2"), "again"))
 
@@ -1277,7 +1436,7 @@ class ServiceResumeTests(AsyncTestCase):
         with mock.patch.object(service, "_background", mock.AsyncMock()):
             await service.start()
         try:
-            self.assertEqual([t.thread_id for t in service.resumable.threads_for("100", "1001")], [out1.session_id])
+            self.assertEqual([t.thread_id for t in service.resumable.threads_for("1001")], [out1.session_id])
         finally:
             await service.stop()
 

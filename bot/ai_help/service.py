@@ -84,6 +84,7 @@ from bot.ai_help.types import (
     ResearchTicket,
     RouteDecision,
     SessionRouteStatus,
+    channel_changed,
 )
 from bot.ai_help.wiki import AsyncWikiFetcher, WikiRefresher, WikiRefreshResult, WikiStore
 from bot.config import Settings
@@ -226,7 +227,6 @@ def normalize_chat_text(text: str) -> str:
 class SessionReply:
     """One chat line the bot sent for an `!ask` session, or the id of a caller's message that asked it."""
 
-    channel_key: str
     caller_key: str
     text: str
     session: AskSession
@@ -309,10 +309,13 @@ class AiHelpService:
         self._tasks: list[asyncio.Task] = []
         self._sync_lock: asyncio.Lock | None = None
         self._sessions_lock = threading.Lock()
-        self._active_sessions: dict[tuple[str, str], list[tuple[AskSession, Transcript | None]]] = {}
+        # Keyed by caller only: a chatter's conversations follow them across channels.
+        self._active_sessions: dict[str, list[tuple[AskSession, Transcript | None]]] = {}
         # Each recent `!ask` session's thread, so a research job outliving its turn still names it.
         self._session_threads: OrderedDict[str, str] = OrderedDict()
-        self._route_locks: dict[tuple[int, tuple[str, str]], tuple[asyncio.Lock, int]] = {}
+        # Each recent thread's latest caller context: where the conversation is now.
+        self._thread_contexts: OrderedDict[str, AskContext] = OrderedDict()
+        self._route_locks: dict[tuple[int, str], tuple[asyncio.Lock, int]] = {}
         self.last_sync_report: list[str] = []
 
         s = settings
@@ -404,6 +407,8 @@ class AiHelpService:
         self._bot_reply_dedupe: deque[tuple[str, str, float]] = deque(maxlen=100)
         self._session_replies: deque[SessionReply] = deque(maxlen=SESSION_REPLY_INDEX_SIZE)
         self._session_messages: deque[SessionReply] = deque(maxlen=SESSION_REPLY_INDEX_SIZE)
+        # The channels `!ask` is on in, as `(login or "", room id)` pairs; set by the cog.
+        self.ai_channels: Callable[[], list[tuple[str, str | None]]] | None = None
         self.memory = memory if memory is not None else MemoryStore()
         self.help_store = help_store or (
             BotHelpStore(event_manager, prefix=s.bot_command_prefix) if event_manager is not None else None
@@ -487,6 +492,7 @@ class AiHelpService:
                 session_history=self.session_history,
                 help_store=self.help_store,
                 chat_log=self.chat_log,
+                own_channels=self.own_channels,
                 context_limit=s.ai_help_context_limit_tokens,
             )
             if self.client is not None and self.kb is not None and s.ai_help_orchestrator_model else None
@@ -695,15 +701,23 @@ class AiHelpService:
         """Uploads a paste through the configured pastebin."""
         return await upload_to_bin(content, markdown=markdown, title=title)
 
-    def _sender(self, ctx: AskContext) -> Callable[[str], Awaitable[None]]:
+    def _sender(
+        self, ctx: AskContext, parent_session_id: str | None = None,
+    ) -> Callable[[str], Awaitable[None]]:
+        """Posts a late research answer where the conversation `parent_session_id` is now.
+
+        A conversation steered or resumed from another channel since `ctx` asked
+        answers in the newer channel, replying to the newer message.
+        """
         async def send(text: str) -> None:
+            target = self._current_context(ctx, parent_session_id)
             chat = self.global_context.twitch_chat
             if chat is None:
-                logger.warning("No Twitch chat to post the research answer in %s", ctx.channel_name)
+                logger.warning("No Twitch chat to post the research answer in %s", target.channel_name)
                 return
             # Every part replies to the asker's message, not only the first.
-            await chat.send_message(ctx.channel_name, text, reply_id=ctx.message_id or None)
-            self.record_bot_reply(ctx, text)
+            await chat.send_message(target.channel_name, text, reply_id=target.message_id or None)
+            self.record_bot_reply(target, text)
 
         return send
 
@@ -738,7 +752,7 @@ class AiHelpService:
         """
         if self.research_queue is None:
             return ResearchTicket("disabled")
-        req = requester or Requester(ctx, question, self._sender(ctx), parent_session_id)
+        req = requester or Requester(ctx, question, self._sender(ctx, parent_session_id), parent_session_id)
         return self.research_queue.submit(
             topic, reason, existing_note_path, req, town=town, target_user=target_user,
         )
@@ -776,7 +790,7 @@ class AiHelpService:
         """
         if self.research_queue is None:
             return ResearchTicket("disabled")
-        req = requester or Requester(ctx, question, self._sender(ctx), parent_session_id)
+        req = requester or Requester(ctx, question, self._sender(ctx, parent_session_id), parent_session_id)
         return self.research_queue.submit(
             topic,
             "knowledge audit",
@@ -844,7 +858,7 @@ class AiHelpService:
             return
         key = self._session_key(ctx)
         with self._bot_reply_lock:
-            self._session_replies.append(SessionReply(key[0], key[1], cleaned, session, time.time()))
+            self._session_replies.append(SessionReply(key, cleaned, session, time.time()))
 
     def remember_session_message(self, ctx: AskContext, session: AskSession, message_id: str | None) -> None:
         """Remembers that the caller's chat message `message_id` asked or steered `session`.
@@ -856,7 +870,7 @@ class AiHelpService:
             return
         key = self._session_key(ctx)
         with self._bot_reply_lock:
-            self._session_messages.append(SessionReply(key[0], key[1], str(message_id), session, time.time()))
+            self._session_messages.append(SessionReply(key, str(message_id), session, time.time()))
 
     def find_session_by_message(self, ctx: AskContext, message_id: str, question: str) -> ReplyTarget | None:
         """The turn that the caller's own chat message `message_id` asked or steered, or None.
@@ -864,13 +878,13 @@ class AiHelpService:
         A reply to the message that started a conversation is about the whole
         conversation, so it continues the thread's current turn without a quote.
         """
-        channel_key, caller_key = self._session_key(ctx)
+        caller_key = self._session_key(ctx)
         cutoff = time.time() - SESSION_REPLY_MAX_AGE_SECONDS
         with self._bot_reply_lock:
             for entry in reversed(self._session_messages):
                 if entry.timestamp < cutoff:
                     break
-                if entry.channel_key == channel_key and entry.caller_key == caller_key and entry.text == message_id:
+                if entry.caller_key == caller_key and entry.text == message_id:
                     return ReplyTarget(entry.session, True, question)
         return None
 
@@ -889,13 +903,10 @@ class AiHelpService:
         parent = normalize_chat_text(parent_text)
         if len(parent) < MIN_REPLY_PARENT_CHARS:
             return None
-        channel_key, caller_key = self._session_key(ctx)
+        caller_key = self._session_key(ctx)
         cutoff = time.time() - SESSION_REPLY_MAX_AGE_SECONDS
         with self._bot_reply_lock:
-            entries = [
-                e for e in self._session_replies
-                if e.timestamp >= cutoff and e.channel_key == channel_key and e.caller_key == caller_key
-            ]
+            entries = [e for e in self._session_replies if e.timestamp >= cutoff and e.caller_key == caller_key]
         for index in range(len(entries) - 1, -1, -1):
             if parent not in entries[index].text:
                 continue
@@ -1021,13 +1032,11 @@ class AiHelpService:
         return None
 
     @staticmethod
-    def _session_key(ctx: AskContext) -> tuple[str, str]:
-        return (
-            str(ctx.channel_id or ctx.channel_name),
-            str(ctx.caller_user_id or ctx.caller_username.lower()),
-        )
+    def _session_key(ctx: AskContext) -> str:
+        """The caller's key. Conversations belong to the chatter, not the channel."""
+        return str(ctx.caller_user_id or ctx.caller_username.lower())
 
-    def _acquire_route_lock(self, key: tuple[str, str]) -> tuple[tuple[int, tuple[str, str]], asyncio.Lock]:
+    def _acquire_route_lock(self, key: str) -> tuple[tuple[int, str], asyncio.Lock]:
         """Get or create a loop-local async lock for serializing session routing per caller."""
         lock_key = (id(asyncio.get_running_loop()), key)
         with self._sessions_lock:
@@ -1037,7 +1046,7 @@ class AiHelpService:
             self._route_locks[lock_key] = (lock, refs + 1)
             return lock_key, lock
 
-    def _release_route_lock(self, lock_key: tuple[int, tuple[str, str]]) -> None:
+    def _release_route_lock(self, lock_key: tuple[int, str]) -> None:
         """Decrement refcount and drop an unused routing lock."""
         with self._sessions_lock:
             entry = self._route_locks.get(lock_key)
@@ -1069,7 +1078,7 @@ class AiHelpService:
             the session router should decide.
         """
         key = self._session_key(ctx)
-        if self.resumable.has_any(*key):
+        if self.resumable.has_any(key):
             return None
         with self._sessions_lock:
             entries = self._active_sessions.get(key)
@@ -1124,7 +1133,7 @@ class AiHelpService:
         lock_key, route_lock = self._acquire_route_lock(key)
         try:
             async with route_lock:
-                saved_threads = self.resumable.threads_for(*key)
+                saved_threads = self.resumable.threads_for(key)
                 with self._sessions_lock:
                     entries = self._active_sessions.get(key, [])
                     snapshots: list[ActiveSessionSummary] = []
@@ -1171,6 +1180,13 @@ class AiHelpService:
                     decision = fallback_decision(snapshots, saved, "session router unavailable")
 
                 router_model = self.session_router.model if used_router else None
+                moved_note: str | None = None
+                if decision.action == "steer":
+                    target = next(
+                        (s for s, _t in open_entries if s.session_id == decision.target_session_id), None,
+                    )
+                    if target is not None:
+                        moved_note = await self._moved_note(target.latest_context(), ctx)
                 with self._sessions_lock:
                     entries = self._active_sessions.get(key, [])
                     if decision.action == "steer":
@@ -1181,8 +1197,11 @@ class AiHelpService:
                                 question,
                                 message_id=ctx.message_id,
                                 reply_fn=reply_fn,
+                                ctx=ctx,
+                                note=moved_note,
                             )
                             if steer_status == "steered":
+                                self._remember_thread_context_locked(active_session.thread_id, ctx)
                                 if active_transcript is not None:
                                     active_transcript.event(
                                         "session_router",
@@ -1195,7 +1214,10 @@ class AiHelpService:
                                         text=question,
                                         message_id=ctx.message_id,
                                     )
-                                    active_transcript.event("steer", text=question, message_id=ctx.message_id)
+                                    active_transcript.event(
+                                        "steer", text=question, message_id=ctx.message_id,
+                                        channel=ctx.channel_name,
+                                    )
                                 return "steered", active_session, decision
                             if steer_status == "limit_reached":
                                 if active_transcript is not None:
@@ -1250,6 +1272,35 @@ class AiHelpService:
                     return "new", session, decision
         finally:
             self._release_route_lock(lock_key)
+
+    async def own_channels(self) -> dict[str, str | None]:
+        """The bot's own channels as `{login: room id}`: its towns (`channels.json`) and the channels `!ask` is on in.
+
+        `chat_log` can read only these. A channel `!ask` is on in by id alone is
+        named from the newest local chat line of that room.
+        """
+        out: dict[str, str | None] = {}
+        manager = getattr(self.global_context, "ravenfall_manager", None)
+        for channel in getattr(manager, "channels", None) or ():
+            name = str(getattr(channel, "channel_name", "") or "").strip().lstrip("#").lower()
+            if name:
+                out[name] = str(getattr(channel, "channel_id", "") or "") or None
+        provider = self.ai_channels
+        if provider is not None:
+            known_ids = {v for v in out.values() if v}
+            for name, room_id in provider():
+                login = str(name or "").strip().lstrip("#").lower()
+                if not login and room_id and room_id not in known_ids and self.chat_log_store is not None:
+                    login = await self.chat_log_store.room_name_for(str(room_id)) or ""
+                if login:
+                    out.setdefault(login, str(room_id) if room_id else None)
+        return out
+
+    async def _moved_note(self, before: AskContext, after: AskContext) -> str | None:
+        """The trusted note for a conversation moving from `before`'s channel to `after`'s, or None."""
+        if self.orchestrator is None or not channel_changed(before, after):
+            return None
+        return await self.orchestrator.moved_note(before.channel_name, after)
 
     def release_session(self, ctx: AskContext, session: AskSession | None) -> None:
         """Close and unregister an active `!ask` session. Safe to call more than once."""
@@ -1313,6 +1364,7 @@ class AiHelpService:
             session.thread_id = thread_id
             session.turn = turn
         self._remember_thread(session_id, thread_id)
+        self._remember_thread_context(thread_id, ctx)
         transcript = Transcript(
             self.transcripts_dir, "ask", session_id,
             channel=ctx.channel_name, caller=ctx.caller_username, caller_role=ctx.caller_role,
@@ -1352,9 +1404,7 @@ class AiHelpService:
 
         recent_sessions: list[dict[str, Any]] | None = None
         if self.session_history is not None:
-            recent_sessions = await self.session_history.recent_sessions(
-                ctx.channel_id, ctx.channel_name, ctx.caller_user_id,
-            )
+            recent_sessions = await self.session_history.recent_sessions(ctx.caller_user_id)
             if not recent_sessions:
                 recent_sessions = None
 
@@ -1504,7 +1554,8 @@ class AiHelpService:
             outcome.replies = (reply,)
         outcome.reply = reply
         if reply and outcome.reason == "answered":
-            self.record_bot_reply(ctx, reply)
+            # A follow-up from another channel moved the answer there.
+            self.record_bot_reply(session.latest_context() if session is not None else ctx, reply)
         return outcome
 
     def _save_thread(
@@ -1530,11 +1581,13 @@ class AiHelpService:
             return None
         steers = session.steered_texts() if session is not None else []
         continued = resume if resume is not None and result.resumed else None
-        key = self._session_key(ctx)
+        # The channel the conversation was last active in (a steer may have moved it).
+        if session is not None:
+            ctx = session.latest_context()
         thread = ResumableSession(
             thread_id=result.thread_id,
-            channel_key=key[0],
-            caller_key=key[1],
+            channel_key=str(ctx.channel_id or ctx.channel_name),
+            caller_key=self._session_key(ctx),
             channel_name=ctx.channel_name,
             caller_username=ctx.caller_username,
             turn=result.turn,
@@ -1690,6 +1743,33 @@ class AiHelpService:
             while len(self._session_threads) > SESSION_THREADS_KEPT:
                 self._session_threads.popitem(last=False)
 
+    def _remember_thread_context(self, thread_id: str, ctx: AskContext) -> None:
+        """Remembers where thread `thread_id` was last asked about, for late research answers."""
+        with self._sessions_lock:
+            self._remember_thread_context_locked(thread_id, ctx)
+
+    def _remember_thread_context_locked(self, thread_id: str, ctx: AskContext) -> None:
+        """`_remember_thread_context` for a caller already holding `_sessions_lock`."""
+        self._thread_contexts[thread_id] = ctx
+        self._thread_contexts.move_to_end(thread_id)
+        while len(self._thread_contexts) > SESSION_THREADS_KEPT:
+            self._thread_contexts.popitem(last=False)
+
+    def _current_context(self, ctx: AskContext, parent_session_id: str | None) -> AskContext:
+        """Where the conversation `parent_session_id` belongs to is now, as a caller context.
+
+        A conversation steered or resumed from another channel answers there.
+        Falls back to `ctx` when the conversation isn't known.
+        """
+        if not parent_session_id:
+            return ctx
+        with self._sessions_lock:
+            thread_id = self._session_threads.get(parent_session_id)
+            current = self._thread_contexts.get(thread_id) if thread_id else None
+        if current is None or self._session_key(current) != self._session_key(ctx):
+            return ctx
+        return current
+
     def live_payload(self) -> dict[str, Any]:
         """The `ai.jobs` snapshot for the site: open `!ask` turns, queued and running jobs, and resumable threads.
 
@@ -1745,13 +1825,19 @@ class AiHelpService:
             await asyncio.sleep(LIVE_PUBLISH_INTERVAL_S)
 
     def active_session_counts(self) -> dict[str, int]:
-        """Open `!ask` conversations per channel key (channel id, or name when there's no id)."""
+        """Open `!ask` conversations per channel key (channel id, or name when there's no id).
+
+        A conversation counts in the channel it was last asked in.
+        """
         counts: dict[str, int] = {}
         with self._sessions_lock:
-            for (channel, _caller), entries in self._active_sessions.items():
-                n = sum(1 for session, _t in entries if session.snapshot_summary() is not None)
-                if n:
-                    counts[channel] = counts.get(channel, 0) + n
+            for entries in self._active_sessions.values():
+                for session, _t in entries:
+                    if session.snapshot_summary() is None:
+                        continue
+                    current = session.latest_context()
+                    channel = str(current.channel_id or current.channel_name)
+                    counts[channel] = counts.get(channel, 0) + 1
         return counts
 
     async def status(self) -> dict[str, Any]:

@@ -3938,7 +3938,7 @@ class CogTests(AsyncTestCase):
         )
         replies = await self.dispatch("!ask best pick?")
         self.assertIn("Dragon pick", replies[-1])
-        [thread] = self.service.resumable.threads_for("100", "id-alice")
+        [thread] = self.service.resumable.threads_for("id-alice")
         saved = json.dumps(thread.messages)
 
         replies = await self.dispatch("!ask and for fishing?", msg_id="msg-2")
@@ -3951,7 +3951,7 @@ class CogTests(AsyncTestCase):
         self.assertEqual(self.client.requests[1]["session_id"], ROUTER_CACHE_KEY)
         self.assertEqual(json.dumps(second["messages"][:len(thread.messages)]), saved)
         self.assertIn("<<<\nand for fishing?\n>>>", second["messages"][-1]["content"])
-        [thread] = self.service.resumable.threads_for("100", "id-alice")
+        [thread] = self.service.resumable.threads_for("id-alice")
         self.assertEqual((thread.turn, thread.questions), (2, ["best pick?", "and for fishing?"]))
 
     async def test_cog_router_starts_new_concurrent_session_and_routes_followup_by_id(self):

@@ -237,9 +237,9 @@ class AiHelpCog(Cog):
         - **Game, bot & live info:** Answers questions about Ravenfall mechanics, bot commands, and live town, player, item, and marketplace data (including your own credit balance).
         - **History & trends:** Answers questions about the past from recorded stats: EXP per hour, levels gained over a day or week, dungeons and raids finished, and town trends like player counts and desync.
         - **Source-code checks:** If a mechanic isn't known yet or looks outdated, it checks the game/bot source code in the background and pings you when the verified answer is ready. You can also ask it to double-check something (or use `!aiaudit` if trusted).
-        - **Follow-ups & long answers:** Remembers recent `!ask` exchanges in the channel — send another `!ask`, or reply to one of its answers on Twitch, to follow up or adjust an in-progress question. Long tables or guides are shared via a paste link.
+        - **Follow-ups & long answers:** Remembers your recent `!ask` conversations — send another `!ask`, or reply to one of its answers on Twitch, to follow up or adjust an in-progress question. Follow-ups work in any of the bot's channels: a conversation started in one channel carries on in another, and the answer comes where you asked. Long tables or guides are shared via a paste link.
         - **Stream memories:** Mods and trusted regulars (`!aitrust`) can ask the bot to remember channel-specific or global stream notes, and inspect or remove them with `!aimemories` and `!aiforget`.
-        - **Your past conversations:** `!aisessions` shows what's still running (with how long a code check usually takes) and a paste of your `!ask` conversations from the last day: every line chat saw, with UTC times, and what the bot did in between. Go back up to 7 days with `--since=3d`, or narrow it with `--since=2h` or `--search=sailing`. `!aisession 14:32` (or `last`) reads one conversation by its UTC start time. Mods can add `@user` or `--all` to see other people's.
+        - **Your past conversations:** `!aisessions` shows what's still running (with how long a code check usually takes) and a paste of your `!ask` conversations from the last day, in every channel: every line chat saw, with UTC times and channels, and what the bot did in between. Go back up to 7 days with `--since=3d`, or narrow it with `--since=2h` or `--search=sailing`. `!aisession 14:32` (or `last`) reads one conversation by its UTC start time. Mods can add `@user` or `--all` to see other people's.
 
         **Limits & Controls**
 
@@ -268,6 +268,7 @@ class AiHelpCog(Cog):
         self._tasks: set[asyncio.Task] = set()
         self._rate_notified: dict[str, float] = {}
         self._pastes = PasteCache(self._upload_transcript)
+        self.service.ai_channels = self._ai_channels
 
     async def setup(self):
         await self.service.start()
@@ -294,6 +295,21 @@ class AiHelpCog(Cog):
         self._banned = banned
         self._trusted = trusted
         self._loaded = True
+
+    def _ai_channels(self) -> list[tuple[str, str | None]]:
+        """The channels `!ask` is on in, as `(login, room id)`: joined rooms, and rooms switched on by id."""
+        out: list[tuple[str, str | None]] = []
+        seen: set[str] = set()
+        chat = self.global_context.twitch_chat
+        for name, room in list((getattr(chat, "room_cache", None) or {}).items()):
+            room_id = str(getattr(room, "room_id", "") or "")
+            if room_id and self.is_enabled(room_id):
+                out.append((str(name).lower(), room_id))
+                seen.add(room_id)
+        for room_id, enabled in self._town_enabled.items():
+            if enabled and room_id not in seen:
+                out.append(("", room_id))
+        return out
 
     def is_enabled(self, channel_id: str | int) -> bool:
         """Whether `!ask` is on in `channel_id`."""
@@ -1010,7 +1026,7 @@ class AiHelpCog(Cog):
         return True
 
     async def _history_scope(self, msg: MessageEvent, user: str | None, all_: bool) -> Scope | None:
-        """Whose conversations to show: the caller's own, or (mods only) one user's or everyone's here.
+        """Whose conversations to show, in every channel: the caller's own, or (mods only) one user's or everyone's.
 
         Replies and returns None when a non-mod asks for someone else's.
         """
@@ -1018,15 +1034,14 @@ class AiHelpCog(Cog):
         if (user or all_) and not is_mod:
             await msg.reply("Only mods can see other people's !ask conversations.")
             return None
-        room_id, room_name = str(msg.room_id), msg.room_name
         if user:
             login = user.lstrip("@").lower()
             if login == msg.author_login.lower():
-                return Scope(room_id, room_name, user_id=str(msg.author_id) if msg.author_id else None, login=login)
-            return Scope(room_id, room_name, user_id=await self._lookup_twitch_id(login), login=login)
+                return Scope(user_id=str(msg.author_id) if msg.author_id else None, login=login)
+            return Scope(user_id=await self._lookup_twitch_id(login), login=login)
         if all_:
-            return Scope(room_id, room_name)
-        return Scope(room_id, room_name, user_id=str(msg.author_id) if msg.author_id else None, login=msg.author_login)
+            return Scope()
+        return Scope(user_id=str(msg.author_id) if msg.author_id else None, login=msg.author_login)
 
     async def _paste_url(self, title: str, markdown: str) -> str | None:
         try:
@@ -1039,16 +1054,16 @@ class AiHelpCog(Cog):
     def _whose(scope: Scope, viewer_login: str) -> tuple[bool, str]:
         """Whether `scope` is the viewer's own conversations, and how to name them in chat."""
         if scope.everyone:
-            return False, "all !ask conversations here"
+            return False, "all !ask conversations"
         if (scope.login or "").lower() == viewer_login.lower():
             return True, "your !ask conversations"
         return False, f"{scope.login}'s !ask conversations"
 
     @staticmethod
     def _no_conversations(scope: Scope, own: bool, what: str) -> str:
-        """`You have no !ask {what}`, `{login} has no !ask {what}` or `There's no !ask {what} here`."""
+        """`You have no !ask {what}`, `{login} has no !ask {what}` or `Nobody has an !ask {what}`."""
         if scope.everyone:
-            return f"Nobody here has an !ask {what}"
+            return f"Nobody has an !ask {what}"
         if own:
             return f"You have no !ask {what}"
         return f"{scope.login} has no !ask {what}"
@@ -1075,8 +1090,8 @@ class AiHelpCog(Cog):
         to read one conversation.
 
         Args:
-            user: Mods only: someone else's conversations in this channel.
-            all_: Mods only: everyone's conversations in this channel.
+            user: Mods only: someone else's conversations.
+            all_: Mods only: everyone's conversations.
             since: How far back to go, 1 day by default and at most 7 days: `--since=12h`, `--since=3d`, `--since=2d12h`. A bare number is days.
             search: Only conversations with a line that has this text, e.g. `--search=sailing`.
         """
@@ -1115,7 +1130,7 @@ class AiHelpCog(Cog):
             items.append(RunningItem("", job.label, job_status(job, now, estimate), live_link(job.session_id)))
         if chosen:
             title, markdown = render_paste(
-                chosen, channel_name=msg.room_name, since=since_r, now=now,
+                chosen, since=since_r, now=now,
                 label=scope_label(scope, msg.author_login), search=search,
             )
             url = await self._paste_url(title, markdown) or "couldn't upload the transcript"
@@ -1139,7 +1154,7 @@ class AiHelpCog(Cog):
 
         Args:
             when: `14:32`, `14:32:05`, `Dec 6 22:41`, `12-06 22:41`, or `last`. Mods can add `@user`.
-            all_: Mods only: look through everyone's conversations in this channel.
+            all_: Mods only: look through everyone's conversations.
         """
         msg = ctx.message
         if not await self._history_checks(msg):

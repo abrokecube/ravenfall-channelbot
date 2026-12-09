@@ -156,7 +156,7 @@ class LiveTranscriptTests(AsyncTestCase):
         await finished.flush()
 
         store = SessionHistoryStore(self.logs)
-        listed = await store.list_sessions("100", "town1")
+        listed = await store.list_sessions()
         self.assertEqual([s["session_id"] for s in listed], [finished.session_id])
         out = await store.read_session(finished.session_id, CTX)
         self.assertEqual(out["final_reply"], "answer")

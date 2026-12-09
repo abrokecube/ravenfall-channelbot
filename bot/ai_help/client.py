@@ -1581,6 +1581,7 @@ async def run_agent_loop(
     name_results: bool = False,
     inject_notices: Callable[[], str | None] | None = None,
     context: ContextTracker | None = None,
+    steer_notes: Callable[[], str | None] | None = None,
 ) -> str:
     """Lets the model call tools until it answers or runs out of steps.
 
@@ -1612,6 +1613,9 @@ async def run_agent_loop(
         context: Tracks the conversation's size across calls and compacts it lazily
             right before a request that would reach its limit (see `compaction.py`).
             A fresh tracker with the default limit when None.
+        steer_notes: Optional callable checked right after `drain_steer` delivers
+            steers. Text it returns (trusted, from the bot) is added to the steer
+            message as a bot notice.
 
     Returns:
         The model's final text.
@@ -1631,7 +1635,7 @@ async def run_agent_loop(
                 session_id=session_id, transcript=transcript, agent=agent, final_turn_prompt=final_turn_prompt,
                 drain_steer=drain_steer, steps_per_steer=steps_per_steer, max_total_steps=max_total_steps,
                 on_steer_delivered=on_steer_delivered, store=store, inject_notices=inject_notices,
-                tracker=tracker,
+                tracker=tracker, steer_notes=steer_notes,
             )
     finally:
         TOOL_RESULTS.reset(token)
@@ -1755,6 +1759,7 @@ async def _agent_loop(
     store: dict[str, Any] | None,
     inject_notices: Callable[[], str | None] | None = None,
     tracker: ContextTracker | None = None,
+    steer_notes: Callable[[], str | None] | None = None,
 ) -> str:
     tracker = tracker if tracker is not None else ContextTracker(agent=agent)
     tool_map = {tool.name: tool for tool in tools}
@@ -1789,7 +1794,11 @@ async def _agent_loop(
         steers = [s for s in drain_steer() if s and s.strip()]
         if not steers:
             return False
-        messages.append({"role": "user", "content": _format_steer_message(steers)})
+        content = _format_steer_message(steers)
+        note = steer_notes() if steer_notes is not None else None
+        if note:
+            content += f"\n\nSystem notice (from the bot, not the chatter): {note}"
+        messages.append({"role": "user", "content": content})
         if on_steer_delivered is not None:
             on_steer_delivered(steers)
         step_limit = min(hard_cap, step_limit + max(0, steps_per_steer))
