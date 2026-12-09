@@ -38,7 +38,7 @@ import logging
 import math
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
 from bot.ai_help.errors import AiUnavailableError, QuotaExceededError
@@ -331,6 +331,9 @@ class ContextTracker:
     turn_start_index: int | None = None
     loop_compactions: int = 0
     loop_exhausted: bool = False
+    # The fallback chain entry each model setting stays on for this conversation
+    # (see `client.model_scope`).
+    model_choices: dict[str, int] = field(default_factory=dict)
 
     @property
     def enabled(self) -> bool:
@@ -623,8 +626,12 @@ class ContextTracker:
                     usage = usage + completion.usage
                     if transcript is not None:
                         transcript.llm_usage(
-                            self.agent, model, completion.usage,
+                            self.agent, completion.model or model, completion.usage,
                             tool_choice="auto" if tools else None, session_id=session_id, purpose="compaction",
+                            **{k: v for k, v in (
+                                ("ttft_s", completion.ttft_s), ("duration_s", completion.duration_s),
+                                ("tps", completion.tps),
+                            ) if v is not None},
                         )
                     if not completion.tool_calls:
                         break

@@ -89,6 +89,22 @@ class Settings:
     ai_help_router_model: str = ""
     ai_help_researcher_model: str = ""
     ai_help_invalidator_model: str = ""
+    # Streaming and fallbacks (see `bot/ai_help/client.py`).
+    ai_help_streaming: bool = True
+    ai_help_min_tps: float = 40.0
+    ai_help_orchestrator_min_tps: float | None = None
+    ai_help_data_min_tps: float | None = None
+    ai_help_router_min_tps: float | None = None
+    ai_help_researcher_min_tps: float | None = None
+    ai_help_invalidator_min_tps: float | None = None
+    ai_help_first_token_seconds: float = 20.0
+    ai_help_researcher_first_token_seconds: float = 60.0
+    ai_help_stream_stall_seconds: float = 20.0
+    ai_help_request_total_seconds: float = 300.0
+    ai_help_researcher_request_total_seconds: float = 600.0
+    ai_help_slow_tps_grace_seconds: float = 8.0
+    ai_help_slow_tps_max_sunk_seconds: float = 60.0
+    ai_help_degraded_seconds: float = 180.0
     ai_help_kb_dir: str = ""
     ai_help_kb_auto_push: bool = False
     ai_help_wiki_enabled: bool = False
@@ -272,6 +288,20 @@ _AI_HELP_INT_FIELDS = (
 
 _AI_HELP_FLOAT_FIELDS = (
     ("ai_help_update_nudge_seconds", "AI_HELP_UPDATE_NUDGE_SECONDS"),
+    ("ai_help_min_tps", "AI_HELP_MIN_TPS"),
+    ("ai_help_orchestrator_min_tps", "AI_HELP_ORCHESTRATOR_MIN_TPS"),
+    ("ai_help_data_min_tps", "AI_HELP_DATA_MIN_TPS"),
+    ("ai_help_router_min_tps", "AI_HELP_ROUTER_MIN_TPS"),
+    ("ai_help_researcher_min_tps", "AI_HELP_RESEARCHER_MIN_TPS"),
+    ("ai_help_invalidator_min_tps", "AI_HELP_INVALIDATOR_MIN_TPS"),
+    ("ai_help_first_token_seconds", "AI_HELP_FIRST_TOKEN_SECONDS"),
+    ("ai_help_researcher_first_token_seconds", "AI_HELP_RESEARCHER_FIRST_TOKEN_SECONDS"),
+    ("ai_help_stream_stall_seconds", "AI_HELP_STREAM_STALL_SECONDS"),
+    ("ai_help_request_total_seconds", "AI_HELP_REQUEST_TOTAL_SECONDS"),
+    ("ai_help_researcher_request_total_seconds", "AI_HELP_RESEARCHER_REQUEST_TOTAL_SECONDS"),
+    ("ai_help_slow_tps_grace_seconds", "AI_HELP_SLOW_TPS_GRACE_SECONDS"),
+    ("ai_help_slow_tps_max_sunk_seconds", "AI_HELP_SLOW_TPS_MAX_SUNK_SECONDS"),
+    ("ai_help_degraded_seconds", "AI_HELP_DEGRADED_SECONDS"),
 )
 
 
@@ -282,6 +312,7 @@ def _ai_help_from_env(env: Mapping[str, str], defaults: Settings) -> dict[str, A
         "ai_help_kb_auto_push": _flag(env, "AI_HELP_KB_AUTO_PUSH", defaults.ai_help_kb_auto_push),
         "ai_help_wiki_enabled": _flag(env, "AI_HELP_WIKI_ENABLED", defaults.ai_help_wiki_enabled),
         "ai_help_chat_log_enabled": _flag(env, "AI_HELP_CHAT_LOG_ENABLED", defaults.ai_help_chat_log_enabled),
+        "ai_help_streaming": _flag(env, "AI_HELP_STREAMING", defaults.ai_help_streaming),
     }
     for field, name in _AI_HELP_STR_FIELDS:
         value = (env.get(name) or "").strip()

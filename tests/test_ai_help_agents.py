@@ -324,7 +324,7 @@ class ClientHttpTests(AsyncTestCase):
         self.assertEqual(usage_events[0], {
             "t": usage_events[0]["t"], "kind": "llm_usage", "agent": "agent", "model": "m1",
             "prompt_tokens": 50, "cached_tokens": 40, "completion_tokens": 5, "cache_hit_pct": 80.0,
-            "tool_choice": "auto", "session_id": "sess-1",
+            "tool_choice": "auto", "session_id": "sess-1", "duration_s": usage_events[0]["duration_s"],
         })
         self.assertIsNone(usage_events[1]["cache_hit_pct"])
 
@@ -508,8 +508,11 @@ class ProviderRoutingTests(AsyncTestCase):
         go = await self.client.complete(model="go/glm-5.1#low", messages=[])
         zen = await self.client.complete(model="zen/kimi-k2.5", messages=[])
         self.assertEqual((go.content, zen.content), ("from go", "from zen"))
-        self.assertEqual(self.requests[0], ("go", {"model": "glm-5.1", "messages": [], "reasoning_effort": "low"}))
-        self.assertEqual(self.requests[1], ("zen", {"model": "kimi-k2.5", "messages": []}))
+        stream = {"stream": True, "stream_options": {"include_usage": True}}
+        self.assertEqual(
+            self.requests[0], ("go", {"model": "glm-5.1", "messages": [], "reasoning_effort": "low", **stream}),
+        )
+        self.assertEqual(self.requests[1], ("zen", {"model": "kimi-k2.5", "messages": [], **stream}))
 
     async def test_model_without_a_provider_is_refused(self):
         for model in ("glm-5.1", "openai/gpt-5", "go/", "zen/ "):

@@ -102,6 +102,22 @@ def _format_rate(limit: int, window_seconds: int) -> str:
     return f"{limit}/{window_seconds}s"
 
 
+def _format_model_health(name: str, health: dict) -> str:
+    """One model's speed for !aistatus, like 'go/glm-5.1 52tps 1.2s' or 'zen/kimi-k2.5 31tps SLOW skip 120s'."""
+    bits = [name]
+    if health.get("avg_tps") is not None:
+        bits.append(f"{health['avg_tps']:g}tps")
+    if health.get("avg_ttft_s") is not None:
+        bits.append(f"{health['avg_ttft_s']:g}s")
+    if health.get("slow"):
+        bits.append("SLOW")
+    if health.get("degraded_s"):
+        bits.append(f"skip {health['degraded_s']}s ({health.get('last_reason') or 'failing'})")
+    if health.get("cutoffs"):
+        bits.append(f"{health['cutoffs']} cut")
+    return " ".join(bits)
+
+
 def _format_cooldown(seconds: int) -> str:
     """Format a cooldown duration like '5-minute' or '90s'."""
     if seconds == 3600:
@@ -768,6 +784,9 @@ class AiHelpCog(Cog):
             parts.append("quota cooldown " + ", ".join(f"{name} {secs}s" for name, secs in cooldowns.items()))
         elif status["cooldown_s"]:
             parts.append(f"quota cooldown {status['cooldown_s']}s")
+        models = status.get("models") or {}
+        if models:
+            parts.append("speed " + ", ".join(_format_model_health(name, h) for name, h in models.items()))
         await ctx.message.reply(" | ".join(parts))
 
     # Trusted users, memories and audits

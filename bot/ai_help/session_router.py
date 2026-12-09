@@ -16,7 +16,7 @@ import re
 from dataclasses import replace
 from typing import Any
 
-from bot.ai_help.client import AiClientError, OpenCodeClient
+from bot.ai_help.client import AiClientError, OpenCodeClient, model_scope
 from bot.ai_help.types import ActiveSessionSummary, Completion, RouteDecision, Tool
 
 logger = logging.getLogger(__name__)
@@ -324,14 +324,15 @@ class SessionRouter:
             },
         ]
         try:
-            completion = await self.client.complete(
-                model=self.model,
-                messages=messages,
-                tools=[ROUTE_TOOL],
-                session_id=ROUTER_CACHE_KEY,
-                request_timeout=self.timeout,
-                max_retries=0,
-            )
+            with model_scope("router"):
+                completion = await self.client.complete(
+                    model=self.model,
+                    messages=messages,
+                    tools=[ROUTE_TOOL],
+                    session_id=ROUTER_CACHE_KEY,
+                    request_timeout=self.timeout,
+                    max_retries=0,
+                )
         except (AiClientError, TimeoutError, Exception) as exc:
             logger.warning("Session router failed (%r); falling back for session %s", exc, newest_id)
             return fallback_decision(active_sessions, saved, f"router error ({exc!r})")

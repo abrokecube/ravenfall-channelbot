@@ -105,6 +105,16 @@ class Completion:
     message: dict[str, Any]
     usage: Usage = field(default_factory=Usage)
     finish_reason: str | None = None
+    # The chain entry that answered (`go/glm-5.1#low`), set by `OpenCodeClient`.
+    model: str | None = None
+    # Seconds to the first streamed token, the whole request, and output tokens per
+    # second after the first token (None when not streamed or too short to measure).
+    ttft_s: float | None = None
+    duration_s: float | None = None
+    tps: float | None = None
+    # Characters of streamed text, reasoning and tool arguments, for calibrating the
+    # characters-per-token estimate.
+    output_chars: int = 0
 
 
 @dataclass

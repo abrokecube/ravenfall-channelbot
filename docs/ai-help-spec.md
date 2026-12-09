@@ -115,10 +115,14 @@ Kept separate from `!ask` so longest-first command matching never collides with 
 
 - Connects to OpenCode Go (`OPENCODE_GO_BASE_URL`) and OpenCode Zen (`OPENCODE_ZEN_BASE_URL`), both OpenAI-compatible chat completions with tool calling, on one `OPENCODE_API_KEY`.
 - **Providers:** every `AI_HELP_*_MODEL` names its provider, `go/<model>` or `zen/<model>` (then an optional `#<effort>`). `OpenCodeClient` strips the prefix and sends the request to that provider's `ProviderClient`. A model with no prefix or an unknown one turns AI help off at startup and shows in `!aistatus`. Only Zen models served over chat completions work: Claude (`/messages`), GPT (`/responses`) and Gemini aren't supported.
+- **Fallback chains:** a model setting may list several models, comma-separated (`go/glm-5.1#low, zen/kimi-k2.5`), tried in order. Only listed models are ever used; a single model never falls back. Per entry, `@<tokens>` skips it when the conversation's estimated size is bigger, and `!nostream` turns streaming off for it. A model is skipped while its provider's quota breaker is open or while it's degraded. Inside one agent conversation (`model_scope`, whose choices live on the `ContextTracker`), a chain that fell back stays on its fallback, so the prompt cache isn't thrown away by switching back. Assistant messages carry the model that wrote them (`_model`, never sent); reasoning written by another model is removed before a request.
+- **Streaming and speed:** requests stream (`AI_HELP_STREAMING`). Each must send its first token (content, reasoning or a tool call; keep-alives and role-only chunks don't count) within `AI_HELP_FIRST_TOKEN_SECONDS` (20, researcher 60), never go `AI_HELP_STREAM_STALL_SECONDS` (20) without one, and finish within `AI_HELP_REQUEST_TOTAL_SECONDS` (300, researcher 600). Tokens per second are estimated from characters as they arrive (characters per token calibrated per model from the real usage) over a rolling 10 s window. Below `AI_HELP_MIN_TPS` (40 for every agent; `AI_HELP_<AGENT>_MIN_TPS` overrides) for `AI_HELP_SLOW_TPS_GRACE_SECONDS` (8), the stream is cut off for the next model, if that one isn't degraded, averages at least 1.5x the rate (or hasn't been measured) and the stream hasn't run past `AI_HELP_SLOW_TPS_MAX_SUNK_SECONDS` (60). Nothing reaches chat before a completion finishes, so a cut-off answer is just thrown away.
+- **Model health:** a first-token timeout, stall, total timeout, slow-TPS cut-off, connection error, 5xx or broken stream, or an average TPS (moving average) below the minimum, marks a model degraded for `AI_HELP_DEGRADED_SECONDS` (180), doubling while it keeps failing, up to 15 minutes. Then one request goes through as a probe. When every model of a chain is degraded, the one whose wait ends first is tried. `!aistatus` shows each model's average TPS, first-token time, `SLOW`, skip time and cut-offs.
 - **Required headers:** Sends a consistent `User-Agent` and stable `session_id` (per-request/per-job or per-agent session strategy) so requests route on the OpenCode Go subscription allowance and benefit from prompt caching.
 - **Multi-event-loop safety:** Uses `get_session()` from `bot/clients/session.py` (which maintains one `aiohttp.ClientSession` per event loop), because `twitchAPI` dispatches commands on its own thread/loop rather than the main loop.
 - **Timeouts & retries:**
-  - No session or job has a time limit: an `!ask`, a `data` child and a researcher/audit job run until they finish. Only tools time out (`compute`, `src_grep`, the chat log, wiki and sync fetches), plus each LLM HTTP request, which fails fast and is retried.
+  - No session or job has a time limit: an `!ask`, a `data` child and a researcher/audit job run until they finish. Only tools time out (`compute`, `src_grep`, the chat log, wiki and sync fetches), plus each LLM HTTP request (the stream timers above), which falls back to the next model of its chain, or on the last model is retried.
+  - Transcripts record each completion's `llm_usage` with the model that answered and its `ttft_s`, `duration_s` and `tps`, a `model_fallback` event (`from`, `to`, `reason`, `waited_s`, `tps`, `wasted_tokens`) for each fallback, and a `slow_provider` event when a model's average drops below the minimum.
   - After `AI_HELP_FRONTEND_TIMEOUT_SECONDS` (default 60) the chatter gets one "still working" notice, unless the session is parked on a researcher/audit child.
 
 ### Quota & Abuse Guardrails (Enforced in Python)
@@ -383,7 +387,8 @@ OPENCODE_GO_BASE_URL=https://opencode.ai/zen/go/v1
 OPENCODE_ZEN_BASE_URL=https://opencode.ai/zen/v1
 AI_HELP_USER_AGENT=ravenfall-channelbot/1.0
 
-# Model selection: go/<model> or zen/<model>, optionally #<effort>
+# Model selection: go/<model> or zen/<model>, optionally #<effort>, @<context tokens>, !nostream;
+# comma-separated for a fallback chain. Streaming timers and AI_HELP_MIN_TPS: see .env.example.
 AI_HELP_ORCHESTRATOR_MODEL=
 AI_HELP_DATA_MODEL=
 AI_HELP_RESEARCHER_MODEL=

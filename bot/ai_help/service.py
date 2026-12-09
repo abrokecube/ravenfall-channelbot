@@ -15,7 +15,7 @@ import threading
 import time
 from collections import deque
 from concurrent.futures import Future
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Coroutine, TypeVar
@@ -36,6 +36,7 @@ from bot.ai_help.client import (
     CircuitBreaker,
     OpenCodeClient,
     QuotaExceededError,
+    StreamPolicy,
 )
 from bot.ai_help.chatlog import (
     DEFAULT_MAX_CHARS,
@@ -157,6 +158,34 @@ class AskOutcome:
 
 
 # The model settings, checked for a provider prefix at startup: (variable, Settings field).
+def stream_policies(s: Settings) -> dict[str, StreamPolicy]:
+    """Each agent's request timers and minimum tokens per second, from the settings.
+
+    An agent's `AI_HELP_<AGENT>_MIN_TPS` overrides `AI_HELP_MIN_TPS`; the researcher
+    (and the audit, which uses its policy) has its own first-token and total timers.
+    """
+    base = StreamPolicy(
+        first_token_s=s.ai_help_first_token_seconds,
+        stall_s=s.ai_help_stream_stall_seconds,
+        total_s=s.ai_help_request_total_seconds,
+        min_tps=s.ai_help_min_tps,
+        slow_grace_s=s.ai_help_slow_tps_grace_seconds,
+        max_sunk_s=s.ai_help_slow_tps_max_sunk_seconds,
+    )
+    policies = {"default": base}
+    for agent in ("orchestrator", "data", "router", "researcher", "invalidator"):
+        override = getattr(s, f"ai_help_{agent}_min_tps")
+        policy = base if override is None else replace(base, min_tps=override)
+        if agent == "researcher":
+            policy = replace(
+                policy,
+                first_token_s=s.ai_help_researcher_first_token_seconds,
+                total_s=s.ai_help_researcher_request_total_seconds,
+            )
+        policies[agent] = policy
+    return policies
+
+
 MODEL_SETTINGS = (
     ("AI_HELP_ORCHESTRATOR_MODEL", "ai_help_orchestrator_model"),
     ("AI_HELP_DATA_MODEL", "ai_help_data_model"),
@@ -284,6 +313,8 @@ class AiHelpService:
             OpenCodeClient.from_settings(
                 s.opencode_api_key, s.ai_help_user_agent,
                 go_base_url=s.opencode_go_base_url, zen_base_url=s.opencode_zen_base_url,
+                policies=stream_policies(s), streaming=s.ai_help_streaming,
+                degraded_s=s.ai_help_degraded_seconds,
             )
             if s.opencode_api_key else None
         )
@@ -1648,5 +1679,6 @@ class AiHelpService:
             "research": research,
             "cooldown_s": int(self.breaker.retry_after()),
             "cooldowns": self.client.cooldowns() if hasattr(self.client, "cooldowns") else {},
+            "models": self.client.health_report() if hasattr(self.client, "health_report") else {},
             "sessions": self.active_session_counts(),
         }
