@@ -292,7 +292,37 @@ class ToolTests(AsyncTestCase):
             "100", "town1", since=None, until=None, date_value="2026-12-03",
             user=None, query=None, limit=5,
         )
-        self.assertNotIn("channel", tool.parameters["properties"])
+        self.assertIn("channel", tool.parameters["properties"])
+
+    async def test_tool_reads_another_own_channel(self):
+        self.reader.read = mock.AsyncMock(return_value={"lines": []})
+        own = mock.AsyncMock(return_value={"town2": "200", "Town1": "100"})
+        tool = make_chat_log_tool(self.reader, self.ctx, own)
+        await tool.handler(channel="#Town2", limit=5)
+        self.reader.read.assert_awaited_once_with(
+            "200", "town2", since=None, until=None, date_value=None,
+            user=None, query=None, limit=5,
+        )
+
+    async def test_tool_resolves_a_channel_without_an_id_from_the_store(self):
+        self.reader.read = mock.AsyncMock(return_value={"lines": []})
+        self.reader.store.room_id_for = mock.AsyncMock(return_value="300")
+        tool = make_chat_log_tool(self.reader, self.ctx, mock.AsyncMock(return_value={"town3": None}))
+        await tool.handler(channel="town3")
+        self.assertEqual(self.reader.read.await_args.args, ("300", "town3"))
+
+    async def test_tool_refuses_other_channels(self):
+        self.reader.read = mock.AsyncMock(return_value={"lines": []})
+        tool = make_chat_log_tool(self.reader, self.ctx, mock.AsyncMock(return_value={"town2": "200"}))
+        with self.assertRaises(ToolError) as caught:
+            await tool.handler(channel="xqc")
+        self.assertIn("#xqc isn't one of the bot's channels", str(caught.exception))
+        self.assertIn("#town1, #town2", str(caught.exception))
+        # Without a channel list only the invoking channel can be read.
+        bare = make_chat_log_tool(self.reader, self.ctx)
+        with self.assertRaises(ToolError):
+            await bare.handler(channel="town2")
+        self.reader.read.assert_not_awaited()
 
     async def test_unavailable_becomes_a_tool_error(self):
         self.reader.read = mock.AsyncMock(side_effect=ChatLogUnavailable("Older chat logs are unavailable right now."))
