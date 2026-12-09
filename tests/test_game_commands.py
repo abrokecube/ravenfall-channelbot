@@ -522,7 +522,7 @@ class DeniedCommandsTests(TranslationTestCase):
         "!hero start", "!hero end", "!hero stop",
         "!ravebridge start", "!ravebridge open",
         "!tower close", "!tower all", "!tower all part 3", "!tower everyone", "!tower group",
-        "!tower auto", "!tower auto on", "!tower quit", "!tower end", "!tower stop",
+        "!tower auto", "!tower auto on", "!tower autojoin on", "!tower vote autojoin", "!tower quit", "!tower end", "!tower stop",
         "!shop remove 3", "!shop price 3 2500", "!shop report",
         # forms that would only draw an error or usage reply, or send nothing at all
         "!equip", "!equip xyzzy", "!claim", "!redeem",
@@ -717,6 +717,13 @@ class UseAndExpTests(TranslationTestCase):
         self.refused("!use snowball bob alice")
         self.refused("!use snowball b;ob")
 
+    def test_snowball_is_use_snowball(self):
+        # ROBot's !snowball <name> sends !use snowball <name>.
+        self.allowed("!snowball bob", "use_item", "snowball bob")
+        self.allowed("!snowball @Bob", "use_item", "snowball Bob")
+        self.refused("!snowball")
+        self.refused("!snowball bob alice")
+
     def test_exp_takes_one_capped_number(self):
         self.allowed("!exp", "use_exp_scroll", 1)
         self.allowed("!exp 5", "use_exp_scroll", 5)
@@ -885,6 +892,8 @@ class RegistryTests(unittest.TestCase):
         "loadout", "respec", "gems", "gem", "socket", "unsocket", "pets",
         "battlepet", "tame", "outfit", "outfits", "tower", "dig", "banana",
         "bananas", "regatta", "pirates", "pirate",
+        # ROBot only (ROBot.Core/Chat/Commands/Snowball.cs)
+        "snowball",
     }
 
     def test_every_ravenbot_alias_has_an_entry(self):

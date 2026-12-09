@@ -210,8 +210,8 @@ except CommandRefused as e:
 
 ### The allowlist
 
-Every command RavenBot registers (`DefaultTextCommandHandler.cs`) has one
-entry in `bot/gamecommands/table.py` with an explicit state:
+Every command RavenBot registers (`DefaultTextCommandHandler.cs`), plus ROBot's
+`!snowball`, has one entry in `bot/gamecommands/table.py` with an explicit state:
 
 - `ALLOWED` - translated (its handler may still refuse bad arguments).
 - `DENIED` - the streamer's decision; refused as "not allowed".

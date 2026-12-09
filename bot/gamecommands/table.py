@@ -1,5 +1,6 @@
 """The allowlist: one entry per RavenBot command, from the registration list in
-LocalBot.Shared/DefaultTextCommandHandler.cs.
+LocalBot.Shared/DefaultTextCommandHandler.cs, plus ROBot's !snowball (towns
+run LocalBot, which has none; it is a shorthand for !use snowball <name>).
 
 Flipping a command means changing its `state` here (or a form's state in the
 `*_FORMS` dict in `bot/gamecommands/handlers.py`, which the mixed commands
@@ -101,6 +102,7 @@ SPECS: list[CommandSpec] = [
     CommandSpec(("gift",), ALLOWED, "gift_item", handler=h._gift, note="only to the streamer's other characters; item sets refused for now"),
     CommandSpec(("send", "transfer"), ALLOWED, "send_item", handler=h._send, note="only to the streamer's own characters"),
     CommandSpec(("use", "consume", "eat", "drink"), ALLOWED, "use_item", handler=h._use),
+    CommandSpec(("snowball",), ALLOWED, "use_item", handler=h._snowball, note="ROBot only (LocalBot has no !snowball); the same as !use snowball <name>"),
     CommandSpec(("enchant",), ALLOWED, "enchant", handler=h._enchant, note="all forms: cooldown, clear cooldown, remove, replace, req"),
     CommandSpec(("disenchant",), ALLOWED, "disenchant", handler=h._disenchant),
     CommandSpec(("value",), ALLOWED, "value_item", handler=h._value),

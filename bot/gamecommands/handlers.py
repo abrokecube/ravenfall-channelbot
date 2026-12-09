@@ -128,7 +128,7 @@ RAVEBRIDGE_FORMS = {
 TOWER_DENIED_FIRST_WORDS = frozenset((
     "close", "quit", "end", "stop",   # all close the tower (TowerCommand.cs)
     "all", "everyone", "group",       # moves the whole climbing group
-    "auto",                           # a game form since v0.9.8 (!auto tower,
+    "auto", "autojoin",               # a game form since v0.9.8 (!auto tower,
                                       # per character and free); stays denied
                                       # with the rest of the auto joins
 ))
@@ -484,6 +484,11 @@ def _use(name: str, words: list[str], ctx: TranslateContext) -> GameCommand:
         # number would end up in the item name and fail to resolve.
         raise CommandRefused("That item is used one at a time")
     return GameCommand("use_item", resolve_item(words).name)
+
+
+def _snowball(name: str, words: list[str], ctx: TranslateContext) -> GameCommand:
+    # ROBot's Snowball.cs: "!snowball <name>" is UseItemAsync("snowball <name>").
+    return _snowball_throw(words)
 
 
 def _snowball_throw(words: list[str]) -> GameCommand:
