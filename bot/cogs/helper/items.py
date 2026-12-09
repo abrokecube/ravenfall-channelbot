@@ -126,7 +126,7 @@ def get_ores() -> str:
     return _cached_list("ores", build)
 
 
-# RavenNest's /api/vendor lists the whole stock (about 200 KB), so ?value reuses one answer for a while.
+# RavenNest's /api/vendor lists the whole stock (about 200 KB), so ?value and ?vendor reuse one answer for a while.
 VENDOR_CACHE_SECONDS = 60
 _vendor_cache: tuple[float, list[ravenpy.VendorStockItem]] | None = None
 
@@ -165,6 +165,30 @@ def _vendor_text(item: ravenpy.Item, vendor) -> str:
     return f"Vendor sells it for {row.buy_price:,}c ({row.stock:,} in stock)."
 
 
+def _vendor_details(item: ravenpy.Item, vendor: list[ravenpy.VendorStockItem]) -> str:
+    """``?vendor``'s line: the plain copy's prices and stock and the players' market price.
+
+    A number the vendor has no row for reads ``Unknown``, except the stock, which is 0, and the sell
+    price, which falls back to the item table's.
+    """
+    rows = [x for x in vendor if x.item_id == item.id]
+    plain = next((x for x in rows if x.enchantment is None), None)
+
+    def coins(value: int | None) -> str:
+        return "Unknown" if value is None else f"{value:,}c"
+
+    sell = plain.sell_price if plain else item.sell_price
+    text = (
+        f"{item.name} – Sell price: {coins(sell)}"
+        f" • Buy price: {coins(plain.buy_price if plain else None)}"
+        f" • Stock: {plain.stock if plain else 0:,}"
+        f" ✦ Market price: {coins(plain.market_price if plain else None)}"
+    )
+    if any(x.enchantment is not None for x in rows):
+        text += " ✦ Enchanted versions are available"
+    return text
+
+
 def _market_text(item: ravenpy.Item, market) -> str:
     """The price range and total stock of the item's marketplace listings."""
     if isinstance(market, BaseException):
@@ -188,7 +212,7 @@ class HelperItemsCog(Cog):
     help_doc = """
     Look up Ravenfall items, crafting recipes, recipe uses, vendor prices, and gathering level requirements.
 
-    - **Item lookup:** `?item <name>` shows full details, `?req <name> [count]` shows crafting levels and scaled ingredients, `?uses <name>` lists recipes that use an item, `?value <name>` shows the vendor sell price, the vendor's buy price and stock, and the marketplace price range and stock, and `?search <text>` finds matching item names.
+    - **Item lookup:** `?item <name>` shows full details, `?req <name> [count]` shows crafting levels and scaled ingredients, `?uses <name>` lists recipes that use an item, `?value <name>` shows the vendor sell price, the vendor's buy price and stock, and the marketplace price range and stock, `?vendor <name>` shows the vendor's sell and buy prices, its stock and the market price from recent player sales, and `?search <text>` finds matching item names.
     - **Gathering tables:** `?wood`, `?fish`, `?crops`, `?forage`, and `?ores` list the skill levels required to gather each resource.
     - Item names use fuzzy matching, so partial names and minor typos usually work.
     """
@@ -474,7 +498,7 @@ class HelperItemsCog(Cog):
             return
         await ctx.message.send(f"Search results for '{item_name_full}': {results}")
 
-    @command(aliases=["worth", "vendor"])
+    @command(aliases=["worth"])
     @parameter("item_name", greedy=True)
     async def value(self, ctx: CommandEvent, item_name: str = ""):
         """Show an item's vendor sell price, the vendor's current buy price and
@@ -498,6 +522,32 @@ class HelperItemsCog(Cog):
         parts.append(_vendor_text(item, vendor))
         parts.append(_market_text(item, market))
         await ctx.message.send(" ".join(p for p in parts if p), me=True)
+
+    @command()
+    @parameter("item_name", greedy=True)
+    async def vendor(self, ctx: CommandEvent, item_name: str = ""):
+        """Show the vendor's sell and buy prices and stock for an item, and its
+        market price from recent player sales.
+
+        Args:
+            item_name: Item name to look up, or `rand`/`random` for a random item.
+        """
+        if not item_name.strip():
+            await ctx.message.send("Usage: ?vendor <item name>", me=True)
+            return
+        if item_name.strip().lower() in ('rand', 'random'):
+            item = ravenpy.get_item(random.choice(ravenpy.get_all_item_names()))
+        else:
+            item = await self.search_item(ctx, item_name)
+        if not item:
+            return
+        try:
+            vendor = await get_vendor_stock(self.g_ctx.ravennest)
+        except Exception as e:
+            logger.warning("Vendor lookup failed: %r", e)
+            await ctx.message.send("Vendor unavailable.", me=True)
+            return
+        await ctx.message.send(_vendor_details(item, vendor), me=True)
 
     @command(aliases=["reloaditems", "refreshitems"])
     @checks(_OWNER_ONLY)

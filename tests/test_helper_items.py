@@ -195,6 +195,70 @@ class HelperItemsTests(HelperCogCase):
             "Vendor price unavailable. Marketplace unavailable.",
         )
 
+    @staticmethod
+    def with_market(row, price, sales):
+        row.market_price = price
+        row.market_sales = sales
+        return row
+
+    async def test_vendor(self):
+        sword = ravenpy.get_item("Rune Sword")
+        self.rf.vendor = [
+            self.vendor_row(ravenpy.get_item("Rune Axe"), stock=5, buy_price=1),
+            self.with_market(self.vendor_row(sword, stock=479, buy_price=4959), 4200, 3),
+        ]
+        out = await self.dispatch_joined("?vendor rune sword")
+        self.assertEqual(
+            out,
+            "/me Rune Sword – Sell price: 1,653c • Buy price: 4,959c • Stock: 479 "
+            "✦ Market price: 4,200c",
+        )
+
+    async def test_vendor_with_enchanted_versions_and_no_market_price(self):
+        sword = ravenpy.get_item("Rune Sword")
+        self.rf.vendor = [
+            self.vendor_row(sword, stock=7, buy_price=9999, enchantment="Power+5%"),
+            self.vendor_row(sword, stock=0, buy_price=4959),
+        ]
+        out = await self.dispatch_joined("?vendor rune sword")
+        self.assertEqual(
+            out,
+            "/me Rune Sword – Sell price: 1,653c • Buy price: 4,959c • Stock: 0 "
+            "✦ Market price: Unknown ✦ Enchanted versions are available",
+        )
+
+    async def test_vendor_without_the_item(self):
+        out = await self.dispatch_joined("?vendor rune sword")
+        self.assertEqual(
+            out,
+            "/me Rune Sword – Sell price: 1,653c • Buy price: Unknown • Stock: 0 "
+            "✦ Market price: Unknown",
+        )
+
+    async def test_vendor_with_only_enchanted_copies(self):
+        sword = ravenpy.get_item("Rune Sword")
+        self.rf.vendor = [
+            self.vendor_row(sword, stock=7, buy_price=9999, enchantment="Power+5%"),
+        ]
+        out = await self.dispatch_joined("?vendor rune sword")
+        self.assertEqual(
+            out,
+            "/me Rune Sword – Sell price: 1,653c • Buy price: Unknown • Stock: 0 "
+            "✦ Market price: Unknown ✦ Enchanted versions are available",
+        )
+
+    async def test_vendor_when_the_lookup_fails(self):
+        self.rf.get_vendor_stock = mock.AsyncMock(side_effect=ConnectionError("api down"))
+        with self.assertLogs("bot.cogs.helper.items", "WARNING"):
+            out = await self.dispatch_joined("?vendor rune sword")
+        self.assertEqual(out, "/me Vendor unavailable.")
+
+    async def test_vendor_without_an_item_shows_usage(self):
+        self.assertEqual(
+            await self.dispatch_joined("?vendor"), "/me Usage: ?vendor <item name>"
+        )
+        self.assertEqual(self.rf.vendor_requests, 0)
+
     async def test_fetchitems_is_owner_only(self):
         set_env(self, OWNER_TWITCH_ID="4242")
         refused = await self.dispatch("?fetchitems", user="viewer", user_id="1001")

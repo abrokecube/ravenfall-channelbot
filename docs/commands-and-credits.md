@@ -120,7 +120,7 @@ Added in this order in `main.py`:
 | `SmallTalkCog` | `bot/cogs/helper/smalltalk.py` | `hello` (`hi`), `goodbye` (`bye`) and owner-only `rf_reauth`, on `?` |
 | `HelperTextCog` | `bot/cogs/helper/text.py` | `?materials` (and every gear-form alias), `?ematerials`, `?skills`, `?islands`, `?otherskills`, `?combatskills`, `?sailing`, `?enchanting`, `?slayer`, `?sourcecode` |
 | `HelperRavenInfoCog` | `bot/cogs/helper/raveninfo.py` | `?multiplier`, `?ravenresponsetime` (owner) |
-| `HelperItemsCog` | `bot/cogs/helper/items.py` | `?wood`, `?fish`, `?crops`, `?forage`, `?ores`, `?item`, `?req`, `?uses`, `?search`, `?value`, `?fetchitems` (owner) |
+| `HelperItemsCog` | `bot/cogs/helper/items.py` | `?wood`, `?fish`, `?crops`, `?forage`, `?ores`, `?item`, `?req`, `?uses`, `?search`, `?value`, `?vendor`, `?fetchitems` (owner) |
 | `HelperMarketCog` | `bot/cogs/helper/market.py` | `?market <item>` and `?market list` (newest, oldest, cheapest, expensive) |
 
 The `helper/` cogs are ravenhelper-bot components ported onto `?`: each sets
