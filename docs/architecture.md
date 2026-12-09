@@ -13,6 +13,7 @@
 | Watchdog | `watchdog` | Process watcher used through `bot/process_watchdog_client.py` |
 | RavenNest | `ravenpy/` | Game API: login, items, online status |
 | This bot | `main.py` | Runs everything above as asyncio tasks in one process |
+| Public site | `python -m web` (`web/`) | Live `!ask` conversations at `rf.borkedcube.moe/s/<thread_id>`, fed by the bot's push channel. See [The public site](#the-public-site) |
 
 In the middleman, "client" is RavenBot and "server" is Ravenfall. Message sources
 are `client`, `server`, `api-client` and `api-server`, where `api-*` messages were
@@ -236,6 +237,41 @@ the bot can't pace them.
 state current. `RFChannelManager` tracks whether the processor has any connection
 (`middleman_connected`) and whether the middleman is in power saving
 (`middleman_power_saving`).
+
+## The public site
+
+`python -m web` is its own process on the same computer as the bot, so public
+traffic never reaches the bot's event loop. It binds only to 127.0.0.1 (`SITE_PORT`,
+default 7300) and is published at https://rf.borkedcube.moe/ through a Cloudflare
+Tunnel; per-IP limits use `CF-Connecting-IP`. Like the bot, it takes a single-instance
+lock (`ravenfall-site`) and writes its pid to `site.pid` for the watchdog.
+
+- **Push channel.** `bot/sitepush.py` connects to the site's listener on
+  127.0.0.1:`SITE_PUSH_PORT` (default 7301) and sends JSON lines: an auth line with
+  `SITE_PUSH_TOKEN`, every snapshot it holds, `synced`, then snapshots as they change
+  and a ping when idle. A snapshot is the whole state of one (topic, key), so the site
+  keeps the latest per key and a reconnect just resends them. `publish()` never blocks,
+  works from any thread or loop, coalesces per key and drops when its queue is full.
+  The first topic is `ai.jobs` (`AiHelpService.live_payload()`: open `!ask` turns and
+  queued and running research and audit jobs, checked for changes every second). When
+  the bot isn't connected the site shows the live state as unknown, not stale.
+- **Transcripts.** The site reads the `!ask` transcripts (`AI_HELP_TRANSCRIPTS_DIR`)
+  from disk. `web/index.py` maps thread id → files across every day folder, re-listing
+  only folders whose time changed, every 2 s. `GET /s/<thread_id>` renders the same
+  Markdown as the `!aisession` paste (`render_single`) as HTML (`web/mdlite.py`), so it
+  never shows more than the paste. Only ids matching `^[0-9a-f]{12}$` that are in the
+  index (or queued in `ai.jobs`) get a page; anything else is a 404 that says
+  conversations are kept `AI_HELP_TRANSCRIPT_RETENTION_DAYS` days.
+- **Live updates.** `GET /s/<thread_id>/events` is a server-sent event stream. One
+  watcher per followed conversation, however many viewers, stats its files every
+  second and sends the changed lines, the heading and the queue status; a keepalive
+  goes out every 30 s. The stream closes once the conversation has finished and no job
+  for it is queued. Viewers never cause bot work or game queries.
+- **Links.** With `SITE_PUBLIC_URL` set, the first message after a code check starts
+  ends with ` • Live: rf.borkedcube.moe/s/<thread_id>` (`sessions_hint()`), and
+  `!aisessions` and `!aisession` link running conversations. Without it the old
+  "Follow it with !aisessions" hint is used. The random thread id is what keeps a link
+  private, so thread and session ids appear in public only inside these links.
 
 ## Global routines
 
