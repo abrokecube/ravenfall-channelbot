@@ -365,6 +365,9 @@ async def run():
     from bot.cogs.helper.market import HelperMarketCog
     await event_manager.add_cog(HelperMarketCog)
 
+    # Every command is registered now: save the list the site shows at /help
+    await event_manager.cogs["HelpCog"].publish_site_help()
+
     await setup_twitch(global_ctx, event_manager)
 
     rf_manager = RFChannelManager(channels, global_ctx.twitch_chat, rf, global_ctx.channel_twitches)

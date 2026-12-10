@@ -278,6 +278,17 @@ lock (`ravenfall-site`) and writes its pid to `site.pid` for the watchdog.
   `!aisessions` and `!aisession` link running conversations. Without it the old
   "Follow it with !aisessions" hint is used. The random thread id is what keeps a link
   private, so thread and session ids appear in public only inside these links.
+- **Command list.** With `SITE_PUBLIC_URL` set, `!help` links `rf.borkedcube.moe/help`
+  (`/help/all` with `-a`) instead of uploading a paste, and `!help <command>` ends with
+  that command's anchor (`/help#stock`) when the reply has room. `HelpCog.publish_site_help()`
+  builds the list from every registered command, once after the cogs load and again on
+  each `!help`, and saves it as `help.json` in the documents folder (`site_help_path`,
+  `bot/helppage.py`) when it changed. It's a file, not a push topic, so the page stays up
+  while the bot is down. Commands a plain Twitch viewer's `!help` wouldn't list are marked
+  restricted: `/help` leaves them out and `/help/all` badges them with their checks.
+  `web/help_render.py` renders it (contents, a guide per category, a card per command,
+  and the `static/help.js` filter box). Until the bot first saves the list, `/help`
+  answers 503. Without the site, or when saving fails, `!help` uploads the paste as before.
 
 ## Global routines
 

@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
-from bot.cogs.help import HelpCog, MAX_CHAT_LENGTH
+from bot.cogs.help import HelpCog, MAX_CHAT_LENGTH, SiteHelp
+from bot.helppage import load_help, save_help
 from bot.commands.checks import MinPermissionLevel
 from bot.commands.cog import Cog
 from bot.commands.cooldown import Cooldown
@@ -96,6 +99,8 @@ class HelpCogTests(AsyncTestCase):
         await self.event_manager.add_cog(SamplePublicCog)
         await self.event_manager.add_cog(SampleAdminCog)
         self.help_cog: HelpCog = self.event_manager.cogs["HelpCog"]
+        # No site: the list goes to BorkedBin (SiteHelpTests covers the site).
+        self.help_cog._site = None
 
     async def test_help_uploads_paste_with_list_then_details_by_category(self) -> None:
         ctx, reply = make_command_event(roles={UserRole.USER})
@@ -230,6 +235,85 @@ class HelpCogTests(AsyncTestCase):
         all_paste = await self.help_cog.build_help_paste(ctx, show_more=True)
         assert all_paste is not None
         self.assertIn("`?rf_reauth`", all_paste)
+
+
+class SiteHelpTests(AsyncTestCase):
+    """`!help` with the public site set up: the list goes to `help.json` for `/help`."""
+
+    async def asyncSetUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = Path(self.tmp.name) / "documents" / "help.json"
+        self.event_manager = EventManager(GlobalContext())
+        self.dispatcher = CommandDispatcher()
+        self.event_manager.add_dispatcher(self.dispatcher)
+        await self.event_manager.add_cog(HelpCog)
+        await self.event_manager.add_cog(SamplePublicCog)
+        await self.event_manager.add_cog(SampleAdminCog)
+        self.help_cog: HelpCog = self.event_manager.cogs["HelpCog"]
+        self.help_cog._site = SiteHelp("rf.example", self.path)
+
+    async def asyncTearDown(self) -> None:
+        self.tmp.cleanup()
+
+    async def test_help_links_the_site_and_saves_every_command(self) -> None:
+        ctx, reply = make_command_event(roles={UserRole.USER})
+        with mock.patch("bot.cogs.help.upload_to_bin") as upload:
+            await self.help_cog.help(ctx)
+            await self.help_cog.help(ctx, all_=True)
+        upload.assert_not_called()
+        self.assertEqual(reply.await_args_list[0].args[0],
+                         "Commands: rf.example/help (Use !help <command> for details on a specific command)")
+        self.assertTrue(reply.await_args_list[1].args[0].startswith("Commands: rf.example/help/all ("))
+
+        page = load_help(self.path)
+        assert page is not None
+        self.assertEqual(page.prefixes, ("!",))
+        commands = {c.name: c for cat in page.categories for c in cat.commands}
+        self.assertEqual(set(commands), {"help", "alpha", "nuke"})  # not the hidden one
+        self.assertFalse(commands["alpha"].restricted)
+        self.assertEqual(commands["alpha"].id, "alpha")
+        self.assertEqual(commands["alpha"].aliases, ("a",))
+        self.assertEqual(commands["alpha"].summary, "Run the alpha action.")
+        self.assertIn("### `!alpha <target: Text> (--verbose: Boolean)`", commands["alpha"].markdown)
+        self.assertTrue(commands["nuke"].restricted)
+        self.assertEqual(commands["nuke"].limited_to, ("administrator",))
+        public = {cat.name: cat for cat in page.categories}["SamplePublic"]
+        self.assertIn("Sample feature documentation", public.guide)
+        self.assertEqual(public.id, "cat-samplepublic")
+
+    async def test_unchanged_list_is_not_rewritten(self) -> None:
+        self.assertTrue(await self.help_cog.publish_site_help())
+        first = self.path.stat().st_mtime_ns
+        built = await self.help_cog.build_site_help()
+        assert built is not None
+        self.assertFalse(save_help(self.path, built[0]))
+        self.assertTrue(await self.help_cog.publish_site_help())
+        self.assertEqual(self.path.stat().st_mtime_ns, first)
+
+    async def test_command_help_links_its_anchor(self) -> None:
+        ctx, reply = make_command_event(roles={UserRole.USER})
+        await self.help_cog.help(ctx, command_name="alpha")  # no list saved yet: no link
+        self.assertNotIn("rf.example", reply.await_args.args[0])
+        await self.help_cog.publish_site_help()
+        await self.help_cog.help(ctx, command_name="alpha")
+        await self.help_cog.help(ctx, command_name="nuke")
+        await self.help_cog.help(ctx, command_name="alpha target")
+        texts = [c.args[0] for c in reply.await_args_list[1:]]
+        self.assertTrue(texts[0].startswith("Usage: !alpha"))
+        self.assertTrue(texts[0].endswith(" · rf.example/help#alpha"))
+        self.assertTrue(texts[1].endswith(" · rf.example/help/all#nuke"))
+        self.assertNotIn("rf.example", texts[2])
+
+    async def test_falls_back_to_the_paste_when_saving_fails(self) -> None:
+        ctx, reply = make_command_event(roles={UserRole.USER})
+        with (
+            mock.patch("bot.cogs.help.save_help", side_effect=OSError("disk")),
+            mock.patch("bot.cogs.help.upload_to_bin", return_value="https://bin.example/x") as upload,
+            self.assertLogs("bot.cogs.help", "ERROR"),
+        ):
+            await self.help_cog.help(ctx)
+        upload.assert_awaited_once()
+        self.assertIn("https://bin.example/x", reply.await_args.args[0])
 
 
 class BorkedBinUploadTests(AsyncTestCase):

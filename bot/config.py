@@ -256,6 +256,11 @@ class Settings:
         return self.site_docs_dir or os.path.join(self.ai_help_transcripts_dir, "documents")
 
     @property
+    def site_help_path(self) -> str:
+        """The `!help` command list the site shows at `/help`: `help.json` in the documents folder."""
+        return os.path.join(self.site_docs_path, "help.json")
+
+    @property
     def site_docs_active(self) -> bool:
         """Whether `!ask` publishes its documents on the site rather than BorkedBin."""
         return bool(self.site_public_url and self.ai_help_site_docs_enabled)

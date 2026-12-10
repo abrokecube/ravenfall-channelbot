@@ -58,7 +58,8 @@ used, and usage and error replies show that one.
 listing combines both dispatchers and shows each command with the prefix(es) it
 answers on (`!char`, `?char`, `!remind/?remind`), and `help <name>` with either
 prefix searches both. `BotHelpStore` (the AI help tool) reads the same combined
-listing.
+listing. With the public site set up, the full listing is the site's `/help` page
+rather than a paste (see [The public site](architecture.md#the-public-site)).
 
 ### Writing a command
 

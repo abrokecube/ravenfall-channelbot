@@ -12,6 +12,9 @@ Documents come from the bot's `DocumentStore` folder (`bot/ai_help/doc_store.py`
 and are rendered by `web/doc_render.py`. Their widgets are served at
 `/d/<doc_id>/w/<widget_id>` with a CSP `sandbox` and are framed with
 `sandbox="allow-scripts"`, so a widget's script never runs with the site's origin.
+
+The bot's command list (`!help`) is at `/help` and `/help/all`, from the
+`help.json` the bot saves (`bot/helppage.py`) and `web/help_render.py`.
 """
 
 from __future__ import annotations
@@ -30,6 +33,7 @@ from typing import Any
 from aiohttp import web
 
 from bot.ai_help.doc_store import DOC_ID_RE, WIDGET_ID_RE, DocumentStore, PublishedDocument
+from bot.helppage import help_stamp, load_help
 from web.conversations import (
     KEEPALIVE_S,
     RenderCache,
@@ -45,6 +49,7 @@ from web.doc_render import (
     render_document,
     render_widget,
 )
+from web.help_render import HELP_RENDER_VERSION, help_missing_page, help_page
 from web.index import THREAD_ID_RE, TranscriptIndex
 from web.push import PushStore
 
@@ -108,6 +113,7 @@ class SiteConfig:
         doc_retention_days: How long documents are kept after their last update.
         public_url: The site's public origin (`SITE_PUBLIC_URL`), for widget
             pages; empty to use the request's own scheme and host.
+        help_path: The bot's `help.json` (`site_help_path`), or empty for no `/help`.
     """
 
     transcripts_dir: str
@@ -115,6 +121,7 @@ class SiteConfig:
     docs_dir: str = ""
     doc_retention_days: int = 30
     public_url: str = ""
+    help_path: str = ""
 
 
 @dataclass(frozen=True)
@@ -256,6 +263,7 @@ def home_page() -> str:
     body = """    <main class="simple-page">
         <h1>Ravenfall towns</h1>
         <p>Live <code>!ask</code> conversations open from the links the bot posts in chat.</p>
+        <p><a href="/help">The bot's commands</a></p>
     </main>"""
     return _page("Ravenfall towns", body, top_left='<span class="item-title">Ravenfall towns</span>')
 
@@ -299,6 +307,8 @@ class Site:
         self.renders = RenderCache()
         self.docs = DocumentStore(config.docs_dir) if config.docs_dir else None
         self.doc_renders = DocRenderCache()
+        # show_all -> (file stamp, page, etag): the help file changes only when the bot's commands do.
+        self._help_renders: dict[bool, tuple[tuple[int, int], str, str]] = {}
         self.limits = limits or Limits()
         self.keepalive_s = keepalive_s
         self.index_refresh_s = index_refresh_s
@@ -312,6 +322,8 @@ class Site:
         app.router.add_get("/d/{doc_id}", self.document)
         app.router.add_get("/d/{doc_id}/raw", self.document_raw)
         app.router.add_get("/d/{doc_id}/w/{widget_id}", self.widget)
+        app.router.add_get("/help", self.help)
+        app.router.add_get("/help/all", self.help_all)
         app.router.add_get("/favicon.ico", self.favicon)
         app.router.add_static("/static/", STATIC_DIR, show_index=False, follow_symlinks=False)
         app.on_startup.append(self._startup)
@@ -439,6 +451,51 @@ class Site:
             return web.Response(status=304, headers=headers)
         return web.Response(text=render_widget(widget, static_origin=origin), content_type="text/html",
                             headers=headers)
+
+    # The command list
+
+    async def help_render(self, show_all: bool) -> tuple[str, str] | None:
+        """The `/help` (or `/help/all`) page and its ETag, or None when the bot hasn't saved a list."""
+        path = self.config.help_path
+        if not path:
+            return None
+        stamp = await asyncio.to_thread(help_stamp, path)
+        if stamp is None:
+            return None
+        cached = self._help_renders.get(show_all)
+        if cached is not None and cached[0] == stamp:
+            return cached[1], cached[2]
+
+        def build() -> tuple[str, str] | None:
+            page = load_help(path)
+            if page is None:
+                return None
+            return help_page(page, show_all=show_all), _etag("help", show_all, stamp, page.updated_at,
+                                                             HELP_RENDER_VERSION)
+
+        item = await asyncio.to_thread(build)
+        if item is not None:
+            self._help_renders[show_all] = (stamp, *item)
+        return item
+
+    async def _help_response(self, request: web.Request, show_all: bool) -> web.Response:
+        item = await self.help_render(show_all)
+        if item is None:
+            return web.Response(status=503, text=help_missing_page(), content_type="text/html",
+                                headers={"Content-Security-Policy": DOC_CSP, "Retry-After": "60"})
+        page, etag = item
+        headers = _doc_headers(etag, DOC_CSP, "no-store")
+        if _not_modified(request, etag):
+            return web.Response(status=304, headers=headers)
+        return web.Response(text=page, content_type="text/html", headers=headers)
+
+    async def help(self, request: web.Request) -> web.Response:
+        """`/help`: the commands every viewer can use."""
+        return await self._help_response(request, False)
+
+    async def help_all(self, request: web.Request) -> web.Response:
+        """`/help/all`: every command, the restricted ones badged."""
+        return await self._help_response(request, True)
 
     async def favicon(self, _request: web.Request) -> web.StreamResponse:
         return web.FileResponse(STATIC_DIR / "favicon.ico")

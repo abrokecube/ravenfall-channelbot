@@ -1,16 +1,21 @@
 from __future__ import annotations
 
+import asyncio
 from collections import defaultdict
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Sequence
 import inspect
 import logging
 from utils.strutils import strip_markdown
 
+from ..helppage import HelpCategory, HelpCommand, HelpPage, anchor_id, save_help
+
 from ..commands.cog import Cog
 from ..commands.decorators import command, parameter
 from ..commands.dispatchers import CommandDispatcher
-from ..commands.enums import ParameterKind, Prefixes
-from ..commands.events import CommandEvent
+from ..commands.enums import EventSource, ParameterKind, Prefixes, UserRole
+from ..commands.events import CommandEvent, MessageEvent
 from ..commands.exceptions import CheckFailure
 from ..commands.listeners import CommandListener
 from ..commands.modals import Parameter
@@ -52,6 +57,8 @@ COG_CATEGORY_NAMES: dict[str | None, str] = {
     "InfoCog": "Info",
     "RedeemRFCog": "Credits, Stock & Scrolls",
     "ExchangeCog": "Item Exchange",
+    "LootCog": "Loot",
+    "AutoJoinRefundCog": "Auto Join Refunds",
     "ControlCog": "Character Control",
     "AiHelpCog": "AI Help",
     "MusicCog": "Music",
@@ -170,6 +177,32 @@ def format_command_block(prefix: str | Sequence[str] | None, cmd: CommandListene
 _format_command_block = format_command_block
 
 
+@dataclass(frozen=True)
+class SiteHelp:
+    """Where the command list goes on the public site.
+
+    Attributes:
+        link_base: The site's URL without a scheme, for chat: `rf.borkedcube.moe`.
+        path: The `help.json` the site reads.
+    """
+
+    link_base: str
+    path: Path
+
+
+_UNSET = object()
+
+
+def _viewer_event() -> CommandEvent:
+    """A plain Twitch viewer's `!help`, to tell which commands everyone sees."""
+    msg = MessageEvent(
+        data={}, platform=EventSource.Twitch, text="!help", id="", author_login="", author_name="",
+        author_id="", author_roles={UserRole.USER}, room_name="", room_id="", room_capabilities=None,
+        bot_user_login="", bot_user_name="", bot_user_id="",
+    )
+    return CommandEvent(message=msg, prefix="!", invoked_with="help", parsed_args=None, parameters_text="")
+
+
 class HelpCog(Cog):
     """Provides the !help command and formats command documentation."""
 
@@ -216,9 +249,109 @@ class HelpCog(Cog):
 
     - Run `!help <command>` or `?help <command>` in chat for a quick one-line summary.
     - Run `!help <command> <arg>` (or `?help <command> <arg>`) for details on a specific argument.
-    - Run `!help -a` (or `?help --all`) to include commands restricted to mods/admins.
+    - Run `!help -a` (or `?help --all`) to include commands restricted to mods/admins (on the site, `/help/all`).
     - Most town-scoped `!` commands accept `-c=<town>` / `--channel=<town>` and default to the current channel.
     """
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        # Resolved from the settings on first use; tests set a SiteHelp or None.
+        self._site: SiteHelp | None | object = _UNSET
+        self._saved: dict | None = None
+        # Each command's (page anchor, restricted) by listener id, from the last saved list.
+        self._anchors: dict[int, tuple[str, bool]] = {}
+
+    def site_help(self) -> SiteHelp | None:
+        """Where the command list goes on the site, or None when the site isn't set up (`SITE_PUBLIC_URL`)."""
+        if self._site is _UNSET:
+            from ..config import get_settings
+            settings = get_settings()
+            self._site = (SiteHelp(settings.site_link_base, Path(settings.site_help_path))
+                          if settings.site_public_url else None)
+        return self._site  # type: ignore[return-value]
+
+    async def build_site_help(self) -> tuple[HelpPage, dict[int, tuple[str, bool]]] | None:
+        """The command list for the site's `/help`, with the commands a plain viewer can't use marked.
+
+        Returns:
+            The list and each command's (anchor, restricted) by listener id, or
+            None if no commands are registered.
+        """
+        categories = await self._get_visible_commands_by_category(None, show_more=True)
+        if not categories:
+            return None
+        viewer = await self._get_visible_commands_by_category(_viewer_event(), show_more=False)
+        public = {id(c) for _, _, cmds in viewer for c in cmds}
+        fallback_prefix = self.event_manager.command_prefixes() or ["!"]
+        used: set[str] = set()
+        anchors: dict[int, tuple[str, bool]] = {}
+
+        def unique(base: str) -> str:
+            anchor, n = base, 2
+            while anchor in used:
+                anchor, n = f"{base}-{n}", n + 1
+            used.add(anchor)
+            return anchor
+
+        out: list[HelpCategory] = []
+        for category_name, cog, cmds in categories:
+            cat_id = unique(f"cat-{anchor_id(category_name)}")
+            commands: list[HelpCommand] = []
+            for cmd in cmds:
+                restricted = id(cmd) not in public
+                anchor = unique(anchor_id(cmd.name))
+                anchors[id(cmd)] = (anchor, restricted)
+                limited = tuple(
+                    str(check.title or check.short_help or check.__class__.__name__)
+                    for check in cmd.checks if check.hide_in_help
+                ) if restricted else ()
+                commands.append(HelpCommand(
+                    id=anchor,
+                    name=cmd.name,
+                    display=command_display_name(cmd, fallback_prefix),
+                    aliases=tuple(sorted(cmd.aliases or ())),
+                    summary=strip_markdown((cmd.short_help or "").strip()),
+                    markdown=format_command_block(fallback_prefix, cmd),
+                    restricted=restricted,
+                    limited_to=limited,
+                ))
+            guide = inspect.cleandoc(cog.help_doc) if cog and cog.help_doc else ""
+            out.append(HelpCategory(id=cat_id, name=category_name, guide=guide, commands=tuple(commands)))
+        return HelpPage(prefixes=tuple(fallback_prefix), categories=tuple(out)), anchors
+
+    async def publish_site_help(self) -> bool:
+        """Saves the command list for the site's `/help` if it changed.
+
+        Returns:
+            Whether the site has a current list: False when the site isn't set
+            up, nothing is registered, or saving failed.
+        """
+        site = self.site_help()
+        if site is None:
+            return False
+        try:
+            built = await self.build_site_help()
+            if built is None:
+                return False
+            page, anchors = built
+            content = page.content_json()
+            if content != self._saved:
+                await asyncio.to_thread(save_help, site.path, page)
+                self._saved = content
+            self._anchors = anchors
+            return True
+        except Exception:
+            LOGGER.exception("Couldn't save the help page for the site")
+            return False
+
+    def _site_command_link(self, cmd: CommandListener) -> str | None:
+        """`rf.borkedcube.moe/help#name` (`/help/all#name` if restricted), or None when the site has no list."""
+        entry = self._anchors.get(id(cmd))
+        site = self.site_help() if entry is not None else None
+        if site is None or entry is None:
+            return None
+        anchor, restricted = entry
+        return f"{site.link_base}/help{'/all' if restricted else ''}#{anchor}"
 
     async def _get_visible_commands_by_category(
         self,
@@ -431,11 +564,22 @@ class HelpCog(Cog):
             for cmd_dispatcher, cmd_name, param_name in matches:
                 cmd_listener = cmd_dispatcher.listeners_and_aliases[cmd_name]
                 if not param_name:
-                    await ctx.message.reply(self.build_command_info_single_line(ctx, cmd_listener, command_name))
+                    line = self.build_command_info_single_line(ctx, cmd_listener, command_name)
+                    link = self._site_command_link(cmd_listener)
+                    if link and len(line) + len(link) + 3 <= MAX_CHAT_LENGTH:
+                        line = f"{line} · {link}"
+                    await ctx.message.reply(line)
                 else:
                     await ctx.message.reply(self.build_arg_info_single_line(ctx, cmd_listener, param_name))
             return
 
+        help_hint = f"Use {self._help_invocations()} <command> for details on a specific command"
+        site = self.site_help()
+        if site is not None and await self.publish_site_help():
+            await ctx.message.reply(f"Commands: {site.link_base}/help{'/all' if all_ else ''} ({help_hint})")
+            return
+
+        # No site: the list goes to BorkedBin, filtered for this user.
         paste_text = await self.build_help_paste(ctx, show_more=all_)
         if not paste_text:
             await ctx.message.reply("No commands available.")
@@ -448,7 +592,6 @@ class HelpCog(Cog):
             LOGGER.exception("Failed to upload help paste")
             paste_url = None
 
-        help_hint = f"Use {self._help_invocations()} <command> for details on a specific command"
         if paste_url:
             await ctx.message.reply(f"Commands: {paste_url} ({help_hint})")
             return

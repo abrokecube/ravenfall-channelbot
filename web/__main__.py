@@ -44,7 +44,7 @@ async def serve() -> None:
         SiteConfig(
             settings.ai_help_transcripts_dir, settings.ai_help_transcript_retention_days,
             docs_dir=settings.site_docs_path, doc_retention_days=settings.site_doc_retention_days,
-            public_url=settings.site_public_url,
+            public_url=settings.site_public_url, help_path=settings.site_help_path,
         ),
         store,
     )

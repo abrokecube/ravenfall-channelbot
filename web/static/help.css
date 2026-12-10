@@ -1,0 +1,121 @@
+/* The bot's command list (/help): contents, filter box, and one card per command,
+   on top of doc.css. */
+
+.help .help-scope {
+    margin-top: -0.25em;
+}
+
+.help .help-filter {
+    position: sticky;
+    top: calc(1.5rem + 8px);
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    gap: 0.75em;
+    margin: 1em 0;
+    padding: 0.4em 0;
+    background: var(--bg);
+}
+
+.help .help-filter input {
+    flex: 1 1 auto;
+    min-width: 0;
+    padding: 0.35em 0.5em;
+    border: 1px solid var(--line);
+    border-radius: 0;
+    background: var(--field-bg);
+    color: inherit;
+    font-size: 1em;
+}
+
+.help .help-filter input:focus-visible {
+    outline: 1px solid var(--focus);
+    outline-offset: 1px;
+}
+
+.help .help-filter .muted {
+    flex: 0 0 auto;
+    white-space: nowrap;
+}
+
+.help .help-toc ul {
+    padding-left: 1.2em;
+}
+
+.help .help-toc li + li {
+    margin-top: 0.35em;
+}
+
+.help .help-toc .toc-cmd:not([hidden]) ~ .toc-cmd:not([hidden])::before {
+    content: ", ";
+}
+
+.help .help-toc a.restricted code {
+    color: var(--muted);
+}
+
+.help .help-cat {
+    scroll-margin-top: 4rem;
+}
+
+.help .help-cat > h2 a {
+    color: inherit;
+    text-decoration: none;
+}
+
+.help .help-guide {
+    margin: 0.5em 0 1em;
+}
+
+.help .help-cmd {
+    position: relative;
+    margin: 1em 0;
+    padding: 0 0.9em 0.1em;
+    border: 1px solid var(--line);
+    scroll-margin-top: 4rem;
+}
+
+.help .help-cmd:target {
+    border-color: var(--focus);
+    box-shadow: 0 0 0 1px var(--focus);
+}
+
+.help .help-cmd h3 {
+    margin-top: 0.6em;
+    padding-right: 6em;
+    border-bottom: 0;
+}
+
+.help .help-cmd-tools {
+    position: absolute;
+    top: 0.55em;
+    right: 0.6em;
+    display: flex;
+    gap: 0.5em;
+    align-items: baseline;
+}
+
+.help .help-badge {
+    padding: 0 0.4em;
+    border: 1px solid var(--warning);
+    color: var(--warning);
+    font-size: 0.8em;
+    white-space: nowrap;
+}
+
+.help .help-anchor {
+    color: var(--muted);
+    text-decoration: none;
+}
+
+.help .help-anchor:hover,
+.help .help-anchor:focus-visible {
+    color: var(--text);
+}
+
+@media (max-width: 560px) {
+    .help .help-cmd h3 {
+        padding-right: 0;
+        padding-top: 1.2em;
+    }
+}
