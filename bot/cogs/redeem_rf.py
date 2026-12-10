@@ -121,7 +121,7 @@ class RedeemRFCog(Cog):
     **Scroll Queue**
 
     - Queue dungeon or raid scrolls with `!queuescroll <dungeon|raid> [count]` (alias `!qs`) or via Channel Point redeems.
-    - **Cost:** 80 item credits per queued scroll. The first scroll queued when the queue is empty and no event is running is free.
+    - **Cost:** 25 item credits per queued scroll. The first scroll queued when the queue is empty and no event is running is free.
     - **Limits:** Queue capacity is {MAX_QUEUE_SIZE} units ({RAID_SCROLL_SIZE} units per raid scroll, {DUNGEON_SCROLL_SIZE} units per dungeon scroll), capped by the town's available scroll stock.
     - **Execution:** Scrolls fire automatically one by one when no event, restart, or shutdown is active. If stock runs out before a scroll fires, it is automatically refunded.
     - **Refunds:** `!qs refund` removes and refunds all credit-paid scrolls you have waiting in the queue (not the scroll currently firing, free scrolls, or Channel Point redeems).
@@ -759,7 +759,7 @@ class RedeemRFCog(Cog):
     async def queuescroll(self, ctx: CommandEvent, scroll_type: str, count: int = 1, *, channel: RFChannel = 'this'):
         """Queue dungeon or raid scrolls, or refund your queued scrolls.
 
-        Each queued scroll costs 80 item credits, except the first scroll when
+        Each queued scroll costs 25 item credits, except the first scroll when
         the queue and active event are empty. Use "refund" to remove your
         queued scrolls and get your credits back.
 
@@ -801,10 +801,10 @@ class RedeemRFCog(Cog):
         scroll_size = 0
         
         if scroll_type == 'dungeon':
-            cost = 80
+            cost = 25
             scroll_size = DUNGEON_SCROLL_SIZE
         elif scroll_type == 'raid':
-            cost = 80
+            cost = 25
             scroll_size = RAID_SCROLL_SIZE
             
         queue_size = 0
