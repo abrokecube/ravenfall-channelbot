@@ -1732,31 +1732,35 @@ def safe_eval(expression: str, results: dict[str, Any] | None = None) -> Any:
 _COMPUTE_BASE = (
     "Run a Python-like script and get its result. Use it for all math, counting, sorting, dates "
     "and random picks (never pick or calculate in your head). It runs in a sandbox for up to "
-    "{timeout} seconds, so simulations and brute-force searches are fine.\n"
+    "{timeout} seconds — prefer exact math or compact loops over huge Monte Carlo simulations.\n"
     "Write normal Python: statements on new lines or separated by ';', if/elif/else, for/while "
     "with break/continue, def/return, lambda, try/except/else/finally, raise, +=, tuple "
     "unpacking, comprehensions, f-strings with simple specs (f'{{x:,}}', f'{{x:.1f}}', "
-    "f'{{x:>8}}', f'{{p:.1%}}'), print(). The result is the last line's value (or every variable "
+    "f'{{x:>9,}}', f'{{p:.1%}}'), print(). The result is the last line's value (or every variable "
     "if the last line is a statement) plus anything printed.\n"
-    "Values: numbers, strings, True/False/None, lists, dicts (tuples and sets become lists). No "
-    "class, with, global, yield, other modules, or attributes besides those listed.\n"
+    "Values: numbers, strings, True/False/None (bools work in arithmetic), lists (set ops - | & ^ "
+    "and .add/.discard/.union/.intersection/.difference work on lists), dicts (dict(k=v), "
+    "dict.fromkeys, and flat tuple-of-scalar keys work). No class, with, global, yield, other "
+    "modules, or attributes besides those listed.\n"
     "Builtins: abs round min max sum len int float str bool list tuple dict set sorted reversed "
     "range zip enumerate any all filter map divmod pow chr ord isinstance next print repr type; "
     "table(rows, headers=) makes a Markdown table from lists or dicts. "
     "sorted/min/max take key= and reverse=/default=.\n"
     "Methods: str lower upper title capitalize strip lstrip rstrip split rsplit splitlines join "
-    "replace startswith endswith count find isdigit isalpha isalnum ljust rjust center zfill "
-    "format ({{}}, {{0}}, {{name}} fields); list index count append extend insert pop remove "
+    "replace startswith endswith count find rfind index isdigit isalpha isalnum ljust rjust center "
+    "zfill format ({{}}, {{0}}, {{name}} fields); list index count append extend insert pop remove "
     "sort(key=, reverse=) reverse copy; dict get keys values items pop setdefault update copy "
     "most_common(n). No % formatting.\n"
-    "Modules (import is optional): math.*; random: random uniform randint randrange choice "
+    "Modules (import/as/from supported): math.*; random: random uniform randint randrange choice "
     "choices(xs, weights, k=) sample(xs, k) shuffle(xs) (returns a copy) seed(n) (each run is "
     "seeded; the output gives the seed when random was used); statistics: mean fmean "
     "median mode stdev pstdev variance pvariance quantiles(xs, n=); itertools: accumulate "
-    "combinations permutations product(repeat=) chain pairwise; time: now() (unix seconds), "
-    "parse(iso) -> seconds, iso(seconds), since(t), until(t), duration(seconds) -> '3h 12m', "
-    "weekday(t), day_start(t) (UTC); collections: Counter(xs) (a dict of counts, most common "
-    "first); re: search match fullmatch findall finditer split sub escape, flags= re.I re.M re.S "
+    "combinations combinations_with_replacement permutations product(repeat=) chain pairwise; "
+    "datetime: datetime date timedelta timezone (UTC, fromisoformat, strptime, strftime); "
+    "time: now() (unix seconds), parse(iso) -> seconds, iso(seconds), since(t), until(t), "
+    "duration(seconds) -> '3h 12m', weekday(t), day_start(t) (UTC); collections: Counter(xs) "
+    "(a dict of counts, most common first), defaultdict; re: search match fullmatch findall "
+    "finditer split sub escape, flags= re.I re.M re.S "
     "(a match is a dict m[0], m[1], m['name'] with .group() .groups() .start() .span()); json: "
     "dumps(x, indent=) loads(s); bisect: bisect_left bisect_right insort (key=); functools: "
     "reduce; copy: copy deepcopy; "
@@ -1788,7 +1792,7 @@ def _configured_timeout() -> float:
 
         return float(get_settings().ai_help_compute_timeout_seconds)
     except Exception:
-        return 60.0
+        return 15.0
 
 
 def make_compute_tool(

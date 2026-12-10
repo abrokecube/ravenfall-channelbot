@@ -1350,7 +1350,7 @@ class CodeResearcher:
             repo: str,
             path: str,
             start_line: int = 1,
-            end_line: int = 200,
+            end_line: int = MAX_READ_LINES,
             ref: str | None = None,
         ) -> Any:
             return await run_source_tool(session.read, repo, path, start_line, end_line, ref)
