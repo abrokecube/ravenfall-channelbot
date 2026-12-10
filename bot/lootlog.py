@@ -947,18 +947,11 @@ def make_loot_tools(towns: Callable[[], Mapping[str, str]]) -> list:
     )]
 
 
-LOOT_DATA_PROMPT = """Loot history (search_loot):
-- The bot keeps 30 days of chat-announced loot for every player in its towns: raid, dungeon,
-  gate, tower, hero wave, pirates and chest drops, treasure, items found while training, pet eggs,
-  quest rewards and tokens. Use it for "what did I get from the last raid", "who got a Dragon Sword
-  this week", "how many eggs dropped today".
-- Leave player out to search everyone; group_by item/player/source/event/day for counts.
-- Mention that this only covers loot announced in chat (unannounced rewards aren't tracked)."""
+LOOT_DATA_PROMPT = """## Loot History (`search_loot`)
+- 30 days of chat-announced loot across towns (raid/dungeon/gate/tower/hero/pirate/chest drops, treasure, training finds, pet eggs, quest rewards, tokens). Omit `player` to search everyone; use `group_by` for counts. Note that only chat-announced loot is tracked."""
 
-LOOT_ORCHESTRATOR_PROMPT = """Loot history:
-- delegate_task(agent='data') can search 30 days of loot as announced in chat (drops, treasure,
-  eggs, quest rewards) for one player or everyone."""
+LOOT_ORCHESTRATOR_PROMPT = """## Loot History
+- `delegate_task(agent='data')` searches 30 days of chat-announced loot (drops, treasure, eggs, quest rewards) for one player or everyone."""
 
-LOOT_RESEARCHER_PROMPT = """Loot history (search_loot, when listed):
-- 30 days of loot as announced in chat, for checking drop rates against the source code. Never write
-  a player's loot into KB notes."""
+LOOT_RESEARCHER_PROMPT = """## Loot History (`search_loot`, when listed)
+- 30 days of chat-announced loot for checking drop rates against code. Never write a player's loot into KB notes."""

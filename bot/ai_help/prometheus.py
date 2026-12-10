@@ -908,35 +908,19 @@ def make_prometheus_tools(reader: PrometheusReader) -> list[Tool]:
     ]
 
 
-PROMETHEUS_DATA_PROMPT = """Ravenfall history (prometheus_metrics, prometheus_query):
-- Recorded metrics answer questions about the past and about rates: exp per hour, exp or levels
-  gained over a period, dungeons/raids finished in a window, player counts, desync and item-count trends.
-- rf_* metrics come from the game and name the town with session="<channel_name>"; rf_ext_* metrics
-  come from the channelbot and name it with channel="<channel_name>".
+PROMETHEUS_DATA_PROMPT = """## Ravenfall History (`prometheus_metrics`, `prometheus_query`)
+- Recorded metrics for past trends/rates: exp/hr, levels gained, dungeons/raids finished, player counts, desync, item counts.
+- `rf_*` (game) labels town as `session="<channel>"`; `rf_ext_*` (channelbot) uses `channel="<channel>"`.
 - Key metrics:
-  - rf_player_stat_experience_total{player_name, player_id, session, stat}: total exp per skill.
-    Exp/hr: rate(...[10m]) * 3600. For total or combat exp, add stat!="health".
-  - rf_player_stat_base_level{player_name, player_id, session, stat}: levels; increase(...[7d]) gives levels gained.
-  - rf_dungeons_total{session}, rf_raid_total{session}: finished counts; use increase(...[24h]).
-  - rf_ext_desync_seconds{channel}, rf_ext_total_item_count{channel},
-    rf_ext_char_total_item_count{channel, username, id}.
-- When unsure of a metric or label name, call prometheus_metrics first.
-- Aggregate in the query (sum by (...), topk(...), rate(...), increase(...)) instead of pulling many raw
-  series; work out totals and averages with compute on the [rN] result.
-- One instant query covers a whole town's players (pass max_series up to 200): never split players
-  into name or regex groups across several calls, and never copy rows by hand; read [rN] in compute.
-- Report values in plain units (exp/hr, levels gained, dungeons/raids finished, seconds of desync).
-  Never mention Prometheus, PromQL or metric names unless the question asked for technical details."""
+  - `rf_player_stat_experience_total{player_name, player_id, session, stat}`: exp/hr = `rate(...[10m]) * 3600` (add `stat!="health"` for total/combat exp).
+  - `rf_player_stat_base_level{player_name, player_id, session, stat}`: levels gained = `increase(...[7d])`.
+  - `rf_dungeons_total{session}`, `rf_raid_total{session}`: finished counts via `increase(...[24h])`.
+  - `rf_ext_desync_seconds{channel}`, `rf_ext_total_item_count{channel}`, `rf_ext_char_total_item_count{channel, username, id}`.
+- Call `prometheus_metrics` if unsure of names/labels. Aggregate in PromQL (`sum by`, `topk`, `rate`, `increase`) and compute totals/averages on `[rN]` in `compute`. One instant query (`max_series` up to 200) covers an entire town — never split players into regex groups.
+- Report plain units only; never mention Prometheus, PromQL, or metric names unless asked for technical details."""
 
-PROMETHEUS_ORCHESTRATOR_PROMPT = """Ravenfall history:
-- delegate_task(agent='data') can also answer history and rate questions: exp/hr and exp history,
-  levels gained over a period, dungeons/raids finished over any window, player-count history,
-  desync and item-count trends.
-- In chat, say these in plain terms. Never say "Prometheus", "PromQL" or a raw metric name unless
-  the caller asked for technical details."""
+PROMETHEUS_ORCHESTRATOR_PROMPT = """## Ravenfall History
+- `delegate_task(agent='data')` also answers history/rate questions (exp/hr, levels gained, dungeons/raids finished, player-count/desync/item-count trends). Use plain units in chat — never say "Prometheus", "PromQL", or metric names unless asked."""
 
-PROMETHEUS_RESEARCHER_PROMPT = """Recorded history (prometheus_metrics, prometheus_query, when listed):
-- You can read recorded Ravenfall metrics (exp totals, levels, dungeon and raid counts) to cross-check
-  observed rates and history against the formulas you find in the source code.
-- The KB hygiene rule applies: never write metric values, a player's rates, or any transient or
-  personal numbers into KB notes."""
+PROMETHEUS_RESEARCHER_PROMPT = """## Recorded History (`prometheus_metrics`, `prometheus_query`, when listed)
+- Cross-check observed rates/history against code formulas. KB hygiene applies: never write metric values or personal/transient numbers into KB notes."""

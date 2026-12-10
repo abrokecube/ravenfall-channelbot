@@ -1619,63 +1619,50 @@ def make_subagent_tools(manager: SubagentManager) -> list[Tool]:
     return [
         Tool(
             "delegate_task",
-            "Start a specialist subagent with a self-contained task brief. agent='data': fast live "
-            "lookups (towns, boosts, players, characters, items, marketplace, highscores, credits; "
-            "pass town/target_user when the question names them; it can edit the shared document). "
-            "agent='researcher': background code verification of a game/bot mechanic (use on KB miss, "
-            "stale note, or 'check the code') — it ALSO has the same read-only live-data tools as "
-            "'data', so delegate straight to it (passing town/target_user) when the question needs "
-            "BOTH a player's/town's live state AND code mechanics that aren't verified yet; two "
-            "viewers asking about their own live state are never merged into one answer. "
-            "agent='audit': fact-check an existing note when someone reports it wrong (pass "
-            "suspected_issue and existing_note_path). mode='async' (default) "
-            "returns at once — keep working or end your turn and you'll be woken with the result; "
-            "mode='wait' (data only) blocks up to timeout_s (max 45s). Either interruption "
-            "backgrounds the child, NOT cancelled. After a caller steer: acknowledge it, then "
-            "task_wait for the child again (or task_message/task_cancel it). After a TIMEOUT: "
-            "don't wait again — END YOUR TURN; parking is free and wakes you with the result.",
+            "Start a specialist subagent with a self-contained brief (it never sees this chat). "
+            "agent='data': fast live lookups (towns, players, characters, items, marketplace, highscores, "
+            "credits, history, loot; can edit the shared document). "
+            "agent='researcher': background code verification on KB miss, stale note, or 'check the code' "
+            "(also has live-data tools for hybrid live+unverified-mechanic questions). "
+            "agent='audit': fact-check an existing note reported wrong (pass existing_note_path and suspected_issue). "
+            "mode='async' (default) returns immediately and wakes you when done; mode='wait' (data only) blocks up "
+            "to timeout_s (max 45s). Steer or timeout backgrounds the child (NOT cancelled). After a TIMEOUT, "
+            "END YOUR TURN — parking is free and wakes you on completion.",
             {"type": "object", "properties": {
                 "agent": {"type": "string", "enum": ["data", "researcher", "audit"]},
-                "title": {"type": "string", "description": "Short 3-8 word label for this task (derived from task if omitted)."},
+                "title": {"type": "string", "description": "Short 3-8 word label (derived from task if omitted)."},
                 "task": {"type": "string", "description": "Self-contained instructions for the child agent."},
                 "mode": {
                     "type": "string",
                     "enum": ["async", "wait"],
-                    "description": "Default 'async'. Use 'wait' only when this turn immediately needs a quick 'data' result.",
+                    "description": "Default 'async'. Use 'wait' only if this turn immediately needs a quick 'data' result.",
                 },
-                "timeout_s": {"type": "number", "description": "Mode 'wait' only, max 45s. Steer or timeout backgrounds the child without cancelling it."},
-                "town": {"type": "string", "description": "Optional target town name ('data', or 'researcher'/'audit' briefs about that town's live state)."},
-                "target_user": {"type": "string", "description": "Optional target player login ('data', or 'researcher'/'audit' briefs about that player's live state)."},
-                "existing_note_path": {"type": "string", "description": "Optional KB note path to update/audit (for 'researcher'/'audit')."},
-                "suspected_issue": {"type": "string", "description": "Optional reported inaccuracy hint (for 'audit')."},
-            }, "required": ["agent", "title", "task"]},
+                "timeout_s": {"type": "number", "description": "Mode 'wait' only, max 45s."},
+                "town": {"type": "string", "description": "Optional target town name."},
+                "target_user": {"type": "string", "description": "Optional target player login."},
+                "existing_note_path": {"type": "string", "description": "Optional KB note path ('researcher'/'audit')."},
+                "suspected_issue": {"type": "string", "description": "Optional reported inaccuracy ('audit')."},
+            }, "required": ["agent", "task"]},
             delegate_task,
         ),
         Tool(
             "task_status",
-            "Inspect one subagent by task_id, or omit task_id to list this session's subagents (plus "
-            "other pending background tasks). Reading a completed child's summary marks it delivered. "
-            "Never poll running tasks in a loop — continue other work or end your turn to wait for the "
-            "completion wakeup.",
+            "Inspect one subagent by task_id, or omit to list all (plus pending background jobs). "
+            "Reading a completed child marks it delivered. Never poll in a loop; end your turn to wait.",
             {"type": "object", "properties": {"task_id": string}},
             task_status,
         ),
         Tool(
             "task_message",
-            "Send a follow-up or steering update to a subagent: running children read it on their next "
-            "step; completed 'data' children resume their saved conversation (max 2 follow-ups each); "
-            "queued background checks append it to their brief. mode='wait' (data only) steers a "
-            "running child and then waits inline for its result up to timeout_s (max 45s), or waits "
-            "for a resumed child; if a caller steer or the timeout interrupts the wait, the child is "
-            "backgrounded, NOT cancelled — after a steer, acknowledge it and task_wait for it "
-            "again; after a timeout, END YOUR TURN to be woken with its result.",
+            "Steer a running/queued child or resume a finished 'data' child (max 2 follow-ups per turn). "
+            "mode='wait' (data only) blocks up to timeout_s (max 45s); on timeout, END YOUR TURN to park.",
             {"type": "object", "properties": {
                 "task_id": string,
                 "message": string,
                 "mode": {
                     "type": "string",
                     "enum": ["async", "wait"],
-                    "description": "Default 'async'. 'wait' blocks briefly for a running or resumed 'data' child's answer.",
+                    "description": "Default 'async'; 'wait' blocks briefly for a 'data' child.",
                 },
                 "timeout_s": {"type": "number", "description": "Mode 'wait' only, max 45s."},
             }, "required": ["task_id", "message"]},
@@ -1683,24 +1670,19 @@ def make_subagent_tools(manager: SubagentManager) -> list[Tool]:
         ),
         Tool(
             "task_wait",
-            "Wait again for one 'data' child that a caller STEER backgrounded (mode='wait' on "
-            "delegate_task/task_message). Blocks up to timeout_s (max 45s). Never use it to poll: "
-            "once a wait on a child has timed out, task_wait refuses to wait again — END YOUR TURN "
-            "instead; parking is free and wakes you the moment the child finishes. A finished "
-            "child returns its result at once (marks it delivered, so no duplicate completion "
-            "notice); researcher/audit children can't be waited on inline — end your turn to be "
-            "woken with their result.",
+            "Wait again for a 'data' child backgrounded by a caller steer (max 45s). Never use it to poll: "
+            "after a timeout, task_wait refuses — END YOUR TURN instead so parking wakes you on completion. "
+            "Returns immediately if finished; researcher/audit children cannot be waited on inline.",
             {"type": "object", "properties": {
                 "task_id": string,
-                "timeout_s": {"type": "number", "description": "Max 45s. A steer or timeout backgrounds the child without cancelling it; after a timeout, end your turn."},
+                "timeout_s": {"type": "number", "description": "Max 45s."},
             }, "required": ["task_id"]},
             task_wait,
         ),
         Tool(
             "task_cancel",
-            "Stop a subagent: pass its task_id, omit task_id to cancel the sole live one, pass "
-            "all=true for every live one, or pass a background job id from other_pending_tasks. "
-            "You can cancel your own tasks; moderators can cancel any.",
+            "Cancel a live subagent (by task_id, sole live child if omitted, all=true, or a job id from "
+            "other_pending_tasks). Callers can cancel their own; moderators can cancel any.",
             {"type": "object", "properties": {
                 "task_id": string,
                 "all": {"type": "boolean", "description": "Cancel every live subagent in this session."},

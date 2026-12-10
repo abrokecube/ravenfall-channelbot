@@ -82,35 +82,26 @@ _LIST_ITEM_RE = re.compile(r"^\s*(?:[-*+]|\d+\.)\s+")
 _TABLE_SEP_RE = re.compile(r"^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$")
 
 BORKEDBIN_MARKDOWN_GUIDE = (
-    "Documents use standard Python-Markdown with `fenced_code` (```) and pipe `tables` only "
-    "(BorkedBin flavor): always put a blank line before lists and tables, use 4-space indentation "
-    "for nested lists, and wrap links as [label](https://...) or <https://...>. "
-    "Do NOT use raw HTML tags (like <br> or <details> — they are escaped), GFM strikethrough (~~), "
-    "task checkboxes (- [x]), GitHub alerts (> [!NOTE]), Mermaid, or LaTeX."
+    "BorkedBin Markdown (`fenced_code` and pipe `tables` only): put a blank line before lists/tables, "
+    "use 4-space nested list indentation, and format links as [label](https://...) or <https://...>. "
+    "No raw HTML, ~~strikethrough~~, task lists, GitHub alerts, Mermaid, or LaTeX."
 )
 
 SITE_MARKDOWN_GUIDE = (
-    "Documents are published on the bot's own site, which renders GitHub-flavored Markdown: pipe tables, "
-    "~~strikethrough~~, task lists (- [x]), footnotes, and alerts (a blockquote whose first line is "
-    "`> [!NOTE]`, `> [!TIP]`, `> [!IMPORTANT]`, `> [!WARNING]` or `> [!CAUTION]`). `::: details Summary` "
-    "on its own line, then the content and a closing `:::` line, makes a collapsible section. "
-    "Math is KaTeX: inline `$x^2$` with no space just inside the dollars, and display math as `$$` lines "
-    "around the formula or a ```math fence (prices like $5 stay plain text). A ```mermaid fence draws a "
-    "diagram: start it with the diagram type (`flowchart TD`, `sequenceDiagram`, ...) and quote labels "
-    "that contain parentheses, like A[\"Mine (level 50)\"]. A ```chart fence holds only JSON, no code: "
-    "{\"type\": \"bar|line|pie|doughnut|scatter|radar\", \"title\": \"...\", \"labels\": [...], "
-    "\"datasets\": [{\"label\": \"...\", \"data\": [numbers]}]} plus optional \"x_label\", \"y_label\", "
-    "\"stacked\": true and \"height\" (pixels). Other fences get syntax highlighting. Raw HTML is shown "
-    "as text, links must be http(s)://, and images aren't shown (link them instead). Put an interactive "
-    "widget (document_widget tool) in the document as a `::widget[id]` line of its own."
+    "Site Markdown (GFM): supports pipe tables, ~~strikethrough~~, `- [x]` task lists, footnotes, "
+    "alerts (`> [!NOTE|TIP|IMPORTANT|WARNING|CAUTION]`), collapsible `::: details Summary ... :::`, "
+    "KaTeX math (`$x^2$` with no inner spaces; `$$` blocks or ```math), ```mermaid (start with diagram "
+    "type; quote labels with parentheses, e.g. `A[\"Mine (50)\"]`), ```chart JSON only "
+    "(`{\"type\":\"bar|line|pie|doughnut|scatter|radar\",\"title\":\"...\",\"labels\":[...],\"datasets\":[{\"label\":\"...\",\"data\":[...],\"color\":\"#hex\"}]}` "
+    "plus optional `x_label`/`y_label`/`stacked`/`height`; scatter `data` uses `[x,y]` or `{\"x\":n,\"y\":n}`), "
+    "and `::widget[id]` on its own line for `document_widget`. Raw HTML renders as text; links must be http(s)://; "
+    "link images instead of embedding."
 )
 
 SITE_DOCUMENT_GUIDE = (
-    "Pick the simplest form that shows the answer: a table to compare items or stats, math for "
-    "formulas, a mermaid diagram for flows, decision trees or progressions, a chart for numbers over "
-    "time or shares of a whole, and a widget only when the reader needs to try values themselves "
-    "(a calculator, a slider, a filterable list). Once published, the document keeps its link: "
-    "editing it later updates the same page in place."
+    "Pick the simplest visual: table for comparisons, math for formulas, mermaid for flows/trees, "
+    "chart for trends/shares, and a widget only when readers need interactive inputs. "
+    "Later edits update the same published URL in place."
 )
 
 PLAYER_TERMS_GUIDE = (
@@ -1227,27 +1218,22 @@ def make_document_tool(
 
     if site_docs:
         description = (
-            "Draft, inspect, edit, or discard the session's Markdown document for structured or longer answers "
-            "(tables, lists, item/build comparisons, formulas, diagrams, charts, multi-step guides). "
-            "Changes stay in memory until the final reply is sent to the user, then the document is published "
-            "on the bot's site; once published, later edits update the same link in place. "
-            f"Use {DOCUMENT_URL_PLACEHOLDER} in a short 1-sentence chat headline (under 220 chars) where you want "
-            "the link (or call action='clear' to discard). Markdown flavor: GitHub-flavored Markdown with "
-            "tables, alerts, task lists, `::: details` sections, KaTeX math ($x$, $$...$$), ```mermaid diagrams, "
-            "```chart JSON charts, and `::widget[id]` lines for document_widget widgets; no raw HTML."
+            "Write, edit, read, or clear the shared session Markdown document (tables, comparisons, "
+            "formulas, diagrams, charts, guides). Stays in memory until your final reply, then publishes "
+            "on the bot's site (later edits update the same URL in place). Reference it with "
+            f"{DOCUMENT_URL_PLACEHOLDER} in a 1-sentence chat headline (<220 chars), or clear to discard. "
+            "Supports GFM, alerts, ::: details, KaTeX, ```mermaid, ```chart JSON, and ::widget[id] lines; no raw HTML."
         )
-        clear_text = "clear: discard the draft and its widgets so nothing is published."
+        clear_text = "clear: discard draft and widgets."
     else:
         description = (
-            "Draft, inspect, edit, or discard the session's Markdown document for structured or longer answers "
-            "(tables, lists, item/build comparisons, formula breakdowns, multi-step guides). "
-            "Changes stay in memory with no upload until the final reply is sent to the user (at most one paste link). "
-            f"Use {DOCUMENT_URL_PLACEHOLDER} in a short 1-sentence chat headline (under 220 chars) where you want the link "
-            "(or call action='clear' to discard). Markdown flavor (BorkedBin): Python-Markdown with fenced_code and pipe "
-            "tables only; put a blank line before lists/tables, use 4-space nested lists, no raw HTML, no ~~strikethrough~~ "
-            "or - [x] task lists."
+            "Write, edit, read, or clear the shared session Markdown document (tables, comparisons, "
+            "formulas, guides). Stays in memory until your final reply (at most one BorkedBin paste). "
+            f"Reference it with {DOCUMENT_URL_PLACEHOLDER} in a 1-sentence chat headline (<220 chars), "
+            "or clear to discard. BorkedBin flavor: fenced_code and pipe tables only, blank line before "
+            "lists/tables, 4-space nested lists, no raw HTML/strikethrough/task lists."
         )
-        clear_text = "clear: discard draft so no paste is created."
+        clear_text = "clear: discard draft."
     parameters: dict[str, Any] = {
         "type": "object",
         "properties": {
@@ -1297,18 +1283,14 @@ def make_document_tool(
 
 
 WIDGET_TOOL_DESCRIPTION = (
-    "Add, change, inspect, or remove a small interactive HTML widget (calculator, slider, filterable "
-    f"list, small game-math tool) in the shared document. A document holds at most {MAX_WIDGETS} widgets "
-    f"of up to {MAX_WIDGET_HTML_BYTES // 1024} KB of HTML each; use one only when the reader needs to try "
-    "values themselves, and prefer tables, math, mermaid or charts for static content. Place it in the "
-    "document as a `::widget[id]` line of its own (widgets not placed are added at the end). The html is a "
-    "fragment (no doctype/html/head/body) with inline <style> and <script>; it runs in a sandboxed frame "
-    "with no network, storage, cookies, dialogs or popups, so inline all data and use data: URIs for "
-    "images. libs can load Chart.js (`chart`, global `Chart`) and KaTeX (`katex`, global `katex`). The "
-    "page shell sets the site's font and theme colors as CSS variables (--bg, --text, --muted, --line, "
-    "--hover, --field-bg, --focus, --success, --error, --chart-1 to --chart-6) for light and dark mode; "
-    "`rfColor('--chart-1')` returns one as a color string for canvas or Chart.js. The frame grows to fit the content, so never use 100vh or height: 100%. Script errors show in "
-    "the widget."
+    f"Manage interactive HTML widgets in the shared document (max {MAX_WIDGETS} widgets, "
+    f"{MAX_WIDGET_HTML_BYTES // 1024} KB HTML each). Use only when readers need interactive inputs "
+    "(calculators, sliders, filters); place with `::widget[id]` on its own line (unplaced widgets "
+    "append at the end). Pass an HTML fragment (no doctype/html/head/body) with inline <style>/<script>. "
+    "Sandboxed: no network, storage, cookies, forms, dialogs, or popups (inline data; data: URIs for images). "
+    "Optional `libs`: `chart` (global `Chart`), `katex` (global `katex`). Theme CSS vars: --bg, --text, "
+    "--muted, --line, --hover, --field-bg, --focus, --success, --error, --chart-1..--chart-6; "
+    "`rfColor('--chart-1')` resolves them for canvas/Chart.js. Frame auto-sizes: never use 100vh or height: 100%."
 )
 
 
