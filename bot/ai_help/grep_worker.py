@@ -29,8 +29,28 @@ def snippet(line: str, match: re.Match, max_chars: int) -> str:
     return ("…" if start > 0 else "") + part
 
 
+# A match within a line is a match within the file, unless the pattern looks past the
+# line: anchors and lookarounds.
+_CONTEXT_TOKENS = ("^", "$", "\\A", "\\Z", "\\z", "(?=", "(?!", "(?<")
+# Pieces that can run across lines. Across a whole file they can turn a search that is
+# linear per line into a quadratic one, so these patterns are searched line by line only.
+_CROSSING_TOKENS = ("[^", "\\D", "\\W", "\\n", "\\r", "\\x", "\\u", "\\U", "\\N", "\\0", "\\t", "\\v", "\\f")
+
+
+def whole_text_prefilter(regex: re.Pattern) -> bool:
+    """Whether one search of the whole file can rule it out before the per-line search.
+
+    That search runs in C, and most files have no match, so their lines are never split.
+    """
+    pattern = regex.pattern
+    if regex.flags & re.DOTALL or any(ord(ch) < 0x20 for ch in pattern):
+        return False
+    return not any(token in pattern for token in (*_CONTEXT_TOKENS, *_CROSSING_TOKENS))
+
+
 def grep(job: dict) -> dict:
     regex = re.compile(job["pattern"])
+    prefilter = whole_text_prefilter(regex)
     limit = job["limit"]
     max_file_bytes = job["max_file_bytes"]
     max_line_chars = job["max_line_chars"]
@@ -40,15 +60,20 @@ def grep(job: dict) -> dict:
         if os.path.splitext(full)[1].lower() in binary_suffixes:
             continue
         try:
-            if os.stat(full).st_size > max_file_bytes:
-                continue
             with open(full, "rb") as f:
-                data = f.read()
+                if os.fstat(f.fileno()).st_size > max_file_bytes:
+                    continue
+                # Check for a binary file before reading all of it (Unity textures, models)
+                head = f.read(1024)
+                if b"\0" in head:
+                    continue
+                data = head + f.read()
         except OSError:
             continue
-        if b"\0" in data[:1024]:
+        text = data.decode("utf-8", errors="replace")
+        if prefilter and regex.search(text) is None:
             continue
-        for number, line in enumerate(data.decode("utf-8", errors="replace").splitlines(), 1):
+        for number, line in enumerate(text.splitlines(), 1):
             match = regex.search(line)
             if match is None:
                 continue

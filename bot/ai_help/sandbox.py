@@ -25,9 +25,10 @@ import re
 import subprocess
 import sys
 import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import Any, Iterable, Iterator
+from typing import Any, Iterable
 
 from bot.ai_help.client import TOOL_RESULTS, ToolError
 from bot.ai_help.scripting import lang
@@ -51,11 +52,14 @@ BINARY_SUFFIXES = frozenset({
     ".png", ".jpg", ".jpeg", ".gif", ".ico", ".dll", ".exe", ".pdb", ".zip", ".7z", ".bin",
     ".db", ".so", ".dylib", ".mp3", ".wav", ".ogg", ".fbx", ".asset", ".unity", ".prefab",
     ".mat", ".anim", ".controller", ".ttf", ".otf", ".psd", ".tga", ".meta",
+    ".exr", ".hdr", ".webp", ".bmp", ".tif", ".tiff", ".mb", ".mp4", ".pdf", ".jar", ".wasm",
 })
-MAX_READ_LINES = 200
-MAX_READ_CHARS = 16_000
+MAX_READ_LINES = 400
+MAX_READ_CHARS = 28_000
 MAX_GREP_FILE_BYTES = 2 * 1024 * 1024
 MAX_WALK_FILES = 200_000
+# How long a repo's cached file list is trusted, even when its git HEAD and index are unchanged
+WALK_CACHE_SECONDS = 600
 MAX_LINE_CHARS = 240
 GREP_TIMEOUT_SECONDS = 20
 GIT_TIMEOUT_SECONDS = 20
@@ -112,6 +116,20 @@ _ISO_DATE_RE = re.compile(
     r"^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?)?$",
 )
 _GREP_WORKER = Path(__file__).with_name("grep_worker.py")
+
+
+@functools.cache
+def _worker_python() -> str:
+    """The interpreter that runs `grep_worker.py`.
+
+    A venv's `python.exe` on Windows is a launcher that starts the base interpreter as
+    a child, which costs a second process start on every search. The worker runs with
+    `-I` and needs only the standard library, so the base interpreter runs it directly.
+    """
+    base = getattr(sys, "_base_executable", "") or ""
+    if base and Path(base).is_file():
+        return base
+    return sys.executable
 
 # Inline flags such as "(?i)" at the start of a pattern
 _LEADING_FLAGS = re.compile(r"^\(\?[aiLmsux]+\)")
@@ -188,9 +206,75 @@ def _is_allowed(root: SourceRoot, rel: str) -> bool:
 
 
 def _matches(rel: str, pattern: str) -> bool:
+    """Whether a relative path matches a glob.
+
+    A glob without `/` matches the file name anywhere. A glob without wildcards also
+    matches everything under it, so a folder such as `Assets/Scripts/Game` works as a
+    `path_glob`.
+    """
     if "/" not in pattern:
-        return fnmatch.fnmatch(rel.rsplit("/", 1)[-1], pattern)
-    return PurePosixPath(rel).full_match(pattern)
+        matched = fnmatch.fnmatch(rel.rsplit("/", 1)[-1], pattern)
+    else:
+        matched = PurePosixPath(rel).full_match(pattern)
+    if matched:
+        return True
+    if any(ch in pattern for ch in "*?["):
+        return False
+    folder = pattern.rstrip("/")
+    return bool(folder) and rel.startswith(folder + "/")
+
+
+def _scan_prefix(pattern: str | None) -> str | None:
+    """The folder or file a glob can only match under, or None to search the whole repo.
+
+    Args:
+        pattern: A normalized relative glob, or None.
+
+    Returns:
+        Its literal leading path, without a trailing `/`. None when the glob has no `/`
+        (it then matches file names anywhere) or starts with a wildcard.
+    """
+    if not pattern or "/" not in pattern:
+        return None
+    prefix = _literal_prefix(pattern.rstrip("/"))
+    if prefix is None:
+        return None
+    return prefix.rstrip("/") or None
+
+
+@dataclass(frozen=True, slots=True)
+class _WalkEntry:
+    """A file the walk found.
+
+    Attributes:
+        rel: Its POSIX path relative to the repo root.
+        path: Its absolute path, reached through real folders inside the root only.
+        link: It is a symlink or junction, so it is resolved and checked before use.
+    """
+
+    rel: str
+    path: str
+    link: bool
+
+
+def _is_link(entry: os.DirEntry[str]) -> bool:
+    try:
+        return entry.is_symlink() or entry.is_junction()
+    except OSError:
+        return True
+
+
+def _tree_stamp(path: Path) -> tuple[int, int] | None:
+    """The modification times of a clone's `.git/HEAD` and `.git/index`, or None.
+
+    A checkout or fast-forward rewrites at least one of them, so a cached file list
+    with the same stamp is still the checked-out tree.
+    """
+    git_dir = path / ".git"
+    try:
+        return os.stat(git_dir / "HEAD").st_mtime_ns, os.stat(git_dir / "index").st_mtime_ns
+    except OSError:
+        return None
 
 
 def _validate_ref(ref: str) -> str:
@@ -270,15 +354,65 @@ def _format_numbered_lines(label: str, lines: Iterable[str], start_line: int, en
     return header + ("\n" + "\n".join(out) if out else "")
 
 
-def _snippet_for_line(line: str, regex: re.Pattern[str] | None, max_chars: int) -> str:
-    """Returns a compact snippet around the match on a long line."""
-    text = line.strip()
-    if len(text) <= max_chars:
-        return text
-    match = regex.search(line) if regex is not None else None
-    start = max(0, match.start() - max_chars // 3) if match is not None else 0
-    part = line[start:start + max_chars].strip()
-    return ("…" if start > 0 else "") + part
+def _read_grep_record(stream: Any, max_chars: int) -> tuple[bytes, bytes, str, int] | None:
+    """Reads one `git grep -n -z --column` record and keeps only the part near the match.
+
+    A matched line can be a million characters (one-line JSON files). It is never held
+    whole, and the snippet comes from the column git reports, so no Python regex runs
+    on it here: one would hold the GIL and stop the timeout from killing git.
+
+    Args:
+        stream: git's stdout.
+        max_chars: Longest snippet.
+
+    Returns:
+        `(file, line number, snippet, bytes kept)`, `(b"", b"", "", n)` for a record
+        that isn't one, or None at the end of the output.
+    """
+    first = stream.readline(65_536)
+    if not first:
+        return None
+    complete = first.endswith(b"\n")
+    parts = first.split(b"\0", 3)
+    if len(parts) != 4 or not parts[2].isdigit():
+        while not complete:
+            rest = stream.readline(65_536)
+            complete = not rest or rest.endswith(b"\n")
+        return b"", b"", "", len(first)
+    file_part, lineno_part, column_part, text = parts
+    column = max(0, int(column_part) - 1)
+    want_from = max(0, column - max_chars // 3)
+    want_to = want_from + max_chars * 4
+    kept = bytearray()
+    pos = 0
+
+    def take(piece: bytes) -> None:
+        nonlocal pos
+        lo = max(want_from, pos)
+        hi = min(want_to, pos + len(piece))
+        if hi > lo:
+            kept.extend(piece[lo - pos:hi - pos])
+        pos += len(piece)
+
+    take(text.rstrip(b"\r\n") if complete else text)
+    while not complete:
+        chunk = stream.readline(65_536)
+        if not chunk:
+            break
+        complete = chunk.endswith(b"\n")
+        take(chunk.rstrip(b"\r\n") if complete else chunk)
+
+    whole = want_from == 0 and pos == len(kept)
+    decoded = bytes(kept).decode("utf-8", errors="replace" if whole else "ignore")
+    if whole:
+        stripped = decoded.strip()
+        if len(stripped) <= max_chars:
+            return file_part, lineno_part, stripped, len(first) + len(kept)
+        start = max(0, len(bytes(kept[:column]).decode("utf-8", errors="replace")) - max_chars // 3)
+        snippet = ("…" if start > 0 else "") + decoded[start:start + max_chars].strip()
+    else:
+        snippet = ("…" if want_from > 0 else "") + decoded[:max_chars].strip()
+    return file_part, lineno_part, snippet, len(first) + len(kept)
 
 
 def _literal_prefix(glob_pattern: str) -> str | None:
@@ -303,6 +437,21 @@ class SourceSandbox:
 
     def __init__(self, roots: dict[str, SourceRoot]):
         self.roots = {name: SourceRoot(r.name, Path(r.path).resolve(), r.allow) for name, r in roots.items()}
+        # repo -> (git stamp, monotonic time walked, files); see `_files`
+        self._walk_cache: dict[str, tuple[tuple[int, int], float, list[_WalkEntry]]] = {}
+        self._walk_lock = threading.Lock()
+
+    def invalidate(self, repo: str | None = None) -> None:
+        """Forgets cached file lists, so the next search walks the repo again.
+
+        Args:
+            repo: The repo whose list to forget, or None for every repo.
+        """
+        with self._walk_lock:
+            if repo is None:
+                self._walk_cache.clear()
+            else:
+                __ = self._walk_cache.pop(repo, None)
 
     @classmethod
     def from_paths(
@@ -552,33 +701,171 @@ class SourceSandbox:
             raise SandboxError(f"{path!r} is not readable in {repo}")
         return root, target, rel
 
-    def _walk(self, root: SourceRoot) -> Iterator[tuple[str, Path]]:
-        starts = [root.path / a.rstrip("/") for a in root.allow] if root.allow else [root.path]
-        seen = 0
-        for start in starts:
-            if start.is_file():
-                candidates: Iterator[tuple[str, list[str], list[str]]] = iter([(str(start.parent), [], [start.name])])
-            elif start.is_dir():
-                candidates = os.walk(start, followlinks=False)
+    def _files(self, root: SourceRoot, prefix: str | None = None) -> list[_WalkEntry]:
+        """The readable files of a repo, or of one folder or file in it, in walk order.
+
+        The whole-repo list of a git clone is cached until its `HEAD` or index changes,
+        `WALK_CACHE_SECONDS` pass, or `invalidate()` is called. The game repos are
+        release checkouts that change only when `sync.py` moves them.
+
+        Args:
+            root: The repo.
+            prefix: A literal relative path (`_scan_prefix`) to list under, or None.
+
+        Returns:
+            The entries. Symlinks are included unchecked; use `_checked` on them.
+        """
+        if root.allow is None:
+            stamp = _tree_stamp(root.path)
+            if stamp is not None:
+                with self._walk_lock:
+                    cached = self._walk_cache.get(root.name)
+                if cached is not None and (
+                    cached[0] != stamp or time.monotonic() - cached[1] > WALK_CACHE_SECONDS
+                ):
+                    cached = None
+                if cached is None and not prefix:
+                    walked_at = time.monotonic()
+                    files, complete = self._scan(root, [""])
+                    if complete:
+                        with self._walk_lock:
+                            self._walk_cache[root.name] = (stamp, walked_at, files)
+                    return files
+                if cached is not None:
+                    files = cached[2]
+                    if not prefix:
+                        return files
+                    under = prefix + "/"
+                    return [e for e in files if e.rel == prefix or e.rel.startswith(under)]
+        return self._scan(root, self._walk_starts(root, prefix))[0]
+
+    @staticmethod
+    def _walk_starts(root: SourceRoot, prefix: str | None) -> list[str]:
+        """Where a walk starts: the prefix, narrowed or widened to the allowlist."""
+        if root.allow is None:
+            return [prefix or ""]
+        starts: list[str] = []
+        for allowed in root.allow:
+            folder = allowed.rstrip("/")
+            if not prefix:
+                start = folder
+            elif prefix == folder or (allowed.endswith("/") and prefix.startswith(allowed)):
+                start = prefix
+            elif folder.startswith(prefix + "/"):
+                start = folder
             else:
                 continue
-            for dirpath, dirnames, filenames in candidates:
-                dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS and d not in DENIED_NAMES)
-                for name in sorted(filenames):
-                    full = Path(dirpath) / name
+            if start not in starts:
+                starts.append(start)
+        return starts
+
+    def _scan(self, root: SourceRoot, starts: list[str]) -> tuple[list[_WalkEntry], bool]:
+        """Walks the repo from each start without following symlinks or junctions.
+
+        Files are listed in `os.walk` order: a folder's files, then its subfolders, all
+        sorted by name. Nothing is resolved: every folder on the way is a real folder
+        inside the root, so only a file that is itself a link can point elsewhere.
+
+        Args:
+            root: The repo.
+            starts: Relative paths to walk; `""` is the whole repo.
+
+        Returns:
+            `(entries, complete)`; `complete` is False when `MAX_WALK_FILES` cut it short.
+        """
+        out: list[_WalkEntry] = []
+        for start in starts:
+            found = self._locate(root, start)
+            if found is None:
+                continue
+            if isinstance(found, _WalkEntry):
+                if _is_allowed(root, found.rel):
+                    out.append(found)
+                continue
+            stack = [found]
+            while stack:
+                folder_path, folder_rel = stack.pop()
+                try:
+                    with os.scandir(folder_path) as it:
+                        entries = sorted(it, key=lambda e: e.name)
+                except OSError:
+                    continue
+                folders: list[tuple[str, str]] = []
+                for entry in entries:
+                    rel = f"{folder_rel}/{entry.name}" if folder_rel else entry.name
+                    link = _is_link(entry)
                     try:
-                        resolved = full.resolve()
+                        is_dir = not link and entry.is_dir(follow_symlinks=False)
+                        is_file = entry.is_file() if link else entry.is_file(follow_symlinks=False)
                     except OSError:
                         continue
-                    if not resolved.is_relative_to(root.path):
+                    if is_dir:
+                        if entry.name not in SKIP_DIRS and entry.name not in DENIED_NAMES:
+                            folders.append((entry.path, rel))
                         continue
-                    rel = full.relative_to(root.path).as_posix()
-                    if not _is_allowed(root, rel):
+                    if not is_file or not _is_allowed(root, rel):
                         continue
-                    seen += 1
-                    if seen > MAX_WALK_FILES:
-                        return
-                    yield rel, resolved
+                    if len(out) >= MAX_WALK_FILES:
+                        return out, False
+                    out.append(_WalkEntry(rel, entry.path, link))
+                stack.extend(reversed(folders))
+        return out, True
+
+    @staticmethod
+    def _locate(root: SourceRoot, rel: str) -> tuple[str, str] | _WalkEntry | None:
+        """Finds a walk start by exact (case-sensitive) name, through real folders only.
+
+        Returns:
+            `(path, rel)` for a folder, a `_WalkEntry` for a file, or None when it is
+            missing, under a link, or under a folder the walk skips.
+        """
+        if not rel:
+            return str(root.path), ""
+        parts = rel.split("/")
+        current = str(root.path)
+        for index, part in enumerate(parts):
+            last = index == len(parts) - 1
+            if part in ("", ".", ".."):
+                return None
+            try:
+                with os.scandir(current) as it:
+                    entry = next((e for e in it if e.name == part), None)
+            except OSError:
+                return None
+            if entry is None:
+                return None
+            try:
+                if _is_link(entry):
+                    return _WalkEntry(rel, entry.path, True) if last and entry.is_file() else None
+                if entry.is_dir(follow_symlinks=False):
+                    if part in SKIP_DIRS or part in DENIED_NAMES:
+                        return None
+                    current = entry.path
+                    continue
+                if last and entry.is_file(follow_symlinks=False):
+                    return _WalkEntry(rel, entry.path, False)
+            except OSError:
+                return None
+            return None
+        return current, rel
+
+    def _checked(self, root: SourceRoot, entry: _WalkEntry) -> str | None:
+        """The path to open for a walked file, or None when a link leads somewhere unreadable.
+
+        A link's target must be a file inside the root that is readable itself, so a link
+        can't expose `.env` or a file outside the allowlist.
+        """
+        if not entry.link:
+            return entry.path
+        try:
+            resolved = Path(entry.path).resolve(strict=True)
+        except (OSError, RuntimeError):
+            return None
+        if not resolved.is_relative_to(root.path) or not resolved.is_file():
+            return None
+        if not _is_allowed(root, resolved.relative_to(root.path).as_posix()):
+            return None
+        return str(resolved)
 
     def glob(self, repo: str, pattern: str, limit: int = 50, ref: str | None = None) -> list[str]:
         """Files whose path matches a glob such as `**/*Dungeon*.cs`.
@@ -597,7 +884,14 @@ class SourceSandbox:
         root = self._root(repo)
         pattern = _normalize_rel(pattern)
         limit = max(1, min(int(limit), 200))
-        return [rel for rel, _ in self._walk(root) if _matches(rel, pattern)][:limit]
+        found: list[str] = []
+        for entry in self._files(root, _scan_prefix(pattern)):
+            if not _matches(entry.rel, pattern) or self._checked(root, entry) is None:
+                continue
+            found.append(entry.rel)
+            if len(found) >= limit:
+                break
+        return found
 
     def _glob_at_ref(self, repo: str, pattern: str, limit: int, ref: str) -> list[str]:
         root = self._history_root(repo)
@@ -657,10 +951,18 @@ class SourceSandbox:
             pattern = re.escape(pattern)
         glob_pattern = _normalize_rel(path_glob) if path_glob else None
         limit = max(1, min(int(limit), 100))
-        files = [
-            [rel, str(full)] for rel, full in self._walk(root)
-            if not (glob_pattern and not _matches(rel, glob_pattern)) and full.suffix.lower() not in BINARY_SUFFIXES
-        ]
+        files: list[list[str]] = []
+        for entry in self._files(root, _scan_prefix(glob_pattern)):
+            # Name checks first: only a matching text file's link is resolved
+            if os.path.splitext(entry.rel)[1].lower() in BINARY_SUFFIXES:
+                continue
+            if glob_pattern and not _matches(entry.rel, glob_pattern):
+                continue
+            full = self._checked(root, entry)
+            if full is not None:
+                files.append([entry.rel, full])
+        if not files:
+            return {"matches": [], "truncated": False}
         job = {
             "pattern": pattern,
             "files": files,
@@ -671,7 +973,7 @@ class SourceSandbox:
         }
         try:
             done = subprocess.run(
-                [sys.executable, "-I", str(_GREP_WORKER)],
+                [_worker_python(), "-I", str(_GREP_WORKER)],
                 input=json.dumps(job).encode("utf-8"),
                 capture_output=True,
                 timeout=GREP_TIMEOUT_SECONDS,
@@ -706,13 +1008,12 @@ class SourceSandbox:
         limit = max(1, min(int(limit), 100))
         full_sha, _, _ = self._resolve_ref(root, ref)
 
-        compiled: re.Pattern[str] | None = None
+        # Compiled only to see whether it is a regex: matching with it here would hold the GIL
         is_valid_regex = True
         try:
-            compiled = re.compile(cleaned)
+            __ = re.compile(cleaned)
         except re.error:
             is_valid_regex = False
-            compiled = re.compile(re.escape(cleaned))
 
         # Try PCRE2 (-P) first for Python-like \s/\d/(?i), then -E, then fixed-string -F.
         attempts: list[tuple[list[str], str]] = []
@@ -726,13 +1027,14 @@ class SourceSandbox:
             attempts.append((ere_flags, ere_pat))
         attempts.append((["-F"], cleaned))
 
-        prefix = _literal_prefix(glob_pattern) if glob_pattern else None
+        # Only a glob with "/" is anchored at the root; "Foo.cs" matches the name anywhere
+        prefix = _scan_prefix(glob_pattern)
         path_args = ["--", prefix] if prefix else []
 
         last_err = ""
         for mode_flags, pat in attempts:
             cmd = [
-                *_git_base(), "grep", "-n", "-I", "--no-color", "-z",
+                *_git_base(), "--literal-pathspecs", "grep", "-n", "-I", "--no-color", "-z", "--column",
                 *mode_flags, "-e", pat, full_sha, *path_args,
             ]
             timed_out = False
@@ -759,14 +1061,13 @@ class SourceSandbox:
                 assert proc.stdout is not None
                 sha_prefix = f"{full_sha}:".encode("utf-8")
                 while True:
-                    raw_line = proc.stdout.readline()
-                    if not raw_line:
+                    record = _read_grep_record(proc.stdout, MAX_LINE_CHARS)
+                    if record is None:
                         break
-                    bytes_read += len(raw_line)
-                    parts = raw_line.rstrip(b"\r\n").split(b"\0", 2)
-                    if len(parts) != 3:
+                    file_part, lineno_part, snippet, kept = record
+                    bytes_read += kept
+                    if not file_part:
                         continue
-                    file_part, lineno_part, text_part = parts
                     if file_part.startswith(sha_prefix):
                         rel = file_part[len(sha_prefix):].decode("utf-8", errors="replace")
                     else:
@@ -791,12 +1092,7 @@ class SourceSandbox:
                         except OSError:
                             pass
                         break
-                    text = text_part.decode("utf-8", errors="replace")
-                    matches.append({
-                        "path": rel,
-                        "line": lineno,
-                        "text": _snippet_for_line(text, compiled, MAX_LINE_CHARS),
-                    })
+                    matches.append({"path": rel, "line": lineno, "text": snippet})
                     if bytes_read >= MAX_GIT_STDOUT_BYTES:
                         truncated = True
                         try:
@@ -881,7 +1177,11 @@ class SourceSandbox:
         end_line: int = MAX_READ_LINES,
         ref: str | None = None,
     ) -> tuple[str, str]:
-        """Numbered lines from a file, at most 200 lines / 16 KB. Returns (relative path, text)."""
+        """Numbered lines from a file, at most `MAX_READ_LINES` lines / `MAX_READ_CHARS` characters.
+
+        Returns:
+            `(relative path, text)`.
+        """
         if ref is not None:
             rel, _, text = self.read_at_ref(repo, path, ref, start_line, end_line)
             return rel, text

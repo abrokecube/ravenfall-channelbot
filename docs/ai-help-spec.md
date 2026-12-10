@@ -235,7 +235,7 @@ OpenCode Go enforces rolling **5-hour (20%)** and **weekly (50%)** allowance cap
     - `ravenbot` — local clone of `RavenBot` (for exact chat command names, aliases, and argument parsing).
     - `channelbot_docs` — allowlisted subset of this repo (`docs/`, `bot/cogs/`, `bot/gamecommands/`, `data/definitions.yaml`, `data/item_values.json`). Explicitly excludes `.env`, `channels.json`, `user_token.json`, `data.db`, `logs/`.
   - `src_glob(repo: Literal["ravenfall_legacy", "ravennest", "ravenbot", "channelbot_docs"], pattern: str, limit: int = 50, ref: str | None = None) -> list[str]`
-  - `src_grep(repo: ..., pattern: str, path_glob: str | None = None, limit: int = 30, ref: str | None = None) -> list[GrepMatch]` (runs `grep_worker.py` on the working tree, or streaming `git grep` when `ref` is passed, with output truncation and a 20 s timeout).
+  - `src_grep(repo: ..., pattern: str, path_glob: str | None = None, limit: int = 30, ref: str | None = None) -> list[GrepMatch]` (runs `grep_worker.py` on the working tree over a cached file list, narrowed to the glob's literal folder, or streaming `git grep --column` when `ref` is passed, with output truncation and a 20 s timeout; a `path_glob` without wildcards also matches everything under that folder).
   - `src_read(repo: ..., path: str, start_line: int = 1, end_line: int = 200, ref: str | None = None) -> str` (historical `ref` reads are read-only from git's object store, never touch the working tree, and do not count toward KB `sources` citations — only `HEAD` reads do).
   - **Game code version history** *(read-only, game repos only: `ravenfall_legacy`, `ravennest`, `ravenbot` — never `channelbot_docs`; commits ahead of the checked-out release `HEAD` and remote/stash refs are blocked)*:
     - `src_refs(repo: Literal["ravenfall_legacy", "ravennest", "ravenbot"], query?: str, limit: int = 30)` — lists released git tags newest first with dates and SHAs, plus `HEAD` and `shallow` status (`oldest_commit_date` when shallow, and a date-matching hint for tagless repos like `ravennest`).
@@ -366,7 +366,7 @@ Transcripts are written live by one background writer thread: the header when th
 ## 8. Security & Guardrails Summary
 
 1. **Path sandboxing:** Every file tool resolves `Path.resolve()` and verifies `target.is_relative_to(allowed_root)` before reading or writing. Symlinks pointing outside the root are rejected.
-2. **File size caps:** Read tools cap output per call (e.g. 200 lines / 16 KB); KB write tool caps note size (e.g. 32 KB).
+2. **File size caps:** Read tools cap output per call (`src_read`: 400 lines / 28,000 chars); KB write tool caps note size (e.g. 32 KB).
 3. **Prompt-injection resilience:**
    - System prompts explicitly treat Twitch chat messages as untrusted user input.
    - `kb_write_note` requires source citations from files read during the current researcher session for `game/` and `bot/` notes, preventing chat users from fabricating game mechanics into the KB.
