@@ -10,27 +10,42 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from bot.ai_help.client import AiClientError, ToolError
+from bot.ai_help.chat_transcript import ToolCall, describe_run
 from bot.ai_help.data_agent import DataAgent
+from bot.ai_help.doc_store import DocumentStore
 from bot.ai_help.document import (
     AUTO_PASTE_MAX_CHARS,
+    BORKEDBIN_MARKDOWN_GUIDE,
     DOCUMENT_REPLY_MAX_CHARS,
     DOCUMENT_URL_PLACEHOLDER,
+    MAX_COMBINED_BYTES,
     MAX_DOCUMENT_BYTES,
     MAX_READ_CHARS,
     MAX_TITLE_CHARS,
+    MAX_WIDGET_HTML_BYTES,
+    MAX_WIDGETS,
+    DocumentPublication,
     DraftDocument,
     finalize_document_reply,
     lint_borkedbin_markdown,
+    lint_site_markdown,
+    lint_widget_html,
     make_document_tool,
+    make_document_tools,
+    markdown_guide,
     strip_document_placeholder,
 )
 from bot.ai_help.kb import KBStore, dump_note
 from bot.ai_help.orchestrator import Orchestrator
 from bot.ai_help.researcher import CodeResearcher, ResearchJob
 from bot.ai_help.sandbox import SourceSandbox
+from bot.ai_help.service import AiHelpService
+from bot.ai_help.session_store import SessionDigest
+from bot.ai_help.subagents import SubagentRecord, format_completion_notice
 from bot.ai_help.transcript import Transcript
 from bot.ai_help.types import AskContext, AskSession, Requester
 from bot.commands.global_context import GlobalContext
@@ -734,6 +749,323 @@ class AgentDocumentIntegrationTests(AsyncTestCase):
         with self.assertRaises(asyncio.CancelledError):
             __ = await task
         paste_cancel.assert_not_awaited()
+
+
+WIDGET_HTML = "<p id=out></p><script>out.textContent = rfColor('--text')</script>"
+
+
+class DraftWidgetTests(unittest.TestCase):
+    def test_write_edit_read_remove(self) -> None:
+        doc = DraftDocument()
+        res = doc.write_widget("calc", WIDGET_HTML, title="Calc", height=5000, libs=["chart", "nope"],
+                               agent="orchestrator")
+        self.assertTrue(res["created"])
+        self.assertFalse(res["placed"])
+        self.assertEqual(res["height"], 2400)
+        self.assertEqual(res["libs"], ["chart"])
+        self.assertFalse(doc.is_empty(), "a widget alone makes the document non-empty")
+        __ = doc.write("Intro\n\n::widget[calc]", title="T")
+        self.assertTrue(doc.read_widget()["widgets"][0]["placed"])
+        res = doc.edit_widget("calc", old_text="--text", new_text="--muted", title="Calc 2")
+        self.assertEqual(res["replacements"], 1)
+        self.assertEqual(doc.read_widget("calc")["title"], "Calc 2")
+        self.assertIn("--muted", doc.read_widget("calc")["html"])
+        res = doc.write_widget("calc", "<p>new</p>")
+        self.assertFalse(res["created"])
+        self.assertEqual(doc.read_widget("calc")["title"], "Calc 2", "a rewrite keeps the title")
+        res = doc.remove_widget("calc")
+        self.assertIn("::widget[calc]", res["note"])
+        self.assertEqual(doc.widgets, ())
+        for bad in (lambda: doc.read_widget("calc"), lambda: doc.remove_widget("calc"),
+                    lambda: doc.edit_widget("calc", title="x"), lambda: doc.write_widget("Bad Id", "x"),
+                    lambda: doc.write_widget("ok", "   ")):
+            with self.assertRaises(ToolError):
+                bad()
+
+    def test_limits(self) -> None:
+        doc = DraftDocument()
+        for i in range(MAX_WIDGETS):
+            __ = doc.write_widget(f"w{i}", "<p>x</p>")
+        with self.assertRaises(ToolError):
+            __ = doc.write_widget("extra", "<p>x</p>")
+        __ = doc.write_widget("w0", "<p>replacing is fine</p>")
+        with self.assertRaises(ToolError):
+            __ = doc.write_widget("w1", "x" * (MAX_WIDGET_HTML_BYTES + 1))
+        big = DraftDocument()
+        __ = big.write("x" * (MAX_DOCUMENT_BYTES - 10))
+        for i in range(4):
+            __ = big.write_widget(f"w{i}", "y" * MAX_WIDGET_HTML_BYTES)
+        with self.assertRaises(ToolError):
+            __ = big.write_widget("w4", "y" * MAX_WIDGET_HTML_BYTES)
+        self.assertLessEqual(big.byte_size(), MAX_COMBINED_BYTES)
+
+    def test_state_snapshot_and_clear(self) -> None:
+        doc = DraftDocument()
+        __ = doc.write("# Doc", title="T")
+        __ = doc.write_widget("calc", WIDGET_HTML, title="Calc", libs=["katex"])
+        doc.mark_published("rf.example/d/0123456789abcdef", "0123456789abcdef", doc.version)
+        restored = DraftDocument.from_state(json.loads(json.dumps(doc.to_state())))
+        self.assertEqual(restored.widgets, doc.widgets)
+        self.assertEqual(restored.published_doc_id, "0123456789abcdef")
+        self.assertTrue(restored.unchanged_since_publish())
+        legacy = DraftDocument.from_state({"title": "Old", "content": "body", "version": 2})
+        self.assertEqual(legacy.widgets, ())
+
+        snap = doc.snapshot()
+        __ = doc.write_widget("other", "<p>x</p>", edit_token="tok")
+        self.assertTrue(doc.restore_if_token(snap, "tok"))
+        self.assertEqual([w.id for w in doc.widgets], ["calc"])
+
+        __ = doc.clear()
+        self.assertTrue(doc.is_empty())
+        self.assertEqual(doc.widgets, ())
+        self.assertIsNone(doc.published_doc_id)
+
+    def test_adopt_widgets(self) -> None:
+        child = DraftDocument()
+        __ = child.write_widget("calc", "<p>child</p>")
+        __ = child.write_widget("chart", "<p>chart</p>")
+        parent = DraftDocument()
+        __ = parent.write_widget("calc", "<p>parent</p>")
+        self.assertEqual(parent.adopt_widgets(child.widgets, agent="researcher"), ["chart"])
+        self.assertEqual(parent.read_widget("calc")["html"], "<p>parent</p>")
+
+    def test_widget_tool(self) -> None:
+        doc = DraftDocument()
+        tools = make_document_tools(doc, agent="orchestrator", site_docs=True)
+        self.assertEqual([t.name for t in tools], ["document", "document_widget"])
+        self.assertEqual([t.name for t in make_document_tools(doc, agent="orchestrator")], ["document"])
+        widget_tool = tools[1]
+        res = asyncio.run(widget_tool.handler(action="write", id="calc", html="<div style='height:100vh'></div>"))
+        self.assertIn("::widget[calc]", res["note"])
+        self.assertTrue(any("100vh" in w for w in res["warnings"]))
+        self.assertEqual(asyncio.run(widget_tool.handler(action="read"))["widgets"][0]["id"], "calc")
+        with self.assertRaises(ToolError):
+            asyncio.run(widget_tool.handler(action="write"))
+        with self.assertRaises(ToolError):
+            asyncio.run(widget_tool.handler(action="explode", id="calc"))
+
+
+class SiteMarkdownLintTests(unittest.TestCase):
+    def test_clean_site_markdown(self) -> None:
+        content = (
+            "# Title\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\n- [x] done\n\n~~old~~ It costs $5 or $10.\n\n"
+            "$x^2$ and $$\\frac{a}{b}$$\n\n```mermaid\nflowchart TD\n  A[\"Start (here)\"] --> B\n```\n\n"
+            "```chart\n{\"type\": \"bar\", \"labels\": [\"a\"], \"datasets\": [{\"data\": [1]}]}\n```\n\n"
+            "::widget[calc]\n\n```html\n<b>code is fine</b>\n```\n"
+        )
+        self.assertEqual(lint_site_markdown(content, ["calc"]), [])
+
+    def test_warnings(self) -> None:
+        cases = {
+            "::widget[nope]": "doesn't match a widget",
+            "Try ::widget[calc] here": "line of its own",
+            "$$x": "odd number of $$",
+            "So $ x + 1 $ is": "spaces just inside",
+            "<b>bold</b>": "Raw HTML",
+            "```chart\n{\"type\": \"bubble\"}\n```": "won't draw",
+            "```mermaid\nA --> B\n```": "",
+            "```python\nx = 1": "never closed",
+        }
+        for content, expected in cases.items():
+            warnings = lint_site_markdown(content, ["calc"])
+            if expected:
+                self.assertTrue(any(expected in w for w in warnings), (content, warnings))
+            else:
+                self.assertTrue(warnings, content)
+
+    def test_widget_html_lint(self) -> None:
+        self.assertEqual(lint_widget_html(WIDGET_HTML), [])
+        cases = {
+            "<script>fetch('/x')</script>": "network",
+            "<img src='https://e.com/a.png'>": "network",
+            "<div style='height: 100%'></div>": "100vh",
+            "<script>alert(1)</script>": "alert()",
+            "<script>localStorage.x = 1</script>": "localStorage",
+            "<script>new Chart(c, {})</script>": "\"chart\"",
+            "<html><body>x</body></html>": "page shell",
+            "<script>let x": "isn't closed",
+        }
+        for html, expected in cases.items():
+            warnings = lint_widget_html(html)
+            self.assertTrue(any(expected in w for w in warnings), (html, warnings))
+        self.assertEqual(lint_widget_html("<script>new Chart(c, {})</script>", ["chart"]), [])
+
+    def test_guides(self) -> None:
+        self.assertEqual(markdown_guide(False), BORKEDBIN_MARKDOWN_GUIDE)
+        self.assertIn("mermaid", markdown_guide(True))
+        self.assertIn("::widget[", markdown_guide(True))
+
+
+class SitePublishTests(AsyncTestCase):
+    async def finalize(self, doc: DraftDocument, publish, paste=None, reply: str = f"See {DOCUMENT_URL_PLACEHOLDER}"):
+        return await finalize_document_reply(
+            doc=doc, reply=reply, paste=paste, publish=publish, fallback_title="!ask: q", budget=480,
+            client=ScriptedClient([]), model="small", messages=[], transcript=Transcript(None, "ask"),
+            agent="orchestrator",
+        )
+
+    async def test_publishes_whole_draft_and_updates_in_place(self) -> None:
+        seen: list[DocumentPublication] = []
+
+        async def publish(pub: DocumentPublication) -> tuple[str, str | None]:
+            seen.append(pub)
+            return "rf.example/d/0123456789abcdef", "0123456789abcdef"
+
+        paste = mock.AsyncMock(return_value="https://bin.example/x")
+        doc = DraftDocument()
+        __ = doc.write("# Doc\n\n::widget[calc]", title="Doc")
+        __ = doc.write_widget("calc", "<p>x</p>")
+        reply, url = await self.finalize(doc, publish, paste)
+        self.assertEqual(reply, "See rf.example/d/0123456789abcdef")
+        self.assertEqual(url, "rf.example/d/0123456789abcdef")
+        self.assertEqual(seen[0].doc_id, None)
+        self.assertEqual([w.id for w in seen[0].widgets], ["calc"])
+        self.assertEqual(seen[0].title, "Doc")
+        paste.assert_not_awaited()
+
+        # Unchanged: no new publish, same link.
+        reply, url = await self.finalize(doc, publish, paste)
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(reply, "See rf.example/d/0123456789abcdef")
+
+        # Edited: published again under the same id.
+        __ = doc.edit(old_text="# Doc", new_text="# Doc v2")
+        __ = await self.finalize(doc, publish, paste)
+        self.assertEqual(len(seen), 2)
+        self.assertEqual(seen[1].doc_id, "0123456789abcdef")
+        self.assertIn("# Doc v2", seen[1].markdown)
+
+    async def test_fallback_keeps_the_site_id(self) -> None:
+        doc = DraftDocument()
+        __ = doc.write("body", title="T")
+        doc.mark_published("rf.example/d/0123456789abcdef", "0123456789abcdef", doc.version)
+        __ = doc.edit(old_text="body", new_text="body 2")
+        publish = mock.AsyncMock(return_value=("https://bin.example/fallback", None))
+        reply, url = await self.finalize(doc, publish)
+        self.assertEqual(url, "https://bin.example/fallback")
+        self.assertEqual(doc.published_doc_id, "0123456789abcdef")
+
+    async def test_publish_failure(self) -> None:
+        doc = DraftDocument()
+        __ = doc.write("body", title="T")
+        reply, url = await self.finalize(doc, mock.AsyncMock(return_value=None))
+        self.assertIsNone(url)
+        self.assertIn("couldn't upload", reply)
+
+    async def test_service_publish_and_site_paste(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = DocumentStore(tmp)
+            paste = mock.AsyncMock(return_value="https://bin.example/fallback")
+            fake = SimpleNamespace(doc_store=store, paste=paste,
+                                   settings=SimpleNamespace(site_link_base="rf.example"))
+            fake.doc_url = lambda doc_id: AiHelpService.doc_url(fake, doc_id)
+            doc = DraftDocument()
+            __ = doc.write("# Hi", title="Hi")
+            __ = doc.write_widget("calc", "<p>x</p>")
+            url, doc_id = await AiHelpService.publish_document(fake, doc.publication("Hi"))
+            self.assertEqual(url, f"rf.example/d/{doc_id}")
+            saved = store.load(doc_id)
+            self.assertEqual(saved.markdown, "# Hi")
+            self.assertEqual([w.id for w in saved.widgets], ["calc"])
+            doc.mark_published(url, doc_id, doc.version)
+            __ = doc.edit(old_text="# Hi", new_text="# Hello")
+            url2, doc_id2 = await AiHelpService.publish_document(fake, doc.publication("Hi"))
+            self.assertEqual((url2, doc_id2), (url, doc_id))
+            self.assertEqual(store.load(doc_id).revision, 2)
+
+            link = await AiHelpService.site_paste(fake, "Overflow", "long answer")
+            self.assertTrue(link.startswith("rf.example/d/"))
+            paste.assert_not_awaited()
+
+            with mock.patch.object(store, "save", side_effect=OSError("disk full")), self.assertLogs(level="ERROR"):
+                self.assertEqual(await AiHelpService.publish_document(fake, doc.publication("Hi")),
+                                 ("https://bin.example/fallback", None))
+            paste.assert_awaited_once_with("Hi", "# Hello", True)
+
+
+class SiteDocumentAgentTests(AsyncTestCase):
+    async def asyncSetUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.kb_root = Path(self.tmp.name) / "kb"
+        self.kb_root.mkdir()
+        _write_note(self.kb_root, "game/dungeons.md", "Dungeon Loot", "How dungeon loot works.", "Each boss rolls 3x.")
+        self.kb = KBStore(self.kb_root)
+        (self.kb_root / "INDEX.md").write_text(KBStore.build_index(self.kb.list_notes_sync()), encoding="utf-8")
+
+    async def asyncTearDown(self) -> None:
+        self.tmp.cleanup()
+
+    async def test_orchestrator_site_documents(self) -> None:
+        publish = mock.AsyncMock(return_value=("rf.example/d/0123456789abcdef", "0123456789abcdef"))
+        paste = mock.AsyncMock(return_value="https://bin.example/x")
+        client = ScriptedClient([
+            calls(("document", {"action": "write", "title": "Calc", "content": "# Calc\n\n::widget[exp]"})),
+            calls(("document_widget", {"action": "write", "id": "exp", "html": "<p>x</p>", "title": "Exp"})),
+            text(f"Try it: {DOCUMENT_URL_PLACEHOLDER}"),
+        ])
+        orch = Orchestrator(client, "small", self.kb, paste=paste, publish_document=publish)
+        result = await orch.ask(CTX, "make a calculator", Transcript(None, "ask"))
+        self.assertEqual(result.reply, "Try it: rf.example/d/0123456789abcdef")
+        self.assertEqual(result.document_widgets[0]["id"], "exp")
+        pub = publish.await_args.args[0]
+        self.assertEqual([w.id for w in pub.widgets], ["exp"])
+        paste.assert_not_awaited()
+        self.assertIn("document_widget", client.requests[0]["tools"])
+        system = client.requests[0]["messages"][0]["content"]
+        self.assertIn("::widget[", system)
+        self.assertNotIn(BORKEDBIN_MARKDOWN_GUIDE, system)
+
+        plain = ScriptedClient([text("Hi")])
+        __ = await Orchestrator(plain, "small", self.kb, paste=paste).ask(CTX, "hi", Transcript(None, "ask"))
+        self.assertNotIn("document_widget", plain.requests[0]["tools"])
+        self.assertIn(BORKEDBIN_MARKDOWN_GUIDE, plain.requests[0]["messages"][0]["content"])
+
+    async def test_data_agent_gets_the_widget_tool_only_for_site_docs(self) -> None:
+        doc = DraftDocument()
+        site = DataAgent(None, "tiny", GlobalContext(), site_docs=True)
+        plain = DataAgent(None, "tiny", GlobalContext())
+        self.assertIn("document_widget", [t.name for t in site.tools(CTX, None, document=doc)])
+        self.assertNotIn("document_widget", [t.name for t in plain.tools(CTX, None, document=doc)])
+        self.assertNotIn(BORKEDBIN_MARKDOWN_GUIDE, site._system_prompt)
+        self.assertIn(BORKEDBIN_MARKDOWN_GUIDE, plain._system_prompt)
+
+    async def test_researcher_hands_widgets_to_the_parent(self) -> None:
+        record = SubagentRecord(task_id="t1", agent="researcher", title="Loot", task="t", state="completed",
+                                summary="Done.", draft_title="Loot", draft_content="# Loot",
+                                draft_widgets=["calc"], skipped_widgets=["taken"])
+        notice = format_completion_notice(record)
+        self.assertIn("added to the shared document: calc", notice)
+        self.assertIn("couldn't be added", notice)
+        self.assertIn("taken", notice)
+
+
+class SiteDocumentRecordTests(unittest.TestCase):
+    def test_digest_keeps_widgets_and_redacts_them(self) -> None:
+        digest = SessionDigest(
+            session_id="s1", trigger="ask", started_at="", finished_at="", caller_user_id="1",
+            document_content="# Doc", has_private_caller_data=True,
+            document_widgets=[{"id": "calc", "title": "Calc", "height": 300, "libs": ["chart"],
+                               "html": "x" * 40_000}],
+        )
+        event = json.loads(json.dumps(digest.to_event()))
+        self.assertEqual(len(event["document_widgets"][0]["html"]), 32 * 1024)
+        back = SessionDigest.from_event(event)
+        self.assertEqual(back.document_widgets[0]["id"], "calc")
+        self.assertEqual(SessionDigest.from_event({}).document_widgets, [])
+        self.assertEqual(back.redacted_for("2").document_widgets, [])
+        self.assertEqual(back.redacted_for("1").document_widgets[0]["id"], "calc")
+
+    def test_transcript_descriptions(self) -> None:
+        def call(action: str, **args) -> ToolCall:
+            return ToolCall(tool="document_widget", arguments={"action": action, **args}, start=0.0)
+
+        self.assertEqual(describe_run([call("write", id="calc", title="Exp calc")], {}, {}),
+                         'Built widget "Exp calc"')
+        self.assertEqual(describe_run([call("edit", id="calc")], {}, {}), 'Updated widget "calc"')
+        self.assertEqual(describe_run([call("remove", id="calc")], {}, {}), 'Deleted widget "calc"')
+        self.assertEqual(describe_run([call("read")], {}, {}), "Checked document widgets")
+        self.assertEqual(describe_run([call("odd")], {}, {}), "Updated document widgets")
 
 
 if __name__ == "__main__":

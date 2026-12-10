@@ -25,7 +25,7 @@ from bot import multichat_command
 from bot.streamquests import describe_bounty
 from bot.ai_help.client import OpenCodeClient, ToolError, describe_tool_exception, run_agent_loop
 from bot.ai_help.compaction import DATA_COMPACTION_PROMPT, DEFAULT_CONTEXT_LIMIT_TOKENS, ContextTracker
-from bot.ai_help.document import BORKEDBIN_MARKDOWN_GUIDE, DraftDocument, make_document_tool
+from bot.ai_help.document import BORKEDBIN_MARKDOWN_GUIDE, DraftDocument, make_document_tools, markdown_guide
 from bot.ai_help.kb import KBStore, make_feedback_tool
 from bot.ai_help.prometheus import PROMETHEUS_DATA_PROMPT, PrometheusReader, make_prometheus_tools
 from bot.lootlog import LOOT_DATA_PROMPT, make_loot_tools
@@ -799,6 +799,8 @@ class DataAgent:
             many tokens or more (0 disables compaction).
         prometheus: Optional reader for recorded metric history. Decided once at
             startup, so the prompt and tool list stay the same for every conversation.
+        site_docs: Whether documents are published on the bot's site: the
+            site's Markdown guide and the `document_widget` tool.
     """
 
     def __init__(
@@ -813,12 +815,16 @@ class DataAgent:
         max_steps: int = MAX_STEPS,
         context_limit: int = DEFAULT_CONTEXT_LIMIT_TOKENS,
         prometheus: PrometheusReader | None = None,
+        site_docs: bool = False,
     ):
         self.client = client
+        self.site_docs = site_docs
         self.context_limit = context_limit
         self.prometheus = prometheus
         # Static for the process's lifetime, so every conversation shares the prompt cache prefix.
-        self._system_prompt = (SYSTEM_PROMPT + "\n\n" + LOOT_DATA_PROMPT
+        base_prompt = (SYSTEM_PROMPT.replace(BORKEDBIN_MARKDOWN_GUIDE, markdown_guide(True))
+                       if site_docs else SYSTEM_PROMPT)
+        self._system_prompt = (base_prompt + "\n\n" + LOOT_DATA_PROMPT
                                + ("\n\n" + PROMETHEUS_DATA_PROMPT if prometheus is not None else ""))
         self.model = model
         self.global_context = global_context
@@ -2251,7 +2257,8 @@ class DataAgent:
         tools.append(make_time_tool())
         tools.append(make_compute_tool(results=True))
         if document is not None:
-            tools.append(make_document_tool(document, agent="data", transcript=transcript, edit_token=edit_token))
+            tools.extend(make_document_tools(document, agent="data", transcript=transcript, edit_token=edit_token,
+                                             site_docs=self.site_docs))
         if self.kb is not None:
             tools.append(make_feedback_tool(
                 self.kb,

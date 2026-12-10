@@ -905,6 +905,11 @@ def _key(name: str) -> Callable[[dict[str, Any]], list[str]]:
     return details
 
 
+def _widget_name(args: dict[str, Any]) -> list[str]:
+    q = _q(args.get("title")) or _q(args.get("id"))
+    return [q] if q else []
+
+
 def _note_titles(args: dict[str, Any]) -> list[str]:
     return [f'"{_short(_humanize(p))}"' for p in _list(args.get("paths") or args.get("path")) if p]
 
@@ -1060,6 +1065,18 @@ TOOL_DESCRIPTIONS: dict[str, ToolDescription] = {
         details=_key("title"),
     ),
     "document": ToolDescription("Worked on the document", "Working on the document"),
+    "document_widget:write": ToolDescription(
+        "Built widget {}", "Building widget {}", "Built a widget", "Building a widget", details=_widget_name,
+    ),
+    "document_widget:edit": ToolDescription(
+        "Updated widget {}", "Updating widget {}", "Updated a widget", "Updating a widget", details=_widget_name,
+    ),
+    "document_widget:read": ToolDescription("Checked document widgets", "Checking document widgets"),
+    "document_widget:remove": ToolDescription(
+        "Deleted widget {}", "Deleting widget {}", "Deleted a widget", "Deleting a widget",
+        details=_widget_name,
+    ),
+    "document_widget": ToolDescription("Updated document widgets", "Updating document widgets"),
     "create_paste": ToolDescription(
         "Made a paste: {}", "Making a paste: {}", "Made a paste", "Making a paste",
         plural_past="Made pastes: {}", plural_present="Making pastes: {}", details=_key("title"),
@@ -1082,10 +1099,10 @@ def _description_key(call: ToolCall) -> str:
     if call.tool == "delegate_task":
         agent = str(call.arguments.get("agent") or "data")
         return f"delegate_task:{agent}" if f"delegate_task:{agent}" in TOOL_DESCRIPTIONS else "delegate_task:data"
-    if call.tool == "document":
+    if call.tool in ("document", "document_widget"):
         action = str(call.arguments.get("action") or "")
-        key = f"document:{action}"
-        return key if key in TOOL_DESCRIPTIONS else "document"
+        key = f"{call.tool}:{action}"
+        return key if key in TOOL_DESCRIPTIONS else call.tool
     if call.tool == "task_done":
         key = f"task_done:{call.arguments.get('agent') or ''}"
         return key if key in TOOL_DESCRIPTIONS else "task_done"

@@ -63,11 +63,13 @@ from bot.ai_help.prometheus import PROMETHEUS_ORCHESTRATOR_PROMPT
 from bot.lootlog import LOOT_ORCHESTRATOR_PROMPT
 from bot.ai_help.document import (
     BORKEDBIN_MARKDOWN_GUIDE,
+    DocumentPublisher,
     DOCUMENT_URL_PLACEHOLDER,
     PLAYER_TERMS_GUIDE,
     DraftDocument,
     finalize_document_reply,
-    make_document_tool,
+    make_document_tools,
+    markdown_guide,
 )
 from bot.ai_help.help_store import BotHelpStore
 from bot.ai_help.history import ChatEntry, format_history
@@ -346,6 +348,29 @@ state). Answer only the follow-up: don't repeat your earlier answer. The shared 
 holds what you wrote before; edit it only when the follow-up needs it (its link is reused when
 it didn't change). A follow-up doesn't need a progress update unless the work takes a while."""
 
+# The follow-up wording when documents are published on the site, where an edit
+# keeps the link.
+_BORKEDBIN_FOLLOW_UP_LINK = """(its link is reused when
+it didn't change)"""
+_SITE_FOLLOW_UP_LINK = """(its link stays the same:
+edits update the published page in place, so give the same link again)"""
+
+
+def orchestrator_prompt(site_docs: bool) -> str:
+    """The orchestrator's fixed instructions for BorkedBin or site documents.
+
+    Args:
+        site_docs: Whether documents are published on the bot's site.
+
+    Returns:
+        `SYSTEM_PROMPT`, with the site's Markdown guide and follow-up wording
+        when `site_docs` is set.
+    """
+    if not site_docs:
+        return SYSTEM_PROMPT
+    return (SYSTEM_PROMPT.replace(BORKEDBIN_MARKDOWN_GUIDE, markdown_guide(True))
+            .replace(_BORKEDBIN_FOLLOW_UP_LINK, _SITE_FOLLOW_UP_LINK))
+
 WIKI_PROMPT_SECTION = """Ravenfall wiki (community-edited reference, trusted less than the knowledge base):
 - Trust order: code-verified notes ALWAYS win over the wiki. If a wiki result includes verified_notes
   or conflicts with a note from kb_read, follow the code-verified note (read any listed verified_notes
@@ -396,6 +421,7 @@ class AskResult:
         subagents: Compact digest entries for the session's subagents.
         document_title: The shared draft document's title, when it has content.
         document_content: The shared draft document's full Markdown, when it has content.
+        document_widgets: The shared draft document's widgets (`DraftWidget.to_state`), when it has any.
         state: What a later follow-up needs to resume this conversation (`messages`,
             `document`, `subagents`, `context`, `history_cutoff`, `metadata`), or
             None when it can't be resumed.
@@ -415,6 +441,7 @@ class AskResult:
     subagents: list[dict[str, Any]] = field(default_factory=list)
     document_title: str | None = None
     document_content: str | None = None
+    document_widgets: list[dict[str, Any]] = field(default_factory=list)
     state: dict[str, Any] | None = None
     thread_id: str | None = None
     turn: int = 1
@@ -758,6 +785,9 @@ class Orchestrator:
         memory: Trusted stream memory store, or None if disabled.
         wiki: Read-only Ravenfall wiki store, or None if disabled.
         paste: Uploads a paste and returns its URL.
+        publish_document: Publishes the shared document on the bot's site
+            (updating an earlier publish in place), or None for BorkedBin pastes.
+            Also turns on the site's Markdown guide and the `document_widget` tool.
         update_nudge: Seconds the chatter may wait without an update before the
             model is nudged to post one (0 disables).
         max_steps: Tool-calling turns in the first orchestrator turn.
@@ -789,6 +819,7 @@ class Orchestrator:
         memory: MemoryStore | None = None,
         wiki: WikiStore | None = None,
         paste: Callable[[str, str, bool], Awaitable[str | None]] | None = None,
+        publish_document: DocumentPublisher | None = None,
         update_nudge: float = 0.0,
         max_steps: int = MAX_STEPS,
         steps_per_wake: int = STEPS_PER_WAKE,
@@ -814,6 +845,10 @@ class Orchestrator:
         self.memory = memory
         self.wiki = wiki
         self.paste = paste
+        self.publish_document = publish_document
+        self.site_docs = publish_document is not None
+        # Chosen once, so every conversation shares the prompt cache prefix.
+        self._base_prompt = orchestrator_prompt(self.site_docs)
         self.update_nudge = update_nudge
         self.max_steps = max_steps
         self.steps_per_wake = steps_per_wake
@@ -900,7 +935,8 @@ class Orchestrator:
         if manager is not None:
             tools.extend(make_subagent_tools(manager))
         if doc is not None:
-            tools.append(make_document_tool(doc, agent="orchestrator", transcript=transcript))
+            tools.extend(make_document_tools(doc, agent="orchestrator", transcript=transcript,
+                                             site_docs=self.site_docs))
         if self.wiki is not None:
             tools.extend([
                 Tool(
@@ -1072,7 +1108,7 @@ class Orchestrator:
         index changes most often), then the global stream memories. Channel memories
         are in their own message (`_channel_memories_message`).
         """
-        system_parts = [SYSTEM_PROMPT]
+        system_parts = [self._base_prompt]
         if self.chat_log is not None:
             system_parts.append(CHAT_LOG_PROMPT_SECTION)
         if self.wiki is not None:
@@ -1213,7 +1249,7 @@ class Orchestrator:
             messages = resume.messages
             tracker.load_state(resume.context)
         budget = reply_budget(ctx.caller_username)
-        if self.paste is None:
+        if self.paste is None and self.publish_document is None:
             doc = None
         elif resume is not None:
             doc = DraftDocument.from_state(resume.document)
@@ -1290,6 +1326,7 @@ class Orchestrator:
                 doc=doc,
                 reply=raw_reply,
                 paste=self.paste,
+                publish=self.publish_document,
                 fallback_title=f"!ask: {question}",
                 budget=budget,
                 client=self.client,
@@ -1309,6 +1346,7 @@ class Orchestrator:
             if doc is not None and not doc.is_empty():
                 result.document_title = doc.title
                 result.document_content = doc.content
+                result.document_widgets = [w.to_state() for w in doc.widgets]
             # A steer from another channel moved the conversation: save where it is now.
             final_meta = {**meta, **session.latest_context().as_metadata()} if session is not None else meta
             result.state = self._resumable_state(messages, doc, manager, tracker, now_ts, final_meta)

@@ -33,9 +33,12 @@ from bot.ai_help.compaction import DEFAULT_CONTEXT_LIMIT_TOKENS, RESEARCHER_COMP
 from bot.ai_help.document import (
     BORKEDBIN_MARKDOWN_GUIDE,
     PLAYER_TERMS_GUIDE,
+    DocumentPublisher,
     DraftDocument,
+    DraftWidget,
     finalize_document_reply,
-    make_document_tool,
+    make_document_tools,
+    markdown_guide,
     normalize_title,
     strip_document_placeholder,
 )
@@ -256,6 +259,7 @@ class ResearchJob:
     notes_written: list[str] = field(default_factory=list)
     draft_title: str | None = None
     draft_content: str | None = None
+    draft_widgets: list[DraftWidget] = field(default_factory=list)
     transcript: Any = field(default=None, repr=False, compare=False)
     session_id: str = field(default_factory=new_session_id)
     enqueued_at: float = field(default_factory=time.time)
@@ -1117,6 +1121,9 @@ class CodeResearcher:
         sandbox: Read-only source access.
         versions: Returns the stamps for notes (game_version, ravennest_sha, ravenbot_sha).
         paste: Uploads a paste and returns its URL.
+        publish_document: Publishes a document on the bot's site, or None for
+            BorkedBin pastes. Also turns on the site's Markdown guide and the
+            `document_widget` tool.
         max_steps: Tool-calling turns allowed.
         steps_per_steer: Extra turns granted per caller steer.
         transcripts_dir: Where research transcripts go.
@@ -1135,6 +1142,7 @@ class CodeResearcher:
         *,
         versions: Callable[[], Awaitable[dict[str, Any]]] | None = None,
         paste: Callable[[str, str, bool], Awaitable[str | None]] | None = None,
+        publish_document: DocumentPublisher | None = None,
         memory: MemoryStore | None = None,
         wiki: WikiStore | None = None,
         max_steps: int = 20,
@@ -1150,6 +1158,11 @@ class CodeResearcher:
         self.sandbox = sandbox
         self.versions = versions
         self.paste = paste
+        self.publish_document = publish_document
+        self.site_docs = publish_document is not None
+        # Chosen once, so every job shares the prompt cache prefix.
+        self._base_prompt = (SYSTEM_PROMPT.replace(BORKEDBIN_MARKDOWN_GUIDE, markdown_guide(True))
+                             if self.site_docs else SYSTEM_PROMPT)
         self.memory = memory
         self.wiki = wiki
         self.max_steps = max_steps
@@ -1445,7 +1458,8 @@ class CodeResearcher:
                  }, "required": ["path", "edits", "sources", "commit_message"]}, kb_edit_note),
         ])
         if doc is not None:
-            tools.append(make_document_tool(doc, agent="researcher", transcript=transcript))
+            tools.extend(make_document_tools(doc, agent="researcher", transcript=transcript,
+                                             site_docs=self.site_docs))
         tools.extend([
             Tool("kb_delete_note", "Delete an obsolete KB note.",
                  {"type": "object", "properties": {"path": string, "reason": string}, "required": ["path", "reason"]}, kb_delete_note),
@@ -1529,7 +1543,7 @@ class CodeResearcher:
             )
         # `replace`, not `format`: format would turn the prompt's `{{document_url}}` into
         # `{document_url}`, which the model then copies into its reply.
-        system_content = SYSTEM_PROMPT.replace("{repos}", ", ".join(self.sandbox.available()) or "none")
+        system_content = self._base_prompt.replace("{repos}", ", ".join(self.sandbox.available()) or "none")
         if self.wiki is not None:
             system_content += "\n\n" + WIKI_RESEARCHER_PROMPT
         if has_live_data:
@@ -1564,7 +1578,7 @@ class CodeResearcher:
             except Exception:
                 logger.warning("Couldn't load always-on memories for researcher reply", exc_info=True)
         messages.append({"role": "user", "content": "\n\n".join(user_parts)})
-        doc = DraftDocument() if self.paste is not None else None
+        doc = DraftDocument() if self.paste is not None or self.publish_document is not None else None
         tools = self.tools(
             session,
             transcript,
@@ -1641,11 +1655,13 @@ class CodeResearcher:
             if doc is not None and not doc.is_empty() and job.live_subscribers():
                 job.draft_title = normalize_title(doc.title) or normalize_title(job.label) or "Document"
                 job.draft_content = doc.content
+                job.draft_widgets = list(doc.widgets)
                 answer = strip_document_placeholder(answer)
                 transcript.event(
                     "document_handoff",
                     title=job.draft_title,
                     bytes=doc.byte_size(),
+                    widgets=[w.id for w in job.draft_widgets],
                     to_subscribers=len(job.live_subscribers()),
                 )
             else:
@@ -1653,6 +1669,7 @@ class CodeResearcher:
                     doc=doc,
                     reply=answer,
                     paste=self.paste,
+                    publish=self.publish_document,
                     fallback_title=f"Research: {job.label}",
                     budget=first_budget,
                     client=self.client,
@@ -1722,6 +1739,7 @@ class CodeResearcher:
             notes_written=list(job.notes_written),
             document_title=job.draft_title,
             document_content=job.draft_content,
+            document_widgets=[w.to_state() for w in job.draft_widgets],
             final_reply=answer or None,
             outcome_reason=job.status,
             has_private_caller_data=has_private,

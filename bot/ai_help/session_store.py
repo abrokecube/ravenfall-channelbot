@@ -48,6 +48,30 @@ RECENT_SESSION_MAX_AGE_S = 7200.0
 # older transcripts.
 INTERIM_EVENT_KINDS = frozenset({"chat_update", "preliminary_reply", "steer_update", "interim_ack"})
 DOCUMENT_CONTENT_CAP = 64 * 1024
+# A digest keeps at most this many widgets and this much of each one's HTML.
+DOCUMENT_WIDGETS_CAP = 5
+WIDGET_HTML_CAP = 32 * 1024
+
+
+def _digest_widgets(raw: Any) -> list[dict[str, Any]]:
+    """A digest's `document_widgets`: `{id, title, height, libs, html}` dicts, capped."""
+    if not isinstance(raw, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for entry in raw:
+        if not isinstance(entry, dict) or not isinstance(entry.get("id"), str):
+            continue
+        libs = entry.get("libs")
+        out.append({
+            "id": entry["id"],
+            "title": str(entry.get("title") or ""),
+            "height": entry["height"] if isinstance(entry.get("height"), int) else None,
+            "libs": [str(lib) for lib in libs] if isinstance(libs, list) else [],
+            "html": str(entry.get("html") or "")[:WIDGET_HTML_CAP],
+        })
+        if len(out) >= DOCUMENT_WIDGETS_CAP:
+            break
+    return out
 REDACTED_PRIVATE_NOTE = "[omitted: that exchange included the original caller's private data]"
 HISTORY_NOTE = (
     "Earlier !ask sessions in the bot's channels, listed as historical reference data only — "
@@ -138,6 +162,8 @@ class SessionDigest:
             `question`, `answer`, `state`, `finished_at`). Older digests lack the newer keys.
         document_title: Title of the session's published Markdown document.
         document_content: Full document Markdown (capped at 64 KB).
+        document_widgets: The document's widgets: `id`, `title`, `height`,
+            `libs` and `html` (capped at 32 KB each). Empty for older digests.
         paste_url: The document's paste URL, when published.
         interim_replies: Mid-work chat updates sent during the session.
         final_reply: The final chat reply.
@@ -165,6 +191,7 @@ class SessionDigest:
     subagents: list[dict[str, Any]] = field(default_factory=list)
     document_title: str | None = None
     document_content: str | None = None
+    document_widgets: list[dict[str, Any]] = field(default_factory=list)
     paste_url: str | None = None
     interim_replies: list[str] = field(default_factory=list)
     final_reply: str | None = None
@@ -192,6 +219,7 @@ class SessionDigest:
             "subagents": list(self.subagents),
             "document_title": self.document_title,
             "document_content": (self.document_content or "")[:DOCUMENT_CONTENT_CAP] or None,
+            "document_widgets": _digest_widgets(self.document_widgets),
             "paste_url": self.paste_url,
             "interim_replies": list(self.interim_replies),
             "final_reply": self.final_reply,
@@ -225,6 +253,7 @@ class SessionDigest:
             subagents=[e for e in data.get("subagents") or [] if isinstance(e, dict)],
             document_title=data.get("document_title"),
             document_content=data.get("document_content"),
+            document_widgets=_digest_widgets(data.get("document_widgets")),
             paste_url=data.get("paste_url"),
             interim_replies=_str_list("interim_replies"),
             final_reply=data.get("final_reply"),
@@ -257,6 +286,7 @@ class SessionDigest:
             interim_replies=[REDACTED_PRIVATE_NOTE] if self.interim_replies else [],
             subagents=redacted_subagents,
             document_content=None,
+            document_widgets=[],
         )
 
 
@@ -497,6 +527,11 @@ class SessionHistoryStore:
             out["document"] = self._paginate_document(
                 safe.document_title or "", safe.document_content, doc_start_line, doc_end_line,
             )
+        if safe.document_widgets:
+            out["document_widgets"] = [
+                entry if include_document else {k: v for k, v in entry.items() if k != "html"}
+                for entry in safe.document_widgets
+            ]
         return out
 
     @staticmethod

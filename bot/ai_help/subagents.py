@@ -154,6 +154,10 @@ class SubagentRecord:
         delivered: Whether the parent model has already seen the summary.
         draft_title: A researcher/audit child's drafted document title.
         draft_content: That draft's full Markdown content.
+        draft_widgets: The ids of that draft's widgets that were added to the
+            shared document.
+        skipped_widgets: The ids of that draft's widgets that weren't added
+            (their ids were taken, or they'd break the document's limits).
         notes_written: KB note paths a researcher/audit child wrote.
         messages: The saved DataAgent conversation, for `task_message` resumes.
         follow_up_count: Resumes run on this child so far, across every turn of
@@ -195,6 +199,8 @@ class SubagentRecord:
     delivered: bool = False
     draft_title: str | None = None
     draft_content: str | None = None
+    draft_widgets: list[str] = field(default_factory=list)
+    skipped_widgets: list[str] = field(default_factory=list)
     notes_written: list[str] = field(default_factory=list)
     messages: list[dict[str, Any]] | None = None
     follow_up_count: int = 0
@@ -277,6 +283,16 @@ def format_completion_notice(record: SubagentRecord) -> str:
             )
         elif record.draft_title:
             body += f"\nThe subagent drafted a document titled {record.draft_title!r}."
+        if record.draft_widgets:
+            body += (
+                f"\nIts widgets were added to the shared document: {', '.join(record.draft_widgets)}. "
+                "Place each with its own ::widget[id] line, or remove the ones you don't use."
+            )
+        if record.skipped_widgets:
+            body += (
+                f"\nThese widgets of its draft couldn't be added (the id is taken or the document "
+                f"would be too big): {', '.join(record.skipped_widgets)}."
+            )
         if record.notes_written:
             body += f"\nKB notes written: {', '.join(record.notes_written)}"
         return f"{head}\n{body}"
@@ -819,6 +835,11 @@ class SubagentManager:
                 return
             record.draft_title = job.draft_title
             record.draft_content = job.draft_content
+            if job.draft_widgets:
+                added = (self._doc.adopt_widgets(job.draft_widgets, agent="researcher")
+                         if self._doc is not None else [])
+                record.draft_widgets = added
+                record.skipped_widgets = [w.id for w in job.draft_widgets if w.id not in added]
             record.notes_written = list(job.notes_written)
             record.add_run(record.summary, record.state, record.error)
             # The job's transcript isn't a child of this one, so its private
