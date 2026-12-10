@@ -548,6 +548,10 @@ class CommandTests(AsyncTestCase):
         replies = await self.dispatch("!aisession whenever")
         self.assertIn("Give a start time (UTC)", replies[0])
 
+    async def test_aisession_defaults_to_the_last_one(self) -> None:
+        last = await self.dispatch("!aisession last")
+        self.assertEqual(await self.dispatch("!aisession"), last)
+
 
 LIVE_THREAD = "a1b2c3d4e5f6"
 QUEUED_AUDIT = "cccccccccccc"

@@ -239,7 +239,7 @@ class AiHelpCog(Cog):
         - **Source-code checks:** If a mechanic isn't known yet or looks outdated, it checks the game/bot source code in the background and pings you when the verified answer is ready. You can also ask it to double-check something (or use `!aiaudit` if trusted).
         - **Follow-ups & long answers:** Remembers your recent `!ask` conversations — send another `!ask`, or reply to one of its answers on Twitch, to follow up or adjust an in-progress question. Follow-ups work in any of the bot's channels: a conversation started in one channel carries on in another, and the answer comes where you asked. Long tables or guides are shared via a paste link.
         - **Stream memories:** Mods and trusted regulars (`!aitrust`) can ask the bot to remember channel-specific or global stream notes, and inspect or remove them with `!aimemories` and `!aiforget`.
-        - **Your past conversations:** `!aisessions` shows what's still running (with how long a code check usually takes) and a paste of your `!ask` conversations from the last day, in every channel: every line chat saw, with UTC times and channels, and what the bot did in between. Go back up to 7 days with `--since=3d`, or narrow it with `--since=2h` or `--search=sailing`. `!aisession 14:32` (or `last`) reads one conversation by its UTC start time. Mods can add `@user` or `--all` to see other people's.
+        - **Your past conversations:** `!aisessions` shows what's still running (with how long a code check usually takes) and a paste of your `!ask` conversations from the last day, in every channel: every line chat saw, with UTC times and channels, and what the bot did in between. Go back up to 7 days with `--since=3d`, or narrow it with `--since=2h` or `--search=sailing`. `!aisession` reads your last conversation, and `!aisession 14:32` one by its UTC start time. Mods can add `@user` or `--all` to see other people's.
 
         **Limits & Controls**
 
@@ -253,7 +253,7 @@ class AiHelpCog(Cog):
         !ask what's my woodcutting level and what boost is active in this town?
         !ask check the game code for the exact sailing exp formula
         !aisessions --since=3d
-        !aisession last
+        !aisession
         ```
         """
 
@@ -1153,7 +1153,7 @@ class AiHelpCog(Cog):
         """Read one of your !ask conversations, found by its start time (UTC), with a paste of all of it.
 
         Args:
-            when: `14:32`, `14:32:05`, `Dec 6 22:41`, `12-06 22:41`, or `last`. Mods can add `@user`.
+            when: `14:32`, `14:32:05`, `Dec 6 22:41`, `12-06 22:41`, or `last` (the default). Mods can add `@user`.
             all_: Mods only: look through everyone's conversations.
         """
         msg = ctx.message
@@ -1161,9 +1161,9 @@ class AiHelpCog(Cog):
             return
         words = str(when or "").split()
         users = [w for w in words if w.startswith("@") and len(w) > 1]
-        query = parse_when(" ".join(w for w in words if w not in users))
+        query = parse_when(" ".join(w for w in words if w not in users) or "last")
         if query is None or len(users) > 1:
-            await msg.reply("Give a start time (UTC) like !aisession 14:32, !aisession Dec 6 22:41 or !aisession last.")
+            await msg.reply("Give a start time (UTC) like !aisession 14:32 or !aisession Dec 6 22:41, or nothing for your last one.")
             return
         scope = await self._history_scope(msg, users[0] if users else None, all_)
         if scope is None:
