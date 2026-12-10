@@ -237,12 +237,17 @@ def character_recommendation(char: ravenpy.Character) -> tuple[str, bool]:
         else:
             skill = char.get_skill(char.training)
 
-        is_training_combat = skill.skill in ravenpy.fighting_skills
+        # Recommend the island for the trained skill's level, never a higher
+        # one for the combat level. A combat skill may stay on any island up
+        # to the combat level's without being told to move.
         recommended_island = ravenpy.get_island_for_level(skill.level)
-        if is_training_combat and skill.level < char.combat_level:
-            recommended_island = ravenpy.get_island_for_level(char.combat_level)
+        highest_ok = recommended_island
+        if skill.skill in ravenpy.fighting_skills and skill.level < char.combat_level:
+            highest_ok = max(ravenpy.get_island_for_level(char.combat_level),
+                             recommended_island, key=lambda x: x.value)
 
-        if recommended_island != char.island:
+        if (not char.island or char.island.value > highest_ok.value
+                or char.island.value < recommended_island.value):
             rec_island = f"Sail to {recommended_island.name.capitalize()}"
 
     short_rec_armor = []

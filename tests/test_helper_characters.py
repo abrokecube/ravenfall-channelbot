@@ -336,6 +336,18 @@ class CharacterFormatTest(unittest.TestCase):
         self.assertIn("Sail to", recs)
         self.assertTrue(has_armor)
 
+    def test_recommendation_keeps_combat_on_the_skills_island(self):
+        # Strength 60 belongs on Away; combat level ~460 would be Heim.
+        skills = {"strength": (100, 60), "attack": (100, 600),
+                  "defense": (100, 600), "health": (100, 600)}
+        recs, _ = character_recommendation(
+            make_char(skills=skills, state_extra={"island": "Home"}))
+        self.assertIn("Sail to Away", recs)
+        # Islands between the skill's and the combat level's are left alone.
+        recs, _ = character_recommendation(
+            make_char(skills=skills, state_extra={"island": "Kyo"}))
+        self.assertNotIn("Sail to", recs)
+
     def test_recommendation_when_fully_equipped_is_empty(self):
         char = make_char(
             skills={"defense": (100, 10), "attack": (100, 10)},

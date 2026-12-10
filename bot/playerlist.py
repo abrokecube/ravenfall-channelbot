@@ -212,7 +212,9 @@ def notes_for(c: Character, series: ExpSeries | None) -> str:
             rec_max = max(ravenpy.get_island_for_level(c.combat_level), rec_min, key=lambda x: x.value)
         wrong_island = (not c.island or c.island.value > rec_max.value) or c.island.value < rec_min.value
         if not skill_at_999 and wrong_island:
-            sail_to = f"Sail to {rec_max.name.capitalize()}"
+            # A combat skill is sent to its own level's island, never up to
+            # the combat level's, though anywhere in between is left alone.
+            sail_to = f"Sail to {rec_min.name.capitalize()}"
 
     not_earning = ""
     # No series at all says nothing: Prometheus may not have the player yet.
