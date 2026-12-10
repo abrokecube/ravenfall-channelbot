@@ -8,7 +8,7 @@ from unittest import mock
 from async_case import AsyncTestCase
 from shared_loc import shared_localization
 
-from bot import eventinfo
+from bot import eventinfo, ravenfallchannel
 from bot.eventinfo import EventInfo, parse_goal
 from bot.models import RFChannelEvent, RFChannelSubEvent
 from bot.ravenfallchannel import RFChannel
@@ -416,6 +416,8 @@ def make_town(dungeon=None, raid=None, tower=None) -> RFChannel:
     town.max_dungeon_hp = 0
     town.update_events_routine_first_iteration = False
     town.event_notifications = True
+    town.events_answered_at = 0.0
+    town.notified_counts = {}
     town.send_chat_message = mock.AsyncMock()
     town.rows = {"dungeon": dungeon, "raid": raid, "tower": tower, "ravebridge": None}
     town.get_query = mock.AsyncMock(side_effect=lambda q, *a, **k: town.rows[q.rsplit(" ", 1)[1]])
@@ -538,6 +540,68 @@ class Channel(AsyncTestCase):
                 town, RFChannelSubEvent.DUNGEON_STARTED, RFChannelSubEvent.DUNGEON_READY)
         town.send_chat_message.assert_awaited_once_with(
             f"GATE – {GATE} – Guardian: Jarl Rimebeard (lvl 340) – Enemies: 8 – Players: 13")
+
+
+    async def test_unanswered_queries_keep_the_gate(self):
+        # The game freezes while it fills a gate's wave: the queries it doesn't
+        # answer don't end the gate, so it isn't announced again afterwards.
+        town = make_town(gate_columns(started=True), raid=raid_row(started=False))
+        await town.process_ravenfall_message(
+            system_message(GATE_OPEN, GATE, "12", WAVES_GOAL, "Jarl Rimebeard", "340"), None)
+        await self.tick(town)
+        self.assertEqual(town.sub_event, RFChannelSubEvent.DUNGEON_STARTED)
+        text, row = town.event_text, town.dungeon
+        town.game_event_notification.reset_mock()
+
+        answered = town.rows["dungeon"]
+        town.rows["dungeon"] = None
+        await self.tick(town)
+        self.assertFalse(town.events_known)
+        self.assertEqual(town.sub_event, RFChannelSubEvent.DUNGEON_STARTED)
+        self.assertEqual(town.event_text, text)
+        self.assertIs(town.dungeon, row)
+        self.assertEqual(town.event_info.gate.guardian_level, 340)
+
+        town.rows["dungeon"] = answered
+        await self.tick(town)
+        self.assertTrue(town.events_known)
+        town.game_event_notification.assert_not_awaited()
+
+    async def test_a_long_silence_ends_the_event(self):
+        town = make_town(gate_columns(started=True), raid=raid_row(started=False))
+        await self.tick(town)
+        town.rows["dungeon"] = None
+        with mock.patch("bot.ravenfallchannel.time.monotonic",
+                        return_value=town.events_answered_at + ravenfallchannel.EVENT_UNKNOWN_GRACE_SECONDS):
+            await self.tick(town)
+        self.assertEqual(town.sub_event, RFChannelSubEvent.NONE)
+        self.assertIsNone(town.dungeon)
+        town.rows["dungeon"] = gate_columns(started=True)
+        await self.tick(town)
+        self.assertEqual(town.sub_event, RFChannelSubEvent.DUNGEON_STARTED)
+
+    async def test_an_event_is_announced_once(self):
+        town = make_town(gate_columns(started=True, count=4), raid=raid_row(count=2))
+        town.dungeon, town.raid = town.rows["dungeon"], town.rows["raid"]
+
+        async def notify(sub_event, old_sub_event):
+            await RFChannel.game_event_notification(town, sub_event, old_sub_event)
+            await RFChannel.game_event_muted_ravenbot_notification(town, sub_event, old_sub_event)
+
+        with mock.patch("asyncio.sleep", mock.AsyncMock()):
+            for _ in range(2):
+                await notify(RFChannelSubEvent.DUNGEON_STARTED, RFChannelSubEvent.NONE)
+                await notify(RFChannelSubEvent.RAID, RFChannelSubEvent.NONE)
+            self.assertEqual(town.send_chat_message.await_count, 2)  # the gate and the break
+            town.dungeon = town.rows["dungeon"] = gate_columns(started=True, count=5)
+            await notify(RFChannelSubEvent.DUNGEON_STARTED, RFChannelSubEvent.NONE)
+            self.assertEqual(town.send_chat_message.await_count, 3)
+            # The game's first dungeon is count 0, and still announced once.
+            town.notified_counts.clear()
+            town.dungeon = gate_columns(started=True, count=0)
+            await notify(RFChannelSubEvent.DUNGEON_STARTED, RFChannelSubEvent.NONE)
+            await notify(RFChannelSubEvent.DUNGEON_STARTED, RFChannelSubEvent.NONE)
+            self.assertEqual(town.send_chat_message.await_count, 4)
 
 
 if __name__ == "__main__":

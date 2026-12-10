@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Optional, Dict, Any, List, Tuple, TYPE_CHECKING, Literal, Awaitable, Callable
+from typing import Optional, Dict, Any, List, Tuple, TYPE_CHECKING, Literal, Awaitable, Callable, Mapping
 from datetime import datetime
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -93,6 +93,10 @@ MAX_RETRIES = 3  # Maximum number of restart attempts before giving up
 RETRY_WINDOW = 3 * 60  # Number of seconds to wait before resetting attempt counter
 GAME_SILENCE_RESTART_SECONDS = 2 * 60  # Restart a town whose session query has failed for this long
 MAX_DUNGEON_LENGTH = 15 * 60
+# Seconds the last answered event is kept while the game doesn't answer the
+# event queries. It freezes for a few seconds whenever it fills a gate's wave,
+# and an unanswered query says nothing about the event.
+EVENT_UNKNOWN_GRACE_SECONDS = 60
 DUNGEON_SUB_EVENTS = (
     RFChannelSubEvent.DUNGEON_PREPARE,
     RFChannelSubEvent.DUNGEON_READY,
@@ -297,6 +301,9 @@ class RFChannel:
         self.scroll_queue_hold_until: float = 0.0  # time.monotonic() before which no scroll is sent
         self.events_known: bool = True  # Whether the last event queries were answered
         self.events_answered_at: float = 0.0  # time.monotonic() at which the last answered event queries were sent
+        # Each kind of event notification's last dungeon or raid `count`, so an
+        # event is announced once however often its state flickers.
+        self.notified_counts: dict[str, int] = {}
         self.next_stream_quest_check: float = time.time() + STREAM_QUEST_CHECK_SECONDS
         self.scroll_uses: deque[float] = deque(maxlen=200)
         self.saved_stream_quest_offers: list[StreamQuestOffer] = []
@@ -1196,6 +1203,7 @@ class RFChannel:
             self.event_text = "Ravenfall is restarting..."
             self.dungeon = None
             self.raid = None
+            self.notified_counts.clear()  # a restarted game counts from 0 again
             self.tower = None
             async with self.channel_restart_lock:
                 return
@@ -1204,11 +1212,19 @@ class RFChannel:
         # callers share these answers.
         dungeon: Dungeon = await self.get_query("select * from dungeon", fresh=True)
         raid: Raid = await self.get_query("select * from raid", fresh=True)
+        # The game answers no queries while it loads a dungeon or fills a
+        # gate's wave, and then the event below would read as none whatever is
+        # going on. For a while the last answered event is kept instead, its
+        # rows too, so the gap doesn't end the event and start it again.
+        self.events_known = dungeon is not None and raid is not None
+        if (
+            not self.events_known
+            and self.sub_event != RFChannelSubEvent.NONE
+            and queried_at - self.events_answered_at < EVENT_UNKNOWN_GRACE_SECONDS
+        ):
+            return
         self.dungeon = dungeon
         self.raid = raid
-        # The game answers no queries while it loads a dungeon, so then the
-        # event below reads as none whatever is going on.
-        self.events_known = dungeon is not None and raid is not None
         if self.events_known:
             self.events_answered_at = queried_at
         if isinstance(dungeon, dict):
@@ -1355,10 +1371,26 @@ class RFChannel:
         )
         
 
+    def first_notification(self, kind: str, row: Mapping[str, Any] | None) -> bool:
+        """Whether this `kind` of notification is new for the event in `row`, and marks it sent.
+
+        Events are told apart by the game's `count` (0 for a game's first). A
+        row without one is always new.
+        """
+        count = (row or {}).get("count")
+        if count is None:
+            return True
+        if self.notified_counts.get(kind) == count:
+            return False
+        self.notified_counts[kind] = count
+        return True
+
     async def game_event_notification(self, sub_event: RFChannelSubEvent, old_sub_event: RFChannelSubEvent):
         if self.event_notifications:
             if old_sub_event != RFChannelSubEvent.RAID and sub_event == RFChannelSubEvent.RAID:
                 await asyncio.sleep(2)
+                if not self.raid or not self.first_notification("raid_start", self.raid):
+                    return
                 if self.event_info.is_break(self.raid):
                     msg = eventinfo.break_start_notification(self.event_info.brk, self.raid)
                 else:
@@ -1369,6 +1401,8 @@ class RFChannel:
                 await self.send_chat_message(msg)
             elif old_sub_event != RFChannelSubEvent.DUNGEON_STARTED and sub_event == RFChannelSubEvent.DUNGEON_STARTED:
                 await asyncio.sleep(2)
+                if not self.dungeon or not self.first_notification("dungeon_start", self.dungeon):
+                    return
                 if self.event_info.is_gate(self.dungeon):
                     msg = eventinfo.gate_start_notification(self.event_info.gate, self.dungeon)
                 else:
@@ -1383,6 +1417,8 @@ class RFChannel:
     async def game_event_muted_ravenbot_notification(self, sub_event: RFChannelSubEvent, old_sub_event: RFChannelSubEvent):
         if old_sub_event != RFChannelSubEvent.DUNGEON_READY and sub_event == RFChannelSubEvent.DUNGEON_READY:
             await asyncio.sleep(2)
+            if not self.dungeon or not self.first_notification("dungeon_ready", self.dungeon):
+                return
             if self.event_info.is_gate(self.dungeon):
                 await self.send_chat_message(eventinfo.gate_available_message(self.event_info.gate, self.dungeon))
                 return
@@ -1396,6 +1432,8 @@ class RFChannel:
                 await self.send_chat_message(f"{dungeon_name} is available! {utils.pl2(players, 'player has', 'players have')} joined.")
         elif old_sub_event != RFChannelSubEvent.RAID and sub_event == RFChannelSubEvent.RAID:
             await asyncio.sleep(2)
+            if not self.raid or not self.first_notification("raid_ready", self.raid):
+                return
             players = self.raid['players']
             is_break = self.event_info.is_break(self.raid)
             if self.event_notifications:
