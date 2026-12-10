@@ -65,7 +65,7 @@ from bot.ai_help.researcher import CodeResearcher, ResearchQueue
 from bot.ai_help.sandbox import SourceSandbox
 from bot.ai_help.sanitize import AI_MAX_MESSAGE, INVISIBLE, reply_budget, sanitize, split_for_chat, utf16_len, with_ai_prefix
 from bot.ai_help.resumable import RESUMABLE_DIRNAME, ResumableSession, ResumableStore
-from bot.ai_help.session_router import SessionRouter, fallback_decision
+from bot.ai_help.session_router import SessionRouter, fallback_decision, fresh_active_sessions
 from bot.ai_help.session_store import SessionDigest, SessionHistoryStore
 from bot.ai_help.sync import SourceRepoConfig, SourceSyncer, SyncResult
 from bot.ai_help.transcript import (
@@ -1177,7 +1177,8 @@ class AiHelpService:
                         caller_username=ctx.caller_username,
                     )
                 else:
-                    decision = fallback_decision(snapshots, saved, "session router unavailable")
+                    # Like the router, never fall back onto a stale (likely hung) session.
+                    decision = fallback_decision(fresh_active_sessions(snapshots), saved, "session router unavailable")
 
                 router_model = self.session_router.model if used_router else None
                 moved_note: str | None = None

@@ -28,10 +28,12 @@ from bot.ai_help.researcher import CodeResearcher, ResearchJob, ResearchQueue, R
 from bot.ai_help.sandbox import SourceSandbox
 from bot.ai_help.subagents import (
     MAX_FOLLOW_UPS_PER_CHILD,
+    TITLE_FROM_TASK_CHARS,
     SubagentManager,
     SubagentRecord,
     format_completion_notice,
     make_subagent_tools,
+    title_from_task,
 )
 from bot.ai_help.transcript import Transcript
 from bot.ai_help.types import ActiveSessionSummary, AskContext, AskSession, Requester, ResearchTicket
@@ -1472,6 +1474,251 @@ class ResearcherDraftHandoffTests(AsyncTestCase):
         self.assertEqual(job.notes_written, ["game/sailing-exp.md"])
         self.tmp.cleanup()
 
+
+
+class TaskWaitPollingTests(AsyncTestCase):
+    """`task_wait` doesn't poll a child whose wait timed out; a steer allows one more wait."""
+
+    def make_manager(self, data_agent: StubDataAgent) -> SubagentManager:
+        return SubagentManager(
+            ctx=CTX, question="the question", transcript=Transcript(None, "ask"),
+            session_id="sess-1", data_agent=data_agent,
+        )
+
+    async def test_task_wait_refuses_after_a_timeout_until_the_child_is_steered(self) -> None:
+        blocker = asyncio.Event()
+        agent = StubDataAgent(blocker=blocker)
+        manager = self.make_manager(agent)
+        tools = {t.name: t for t in make_subagent_tools(manager)}
+        timed_out = await tools["delegate_task"].handler(
+            agent="data", title="Slow", task="slow lookup", mode="wait", timeout_s=0.02,
+        )
+        self.assertEqual(timed_out["interrupted_by"], "timeout")
+        self.assertEqual(timed_out["next"], "end_turn")
+        self.assertIn("END YOUR TURN", timed_out["message"])
+        self.assertNotIn("task_wait", timed_out["message"], "a timeout must not invite another wait")
+
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        refused = await tools["task_wait"].handler(task_id="t1", timeout_s=45)
+        self.assertLess(loop.time() - started, 1.0, "a refused task_wait must not block")
+        self.assertEqual(refused["status"], "running")
+        self.assertEqual(refused["refused"], "polling")
+        self.assertEqual(refused["next"], "end_turn")
+        self.assertIn("END YOUR TURN", refused["note"])
+        self.assertIn("task_wait_refused", [e["kind"] for e in manager._transcript.events])
+        self.assertFalse(agent.cancelled, "the refusal leaves the child running")
+
+        # A steer changes the child's work, so one more inline wait is allowed.
+        __ = await tools["task_message"].handler(task_id="t1", message="only mining please")
+        again = await tools["task_wait"].handler(task_id="t1", timeout_s=0.02)
+        self.assertEqual(again["interrupted_by"], "timeout", "the wait really blocked again")
+
+        blocker.set()
+        for _ in range(200):
+            if manager._records[0].state == "completed":
+                break
+            await asyncio.sleep(0.01)
+        done = await tools["task_wait"].handler(task_id="t1")
+        self.assertEqual(done["status"], "completed", "a finished child still returns at once")
+        await manager.close()
+
+    def test_tool_descriptions_steer_timeouts_to_ending_the_turn(self) -> None:
+        manager = self.make_manager(StubDataAgent())
+        tools = {t.name: t for t in make_subagent_tools(manager)}
+        self.assertIn("END YOUR TURN", tools["task_wait"].description)
+        self.assertIn("Never use it to poll", tools["task_wait"].description)
+        self.assertIn("After a TIMEOUT", tools["delegate_task"].description)
+
+
+class DelegateTitleFallbackTests(AsyncTestCase):
+    async def test_missing_or_blank_title_is_derived_from_the_task(self) -> None:
+        manager = SubagentManager(
+            ctx=CTX, question="q", transcript=Transcript(None, "ask"), session_id="sess-1",
+            data_agent=StubDataAgent(),
+        )
+        tools = {t.name: t for t in make_subagent_tools(manager)}
+        brief = "Look up alice's mining level in town1 and compare it with the town average please."
+        missing = await tools["delegate_task"].handler(agent="data", task=brief)
+        self.assertEqual(missing["title"], "Look up alice's mining level in town1 and…")
+        blank = await tools["delegate_task"].handler(agent="data", title="   ", task="Mining level.")
+        self.assertEqual(blank["title"], "Mining level")
+        given = await tools["delegate_task"].handler(agent="data", title="Alice mining", task=brief)
+        self.assertEqual(given["title"], "Alice mining")
+        schema = next(t for t in make_subagent_tools(manager) if t.name == "delegate_task").parameters
+        self.assertIn("title", schema["properties"], "the schema still asks for a title")
+        await manager.close()
+
+    def test_title_from_task_cuts_long_words(self) -> None:
+        self.assertEqual(title_from_task("short brief."), "short brief")
+        long_title = title_from_task("x" * 200)
+        self.assertEqual(len(long_title), TITLE_FROM_TASK_CHARS)
+        self.assertTrue(long_title.endswith("…"))
+        self.assertEqual(title_from_task(""), "")
+
+
+class ParkLimitTests(OrchestratorBase):
+    async def test_park_expires_cancels_hung_data_child_and_answers_with_what_arrived(self) -> None:
+        quick = StubDataAgent(answer="Total players: 191.")
+        hung = asyncio.Event()
+
+        class TwoSpeedAgent(StubDataAgent):
+            async def run_conversation(self, messages, ctx, **kwargs):
+                if "hang" in messages[-1]["content"]:
+                    try:
+                        await hung.wait()
+                    except asyncio.CancelledError:
+                        self.cancelled = True
+                        raise
+                    return "never"
+                return await quick.run_conversation(messages, ctx, **kwargs)
+
+        agent = TwoSpeedAgent()
+        client = ScriptedClient([
+            calls(
+                ("delegate_task", {"agent": "data", "title": "Players", "task": "count players"}),
+                ("delegate_task", {"agent": "data", "title": "History", "task": "hang forever"}),
+            ),
+            text("Checking both now."),
+            text("191 players so far; the history lookup is still going."),
+            text("There are 191 players; I couldn't get the history lookup."),
+        ])
+        transcript = Transcript(None, "ask")
+        orch = Orchestrator(client, "small", self.kb, data_agent=agent, max_park_seconds=0.2)
+        result = await asyncio.wait_for(orch.ask(CTX, "players and history", transcript), timeout=10)
+        self.assertEqual(result.reply, "There are 191 players; I couldn't get the history lookup.")
+        self.assertTrue(agent.cancelled, "the hung child was cancelled")
+        kinds = [e["kind"] for e in transcript.events]
+        self.assertIn("park_expired", kinds)
+        expired = next(e for e in transcript.events if e["kind"] == "park_expired")
+        self.assertEqual(expired["cancelled"], ["t2"])
+        # The completed child's result reached the model before the park expired.
+        self.assertIn("Total players: 191.", client.requests[2]["messages"][-1]["content"])
+        last_prompt = str(client.requests[3]["messages"])
+        self.assertIn("last turn", last_prompt)
+        self.assertIn("t2 (History)", last_prompt)
+
+    async def test_park_without_cap_waits_for_the_child(self) -> None:
+        blocker = asyncio.Event()
+        agent = StubDataAgent(blocker=blocker)
+
+        async def release_later() -> None:
+            await asyncio.sleep(0.3)
+            blocker.set()
+
+        client = ScriptedClient([
+            calls(("delegate_task", {"agent": "data", "title": "Slow", "task": "slow lookup"})),
+            text("Checking."),
+            text("Your Mining is 82."),
+        ])
+        transcript = Transcript(None, "ask")
+        releaser = asyncio.create_task(release_later())
+        try:
+            orch = Orchestrator(client, "small", self.kb, data_agent=agent, max_park_seconds=None)
+            result = await orch.ask(CTX, "slow question", transcript)
+        finally:
+            await releaser
+        self.assertEqual(result.reply, "Your Mining is 82.")
+        self.assertNotIn("park_expired", [e["kind"] for e in transcript.events])
+
+    async def test_data_result_after_budget_is_answered_while_a_check_still_runs(self) -> None:
+        # bf7b069af975: the budget was spent, a researcher kept the ask parked, and a
+        # data child's result ended the ask with the previous turn's "both are running".
+        gate = asyncio.Event()
+
+        async def runner(job: ResearchJob) -> str:
+            await gate.wait()
+            return "Gathering finds were always server-side."
+
+        queue = ResearchQueue(runner)
+        data_gate = asyncio.Event()
+        agent = StubDataAgent(blocker=data_gate, answer="Average with bots: 298.5.")
+        client = ScriptedClient([
+            calls(
+                ("delegate_task", {"agent": "researcher", "title": "Gathering history", "task": "gathering history"}),
+                ("delegate_task", {"agent": "data", "title": "Avg with bots", "task": "average with bots"}),
+            ),
+            text("Both checks are running now."),
+            text("With bots the average is 298.5; the history check is still running."),
+            text("With bots the average is 298.5, and gathering finds were always server-side."),
+        ])
+
+        async def release() -> None:
+            await asyncio.sleep(0.05)
+            data_gate.set()
+            await asyncio.sleep(0.2)
+            gate.set()
+
+        queue.start()
+        releaser = asyncio.create_task(release())
+        try:
+            orch = Orchestrator(
+                client, "small", self.kb, data_agent=agent,
+                research=lambda topic, reason, existing, ctx, question, parent, requester=None, **_kw: queue.submit(
+                    topic, reason, existing, requester or Requester(ctx, question, None, parent),
+                ),
+                research_queue=queue, max_steps=2, steps_per_wake=1,
+            )
+            orch.max_total_steps = 2
+            result = await asyncio.wait_for(
+                orch.ask(CTX, "avg with bots and gathering history", Transcript(None, "ask"), on_park=lambda _c: None),
+                timeout=10,
+            )
+        finally:
+            await releaser
+            await queue.stop()
+        self.assertIn("Average with bots: 298.5.", client.requests[2]["messages"][-1]["content"])
+        self.assertEqual(result.reply, "With bots the average is 298.5, and gathering finds were always server-side.")
+
+
+class StaleSessionRoutingTests(AsyncTestCase):
+    async def test_stale_active_session_is_never_steered(self) -> None:
+        from bot.ai_help.session_router import STALE_ACTIVE_SESSION_SECONDS, SessionRouter
+
+        client = ScriptedClient([
+            calls(("route_message", {"action": "steer", "session_id": "old", "reason": "follow-up"})),
+        ])
+        router = SessionRouter(client, "router")
+        active = [
+            ActiveSessionSummary(
+                "old", "has it always been like this?", age_seconds=STALE_ACTIVE_SESSION_SECONDS + 7400,
+                state="waiting_for_children",
+            ),
+        ]
+        decision = await router.decide(active, "so if you included the bots what would the avg be")
+        self.assertEqual(decision.action, "new_session")
+        self.assertEqual(client.requests, [], "no router call is needed once nothing is routable")
+
+    async def test_stale_session_is_left_out_of_the_prompt_and_ages_read_as_minutes(self) -> None:
+        from bot.ai_help.session_router import SessionRouter
+
+        client = ScriptedClient([
+            calls(("route_message", {"action": "steer", "session_id": "old", "reason": "follow-up"})),
+        ])
+        router = SessionRouter(client, "router")
+        active = [
+            ActiveSessionSummary("old", "hung question", age_seconds=9206.8, state="waiting_for_children"),
+            ActiveSessionSummary("fresh", "boost question", age_seconds=754.0),
+        ]
+        decision = await router.decide(active, "and the other town?")
+        prompt = client.requests[0]["messages"][1]["content"]
+        self.assertNotIn("hung question", prompt)
+        self.assertIn("age=12m 34s", prompt)
+        # The model's pick of the stale id falls back to the newest fresh session.
+        self.assertEqual(decision.action, "steer")
+        self.assertEqual(decision.target_session_id, "fresh")
+
+    def test_fresh_active_sessions_and_format_age(self) -> None:
+        from bot.ai_help.session_router import format_age, fresh_active_sessions
+
+        sessions = [
+            ActiveSessionSummary("a", "q", age_seconds=10.0),
+            ActiveSessionSummary("b", "q", age_seconds=5000.0),
+        ]
+        self.assertEqual([s.session_id for s in fresh_active_sessions(sessions, 1800)], ["a"])
+        self.assertEqual(len(fresh_active_sessions(sessions, None)), 2)
+        self.assertEqual(format_age(4.24), "4.2s")
+        self.assertEqual(format_age(9206.8), "2h 33m")
 
 if __name__ == "__main__":
     unittest.main()
