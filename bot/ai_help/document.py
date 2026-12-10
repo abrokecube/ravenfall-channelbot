@@ -91,7 +91,8 @@ SITE_MARKDOWN_GUIDE = (
     "Site Markdown (GFM): supports pipe tables, ~~strikethrough~~, `- [x]` task lists, footnotes, "
     "alerts (`> [!NOTE|TIP|IMPORTANT|WARNING|CAUTION]`), collapsible `::: details Summary ... :::`, "
     "KaTeX math (`$x^2$` with no inner spaces; `$$` blocks or ```math), ```mermaid (start with diagram "
-    "type; quote labels with parentheses, e.g. `A[\"Mine (50)\"]`), ```chart JSON only "
+    "type; prefer `flowchart TD` over wide `LR` chains unless 3-4 short nodes, keep labels and diamonds brief, "
+    "and quote labels with parentheses, e.g. `A[\"Mine (50)\"]`), ```chart JSON only "
     "(`{\"type\":\"bar|line|pie|doughnut|scatter|radar\",\"title\":\"...\",\"labels\":[...],\"datasets\":[{\"label\":\"...\",\"data\":[...],\"color\":\"#hex\"}]}` "
     "plus optional `x_label`/`y_label`/`stacked`/`height`; scatter `data` uses `[x,y]` or `{\"x\":n,\"y\":n}`), "
     "and `::widget[id]` on its own line for `document_widget`. Raw HTML renders as text; links must be http(s)://; "
@@ -252,7 +253,49 @@ _MERMAID_TYPES = frozenset({
 })
 # A flowchart node label in [] or {} (not quoted), to look for parentheses in.
 _MERMAID_LABEL_RE = re.compile(r"\w[\[{]([^\]}\"\n]+)[\]}]")
+_MERMAID_EDGE_RE = re.compile(
+    r"(?:<--?>|<==>|-.->|--+>|==+>|---+|--+[ox]|--\s+[^-\n]+?\s+-->)"
+)
+_MERMAID_EDGE_LABEL_RE = re.compile(r"^\|[^|\n]*\|\s*")
+_MERMAID_NODE_ID_RE = re.compile(r"^([A-Za-z_][\w-]*)")
+_MERMAID_SKIP_KEYWORDS = frozenset({
+    "subgraph", "end", "direction", "classdef", "class", "style", "linkstyle", "click",
+})
+_MERMAID_WIDE_LR_NODES = 6
 _PADDED_MATH_RE = re.compile(r"(?<![\\$])\$ +[^$\n]*?\S +\$(?![\d$])")
+
+
+def _count_flowchart_nodes(lines: list[str]) -> int:
+    """Count distinct node IDs referenced in flowchart statements.
+
+    Args:
+        lines: Stripped diagram body lines after the flowchart header.
+
+    Returns:
+        Number of distinct node identifiers found.
+    """
+    node_ids: set[str] = set()
+    for raw in lines:
+        text = raw.split("%%", 1)[0].strip()
+        if not text:
+            continue
+        for stmt in text.split(";"):
+            stmt = stmt.strip()
+            if not stmt:
+                continue
+            first_word = stmt.split(maxsplit=1)[0].lower()
+            if first_word in _MERMAID_SKIP_KEYWORDS:
+                continue
+            parts = _MERMAID_EDGE_RE.split(stmt)
+            if len(parts) == 1 and not any(ch in stmt for ch in "([{"):
+                continue
+            for part in parts:
+                cleaned = _MERMAID_EDGE_LABEL_RE.sub("", part.strip())
+                for piece in cleaned.split("&"):
+                    m = _MERMAID_NODE_ID_RE.match(piece.strip())
+                    if m:
+                        node_ids.add(m.group(1))
+    return len(node_ids)
 
 
 def _mermaid_warnings(body: list[str], line_no: int) -> list[str]:
@@ -269,14 +312,17 @@ def _mermaid_warnings(body: list[str], line_no: int) -> list[str]:
     if i >= len(lines):
         return [f"The mermaid diagram at line {line_no} is empty."]
     warnings: list[str] = []
-    kind = lines[i].split()[0]
+    header_parts = lines[i].split()
+    kind = header_parts[0]
     if kind not in _MERMAID_TYPES:
         warnings.append(
             f"The mermaid diagram at line {line_no} should start with its type (like `flowchart TD`), "
             f"not {kind!r}."
         )
     if kind in ("graph", "flowchart"):
-        for text in lines[i + 1:]:
+        body_lines = lines[i + 1:]
+        found_unquoted_parens = False
+        for text in body_lines:
             for m in _MERMAID_LABEL_RE.finditer(text):
                 label = m.group(1).strip()
                 # Shape markers: [(db)], [/slant/], {{hexagon}}.
@@ -287,7 +333,18 @@ def _mermaid_warnings(body: list[str], line_no: int) -> list[str]:
                         f"The mermaid diagram at line {line_no} has a label with parentheses; quote it, "
                         "like A[\"Mine (level 50)\"], or the diagram won't draw."
                     )
-                    return warnings
+                    found_unquoted_parens = True
+                    break
+            if found_unquoted_parens:
+                break
+        direction = header_parts[1].upper() if len(header_parts) > 1 else ""
+        if direction in ("LR", "RL"):
+            node_count = _count_flowchart_nodes(body_lines)
+            if node_count >= _MERMAID_WIDE_LR_NODES:
+                warnings.append(
+                    f"The horizontal mermaid diagram at line {line_no} has {node_count} nodes and may render wide; "
+                    "consider `flowchart TD` or splitting it."
+                )
     return warnings
 
 

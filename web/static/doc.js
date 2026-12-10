@@ -70,8 +70,425 @@
 
     // Mermaid
 
+    var MERMAID_MIN_SCALE = 0.78;
+    var MERMAID_MAX_BREAKOUT = 1200;
+    var MERMAID_MAX_INLINE_H = 620;
+    var MERMAID_MAX_VH = 0.72;
+
     var diagrams = [];
     var diagramCount = 0;
+    var mermaidRenderGen = 0;
+    var mermaidResizeTimer = null;
+
+    var modal = null;
+    var modalStage = null;
+    var modalCanvas = null;
+    var modalZoomLabel = null;
+    var activeModal = null;
+    var modalZoom = 1;
+    var modalX = 0;
+    var modalY = 0;
+
+    function svgIntrinsicSize(svg) {
+        var vb = svg.viewBox && svg.viewBox.baseVal;
+        if (vb && vb.width > 0 && vb.height > 0) {
+            return { w: vb.width, h: vb.height };
+        }
+        var rawW = svg.getAttribute("width") || "";
+        var rawH = svg.getAttribute("height") || "";
+        if (rawW && rawH && rawW.indexOf("%") === -1 && rawH.indexOf("%") === -1) {
+            var attrW = parseFloat(rawW);
+            var attrH = parseFloat(rawH);
+            if (attrW > 0 && attrH > 0) {
+                return { w: attrW, h: attrH };
+            }
+        }
+        try {
+            var box = svg.getBBox();
+            if (box && box.width > 0 && box.height > 0) {
+                return { w: box.width, h: box.height };
+            }
+        } catch (e) {
+            // SVG is hidden (e.g. inside a closed <details>).
+        }
+        return null;
+    }
+
+    function resetMermaidWrap(d) {
+        var wrap = d.wrap;
+        wrap.style.width = "";
+        wrap.style.marginLeft = "";
+        wrap.classList.remove("is-scrollable", "is-scaled");
+        d.el.classList.remove("sized");
+        if (d.expandBtn) {
+            d.expandBtn.remove();
+            d.expandBtn = null;
+        }
+    }
+
+    function sizeMermaid(d) {
+        if (!d.svg || activeModal === d) {
+            return;
+        }
+        if (!d.vbW || !d.vbH) {
+            var measured = svgIntrinsicSize(d.svg);
+            if (!measured) {
+                return;
+            }
+            d.vbW = measured.w;
+            d.vbH = measured.h;
+        }
+        var wrap = d.wrap;
+        wrap.style.width = "";
+        wrap.style.marginLeft = "";
+
+        var colW = wrap.clientWidth || doc.clientWidth || 800;
+        var canBreakout = wrap.parentElement === doc;
+        var viewportW = Math.max(0, document.documentElement.clientWidth - 32);
+        var maxBreakoutW = canBreakout ? Math.max(colW, Math.min(MERMAID_MAX_BREAKOUT, viewportW)) : colW;
+        var maxInlineH = Math.max(260, Math.min(MERMAID_MAX_INLINE_H, Math.round(window.innerHeight * MERMAID_MAX_VH)));
+
+        var availW = d.vbW > colW ? Math.min(d.vbW, maxBreakoutW) : colW;
+        var fitW = availW / d.vbW;
+        var fitH = d.vbH > maxInlineH ? (maxInlineH / d.vbH) : 1;
+        var scale = Math.max(MERMAID_MIN_SCALE, Math.min(1, fitW, fitH));
+
+        var renderW = Math.max(1, Math.round(d.vbW * scale));
+        var renderH = Math.max(1, Math.round(d.vbH * scale));
+
+        var effectiveW = colW;
+        if (canBreakout && renderW > colW && maxBreakoutW > colW) {
+            var targetW = renderW > maxBreakoutW ? maxBreakoutW : Math.min(maxBreakoutW, renderW);
+            var offset = Math.floor((targetW - colW) / 2);
+            wrap.style.width = targetW + "px";
+            wrap.style.marginLeft = (-offset) + "px";
+            effectiveW = targetW;
+        }
+
+        d.svg.removeAttribute("width");
+        d.svg.removeAttribute("height");
+        d.svg.style.maxWidth = "none";
+        d.svg.style.width = renderW + "px";
+        d.svg.style.height = renderH + "px";
+        d.el.classList.add("sized");
+
+        wrap.classList.toggle("is-scrollable", renderW > effectiveW + 2);
+        wrap.classList.toggle("is-scaled", scale < 0.99);
+    }
+
+    function sizeAllMermaid() {
+        for (var i = 0; i < diagrams.length; i++) {
+            sizeMermaid(diagrams[i]);
+        }
+    }
+
+    function scheduleMermaidResize() {
+        clearTimeout(mermaidResizeTimer);
+        mermaidResizeTimer = setTimeout(sizeAllMermaid, 60);
+    }
+
+    function applyModalTransform() {
+        if (!activeModal || !activeModal.svg) {
+            return;
+        }
+        var w = Math.max(1, Math.round(activeModal.vbW * modalZoom));
+        var h = Math.max(1, Math.round(activeModal.vbH * modalZoom));
+        activeModal.svg.style.width = w + "px";
+        activeModal.svg.style.height = h + "px";
+        modalCanvas.style.transform = "translate(" + Math.round(modalX) + "px, " + Math.round(modalY) + "px)";
+        modalZoomLabel.textContent = Math.round(modalZoom * 100) + "%";
+    }
+
+    function centerModalAt(zoom) {
+        if (!activeModal || !modalStage) {
+            return;
+        }
+        var rect = modalStage.getBoundingClientRect();
+        modalZoom = Math.max(0.2, Math.min(4, zoom));
+        modalX = (rect.width - activeModal.vbW * modalZoom) / 2;
+        modalY = (rect.height - activeModal.vbH * modalZoom) / 2;
+        applyModalTransform();
+    }
+
+    function fitModal() {
+        if (!activeModal || !modalStage) {
+            return;
+        }
+        var rect = modalStage.getBoundingClientRect();
+        var pad = 40;
+        var availW = Math.max(60, rect.width - pad);
+        var availH = Math.max(60, rect.height - pad);
+        var fit = Math.min(availW / activeModal.vbW, availH / activeModal.vbH);
+        centerModalAt(Math.min(1.5, fit));
+    }
+
+    function zoomModalTo(nextZoom, cx, cy) {
+        if (!activeModal || !modalStage) {
+            return;
+        }
+        var rect = modalStage.getBoundingClientRect();
+        var fx = typeof cx === "number" ? cx : rect.width / 2;
+        var fy = typeof cy === "number" ? cy : rect.height / 2;
+        var clamped = Math.max(0.2, Math.min(4, nextZoom));
+        var ratio = clamped / modalZoom;
+        modalX = fx - (fx - modalX) * ratio;
+        modalY = fy - (fy - modalY) * ratio;
+        modalZoom = clamped;
+        applyModalTransform();
+    }
+
+    function restoreModalDiagram() {
+        if (!activeModal) {
+            return;
+        }
+        var d = activeModal;
+        activeModal = null;
+        if (d.svg && d.svg.parentNode === modalCanvas) {
+            d.svg.style.margin = "";
+            d.el.appendChild(d.svg);
+        }
+        d.el.style.minHeight = "";
+        sizeMermaid(d);
+    }
+
+    function closeMermaidModal() {
+        if (modal && modal.open) {
+            modal.close();
+        } else {
+            restoreModalDiagram();
+        }
+    }
+
+    function modalButton(label, title, onClick) {
+        var btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "button";
+        btn.textContent = label;
+        btn.title = title;
+        btn.addEventListener("click", onClick);
+        return btn;
+    }
+
+    function ensureMermaidModal() {
+        if (modal || typeof HTMLDialogElement !== "function") {
+            return modal;
+        }
+        modal = document.createElement("dialog");
+        modal.className = "mermaid-modal";
+        modal.setAttribute("aria-label", "Diagram viewer");
+
+        var bar = document.createElement("div");
+        bar.className = "mermaid-modal-bar";
+
+        var info = document.createElement("div");
+        info.className = "mermaid-modal-info";
+        modalZoomLabel = document.createElement("span");
+        modalZoomLabel.className = "muted";
+        modalZoomLabel.textContent = "100%";
+        var hint = document.createElement("span");
+        hint.className = "muted mermaid-modal-hint";
+        hint.textContent = "drag to pan · scroll to zoom";
+        info.appendChild(modalZoomLabel);
+        info.appendChild(hint);
+
+        var controls = document.createElement("div");
+        controls.className = "mermaid-modal-controls";
+        controls.appendChild(modalButton("[-]", "Zoom out", function () { zoomModalTo(modalZoom / 1.25); }));
+        controls.appendChild(modalButton("[100%]", "Actual size", function () { centerModalAt(1); }));
+        controls.appendChild(modalButton("[fit]", "Fit to window", fitModal));
+        controls.appendChild(modalButton("[+]", "Zoom in", function () { zoomModalTo(modalZoom * 1.25); }));
+        controls.appendChild(modalButton("[close]", "Close (Esc)", closeMermaidModal));
+
+        bar.appendChild(info);
+        bar.appendChild(controls);
+
+        modalStage = document.createElement("div");
+        modalStage.className = "mermaid-modal-stage";
+        modalCanvas = document.createElement("div");
+        modalCanvas.className = "mermaid-modal-canvas";
+        modalStage.appendChild(modalCanvas);
+
+        modal.appendChild(bar);
+        modal.appendChild(modalStage);
+        document.body.appendChild(modal);
+
+        modal.addEventListener("close", restoreModalDiagram);
+        modal.addEventListener("keydown", function (e) {
+            if (!activeModal) {
+                return;
+            }
+            if (e.key === "+" || e.key === "=") {
+                e.preventDefault();
+                zoomModalTo(modalZoom * 1.25);
+            } else if (e.key === "-" || e.key === "_") {
+                e.preventDefault();
+                zoomModalTo(modalZoom / 1.25);
+            } else if (e.key === "0") {
+                e.preventDefault();
+                centerModalAt(1);
+            } else if (e.key === "f" || e.key === "F") {
+                e.preventDefault();
+                fitModal();
+            }
+        });
+
+        modalStage.addEventListener("wheel", function (e) {
+            if (!activeModal) {
+                return;
+            }
+            e.preventDefault();
+            var rect = modalStage.getBoundingClientRect();
+            var delta = e.deltaY * (e.deltaMode === 1 ? 20 : 1);
+            var factor = Math.max(0.75, Math.min(1.33, Math.pow(1.0016, -delta)));
+            zoomModalTo(modalZoom * factor, e.clientX - rect.left, e.clientY - rect.top);
+        }, { passive: false });
+
+        var pointers = {};
+        var pointerOrder = [];
+        var pinchDist = 0;
+        var pinchMid = null;
+
+        function pairMetrics() {
+            var a = pointers[pointerOrder[0]];
+            var b = pointers[pointerOrder[1]];
+            return {
+                dist: Math.hypot(b.x - a.x, b.y - a.y),
+                mx: (a.x + b.x) / 2,
+                my: (a.y + b.y) / 2,
+            };
+        }
+
+        modalStage.addEventListener("pointerdown", function (e) {
+            if (!activeModal || (e.pointerType === "mouse" && e.button !== 0)) {
+                return;
+            }
+            if (modalStage.setPointerCapture) {
+                modalStage.setPointerCapture(e.pointerId);
+            }
+            pointers[e.pointerId] = { x: e.clientX, y: e.clientY };
+            if (pointerOrder.indexOf(e.pointerId) === -1) {
+                pointerOrder.push(e.pointerId);
+            }
+            modalStage.classList.add("is-dragging");
+            if (pointerOrder.length === 2) {
+                var m = pairMetrics();
+                pinchDist = m.dist;
+                pinchMid = { x: m.mx, y: m.my };
+            }
+        });
+
+        modalStage.addEventListener("pointermove", function (e) {
+            if (!activeModal || !pointers[e.pointerId]) {
+                return;
+            }
+            var prev = pointers[e.pointerId];
+            var dx = e.clientX - prev.x;
+            var dy = e.clientY - prev.y;
+            pointers[e.pointerId] = { x: e.clientX, y: e.clientY };
+            if (pointerOrder.length === 1) {
+                modalX += dx;
+                modalY += dy;
+                applyModalTransform();
+            } else if (pointerOrder.length >= 2) {
+                var m = pairMetrics();
+                var rect = modalStage.getBoundingClientRect();
+                if (pinchMid) {
+                    modalX += m.mx - pinchMid.x;
+                    modalY += m.my - pinchMid.y;
+                }
+                if (pinchDist > 4 && m.dist > 4) {
+                    zoomModalTo(modalZoom * (m.dist / pinchDist), m.mx - rect.left, m.my - rect.top);
+                } else {
+                    applyModalTransform();
+                }
+                pinchDist = m.dist;
+                pinchMid = { x: m.mx, y: m.my };
+            }
+        });
+
+        function releasePointer(e) {
+            delete pointers[e.pointerId];
+            var idx = pointerOrder.indexOf(e.pointerId);
+            if (idx !== -1) {
+                pointerOrder.splice(idx, 1);
+            }
+            if (pointerOrder.length < 2) {
+                pinchDist = 0;
+                pinchMid = null;
+            }
+            if (!pointerOrder.length) {
+                modalStage.classList.remove("is-dragging");
+            }
+        }
+
+        modalStage.addEventListener("pointerup", releasePointer);
+        modalStage.addEventListener("pointercancel", releasePointer);
+        modalStage.addEventListener("dblclick", function (e) {
+            if (!activeModal) {
+                return;
+            }
+            var rect = modalStage.getBoundingClientRect();
+            if (Math.abs(modalZoom - 1) < 0.08) {
+                fitModal();
+            } else {
+                zoomModalTo(1, e.clientX - rect.left, e.clientY - rect.top);
+            }
+        });
+
+        return modal;
+    }
+
+    function openMermaidModal(d) {
+        if (!d || !d.svg || !d.vbW || !d.vbH) {
+            return;
+        }
+        var dialog = ensureMermaidModal();
+        if (!dialog) {
+            return;
+        }
+        if (activeModal) {
+            restoreModalDiagram();
+        }
+        var h = d.el.getBoundingClientRect().height;
+        if (h > 0) {
+            d.el.style.minHeight = Math.ceil(h) + "px";
+        }
+        activeModal = d;
+        d.svg.style.margin = "0";
+        modalCanvas.appendChild(d.svg);
+        if (!dialog.open) {
+            dialog.showModal();
+        }
+        fitModal();
+    }
+
+    function attachMermaidControls(d) {
+        if (typeof HTMLDialogElement !== "function") {
+            return;
+        }
+        if (!d.expandBtn) {
+            var btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "button mermaid-expand";
+            btn.textContent = "[expand]";
+            btn.addEventListener("click", function () { openMermaidModal(d); });
+            d.wrap.appendChild(btn);
+            d.expandBtn = btn;
+        }
+        if (!d.clickBound) {
+            d.clickBound = true;
+            d.el.addEventListener("click", function (e) {
+                if (!d.svg || !d.svg.contains(e.target) || e.target.closest("a")) {
+                    return;
+                }
+                var sel = window.getSelection ? window.getSelection().toString() : "";
+                if (sel) {
+                    return;
+                }
+                openMermaidModal(d);
+            });
+        }
+    }
 
     function setupMermaid() {
         if (!window.mermaid) {
@@ -79,7 +496,25 @@
         }
         var nodes = doc.querySelectorAll("pre.mermaid");
         for (var i = 0; i < nodes.length; i++) {
-            diagrams.push({ el: nodes[i], source: nodes[i].textContent });
+            diagrams.push({
+                el: nodes[i],
+                wrap: nodes[i].parentNode,
+                source: nodes[i].textContent,
+                svg: null,
+                vbW: 0,
+                vbH: 0,
+                expandBtn: null,
+                clickBound: false,
+                note: null,
+            });
+        }
+        if (!diagrams.length) {
+            return;
+        }
+        window.addEventListener("resize", scheduleMermaidResize);
+        doc.addEventListener("toggle", scheduleMermaidResize, true);
+        if (window.ResizeObserver) {
+            new ResizeObserver(scheduleMermaidResize).observe(doc);
         }
         drawMermaid();
     }
@@ -88,16 +523,48 @@
         if (!window.mermaid || !diagrams.length) {
             return;
         }
+        closeMermaidModal();
+        mermaidRenderGen += 1;
+        var gen = mermaidRenderGen;
+        var bodyStyle = getComputedStyle(document.body);
+        var bodyFontSize = parseFloat(bodyStyle.fontSize) || 14.4;
+        var diagramFontPx = Math.max(12, Math.min(14, Math.round(bodyFontSize * 0.92)));
         window.mermaid.initialize({
             startOnLoad: false,
             securityLevel: "strict",
             theme: isDark() ? "dark" : "default",
-            fontFamily: getComputedStyle(document.body).fontFamily,
+            fontFamily: bodyStyle.fontFamily,
+            fontSize: diagramFontPx,
+            themeVariables: {
+                fontFamily: bodyStyle.fontFamily,
+                fontSize: diagramFontPx + "px",
+            },
+            flowchart: {
+                useMaxWidth: true,
+                nodeSpacing: 30,
+                rankSpacing: 36,
+                padding: 10,
+                diagramPadding: 8,
+                wrappingWidth: 180,
+            },
+            sequence: {
+                useMaxWidth: true,
+                actorMargin: 36,
+                messageMargin: 28,
+                boxMargin: 8,
+            },
+            state: {
+                useMaxWidth: true,
+                padding: 10,
+            },
         });
         diagrams.forEach(function (d) {
             diagramCount += 1;
             var id = "rf-mermaid-" + diagramCount;
             window.mermaid.render(id, d.source).then(function (out) {
+                if (gen !== mermaidRenderGen) {
+                    return;
+                }
                 d.el.innerHTML = out.svg;
                 d.el.classList.add("drawn");
                 if (out.bindFunctions) {
@@ -107,16 +574,30 @@
                     d.note.remove();
                     d.note = null;
                 }
+                d.svg = d.el.querySelector("svg");
+                d.vbW = 0;
+                d.vbH = 0;
+                if (d.svg) {
+                    sizeMermaid(d);
+                    attachMermaidControls(d);
+                }
             }).catch(function (e) {
+                if (gen !== mermaidRenderGen) {
+                    return;
+                }
                 var stray = document.getElementById("d" + id);
                 if (stray) {
                     stray.remove();
                 }
+                d.svg = null;
+                d.vbW = 0;
+                d.vbH = 0;
+                resetMermaidWrap(d);
                 d.el.textContent = d.source;
                 d.el.classList.remove("drawn");
                 if (!d.note) {
-                    errorNote(d.el.parentNode, "Diagram failed to render: " + ((e && e.message) || e));
-                    d.note = d.el.parentNode.previousSibling;
+                    errorNote(d.wrap, "Diagram failed to render: " + ((e && e.message) || e));
+                    d.note = d.wrap.previousSibling;
                 }
             });
         });

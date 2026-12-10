@@ -891,9 +891,27 @@ class SiteMarkdownLintTests(unittest.TestCase):
             self.assertTrue(any(expected in w for w in warnings), (html, warnings))
         self.assertEqual(lint_widget_html("<script>new Chart(c, {})</script>", ["chart"]), [])
 
+    def test_mermaid_horizontal_width_hint(self) -> None:
+        short_lr = "```mermaid\nflowchart LR\n  A --> B --> C --> D\n```"
+        self.assertEqual(lint_site_markdown(short_lr), [])
+
+        tall_td = "```mermaid\nflowchart TD\n  A --> B --> C --> D --> E --> F --> G\n```"
+        self.assertEqual(lint_site_markdown(tall_td), [])
+
+        wide_lr = (
+            "```mermaid\nflowchart LR\n"
+            "  A[\"Start\"] --> B[\"0-5 min\"] --> C[\"5 min\"] --> D[\"10 min\"] --> E{\"Dead?\"}\n"
+            "  E -->|yes| F[\"Win\"]\n"
+            "  E -->|no| G[\"Lost\"]\n"
+            "```"
+        )
+        warnings = lint_site_markdown(wide_lr)
+        self.assertTrue(any("flowchart TD" in w and "7 nodes" in w for w in warnings), warnings)
+
     def test_guides(self) -> None:
         self.assertEqual(markdown_guide(False), BORKEDBIN_MARKDOWN_GUIDE)
         self.assertIn("mermaid", markdown_guide(True))
+        self.assertIn("flowchart TD", markdown_guide(True))
         self.assertIn("::widget[", markdown_guide(True))
 
 

@@ -247,8 +247,8 @@
 /* Mermaid */
 
 .doc .mermaid-wrap {
+    position: relative;
     margin: 0 0 1em;
-    overflow-x: auto;
 }
 
 .doc pre.mermaid:not(.drawn) {
@@ -259,12 +259,125 @@
     padding: 0.5em 0;
     border: 0;
     background: transparent;
-    text-align: center;
+    overflow-x: auto;
+    overflow-y: hidden;
+    white-space: normal;
+}
+
+.doc .mermaid-wrap.is-scrollable pre.mermaid.drawn {
+    padding: 0.7em 0.9em;
+    border: 1px solid var(--line);
+    background: var(--field-bg);
 }
 
 .doc pre.mermaid.drawn svg {
+    display: block;
+    margin: 0 auto;
     max-width: 100%;
     height: auto;
+    cursor: zoom-in;
+}
+
+.doc pre.mermaid.drawn.sized svg {
+    max-width: none;
+}
+
+.doc .mermaid-expand {
+    position: absolute;
+    top: 0.3em;
+    right: 0.4em;
+    z-index: 1;
+    padding: 0 0.25em;
+    background: var(--bg);
+    color: var(--muted);
+    opacity: 0;
+    transition: opacity 0.15s ease;
+}
+
+.doc .mermaid-wrap:hover .mermaid-expand,
+.doc .mermaid-wrap:focus-within .mermaid-expand,
+.doc .mermaid-wrap.is-scrollable .mermaid-expand,
+.doc .mermaid-wrap.is-scaled .mermaid-expand {
+    opacity: 1;
+}
+
+@media (hover: none) {
+    .doc .mermaid-expand {
+        opacity: 1;
+    }
+}
+
+dialog.mermaid-modal {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    max-width: none;
+    max-height: none;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: var(--bg);
+    color: var(--text);
+}
+
+dialog.mermaid-modal[open] {
+    display: flex;
+    flex-direction: column;
+}
+
+dialog.mermaid-modal::backdrop {
+    background: rgb(0 0 0 / 0.75);
+}
+
+.mermaid-modal-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px 12px;
+    padding: 4px 10px;
+    border-bottom: 1px solid var(--line);
+    background: var(--bg);
+    user-select: none;
+}
+
+.mermaid-modal-info,
+.mermaid-modal-controls {
+    display: flex;
+    align-items: baseline;
+    gap: 8px;
+}
+
+.mermaid-modal-stage {
+    position: relative;
+    flex: 1 1 auto;
+    overflow: hidden;
+    cursor: grab;
+    touch-action: none;
+    user-select: none;
+}
+
+.mermaid-modal-stage.is-dragging {
+    cursor: grabbing;
+}
+
+.mermaid-modal-canvas {
+    position: absolute;
+    top: 0;
+    left: 0;
+    transform-origin: 0 0;
+}
+
+.mermaid-modal-canvas svg {
+    display: block;
+    max-width: none;
+}
+
+@media (max-width: 560px), (hover: none) {
+    .mermaid-modal-hint {
+        display: none;
+    }
 }
 
 /* Charts */
@@ -306,7 +419,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .doc .copy-code {
+    .doc .copy-code,
+    .doc .mermaid-expand {
         transition: none;
     }
 }
