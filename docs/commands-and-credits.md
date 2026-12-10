@@ -110,6 +110,7 @@ Added in this order in `main.py`:
 | `RedeemCog` | `bot/cogs/redeem.py` | `createreward` |
 | `RedeemRFCog` | `bot/cogs/redeem_rf.py` | Redeems, credits, stock, scroll queue |
 | `ExchangeCog` | `bot/cogs/exchange.py` | `exchange` (craft, uncraft, cancel, pending, log) |
+| `LootCog` | `bot/cogs/loot.py` | `loot` (the loot log, in place of the game's `!loot`) and the hourly loot purge |
 | `ControlCog` | `bot/cogs/control.py` | `control` (chatter control of owner characters) and admin kill switch |
 | `GameCog` | `bot/cogs/game.py` | Restarts, `rfupdate`, `rfshutdown`, `rfstart`, scroll admin, backups |
 | `InfoCog` | `bot/cogs/info.py` | Towns, events, uptime, system info, character stats |
@@ -149,6 +150,57 @@ channel when a conversation spans several. The channel rate limit, the
 The model's `chat_log` tool reads the asking channel by default and can read the
 bot's other channels (the `channels.json` towns and the channels `!ask` is on
 in), never any other. Details are in [ai-help-spec.md](ai-help-spec.md).
+
+## Loot log
+
+The game's `!loot` keeps its records in memory (`PlayerLootManager`), only for raid
+and dungeon drops, and loses them when the player leaves or the game restarts. The
+bot keeps 30 days of every player's loot in the `loot_records` table
+(`bot/lootlog.py`) and answers `!loot` itself (`bot/cogs/loot.py`, towns only).
+`RFChannel.process_ravenbot_message` drops RavenBot's `get_loot`, so the game never
+sees it. `!control <player> loot` still goes to the game, and its `loot` reply is
+still turned into a paste by `process_ravenfall_message`.
+
+What is recorded, all of it only as announced in chat:
+
+- **Drop bursts**, through `ChatBursts.on_drops`, called once per drop burst before
+  its line goes out (even when the line is silenced) and from `flush()`. One row per
+  player per item, the same item twice adds up `amount`, and the rows of a burst
+  share an `event_id`. The victory line makes it `raid` or `dungeon` (`gate` when the
+  town's `EventInfo` has a gate); otherwise the loot announcement seen up to 15 s
+  before the first drop does (`tower_cleared*`/`tower_boss_again` tower,
+  `gate_vault_done`/`gate_race_won` gate, `pirates_held` pirates, `hero_chest` and the
+  `wave_*over*`/`wave_retreat` lines hero wave), and a burst with none is `chest`.
+- **One-player messages** (`ONE_PLAYER_KEYS`): treasure (`treasure_dig_item`,
+  `treasure_map_dug`, `bottle_map`), found (`player_item_found*`), egg (the four egg
+  keys), quest (`quest_done`, `quest_weekly_done`, `quest_event_done`,
+  `quest_chain_finished`, `streamer_bounty_claimed`, read with `parse_reward`, which
+  keeps items and skips coins, exp and loyalty points) and token (`sub_token_reward`,
+  `tictactoe_won_token`).
+
+Writes run in their own tasks (`LootRecorder`) and never hold up chat. Rewards the
+game never announces (`*_finished_disconnected`, towns with drop messages off) are
+missing.
+
+`!loot [filter] [--time|-t 7d] [--player|-p name]`:
+
+- The window is 2 days by default; `--time` (or a bare time in the filter, like
+  `!loot 5d` or `!loot from 5 days ago`) takes `12h`, `3d`, `30d` or `all`, capped at
+  30 days. `--player` works for everyone.
+- The filter follows `PlayerLootManager.Query`: `raid`, `dungeon` (gates included),
+  `last raid`, `last dungeon` (the newest event of that source, however old), an item
+  name as a substring, joined by ` and ` or ` or `; plus `gate`, `tower`, `hero wave`,
+  `pirates`, `chest`, `treasure`, `found`, `egg`, `quest`, `token` and `last <source>`.
+- The reply is GetLoot.cs's, newest first: `3x Iron Ore - from dungeon 2h 4m ago.`,
+  with `Utility.FormatTime` times. One that doesn't fit in a chat message is the first
+  3 and a Markdown paste (player, towns, window, a by-item table and every row).
+- Empty answers use the game's words plus the window: `You have not looted anything
+  yet (last 2 days).`, `The filter '…' did not yield any result (last 2 days).`
+- `!loot clear` does nothing: no reply, no rows deleted.
+- It searches every town's rows for the player, and the paste names the towns.
+
+`LootCog.purge` deletes rows older than 30 days every hour. The `!ask` data agent
+reads the same log with its `search_loot` tool (`make_loot_tools`).
 
 ## Reminders
 

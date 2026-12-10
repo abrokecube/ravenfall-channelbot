@@ -100,8 +100,9 @@ means the target there, but the text speaks to whoever asked.
 
 `process_ravenfall_message` (game to RavenBot) rounds skill bonuses, identifies the
 string with `RavenfallLocalization.identify_string`, ends Ravebridge when configured,
-blocks certain system-platform keys, records characters, tracks auto raids, turns
-loot lists into pastes with `utils.utils.upload_to_bin`, hands bursts of similar
+blocks certain system-platform keys, records characters, tracks auto raids, records
+loot for the loot log (`bot/lootlog.py`), turns the game's loot lists (from
+`!control`) into pastes with `utils.utils.upload_to_bin`, hands bursts of similar
 messages to `ChatBursts`, and translates text with `translate_string`, splitting long
 results across several messages with `send_split_msgs`.
 
