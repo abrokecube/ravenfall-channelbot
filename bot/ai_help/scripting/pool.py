@@ -31,6 +31,13 @@ logger = logging.getLogger(__name__)
 _WORKER = Path(__file__).with_name("worker.py")
 EXIT_MEMORY = 4  # worker.EXIT_MEMORY
 POLL_SECONDS = 0.05
+# Long enough for any exact calculation; a runaway simulation fails fast instead of holding
+# a worker (and the agent) for a minute.
+DEFAULT_TIMEOUT_SECONDS = 15.0
+TIMEOUT_HINT = (
+    "Use exact math instead of simulating (a closed form, or a loop over probabilities rather "
+    "than random trials), or far fewer iterations."
+)
 
 
 class ComputeError(Exception):
@@ -133,7 +140,7 @@ class ComputePool:
     def __init__(
         self,
         size: int = 2,
-        timeout: float = 60.0,
+        timeout: float = DEFAULT_TIMEOUT_SECONDS,
         memory_mb: int = 512,
         max_waiting: int = 8,
         game_data: dict[str, Any] | None = None,
@@ -268,7 +275,9 @@ class ComputePool:
                     if cancel.is_set():
                         raise ComputeError("Cancelled") from None
                     if time.monotonic() > deadline:
-                        raise ComputeError(f"The script was stopped after {self.timeout:g} seconds") from None
+                        raise ComputeError(
+                            f"The script was stopped after {self.timeout:g} seconds. {TIMEOUT_HINT}"
+                        ) from None
                     if self.memory_bytes and worker.rss() > self.memory_bytes:
                         raise ComputeError(
                             f"The script was stopped for using over {self.memory_bytes // (1024 * 1024)} MB of memory"
