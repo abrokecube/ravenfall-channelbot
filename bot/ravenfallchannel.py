@@ -105,6 +105,9 @@ RAVENBOT_SHOW_ISLANDS = frozenset(("home", "away", "ironhill", "heim", "kyo", "a
 SCALE_COMMAND_TTL = 30  # Seconds a !big/!small chat message is remembered
 SCALE_CHAT_WAIT = 1.5  # Seconds RavenBot's scale message waits for its chat message
 CLAN_SUGGEST_DELAY = 2  # Seconds after a failed !clan join before suggesting the town's clan
+INSPECT_FIRST_WAIT = 3  # Seconds an !inspect waits for the game before checking the player is in town
+INSPECT_MAX_WAIT = 180  # Seconds an !inspect waits for a hung game (gate or break preparation)
+INSPECT_GRACE = 1  # Seconds an !inspect still waits after a query says the player isn't in town
 MAX_SCROLL_QUEUE_FAILURES = 5  # Consecutive failed scroll uses before the whole queue is refunded
 # Seconds a queued scroll waits for its raid or dungeon. A game that loads a
 # dungeon answers no queries and sends its reply late, so while it hasn't
@@ -437,32 +440,63 @@ class RFChannel:
             await self.show_for_anyone(message, arguments[0])
         # Without the middleman, RavenBot gets the command and answers it by itself
         if command == "inspect" and self.manager.middleman_connected:
-            response = await send_to_server_and_wait_response(
-                self.middleman_connection_id,
-                RavenBotTemplates.inspect(
-                    username=arguments[0] if arguments else message.user.name,
-                    correlation_id=message.id,
-                ),
-                timeout=3
-            )
-            if response.get('responses'):
-                await send_to_client(self.middleman_connection_id, json.dumps(response['responses'][0]))
-            elif not response.get('timeout', False):
-                logger.error(f"Failed to inspect in {self.channel_name}: {response.get('error')}")
-            else:
-                is_inspecting_other = len(arguments) > 0 and arguments[0].lower() != message.user.name.lower()
-                if not is_inspecting_other:
-                    await self.send_chat_message(
-                        "You are not currently playing. Use !join to start playing!",
-                        reply_id=message.id
-                    )
-                else:
-                    await self.send_chat_message(
-                        "The user you are trying to inspect is not currently playing.",
-                        reply_id=message.id
-                    )
+            asyncio.create_task(self.answer_inspect(message, arguments))
 
-    
+    async def answer_inspect(self, message: ChatMessage, arguments: list[str]):
+        """Send an !inspect to the game and post its answer, or say the player isn't playing.
+
+        The game answers nothing for a player who isn't in town, and nothing
+        while it hangs preparing a gate or a break. It answers queries only once
+        it's free again, so if the game is slow, a fresh `players` query tells
+        the two apart. The middleman drops an answer that comes after its wait,
+        so the request waits as long as a hang can last.
+        """
+        target = arguments[0].lstrip('@') if arguments else message.user.name
+        request = asyncio.create_task(send_to_server_and_wait_response(
+            self.middleman_connection_id,
+            RavenBotTemplates.inspect(username=target, correlation_id=message.id),
+            timeout=INSPECT_MAX_WAIT,
+        ))
+        player = None
+        done, _ = await asyncio.wait({request}, timeout=INSPECT_FIRST_WAIT)
+        if not done:
+            try:
+                player = await self.get_player(
+                    target, fresh=True, timeout=INSPECT_MAX_WAIT, suppress_timeout_error=True
+                )
+            except Exception:
+                logger.warning(f"{self.channel_name}: could not look up {target} for !inspect", exc_info=True)
+            if player == {}:
+                done, _ = await asyncio.wait({request}, timeout=INSPECT_GRACE)
+                if not done:
+                    request.cancel()
+                    await self.reply_not_playing(message, target)
+                    return
+        try:
+            response = await request
+        except Exception:
+            logger.exception(f"Failed to inspect in {self.channel_name}")
+            return
+        if response.get('responses'):
+            await send_to_client(self.middleman_connection_id, json.dumps(response['responses'][0]))
+        elif not response.get('timeout', False):
+            logger.error(f"Failed to inspect in {self.channel_name}: {response.get('error')}")
+        elif player and player.get('id'):
+            # In town, but the game never answered: the link needs only the character id
+            await self.send_chat_message(
+                f"https://www.ravenfall.stream/inspect/{player['id']}", reply_id=message.id, ignore_error=True
+            )
+        else:
+            await self.reply_not_playing(message, target)
+
+    async def reply_not_playing(self, message: ChatMessage, target: str):
+        if target.lower() == message.user.name.lower():
+            text = "You are not currently playing. Use !join to start playing!"
+        else:
+            text = "The user you are trying to inspect is not currently playing."
+        await self.send_chat_message(text, reply_id=message.id, ignore_error=True)
+
+
     async def event_ravenbot_message(self, message: RavenBotMessage):
         await self.ravenbot_waiter.process_message(message)
 

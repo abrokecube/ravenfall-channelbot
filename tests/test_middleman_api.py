@@ -4,6 +4,7 @@ The middleman is faked. Requests and replies use the keys in the Go source of
 ravenfall-middleman 7e5d659 (types.go, socketproxy.go, processor_connector.go).
 """
 
+import asyncio
 import json
 import unittest
 from unittest import mock
@@ -142,6 +143,8 @@ class Inspect(AsyncTestCase):
         result = {"success": True, "responses": [reply], "timeout": False}
         with api_returning(result) as api, mock.patch.object(ravenfallchannel, "send_to_client", mock.AsyncMock()) as to_client:
             await town.event_twitch_message(chat_message("!inspect"))
+            # !inspect is answered in its own task
+            await asyncio.gather(*(asyncio.all_tasks() - {asyncio.current_task()}))
         body = api.await_args.args[2]
         self.assertEqual(json.loads(body["data"])["CorrelationId"], "message-id")
         self.assertNotIn("correlationId", body)
