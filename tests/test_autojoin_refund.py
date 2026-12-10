@@ -14,9 +14,10 @@ from sqlalchemy.pool import StaticPool
 
 from bot import autojoinrefund
 from bot.autojoinrefund import (
-    CLAIM_LIMIT, DUNGEON, RAID, AutoJoinTracker, Joiner, LimitReached, NothingToClaim, TotalBalance,
-    TownLimitReached, announced_count, available_after, balance, balance_text, claim, limit_text, price,
-    purge_old_refunds, record_refunds, sent_text, total_balance, total_balance_text,
+    CLAIM_LIMIT, DUNGEON, RAID, AutoJoinTracker, Balance, ClaimResult, Joiner, LimitReached, NothingToClaim,
+    TotalBalance, TownLimitReached, announced_count, available_after, balance, balance_text, claim,
+    format_event_counts, limit_text, price, purge_old_refunds, record_refunds, sent_text, total_balance,
+    total_balance_text,
 )
 from bot.cogs import autojoin_refund as cog_module
 from bot.cogs.autojoin_refund import AutoJoinRefundCog
@@ -325,12 +326,12 @@ class Claims(DBCase):
         return lambda: NOW + delta
 
     async def test_full_claim(self):
-        await self.add_refund(1_000, ago=timedelta(hours=3))
-        await self.add_refund(2_500, ago=timedelta(hours=2))
+        await self.add_refund(1_000, ago=timedelta(hours=3), kind=RAID)
+        await self.add_refund(2_500, ago=timedelta(hours=2), kind=DUNGEON)
         send = Sender()
         result = await claim("1", "100", send, now=self.at())
-        self.assertEqual((send.sent, result.sent), ([3_500], 3_500))
-        self.assertEqual(sent_text(result), "Sent 3,500 coins.")
+        self.assertEqual((send.sent, result.sent, result.raids, result.dungeons), ([3_500], 3_500, 1, 1))
+        self.assertEqual(sent_text(result), "Sent 3,500 coins for 1 raid and 1 dungeon.")
         self.assertTrue(all(r.claim_id == result.claim_id for r in await self.refunds()))
         self.assertEqual([(c.coins, c.channel_id) for c in await self.claims()], [(3_500, "100")])
 
@@ -390,19 +391,26 @@ class Claims(DBCase):
         oldest_left = min(r.timestamp for r in rows if r.claim_id is None)
         self.assertLess(newest_claimed, oldest_left)
         # 12.5M left; the 50M paid now turns 12 hours old at 00:00
-        self.assertEqual(sent_text(result), "Sent 50,000,000 coins. You can claim 12,500,000 more after 00:00 UTC.")
+        self.assertEqual(
+            sent_text(result),
+            "Sent 50,000,000 coins for 20,000 dungeons. "
+            "You can claim 12,500,000 more (5,000 dungeons) after 00:00 UTC.",
+        )
 
     async def test_reply_names_the_time_the_window_allows_the_rest(self):
         await self.add_claim(30_000_000, ago=timedelta(hours=9, minutes=29, seconds=30))  # 02:30:30
         await self.add_claim(10_000_000, ago=timedelta(hours=2))                         # 10:00
-        await self.add_refund(2_500, ago=timedelta(minutes=30))
+        await self.add_refund(2_500, ago=timedelta(minutes=30), kind=DUNGEON)
         for _ in range(5):
-            await self.add_refund(2_000_000, ago=timedelta(minutes=20))
+            await self.add_refund(2_000_000, ago=timedelta(minutes=20), kind=RAID)
         result = await claim("1", "100", Sender(), now=self.at())
         # 40M paid in the window: 10M of room takes the 2,500 and four 2M rows (8,002,500)
         self.assertEqual(result.sent, 8_002_500)
         # 2M left: needs 30M's claim to age out at 14:30:30, rounded up to 14:31
-        self.assertEqual(sent_text(result), "Sent 8,002,500 coins. You can claim 2,000,000 more after 14:31 UTC.")
+        self.assertEqual(
+            sent_text(result),
+            "Sent 8,002,500 coins for 4 raids and 1 dungeon. You can claim 2,000,000 more (1 raid) after 14:31 UTC.",
+        )
 
     async def test_limit_used_up(self):
         await self.add_claim(CLAIM_LIMIT, ago=timedelta(hours=3))
@@ -411,8 +419,11 @@ class Claims(DBCase):
             await claim("1", "100", Sender(), now=self.at())
         b = caught.exception.balance
         self.assertEqual((b.claimable, b.next_amount, b.after), (0, 1_000, NOW + timedelta(hours=9)))
-        self.assertEqual(limit_text(b), "You've reached the 12-hour claim limit (50,000,000 coins). "
-                                        "You can claim 1,000 more after 21:00 UTC.")
+        self.assertEqual(
+            limit_text(b),
+            "You've reached the 12-hour claim limit (50,000,000 coins). "
+            "You can claim 1,000 more (1 raid) after 21:00 UTC.",
+        )
 
     async def test_a_claim_after_the_window_is_allowed(self):
         await self.add_claim(CLAIM_LIMIT, ago=timedelta(hours=12, seconds=1))
@@ -423,12 +434,15 @@ class Claims(DBCase):
     async def test_a_claim_inside_the_window_gets_the_room_left(self):
         await self.add_claim(CLAIM_LIMIT - 2_000, ago=timedelta(hours=11))
         await self.add_refund(1_500, ago=timedelta(hours=3))
-        await self.add_refund(1_000, ago=timedelta(hours=2))
+        await self.add_refund(1_000, ago=timedelta(hours=2), kind=DUNGEON)
         await self.add_refund(100, ago=timedelta(hours=1))
         result = await claim("1", "100", Sender(), now=self.at())
         # 2,000 of room: the 1,500 fits, the next 1,000 doesn't, so stop (no skipping ahead to the 100)
         self.assertEqual(result.sent, 1_500)
-        self.assertEqual(sent_text(result), "Sent 1,500 coins. You can claim 1,100 more after 13:00 UTC.")
+        self.assertEqual(
+            sent_text(result),
+            "Sent 1,500 coins for 1 raid. You can claim 1,100 more (1 raid and 1 dungeon) after 13:00 UTC.",
+        )
 
     async def test_other_players_claims_do_not_count(self):
         await self.add_claim(CLAIM_LIMIT, twitch_id="2")
@@ -437,10 +451,11 @@ class Claims(DBCase):
 
     async def test_town_daily_limit(self):
         await self.add_claim(9_000, twitch_id="2", ago=timedelta(hours=5))
-        await self.add_refund(1_000)
-        await self.add_refund(1_000)
+        await self.add_refund(1_000, ago=timedelta(hours=2), kind=RAID)
+        await self.add_refund(1_000, ago=timedelta(hours=1), kind=DUNGEON)
         result = await claim("1", "100", Sender(), town_daily_limit=10_000, now=self.at())
         self.assertEqual(result.sent, 1_000)
+        self.assertEqual(sent_text(result), "Sent 1,000 coins for 1 raid. You can claim 1,000 more (1 dungeon).")
         with self.assertRaises(TownLimitReached):
             await claim("1", "100", Sender(), town_daily_limit=10_000, now=self.at())
         # off by default, and other towns pay
@@ -448,49 +463,58 @@ class Claims(DBCase):
 
     async def test_balance(self):
         await self.add_claim(CLAIM_LIMIT - 1_000, ago=timedelta(hours=4))
-        await self.add_refund(800, ago=timedelta(hours=2))
-        await self.add_refund(800, ago=timedelta(hours=1))
+        await self.add_refund(800, ago=timedelta(hours=2), kind=RAID)
+        await self.add_refund(800, ago=timedelta(hours=1), kind=DUNGEON)
         b = await balance("1", now=NOW)
-        self.assertEqual((b.unclaimed, b.claimable), (1_600, 800))
-        self.assertEqual(balance_text(b), "You have 1,600 coins in auto-join refunds "
-                                          "(800 claimable now, or 1,600 after 20:00 UTC).")
-        await self.add_refund(1_200, twitch_id="2", ago=timedelta(hours=1))
-        self.assertEqual(balance_text(await balance("2", now=NOW)),
-                         "You have 1,200 coins in auto-join refunds ready to claim.")
+        self.assertEqual((b.unclaimed, b.claimable, b.raids, b.dungeons), (1_600, 800, 1, 1))
+        self.assertEqual(
+            balance_text(b),
+            "You have 1,600 coins in auto-join refunds for 1 raid and 1 dungeon "
+            "(800 claimable now, or 1,600 after 20:00 UTC).",
+        )
+        await self.add_refund(1_200, twitch_id="2", ago=timedelta(hours=1), kind=RAID)
+        self.assertEqual(
+            balance_text(await balance("2", now=NOW)),
+            "You have 1,200 coins in auto-join refunds for 1 raid, ready to claim.",
+        )
         await self.add_claim(CLAIM_LIMIT, twitch_id="3", ago=timedelta(hours=2))
-        await self.add_refund(2_000, twitch_id="3", ago=timedelta(hours=1))
+        await self.add_refund(2_000, twitch_id="3", ago=timedelta(hours=1), kind=DUNGEON)
         self.assertEqual(
             balance_text(await balance("3", now=NOW)),
-            "You have 2,000 coins in auto-join refunds (12-hour limit reached — you can claim 2,000 after 22:00 UTC).",
+            "You have 2,000 coins in auto-join refunds for 1 dungeon "
+            "(12-hour limit reached — you can claim 2,000 after 22:00 UTC).",
         )
         self.assertEqual(balance_text(await balance("9", now=NOW)), "You have no auto-join refunds to claim.")
 
     async def test_total_balance(self):
-        self.assertEqual(await total_balance(), TotalBalance(0, 0, 0))
+        self.assertEqual(await total_balance(), TotalBalance(0, 0, 0, 0, 0))
         self.assertEqual(total_balance_text(await total_balance()), "There are no unclaimed auto-join refunds.")
 
         # Claimed and zero-coin rows do not count toward the unclaimed total
-        await self.add_refund(5_000, twitch_id="1", char_id="c1", claim_id=1)
-        await self.add_refund(0, twitch_id="2", char_id="c2")
-        self.assertEqual(await total_balance(), TotalBalance(0, 0, 0))
+        await self.add_refund(5_000, twitch_id="1", char_id="c1", claim_id=1, kind=DUNGEON)
+        await self.add_refund(0, twitch_id="2", char_id="c2", kind=RAID)
+        self.assertEqual(await total_balance(), TotalBalance(0, 0, 0, 0, 0))
 
         # Single user across two towns + an unresolved row for their linked character
         await self.character("c1_alt", 1)
-        await self.add_refund(1_000, twitch_id="1", char_id="c1", channel="100")
-        await self.add_refund(1_500, twitch_id="1", char_id="c1", channel="200")
-        await self.add_refund(500, twitch_id=None, char_id="c1_alt", channel="100")
+        await self.add_refund(1_000, twitch_id="1", char_id="c1", channel="100", kind=RAID)
+        await self.add_refund(1_500, twitch_id="1", char_id="c1", channel="200", kind=RAID)
+        await self.add_refund(500, twitch_id=None, char_id="c1_alt", channel="100", kind=DUNGEON)
         single = await total_balance()
-        self.assertEqual(single, TotalBalance(3_000, 1, 3))
-        self.assertEqual(total_balance_text(single), "Total unclaimed auto-join refunds: 3,000 coins across 1 user.")
+        self.assertEqual(single, TotalBalance(3_000, 1, 3, 2, 1))
+        self.assertEqual(
+            total_balance_text(single),
+            "Total unclaimed auto-join refunds: 3,000 coins for 2 raids and 1 dungeon across 1 user.",
+        )
 
         # Second known user and an unresolved unknown character both add distinct players
-        await self.add_refund(2_500, twitch_id="2", char_id="c2", channel="100")
-        await self.add_refund(750, twitch_id=None, char_id="unknown_char", channel="200")
+        await self.add_refund(2_500, twitch_id="2", char_id="c2", channel="100", kind=DUNGEON)
+        await self.add_refund(750, twitch_id=None, char_id="unknown_char", channel="200", kind=RAID)
         combined = await total_balance()
-        self.assertEqual(combined, TotalBalance(6_250, 3, 5))
+        self.assertEqual(combined, TotalBalance(6_250, 3, 5, 3, 2))
         self.assertEqual(
             total_balance_text(combined),
-            "Total unclaimed auto-join refunds: 6,250 coins across 3 users.",
+            "Total unclaimed auto-join refunds: 6,250 coins for 3 raids and 2 dungeons across 3 users.",
         )
 
     async def test_purge_keeps_unclaimed(self):
@@ -517,6 +541,74 @@ class AfterTimes(unittest.TestCase):
         self.assertEqual(available_after(claims, 50, NOW, limit=100), NOW + timedelta(hours=11, minutes=0))
         claims = [(NOW - timedelta(hours=1, seconds=-1), 100)]
         self.assertEqual(available_after(claims, 50, NOW, limit=100), NOW + timedelta(hours=11, minutes=1))
+
+
+class ReplyFormatting(unittest.TestCase):
+    """Formatting of raid and dungeon counts in autorefund chat replies."""
+
+    def test_format_event_counts(self) -> None:
+        self.assertEqual(format_event_counts(0, 0), "")
+        self.assertEqual(format_event_counts(1, 0), "1 raid")
+        self.assertEqual(format_event_counts(3, 0), "3 raids")
+        self.assertEqual(format_event_counts(0, 1), "1 dungeon")
+        self.assertEqual(format_event_counts(0, 1_200), "1,200 dungeons")
+        self.assertEqual(format_event_counts(1, 1), "1 raid and 1 dungeon")
+        self.assertEqual(format_event_counts(2, 1), "2 raids and 1 dungeon")
+        self.assertEqual(format_event_counts(1, 4), "1 raid and 4 dungeons")
+
+    def test_remaining_over_claim_limit_separates_next_cap_from_total_events(self) -> None:
+        remaining = Balance(
+            unclaimed=62_500_000,
+            claimable=0,
+            paid_in_window=CLAIM_LIMIT,
+            after=NOW + timedelta(hours=12),
+            next_amount=CLAIM_LIMIT,
+            raids=0,
+            dungeons=25_000,
+        )
+        result = ClaimResult(sent=CLAIM_LIMIT, balance=remaining, claim_id=1, raids=0, dungeons=20_000)
+        self.assertEqual(
+            sent_text(result),
+            "Sent 50,000,000 coins for 20,000 dungeons. "
+            "You can claim 50,000,000 more after 00:00 UTC (62,500,000 coins left for 25,000 dungeons).",
+        )
+        self.assertEqual(
+            limit_text(remaining),
+            "You've reached the 12-hour claim limit (50,000,000 coins). "
+            "You can claim 50,000,000 more after 00:00 UTC (62,500,000 coins left for 25,000 dungeons).",
+        )
+
+    def test_balance_text_town_limited(self) -> None:
+        town_capped = Balance(
+            unclaimed=4_000,
+            claimable=0,
+            paid_in_window=0,
+            after=None,
+            next_amount=4_000,
+            town_limited=True,
+            raids=1,
+            dungeons=1,
+        )
+        self.assertEqual(
+            balance_text(town_capped),
+            "You have 4,000 coins in auto-join refunds for 1 raid and 1 dungeon, "
+            "but this town has reached its daily payout limit.",
+        )
+        partial_town_capped = Balance(
+            unclaimed=4_000,
+            claimable=1_500,
+            paid_in_window=0,
+            after=None,
+            next_amount=4_000,
+            town_limited=True,
+            raids=1,
+            dungeons=1,
+        )
+        self.assertEqual(
+            balance_text(partial_town_capped),
+            "You have 4,000 coins in auto-join refunds for 1 raid and 1 dungeon "
+            "(1,500 claimable now; this town has reached its daily payout limit).",
+        )
 
 
 # --- [ the cog ] --------------------------------------------------------------
@@ -563,7 +655,7 @@ class Cog(DBCase):
         self.assertEqual(self.send_coins.await_args.args[:3], ("alice", self.town, 1_200))
         ctx.fulfill.assert_awaited_once()
         ctx.cancel.assert_not_awaited()
-        ctx.send.assert_awaited_with("@alice Sent 1,200 coins.")
+        ctx.send.assert_awaited_with("@alice Sent 1,200 coins for 1 raid.")
 
     async def test_redeem_with_nothing_cancels(self):
         ctx = await self.run_redeem()
@@ -624,7 +716,10 @@ class TotalCommand(DBCase):
         self.dispatcher = CommandDispatcher()
         self.event_manager.add_dispatcher(self.dispatcher)
         self.event_manager.add_dispatcher(TwitchRedeemDispatcher())
-        with mock.patch.object(AutoJoinRefundCog.purge, "start"):
+        async def noop_setup(_self) -> None:
+            return None
+
+        with mock.patch.object(AutoJoinRefundCog, "setup", noop_setup):
             await self.event_manager.add_cog(AutoJoinRefundCog)
 
     async def dispatch(self, text: str, *, roles: set[UserRole], author_id: str = "1"):
@@ -655,19 +750,19 @@ class TotalCommand(DBCase):
             __ = await self.dispatch("!autorefund total", roles={UserRole.USER})
 
     async def test_moderator_and_admins_are_allowed(self) -> None:
-        await self.add_refund(1_500, twitch_id="1", char_id="c1")
-        await self.add_refund(2_500, twitch_id="2", char_id="c2")
+        await self.add_refund(1_500, twitch_id="1", char_id="c1", kind=RAID)
+        await self.add_refund(2_500, twitch_id="2", char_id="c2", kind=DUNGEON)
         for idx, role in enumerate((UserRole.MODERATOR, UserRole.ADMINISTRATOR, UserRole.BOT_ADMINISTRATOR), start=1):
             result, reply_mock = await self.dispatch(
                 "!autorefund total", roles={role}, author_id=str(100 + idx)
             )
             self.assertIsNone(result.error)
             reply_mock.assert_awaited_once_with(
-                "Total unclaimed auto-join refunds: 4,000 coins across 2 users."
+                "Total unclaimed auto-join refunds: 4,000 coins for 1 raid and 1 dungeon across 2 users."
             )
 
     async def test_aliases_dispatch_to_total(self) -> None:
-        await self.add_refund(1_200, twitch_id="1", char_id="c1")
+        await self.add_refund(1_200, twitch_id="1", char_id="c1", kind=RAID)
         aliases = (
             "!autojoinrefund total",
             "!autorefund balance all",
@@ -682,7 +777,7 @@ class TotalCommand(DBCase):
             )
             self.assertIsNone(result.error, msg=f"Failed for {text}")
             reply_mock.assert_awaited_once_with(
-                "Total unclaimed auto-join refunds: 1,200 coins across 1 user."
+                "Total unclaimed auto-join refunds: 1,200 coins for 1 raid across 1 user."
             )
 
 

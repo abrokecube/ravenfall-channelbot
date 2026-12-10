@@ -301,7 +301,8 @@ unclaimed balance across all users. `autojoinrefund.claim`, under the user's `cr
 - `send_coins` pays them. Only after the coins arrive are the claim saved and the
   rows marked. A partial send marks the rows its coins cover. Nothing to claim, not
   in game, short stock or a failed send cancels a redeem (points back).
-- The reply: `Sent 50,000,000 coins. You can claim 12,500,000 more after 21:30 UTC.`.
+- The reply includes the raid and dungeon counts, e.g.
+  `Sent 50,000,000 coins for 20,000 dungeons. You can claim 12,500,000 more (5,000 dungeons) after 21:30 UTC.`.
   The amount is min(unclaimed, 50M), the time the earliest at which enough of the
   window's claims turn 12 hours old (rounded up to the minute).
 - `autojoin_refund_daily_limit` in `channels.json` caps what one town pays out in

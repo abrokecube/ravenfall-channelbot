@@ -311,6 +311,8 @@ class Balance:
     after: datetime | None  # when `next_amount` can be claimed, if not now
     next_amount: int        # min(unclaimed, CLAIM_LIMIT)
     town_limited: bool = False
+    raids: int = 0
+    dungeons: int = 0
 
 
 @dataclass
@@ -322,11 +324,15 @@ class TotalBalance:
         players: Distinct players with unclaimed coins, grouped by Twitch ID
             when known and otherwise by character ID.
         refunds: Number of unclaimed refund entries with positive coins.
+        raids: Number of unclaimed raid refund entries with positive coins.
+        dungeons: Number of unclaimed dungeon refund entries with positive coins.
     """
 
     unclaimed: int
     players: int
     refunds: int
+    raids: int = 0
+    dungeons: int = 0
 
 
 @dataclass
@@ -334,6 +340,8 @@ class ClaimResult:
     sent: int
     balance: Balance        # after the claim
     claim_id: int | None = None
+    raids: int = 0
+    dungeons: int = 0
 
 
 class NothingToClaim(Exception):
@@ -369,16 +377,31 @@ async def _resolve_char_rows(session, twitch_id: str) -> None:
 class RefundRow:
     id: int
     coins: int
+    kind: str = RAID
+
+
+def _count_kinds(rows: Sequence[RefundRow]) -> tuple[int, int]:
+    """Count positive-coin raid and dungeon refund rows.
+
+    Args:
+        rows: Refund rows to count.
+
+    Returns:
+        Tuple of ``(raids, dungeons)`` with positive coin values.
+    """
+    raids = sum(1 for r in rows if r.coins > 0 and r.kind == RAID)
+    dungeons = sum(1 for r in rows if r.coins > 0 and r.kind == DUNGEON)
+    return raids, dungeons
 
 
 async def _unclaimed(session, twitch_id: str) -> list[RefundRow]:
     """The user's unclaimed refunds, oldest first."""
     result = await session.execute(
-        select(AutoJoinRefund.id, AutoJoinRefund.coins)
+        select(AutoJoinRefund.id, AutoJoinRefund.coins, AutoJoinRefund.kind)
         .where(AutoJoinRefund.twitch_id == str(twitch_id), AutoJoinRefund.claim_id.is_(None))
         .order_by(AutoJoinRefund.timestamp, AutoJoinRefund.id)
     )
-    return [RefundRow(i, c) for i, c in result.all()]
+    return [RefundRow(i, c, k) for i, c, k in result.all()]
 
 
 async def _window_claims(session, twitch_id: str, now: datetime) -> list[tuple[datetime, int]]:
@@ -440,6 +463,7 @@ def available_after(claims: Sequence[tuple[datetime, int]], wanted: int, now: da
 def _balance(rows: Sequence[RefundRow], claims: Sequence[tuple[datetime, int]], now: datetime,
              town_room: int | None = None) -> Balance:
     unclaimed = sum(r.coins for r in rows)
+    raids, dungeons = _count_kinds(rows)
     paid = sum(c for t, c in claims if t > now - CLAIM_WINDOW)
     allowance = max(0, CLAIM_LIMIT - paid)
     town_limited = False
@@ -451,7 +475,7 @@ def _balance(rows: Sequence[RefundRow], claims: Sequence[tuple[datetime, int]], 
     after = None
     if claimable < unclaimed:
         after = available_after(claims, next_amount, now)
-    return Balance(unclaimed, claimable, paid, after, next_amount, town_limited)
+    return Balance(unclaimed, claimable, paid, after, next_amount, town_limited, raids, dungeons)
 
 
 async def balance(twitch_id: str, *, channel_id: str | None = None, town_daily_limit: int = 0,
@@ -472,25 +496,35 @@ async def total_balance() -> TotalBalance:
 
     Returns:
         A ``TotalBalance`` summarizing all unclaimed coins, distinct players,
-        and unclaimed refund entries.
+        and unclaimed refund entries (total, raids, and dungeons).
     """
     resolved_twitch_id = func.coalesce(AutoJoinRefund.twitch_id, cast(Character.twitch_id, String))
     owner_key = case(
         (resolved_twitch_id.is_not(None), literal("u:").concat(resolved_twitch_id)),
         else_=literal("c:").concat(AutoJoinRefund.char_id),
     )
+    raid_count = func.coalesce(func.sum(case((AutoJoinRefund.kind == RAID, 1), else_=0)), 0)
+    dungeon_count = func.coalesce(func.sum(case((AutoJoinRefund.kind == DUNGEON, 1), else_=0)), 0)
     async with get_async_session() as session:
         result = await session.execute(
             select(
                 func.coalesce(func.sum(AutoJoinRefund.coins), 0),
                 func.count(func.distinct(owner_key)),
                 func.count(AutoJoinRefund.id),
+                raid_count,
+                dungeon_count,
             )
             .outerjoin(Character, Character.id == AutoJoinRefund.char_id)
             .where(AutoJoinRefund.claim_id.is_(None), AutoJoinRefund.coins > 0)
         )
-        unclaimed, players, refunds = result.one()
-    return TotalBalance(int(unclaimed or 0), int(players or 0), int(refunds or 0))
+        unclaimed, players, refunds, raids, dungeons = result.one()
+    return TotalBalance(
+        int(unclaimed or 0),
+        int(players or 0),
+        int(refunds or 0),
+        int(raids or 0),
+        int(dungeons or 0),
+    )
 
 
 async def claim(
@@ -542,7 +576,14 @@ async def claim(
     after_time = _naive_utc(now())
     left = rows[len(taken):]
     claims_after = [*claims, (after_time, total)]
-    return ClaimResult(total, _balance(left, claims_after, after_time), claim_id)
+    taken_raids, taken_dungeons = _count_kinds(taken)
+    return ClaimResult(
+        total,
+        _balance(left, claims_after, after_time),
+        claim_id,
+        taken_raids,
+        taken_dungeons,
+    )
 
 
 async def _save_claim(twitch_id: str, channel_id: str, coins: int, rows: Sequence[RefundRow],
@@ -569,44 +610,108 @@ def format_after(dt: datetime) -> str:
     return f"{dt:%H:%M} UTC"
 
 
+def format_event_counts(raids: int, dungeons: int) -> str:
+    """Format raid and dungeon counts for chat replies.
+
+    Args:
+        raids: Number of raid refunds.
+        dungeons: Number of dungeon refunds.
+
+    Returns:
+        Formatted count phrase such as ``"2 raids and 1 dungeon"``, ``"1 raid"``,
+        or ``""`` when both counts are zero.
+    """
+    parts: list[str] = []
+    if raids > 0:
+        parts.append(f"{raids:,} {'raid' if raids == 1 else 'raids'}")
+    if dungeons > 0:
+        parts.append(f"{dungeons:,} {'dungeon' if dungeons == 1 else 'dungeons'}")
+    return " and ".join(parts)
+
+
+def _more_text(b: Balance, *, use_unclaimed_if_no_after: bool) -> str:
+    """Format the follow-up sentence describing remaining claimable refunds.
+
+    Args:
+        b: Remaining unclaimed balance.
+        use_unclaimed_if_no_after: When ``b.after`` is None, report ``b.unclaimed``
+            instead of ``b.next_amount`` (used after a claim stopped by a town limit).
+
+    Returns:
+        Human-readable sentence for remaining refunds.
+    """
+    events = format_event_counts(b.raids, b.dungeons)
+    amount = b.next_amount if (b.after is not None or not use_unclaimed_if_no_after) else b.unclaimed
+    when = f" after {format_after(b.after)}" if b.after is not None else ""
+    if events:
+        if amount >= b.unclaimed:
+            return f"You can claim {amount:,} more ({events}){when}."
+        return f"You can claim {amount:,} more{when} ({b.unclaimed:,} coins left for {events})."
+    return f"You can claim {amount:,} more{when}."
+
+
 def sent_text(result: ClaimResult) -> str:
-    """`Sent N coins.`, and what can be claimed next and when."""
-    text = f"Sent {result.sent:,} coins."
+    """Format a completed claim reply with coin and event counts.
+
+    Args:
+        result: Result of a completed refund claim.
+
+    Returns:
+        Human-readable reply text.
+    """
+    events = format_event_counts(result.raids, result.dungeons)
+    for_events = f" for {events}" if events else ""
+    text = f"Sent {result.sent:,} coins{for_events}."
     b = result.balance
     if b.unclaimed <= 0:
         return text
-    if b.after is not None:
-        return f"{text} You can claim {b.next_amount:,} more after {format_after(b.after)}."
-    return f"{text} You can claim {b.unclaimed:,} more."
+    return f"{text} {_more_text(b, use_unclaimed_if_no_after=True)}"
 
 
 def limit_text(b: Balance) -> str:
-    """The reply when the 12-hour limit is used up."""
-    when = f" after {format_after(b.after)}" if b.after is not None else ""
+    """Format the reply when the 12-hour claim limit is used up.
+
+    Args:
+        b: Caller's current auto-join refund balance.
+
+    Returns:
+        Human-readable reply text.
+    """
     return (
         f"You've reached the 12-hour claim limit ({b.paid_in_window:,} coins). "
-        f"You can claim {b.next_amount:,} more{when}."
+        f"{_more_text(b, use_unclaimed_if_no_after=False)}"
     )
 
 
 def balance_text(b: Balance) -> str:
+    """Format a player's unclaimed auto-join refund balance for chat.
+
+    Args:
+        b: Caller's current auto-join refund balance.
+
+    Returns:
+        Human-readable reply text.
+    """
     if b.unclaimed <= 0:
         return "You have no auto-join refunds to claim."
+    events = format_event_counts(b.raids, b.dungeons)
+    for_events = f" for {events}" if events else ""
     if b.claimable >= b.unclaimed:
-        return f"You have {b.unclaimed:,} coins in auto-join refunds ready to claim."
+        comma = "," if events else ""
+        return f"You have {b.unclaimed:,} coins in auto-join refunds{for_events}{comma} ready to claim."
     if b.claimable <= 0:
         if b.after is not None:
             return (
-                f"You have {b.unclaimed:,} coins in auto-join refunds "
+                f"You have {b.unclaimed:,} coins in auto-join refunds{for_events} "
                 f"(12-hour limit reached — you can claim {b.next_amount:,} after {format_after(b.after)})."
             )
         if b.town_limited:
             return (
-                f"You have {b.unclaimed:,} coins in auto-join refunds, "
+                f"You have {b.unclaimed:,} coins in auto-join refunds{for_events}, "
                 "but this town has reached its daily payout limit."
             )
-        return f"You have {b.unclaimed:,} coins in auto-join refunds, none claimable right now."
-    text = f"You have {b.unclaimed:,} coins in auto-join refunds ({b.claimable:,} claimable now"
+        return f"You have {b.unclaimed:,} coins in auto-join refunds{for_events}, none claimable right now."
+    text = f"You have {b.unclaimed:,} coins in auto-join refunds{for_events} ({b.claimable:,} claimable now"
     if b.after is not None:
         text += f", or {b.next_amount:,} after {format_after(b.after)}"
     elif b.town_limited:
@@ -626,4 +731,9 @@ def total_balance_text(total: TotalBalance) -> str:
     if total.unclaimed <= 0:
         return "There are no unclaimed auto-join refunds."
     user_word = "user" if total.players == 1 else "users"
-    return f"Total unclaimed auto-join refunds: {total.unclaimed:,} coins across {total.players:,} {user_word}."
+    events = format_event_counts(total.raids, total.dungeons)
+    for_events = f" for {events}" if events else ""
+    return (
+        f"Total unclaimed auto-join refunds: {total.unclaimed:,} coins"
+        f"{for_events} across {total.players:,} {user_word}."
+    )
