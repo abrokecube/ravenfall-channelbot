@@ -65,13 +65,15 @@ class LootCog(Cog):
         if not isinstance(msg, TwitchMessageEvent):
             return
         manager = getattr(self.global_context, "ravenfall_manager", None)
-        if manager is None or manager.get_channel(channel_name=msg.room_name) is None:
+        town = manager.get_channel(channel_name=msg.room_name) if manager is not None else None
+        if town is None:
             return  # towns only: there is no game to have loot from elsewhere
         reply = await lootlog.answer(
             lootlog.parse_command(text),
             asker=msg.author_login,
             towns=self._towns(),
             upload=utils.upload_to_bin,
+            here=str(town.channel_id),
         )
         if reply:
             await msg.reply(reply)

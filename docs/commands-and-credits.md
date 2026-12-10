@@ -197,7 +197,9 @@ missing.
 - Empty answers use the game's words plus the window: `You have not looted anything
   yet (last 2 days).`, `The filter '…' did not yield any result (last 2 days).`
 - `!loot clear` does nothing: no reply, no rows deleted.
-- It searches every town's rows for the player, and the paste names the towns.
+- It searches every town's rows for the player. In chat, loot from a town other than the one
+  `!loot` was typed in names its town (`Dragon Sword - from raid in town2 1d 3h ago.`); the
+  paste names the towns and has a Town column for every row.
 
 `LootCog.purge` deletes rows older than 30 days every hour. The `!ask` data agent
 reads the same log with its `search_loot` tool (`make_loot_tools`).

@@ -211,10 +211,33 @@ class Storage(DBCase):
 
 
 class Answers(DBCase):
-    async def answer(self, text, asker="alice", upload=None, towns=None):
+    async def answer(self, text, asker="alice", upload=None, towns=None, here="100"):
         upload = upload or mock.AsyncMock(return_value="https://paste/x")
         self.upload = upload
-        return await answer(parse_command(text), asker=asker, towns=towns or {"100": "town1"}, upload=upload, now=NOW)
+        return await answer(parse_command(text), asker=asker, towns=towns or {"100": "town1", "200": "town2"},
+                            upload=upload, here=here, now=NOW)
+
+    async def test_loot_from_other_towns_names_its_town(self):
+        await self.add("alice", "Iron Ore", "dungeon", amount=3, ago=timedelta(hours=2, minutes=4))
+        await self.add("alice", "Dragon Sword", "raid", ago=timedelta(days=1, hours=3), channel="200")
+        await self.add("alice", "Rune Axe", "found", ago=timedelta(days=1, hours=4), channel="300")
+        self.assertEqual(await self.answer(""), "3x Iron Ore - from dungeon 2h 4m ago. Dragon Sword - from raid in "
+                                                "town2 1d 3h ago. Rune Axe - found in another town 1d 4h ago.")
+        self.assertEqual(await self.answer("", here="200"), "3x Iron Ore - from dungeon in town1 2h 4m ago. "
+                                                            "Dragon Sword - from raid 1d 3h ago. Rune Axe - found in "
+                                                            "another town 1d 4h ago.")
+
+    async def test_the_paste_keeps_its_town_column(self):
+        for i in range(30):
+            await self.add("alice", f"Very Long Item Name {i:02}", "tower", ago=timedelta(minutes=10 + i),
+                           channel="200" if i % 2 else "100")
+        text = await self.answer("")
+        self.assertTrue(text.startswith("Very Long Item Name 00 - from tower 10m 0s ago. Very Long Item Name 01 - "
+                                        "from tower in town2 11m 0s ago."), text)
+        paste = self.upload.await_args.args[0]
+        self.assertIn("**Towns:** town1, town2", paste)
+        self.assertIn("| Town", paste)
+        self.assertNotIn(" in town", paste)
 
     async def test_empty_results_use_the_game_wording(self):
         self.assertEqual(await self.answer(""), "You have not looted anything yet (last 2 days).")

@@ -626,9 +626,17 @@ def chat_length(text: str) -> int:
     return len(text.encode("utf-16-le")) // 2
 
 
-def format_entry(row: LootRow, now: datetime) -> str:
-    """`3x Iron Ore - from dungeon 2h 4m ago.`, as GetLoot.cs writes one record."""
-    when = f"{ORIGIN.get(row.source, 'from ' + row.source)} {format_time(now - row.found_at)} ago"
+def format_entry(row: LootRow, now: datetime, towns: Mapping[str, str] | None = None,
+                 here: str | None = None) -> str:
+    """`3x Iron Ore - from dungeon 2h 4m ago.`, as GetLoot.cs writes one record.
+
+    Loot from a town other than `here` (the channel id !loot was asked in) names its town:
+    `Dragon Sword - from raid in town2 1d 3h ago.`
+    """
+    origin = ORIGIN.get(row.source, 'from ' + row.source)
+    if here is not None and str(row.channel_id) != str(here):
+        origin += f" in {(towns or {}).get(str(row.channel_id), 'another town')}"
+    when = f"{origin} {format_time(now - row.found_at)} ago"
     if row.amount > 1:
         return f"{row.amount}x {row.item} - {when}."
     return f"{row.item} - {when}."
@@ -695,9 +703,14 @@ async def answer(
     asker: str,
     towns: Mapping[str, str],
     upload: Upload,
+    here: str | None = None,
     now: datetime | None = None,
 ) -> str | None:
-    """The !loot reply, or None for `!loot clear` (which does nothing)."""
+    """The !loot reply, or None for `!loot clear` (which does nothing).
+
+    `here` is the channel id of the town it was asked in: loot from other towns names its town
+    in chat. The paste always has a Town column.
+    """
     if cmd.query.text.strip().lower() == "clear":
         return None
     if cmd.error:
@@ -716,7 +729,7 @@ async def answer(
             return f"You have not looted anything yet ({label})."
         return f"{player} has not looted anything yet ({label})."
     limit = CHAT_LIMIT - len(asker) - 2
-    entries = [format_entry(r, now) for r in rows]
+    entries = [format_entry(r, now, towns, here) for r in rows]
     prefix = "" if own else f"{player}: "
     full = prefix + " ".join(entries)
     if total <= len(rows) and chat_length(full) <= limit:
