@@ -40,6 +40,7 @@ from sqlalchemy import and_, delete, false, func, insert, or_, select
 from database.models import LootRecord, User
 from database.session import get_async_session
 from utils.markdown import md_table
+from utils.utils import unping
 
 logger = logging.getLogger(__name__)
 
@@ -631,11 +632,12 @@ def format_entry(row: LootRow, now: datetime, towns: Mapping[str, str] | None = 
     """`3x Iron Ore - from dungeon 2h 4m ago.`, as GetLoot.cs writes one record.
 
     Loot from a town other than `here` (the channel id !loot was asked in) names its town:
-    `Dragon Sword - from raid in town2 1d 3h ago.`
+    `Dragon Sword - from raid in town2 1d 3h ago.`, the town's name unpinged.
     """
     origin = ORIGIN.get(row.source, 'from ' + row.source)
     if here is not None and str(row.channel_id) != str(here):
-        origin += f" in {(towns or {}).get(str(row.channel_id), 'another town')}"
+        town = (towns or {}).get(str(row.channel_id))
+        origin += f" in {unping(town)}" if town else " in another town"
     when = f"{origin} {format_time(now - row.found_at)} ago"
     if row.amount > 1:
         return f"{row.amount}x {row.item} - {when}."

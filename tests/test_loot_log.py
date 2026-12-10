@@ -26,6 +26,7 @@ from bot.ravenfallchannel import RFChannel
 from database.models import Base, LootRecord, User
 from shared_loc import shared_localization
 from tests.async_case import AsyncTestCase
+from utils.utils import unping
 
 NOW = datetime(2026, 12, 9, 12, 0, 0)
 
@@ -222,8 +223,8 @@ class Answers(DBCase):
         await self.add("alice", "Dragon Sword", "raid", ago=timedelta(days=1, hours=3), channel="200")
         await self.add("alice", "Rune Axe", "found", ago=timedelta(days=1, hours=4), channel="300")
         self.assertEqual(await self.answer(""), "3x Iron Ore - from dungeon 2h 4m ago. Dragon Sword - from raid in "
-                                                "town2 1d 3h ago. Rune Axe - found in another town 1d 4h ago.")
-        self.assertEqual(await self.answer("", here="200"), "3x Iron Ore - from dungeon in town1 2h 4m ago. "
+                                                f"{unping('town2')} 1d 3h ago. Rune Axe - found in another town 1d 4h ago.")
+        self.assertEqual(await self.answer("", here="200"), f"3x Iron Ore - from dungeon in {unping('town1')} 2h 4m ago. "
                                                             "Dragon Sword - from raid 1d 3h ago. Rune Axe - found in "
                                                             "another town 1d 4h ago.")
 
@@ -233,7 +234,7 @@ class Answers(DBCase):
                            channel="200" if i % 2 else "100")
         text = await self.answer("")
         self.assertTrue(text.startswith("Very Long Item Name 00 - from tower 10m 0s ago. Very Long Item Name 01 - "
-                                        "from tower in town2 11m 0s ago."), text)
+                                        f"from tower in {unping('town2')} 11m 0s ago."), text)
         paste = self.upload.await_args.args[0]
         self.assertIn("**Towns:** town1, town2", paste)
         self.assertIn("| Town", paste)
