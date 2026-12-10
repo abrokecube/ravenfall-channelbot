@@ -5,7 +5,7 @@ from unittest import mock
 from ravenpy import experience_for_level
 
 from bot import ravenfallchannel
-from bot.questexp import RewardExp, exp_percent, find_reward_exp
+from bot.questexp import RewardExp, exp_percent, find_reward_exp, without_exp_percent
 from bot.ravenfallchannel import RFChannel
 from bot.ravenfallloc import TranslatedString
 from shared_loc import shared_localization
@@ -41,6 +41,23 @@ class ExpPercent(unittest.TestCase):
         self.assertIsNone(exp_percent(reward, None))
         self.assertIsNone(exp_percent(reward, {}))
         self.assertIsNone(exp_percent(reward, player(10, "mining")))
+
+
+class WithoutExpPercent(unittest.TestCase):
+    def test_removes_the_bracketed_part(self):
+        self.assertEqual(without_exp_percent("Reward: {reward} (+{expPercent})."), "Reward: {reward}.")
+        self.assertEqual(
+            without_exp_percent("{event} quest today: {quest} ({reward} (+{expPercent})). Take it."),
+            "{event} quest today: {quest} ({reward}). Take it.",
+        )
+        self.assertEqual(without_exp_percent("Reward: {reward} ({expPercent} of a level)"), "Reward: {reward}")
+
+    def test_none_when_the_percentage_is_not_bracketed_alone(self):
+        self.assertIsNone(without_exp_percent("Reward: {reward}, +{expPercent}"))
+        self.assertIsNone(without_exp_percent("Reward: ({reward}, +{expPercent})"))
+
+    def test_unchanged_without_a_percentage(self):
+        self.assertEqual(without_exp_percent("Reward: {reward}."), "Reward: {reward}.")
 
 
 class Translation(AsyncTestCase):
@@ -97,6 +114,17 @@ class Translation(AsyncTestCase):
     async def test_no_exp_translation_not_used_when_the_reward_has_exp(self):
         town = self.make_town("Reward: {reward} ({expPercent})", None, {"quest_taken_no_exp": "Reward: {reward}!"})
         self.assertEqual(await self.translate(town), f"Reward: {REWARD} (?%)")
+
+    async def test_drops_the_percentage_without_a_no_exp_translation(self):
+        town = self.make_town("Reward: {reward} (+{expPercent}).", player(100))
+        books = "22,090 coins and a stack of 2 Small Gathering Books"
+        self.assertEqual(await self.translate(town, books), f"Reward: {books}.")
+        self.assertEqual(await self.translate(town, "500 coins"), "Reward: 500 coins.")
+        town.get_player.assert_not_awaited()
+
+    async def test_game_text_when_the_percentage_cannot_be_dropped(self):
+        town = self.make_town("Reward: {reward}, +{expPercent}", player(100))
+        self.assertEqual(await self.translate(town, "500 coins"), "Quest taken: Gather 1,680 times. Reward: 500 coins.")
 
     async def test_plain_translation_without_a_no_exp_one(self):
         town = self.make_town("Reward: {reward}.", player(100))

@@ -28,6 +28,21 @@ def no_exp_key(key: str) -> str:
     """The translation key for a message in `QUEST_EXP_KEYS` whose reward has no exp, such as `quest_event_today_no_exp`."""
     return f"{key}_no_exp"
 
+# A bracketed part of a translation that holds the percentage, like " (+{expPercent})" or " ({expPercent} of a level)".
+EXP_PERCENT_PART: re.Pattern = re.compile(r"\s*\([^(){}]*\{" + EXP_PERCENT_ARG + r"\}[^()]*\)")
+
+
+def without_exp_percent(translation: str) -> str | None:
+    """A translation with its bracketed `{expPercent}` part removed, for a reward that has no exp.
+
+    None if the percentage isn't in brackets of its own, so there's nothing safe to remove.
+    """
+    stripped = EXP_PERCENT_PART.sub("", translation)
+    if "{" + EXP_PERCENT_ARG + "}" in stripped:
+        return None
+    return stripped
+
+
 # Anchored on "coins and" so the task of an exp quest, "Gain 28,402,852 Strength exp", isn't read as the reward.
 REWARD_EXP: re.Pattern = re.compile(r"coins and ([\d,]+) ([A-Za-z]+) exp\b")
 

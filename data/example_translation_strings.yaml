@@ -126,7 +126,8 @@ village_boost: "Current town level: {townHallLevel} ({levelPercent}) {currentExp
 # Also on quest_done, quest_weekly_done, quest_event_done, quest_event_today and quest_chain_finished.
 quest_taken: "Quest taken: {quest}. Reward: {reward} ({expPercent} of a level)."
 # When the reward has no exp (coins, or books for a skill at the top level), these keys add _no_exp,
-# like quest_taken_no_exp or quest_event_today_no_exp, and fall back to the plain key if not translated.
+# like quest_taken_no_exp or quest_event_today_no_exp. Without one, the plain key is used with its bracketed
+# {expPercent} part removed, like " (+{expPercent})", or the game's own text if the percentage isn't in brackets of its own.
 quest_taken_no_exp: "Quest taken: {quest}. Reward: {reward}."
 
 twitch_subscription: you're cool

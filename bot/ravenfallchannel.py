@@ -20,14 +20,14 @@ from .ravenfallrestarttask import RFRestartTask, RestartReason, WARNING_MSG_TIME
 from .cooldown import Cooldown, CooldownBucket
 from .multichat_command import send_multichat_command, get_scroll_counts
 from .messageprocessor import RavenMessage, MessageMetadata
-from .ravenfallloc import RavenfallLocalization, decode_obscured, round_skill_bonuses, FSTRINGS
+from .ravenfallloc import RavenfallLocalization, TranslatedString, decode_obscured, round_skill_bonuses, FSTRINGS
 from .chatbursts import ChatBursts, BurstEntry, NAME_ARGS, ARRIVALS, DROPS
 from .lootlog import ANNOUNCEMENT_SOURCES, ONE_PLAYER_KEYS, LootRecorder
 from .ravenbotfallback import RavenBotChatFallback
 from .ravenfall import Character as GameCharacter
 from . import eventinfo
 from .eventinfo import EventInfo, EVENT_INFO_KEYS
-from .questexp import QUEST_EXP_KEYS, EXP_PERCENT_ARG, find_reward_exp, exp_percent, no_exp_key
+from .questexp import QUEST_EXP_KEYS, EXP_PERCENT_ARG, find_reward_exp, exp_percent, no_exp_key, without_exp_percent
 from .message_templates import RavenBotTemplates
 from .message_builders import SenderBuilder
 from .streamquests import (
@@ -669,8 +669,8 @@ class RFChannel:
                 reward = find_reward_exp(message_args)
                 if reward is None:
                     # a reward with no exp (coins, or books at the top level) can have its own translation
-                    if no_exp_key(key) in self.rfloc.translated_strings:
-                        translation_key = no_exp_key(key)
+                    if no_exp_key(key) in self.rfloc.translated_strings or self._translation_uses(key, EXP_PERCENT_ARG):
+                        translation_key = self._no_exp_translation_key(key)
                 elif self._translation_uses(key, EXP_PERCENT_ARG):
                     player = await self.get_player(message['Recipent']['PlatformUserName'])
                     additional_args[EXP_PERCENT_ARG] = exp_percent(reward, player) or "?%"
@@ -804,6 +804,21 @@ class RFChannel:
         if paste_url:
             return f"{', '.join(recipes[:shown])} and {more} more ✦ {paste_url}"
         return f"{', '.join(recipes[:shown])} and {more} more"
+
+    def _no_exp_translation_key(self, key: str) -> str:
+        """The `_no_exp` key for a quest reward with no exp.
+
+        Without a `_no_exp` translation, the plain one is used with its bracketed `{expPercent}` part
+        removed (kept under the `_no_exp` key until the strings reload). If the percentage can't be
+        removed, the key has no translation, so the game's own text is sent.
+        """
+        no_exp = no_exp_key(key)
+        if no_exp not in self.rfloc.translated_strings:
+            stripped = [without_exp_percent(s) for s in self.rfloc.translated_strings[key].strings]
+            if None in stripped:
+                return no_exp
+            self.rfloc.translated_strings[no_exp] = TranslatedString(no_exp, stripped)
+        return no_exp
 
     def _translation_uses(self, key: str, arg: str) -> bool:
         """Whether any translation for this key mentions the argument, so it's worth working out."""
