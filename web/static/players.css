@@ -157,7 +157,10 @@
 
 /* The table */
 
+/* As wide as its columns, up to the page: with few columns shown they stay
+   together instead of spreading across it. */
 .pl-table-wrap {
+    width: fit-content;
     max-width: 100%;
     overflow-x: auto;
     border: 1px solid var(--line);
@@ -166,7 +169,6 @@
 
 .pl-table {
     width: max-content;
-    min-width: 100%;
     /* Not collapse: sticky cells in a collapsed table shake while scrolling. */
     border-collapse: separate;
     border-spacing: 0;
