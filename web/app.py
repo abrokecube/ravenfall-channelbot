@@ -434,7 +434,7 @@ class Site:
             return web.Response(status=404, text="Widget not found")
         origin = self.config.public_url or f"{request.scheme}://{request.host}"
         etag = _etag("widget", item.etag, widget_id, origin)
-        headers = _doc_headers(etag, widget_csp(origin))
+        headers = _doc_headers(etag, widget_csp(origin), "no-cache, no-transform")
         if _not_modified(request, etag):
             return web.Response(status=304, headers=headers)
         return web.Response(text=render_widget(widget, static_origin=origin), content_type="text/html",
@@ -545,6 +545,8 @@ def _doc_headers(etag: str, csp: str, cache: str = "no-cache") -> dict[str, str]
     A document keeps its URL across `!ask` edits, so its page and raw Markdown
     use `no-store`: Cloudflare's Browser Cache TTL turns `no-cache` into
     `max-age=14400`, and the browser then kept the old version for 4 hours.
-    Widget frames keep `no-cache`, since their URLs carry the revision.
+    Widget frames keep `no-cache`, since their URLs carry the revision, and add
+    `no-transform` so Cloudflare leaves them alone: its JavaScript Detections
+    script, injected into a sandboxed frame, only fails and shows as an error.
     """
     return {"ETag": etag, "Cache-Control": cache, "Content-Security-Policy": csp}
