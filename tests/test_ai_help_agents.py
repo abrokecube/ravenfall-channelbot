@@ -2578,7 +2578,7 @@ class CodeResearcherTests(AsyncTestCase):
         live_tools = ["list_towns", "get_town_state", "get_stream_quests", "get_town_players",
                       "get_player_in_town", "get_town_bot_state", "get_character_profile",
                       "get_user_characters", "check_character_items", "lookup_item", "list_items",
-                      "lookup_marketplace", "get_global_info", "get_highscore"]
+                      "lookup_marketplace", "get_global_info", "get_highscore", "search_loot"]
         self.assertEqual(first["tools"], base_tools + live_tools)
         self.assertEqual(len(first["tools"]), len(set(first["tools"])), "no tool may be registered twice")
 
@@ -3242,7 +3242,7 @@ class DataAgentTests(AsyncTestCase):
             "list_towns", "get_town_state", "get_stream_quests", "get_town_players",
             "get_player_in_town", "get_town_bot_state", "get_character_profile",
             "get_user_characters", "check_character_items", "lookup_item", "list_items",
-            "lookup_marketplace", "get_global_info", "get_highscore",
+            "lookup_marketplace", "get_global_info", "get_highscore", "search_loot",
         ]
         agent = self.agent()
         live = agent.live_data_tools(CTX)
@@ -3270,6 +3270,100 @@ class DataAgentTests(AsyncTestCase):
             names + ["get_current_time", "compute", "document", "leave_feedback"],
         )
         self.assertEqual(len(full_names), len(set(full_names)), "no tool may be registered twice")
+
+
+class SearchLootTool(AsyncTestCase):
+    """The data agent's read-only `search_loot` tool over the loot log."""
+
+    async def asyncSetUp(self):
+        from datetime import datetime, timedelta, timezone
+        from bot import lootlog
+        self.lootlog = lootlog
+        self.engine = create_async_engine("sqlite+aiosqlite://", poolclass=StaticPool)
+        async with self.engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+
+        @asynccontextmanager
+        async def session_factory():
+            async with AsyncSession(self.engine) as session:
+                yield session
+                await session.commit()
+
+        self.patch = mock.patch.object(lootlog, "get_async_session", session_factory)
+        self.patch.start()
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        L = lootlog.Loot
+        await lootlog.record_many("100", "raid", [L("alice", "Dragon Sword"), L("bob", "Ruby", 2)],
+                                  event_id="raid1", found_at=now - timedelta(hours=3))
+        await lootlog.record_many("200", "dungeon", [L("carol", "Dragon Sword"), L("alice", "Emerald")],
+                                  event_id="dun1", found_at=now - timedelta(hours=1))
+        await lootlog.record_many("100", "egg", [L("alice", "Goose Egg")], found_at=now - timedelta(days=5))
+        await lootlog.record_many("100", "chest", [L("dave", "Old Boot")], found_at=now - timedelta(days=40))
+        self.tool = lootlog.make_loot_tools(lambda: {"100": "town1", "200": "town2"})[0]
+
+    async def asyncTearDown(self):
+        self.patch.stop()
+        await self.engine.dispose()
+
+    async def test_all_players_search_by_item(self):
+        out = await self.tool.handler(item="dragon sword", since="7d")
+        self.assertEqual(out["totals"], {"rows": 2, "items": 2, "players": 2, "events": 2})
+        self.assertEqual([(r["player"], r["town"], r["source"]) for r in out["rows"]],
+                         [("carol", "town2", "dungeon"), ("alice", "town1", "raid")])
+        self.assertTrue(out["rows"][0]["found_at"].endswith("Z"))
+        self.assertEqual(out["rows"][0]["ago"], "1h")
+        self.assertFalse(out["truncated"])
+        dumped = json.dumps(out)
+        for secret in ("raid1", "dun1", '"100"', '"200"'):
+            self.assertNotIn(secret, dumped)
+
+    async def test_each_group_by(self):
+        expected = {
+            "item": [("Dragon Sword", 2), ("Ruby", 2), ("Emerald", 1)],
+            "player": [("bob", 2), ("alice", 2), ("carol", 1)],
+            "source": [("raid", 3), ("dungeon", 2)],
+        }
+        for group_by, groups in expected.items():
+            out = await self.tool.handler(group_by=group_by)
+            got = sorted([(g[group_by], g["items"]) for g in out["groups"]], key=lambda x: (-x[1], x[0]))
+            self.assertEqual(got, sorted(groups, key=lambda x: (-x[1], x[0])), group_by)
+        out = await self.tool.handler(group_by="event")
+        self.assertEqual([(g["source"], g["town"], g["players"]) for g in out["groups"]],
+                         [("dungeon", "town2", 2), ("raid", "town1", 2)])
+        self.assertNotIn("event_id", json.dumps(out))
+        out = await self.tool.handler(group_by="day", since="all")
+        self.assertEqual(sum(g["rows"] for g in out["groups"]), 5)
+        self.assertNotIn("groups", await self.tool.handler())
+
+    async def test_filters_player_channel_and_source(self):
+        out = await self.tool.handler(player="Alice", since="30d")
+        self.assertEqual(sorted(r["item"] for r in out["rows"]), ["Dragon Sword", "Emerald", "Goose Egg"])
+        out = await self.tool.handler(channel="town2")
+        self.assertEqual(sorted(r["player"] for r in out["rows"]), ["alice", "carol"])
+        out = await self.tool.handler(source="raid")
+        self.assertEqual(out["totals"]["rows"], 2)
+        out = await self.tool.handler(filter="last dungeon", player="alice")
+        self.assertEqual([r["item"] for r in out["rows"]], ["Emerald"])
+        with self.assertRaises(ToolError):
+            await self.tool.handler(channel="nowhere")
+        with self.assertRaises(ToolError):
+            await self.tool.handler(source="volcano")
+        with self.assertRaises(ToolError):
+            await self.tool.handler(group_by="week")
+
+    async def test_window_is_capped_at_30_days(self):
+        out = await self.tool.handler(since="400d")
+        self.assertEqual(out["totals"]["rows"], 5)  # capped at 30 days: the 40-day-old row is left out
+        self.assertNotIn("Old Boot", json.dumps(out))
+
+    async def test_truncation_and_coverage(self):
+        out = await self.tool.handler(limit=2, since="30d")
+        self.assertEqual(len(out["rows"]), 2)
+        self.assertTrue(out["truncated"])
+        self.assertEqual(out["totals"]["rows"], 5)
+        self.assertIn("as announced in chat", out["coverage"])
+        self.assertIn("30 days", out["coverage"])
+        self.assertIn("Oldest row on record:", out["coverage"])
 
 
 # Service and cog

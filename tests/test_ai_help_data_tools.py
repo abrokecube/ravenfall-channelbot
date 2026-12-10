@@ -509,7 +509,7 @@ class Phase2DataAgentTests(AsyncTestCase):
         first = [t.schema() for t in agent.tools(CTX)]
         second = [t.schema() for t in agent.tools(CTX)]
         self.assertEqual(first, second)
-        self.assertLessEqual(len(first), 16)
+        self.assertLessEqual(len(first), 17)  # 16, plus search_loot
         names = {t["function"]["name"] for t in first}
         self.assertTrue({"get_town_bot_state", "get_global_info", "get_highscore"}.issubset(names))
         self.assertNotIn("get_global_multiplier", names)

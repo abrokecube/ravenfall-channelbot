@@ -42,6 +42,7 @@ from bot.ai_help.document import (
 from bot.ai_help.kb import KBStore, PLAYER_TERMS_HEADING, make_feedback_tool
 from bot.ai_help.memory import MemoryStore, format_always_for_researcher
 from bot.ai_help.prometheus import PROMETHEUS_RESEARCHER_PROMPT
+from bot.lootlog import LOOT_RESEARCHER_PROMPT
 from bot.ai_help.sandbox import HISTORY_REPO_NAMES, REPO_NAMES, SourceSandbox, SourceSession, make_compute_tool
 from bot.ai_help.sanitize import reply_budget, sanitize, split_for_chat, with_ai_prefix, with_mention
 from bot.ai_help.session_store import SessionDigest
@@ -1535,6 +1536,7 @@ class CodeResearcher:
             system_content += "\n\n" + LIVE_DATA_RESEARCHER_PROMPT
             if getattr(self.data_agent, "has_prometheus", False) is True:
                 system_content += "\n\n" + PROMETHEUS_RESEARCHER_PROMPT
+            system_content += "\n\n" + LOOT_RESEARCHER_PROMPT
         # Most static first, so requests from every channel share the longest prompt
         # cache prefix: the wiki index changes least, the KB index most, and the
         # channel's always-on memories come after both.

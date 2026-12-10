@@ -28,6 +28,7 @@ from bot.ai_help.compaction import DATA_COMPACTION_PROMPT, DEFAULT_CONTEXT_LIMIT
 from bot.ai_help.document import BORKEDBIN_MARKDOWN_GUIDE, DraftDocument, make_document_tool
 from bot.ai_help.kb import KBStore, make_feedback_tool
 from bot.ai_help.prometheus import PROMETHEUS_DATA_PROMPT, PrometheusReader, make_prometheus_tools
+from bot.lootlog import LOOT_DATA_PROMPT, make_loot_tools
 from bot.ai_help.sandbox import make_compute_tool
 from bot.ai_help.transcript import Transcript
 from bot.ai_help.types import AskContext, Tool, make_time_tool
@@ -817,7 +818,8 @@ class DataAgent:
         self.context_limit = context_limit
         self.prometheus = prometheus
         # Static for the process's lifetime, so every conversation shares the prompt cache prefix.
-        self._system_prompt = SYSTEM_PROMPT + ("\n\n" + PROMETHEUS_DATA_PROMPT if prometheus is not None else "")
+        self._system_prompt = (SYSTEM_PROMPT + "\n\n" + LOOT_DATA_PROMPT
+                               + ("\n\n" + PROMETHEUS_DATA_PROMPT if prometheus is not None else ""))
         self.model = model
         self.global_context = global_context
         self.item_values_path = item_values_path
@@ -2216,9 +2218,15 @@ class DataAgent:
                  }},
                  self.get_highscore),
         ]
+        tools.extend(make_loot_tools(self._town_names))
         if self.prometheus is not None:
             tools.extend(make_prometheus_tools(self.prometheus))
         return tools
+
+    def _town_names(self) -> dict[str, str]:
+        """The bot's towns, channel id -> channel name, for the loot log."""
+        manager = getattr(self.global_context, "ravenfall_manager", None)
+        return {str(c.channel_id): c.channel_name for c in getattr(manager, "channels", None) or []}
 
     def tools(
         self,
