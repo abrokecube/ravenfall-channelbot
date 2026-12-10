@@ -1,0 +1,312 @@
+/* The !ask documents (/d/<doc_id>): the rest of GitHub-flavored Markdown on top
+   of site.css's page column, plus code, math, diagrams, charts and widgets. */
+
+:root {
+    --chart-1: light-dark(#2f6fdf, #7aa7ff);
+    --chart-2: light-dark(#d9480f, #ff9b6a);
+    --chart-3: light-dark(#2b8a3e, #7dd189);
+    --chart-4: light-dark(#ae3ec9, #dd9cf0);
+    --chart-5: light-dark(#c92a2a, #ff8787);
+    --chart-6: light-dark(#0c8599, #66d9e8);
+    --note: light-dark(#005fcc, #8bbcff);
+    --tip: light-dark(#176b36, #83c995);
+    --important: light-dark(#8250df, #c4a5ff);
+    --warning: light-dark(#9a6700, #e3b341);
+    --caution: light-dark(#a4262c, #e4a0a5);
+    /* Code highlighting */
+    --hl-keyword: light-dark(#8250df, #c4a5ff);
+    --hl-string: light-dark(#0a6b3d, #8fd19e);
+    --hl-number: light-dark(#0550ae, #79c0ff);
+    --hl-comment: light-dark(rgb(0 0 0 / 0.5), rgb(221 221 221 / 0.45));
+    --hl-function: light-dark(#953800, #ffa657);
+    --hl-type: light-dark(#0c6e7a, #76e3ea);
+    --hl-tag: light-dark(#116329, #7ee787);
+}
+
+.doc h4,
+.doc h5,
+.doc h6 {
+    margin: 1.3em 0 0.4em;
+    font-size: 1em;
+}
+
+.doc p,
+.doc ul,
+.doc ol,
+.doc blockquote,
+.doc .table-wrap,
+.doc .code-wrap,
+.doc details,
+.doc figure,
+.doc .markdown-alert {
+    margin: 0 0 1em;
+}
+
+.doc ul,
+.doc ol {
+    padding-left: 1.6em;
+}
+
+.doc li + li {
+    margin-top: 0.2em;
+}
+
+.doc li > ul,
+.doc li > ol {
+    margin: 0.2em 0 0;
+}
+
+.doc .contains-task-list {
+    padding-left: 0.4em;
+    list-style: none;
+}
+
+.doc .task-list-item-checkbox {
+    margin: 0 0.4em 0 0;
+    vertical-align: -0.1em;
+    accent-color: var(--success);
+}
+
+.doc blockquote {
+    padding: 0 0 0 0.9em;
+    border-left: 3px solid var(--line);
+    color: var(--muted);
+}
+
+.doc hr {
+    margin: 1.5em 0;
+}
+
+.doc del,
+.doc s {
+    color: var(--muted);
+}
+
+/* Tables */
+
+.doc .table-wrap {
+    max-width: 100%;
+    overflow-x: auto;
+}
+
+.doc table {
+    border-collapse: collapse;
+    font-size: 0.95em;
+}
+
+.doc th,
+.doc td {
+    padding: 0.25em 0.7em;
+    border: 1px solid var(--line);
+    vertical-align: top;
+}
+
+.doc th {
+    background: var(--field-bg);
+    font-weight: 600;
+    text-align: left;
+}
+
+.doc tbody tr:nth-child(even) {
+    background: var(--field-bg);
+}
+
+/* Code */
+
+.doc .code-wrap {
+    position: relative;
+}
+
+.doc pre {
+    margin: 0;
+    padding: 0.7em 0.9em;
+    overflow-x: auto;
+    border: 1px solid var(--line);
+    background: var(--field-bg);
+    line-height: 1.45;
+}
+
+.doc pre code {
+    padding: 0;
+    background: transparent;
+}
+
+.doc .copy-code {
+    position: absolute;
+    top: 0.3em;
+    right: 0.4em;
+    padding: 0 0.2em;
+    background: var(--bg);
+    color: var(--muted);
+    opacity: 0;
+    transition: opacity 0.15s ease;
+}
+
+.doc .code-wrap:hover .copy-code,
+.doc .copy-code:focus-visible {
+    opacity: 1;
+}
+
+.hl .k, .hl .kc, .hl .kd, .hl .kn, .hl .kp, .hl .kr, .hl .ow { color: var(--hl-keyword); }
+.hl .kt, .hl .nc, .hl .nn, .hl .bp { color: var(--hl-type); }
+.hl .s, .hl .s1, .hl .s2, .hl .sa, .hl .sb, .hl .sc, .hl .sd, .hl .se, .hl .sh,
+.hl .si, .hl .sr, .hl .ss, .hl .sx, .hl .dl { color: var(--hl-string); }
+.hl .m, .hl .mb, .hl .mf, .hl .mh, .hl .mi, .hl .il, .hl .mo { color: var(--hl-number); }
+.hl .c, .hl .c1, .hl .ch, .hl .cm, .hl .cp, .hl .cpf, .hl .cs { color: var(--hl-comment); font-style: italic; }
+.hl .nf, .hl .fm, .hl .nd, .hl .nb { color: var(--hl-function); }
+.hl .nt, .hl .na { color: var(--hl-tag); }
+.hl .nv, .hl .vc, .hl .vg, .hl .vi { color: var(--hl-number); }
+.hl .gd { color: var(--error); }
+.hl .gi { color: var(--success); }
+.hl .gh, .hl .gu { color: var(--muted); font-weight: 600; }
+.hl .err { color: var(--error); }
+
+/* Alerts: > [!NOTE] and friends */
+
+.doc .markdown-alert {
+    padding: 0.4em 0.9em;
+    border-left: 3px solid var(--alert, var(--line));
+    background: var(--field-bg);
+}
+
+.doc .markdown-alert > :last-child {
+    margin-bottom: 0;
+}
+
+.doc .markdown-alert-title {
+    margin: 0 0 0.3em;
+    color: var(--alert, var(--text));
+    font-weight: 600;
+}
+
+.doc .markdown-alert-note { --alert: var(--note); }
+.doc .markdown-alert-tip { --alert: var(--tip); }
+.doc .markdown-alert-important { --alert: var(--important); }
+.doc .markdown-alert-warning { --alert: var(--warning); }
+.doc .markdown-alert-caution { --alert: var(--caution); }
+
+/* ::: details */
+
+.doc details {
+    padding: 0.3em 0.9em;
+    border: 1px solid var(--line);
+}
+
+.doc details > summary {
+    cursor: pointer;
+    font-weight: 600;
+}
+
+.doc details[open] > summary {
+    margin-bottom: 0.5em;
+}
+
+.doc details > :last-child {
+    margin-bottom: 0.3em;
+}
+
+/* Footnotes */
+
+.doc .footnotes-sep {
+    margin-top: 2em;
+}
+
+.doc .footnotes {
+    color: var(--muted);
+    font-size: 0.9em;
+}
+
+/* Math: the escaped TeX shows until KaTeX draws it. */
+
+.doc .math-block {
+    margin: 0 0 1em;
+    overflow-x: auto;
+    overflow-y: hidden;
+    text-align: center;
+}
+
+.doc .math-block:not(.drawn),
+.doc .math-inline:not(.drawn),
+.doc .math-display:not(.drawn) {
+    color: var(--muted);
+    font-family: inherit;
+    white-space: pre-wrap;
+}
+
+.doc .math-display.drawn {
+    display: block;
+    margin: 0.5em 0;
+    overflow-x: auto;
+    text-align: center;
+}
+
+.doc .katex {
+    font-size: 1.1em;
+}
+
+/* Mermaid */
+
+.doc .mermaid-wrap {
+    margin: 0 0 1em;
+    overflow-x: auto;
+}
+
+.doc pre.mermaid:not(.drawn) {
+    color: var(--muted);
+}
+
+.doc pre.mermaid.drawn {
+    padding: 0.5em 0;
+    border: 0;
+    background: transparent;
+    text-align: center;
+}
+
+.doc pre.mermaid.drawn svg {
+    max-width: 100%;
+    height: auto;
+}
+
+/* Charts */
+
+.doc .chart-wrap {
+    position: relative;
+    width: 100%;
+    margin: 0 0 1em;
+}
+
+/* Widgets */
+
+.doc figure.widget {
+    margin-left: 0;
+    margin-right: 0;
+}
+
+.doc .widget-title {
+    margin-bottom: 0.3em;
+    font-weight: 600;
+}
+
+.doc .widget-frame {
+    display: block;
+    width: 100%;
+    border: 1px solid var(--line);
+    background: var(--bg);
+}
+
+/* Problems drawing something */
+
+.doc .render-error {
+    color: var(--error);
+}
+
+.doc .image-link::before {
+    content: "[img] ";
+    color: var(--muted);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .doc .copy-code {
+        transition: none;
+    }
+}

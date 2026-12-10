@@ -57,6 +57,8 @@ from bot.ai_help.data_agent import DataAgent
 from bot.ai_help.help_store import BotHelpStore
 from bot.ai_help.history import ChatHistory
 from bot.ai_help.invalidator import InvalidationResult, Invalidator
+from bot.ai_help.doc_store import DocumentStore
+from bot.ai_help.document import DocumentPublication
 from bot.ai_help.kb import KBStore
 from bot.ai_help.memory import MemoryStore
 from bot.ai_help.orchestrator import AskResult, Orchestrator
@@ -346,6 +348,12 @@ class AiHelpService:
                 if breaker_for is not None and s.ai_help_orchestrator_model else self.client.breaker
             )
         self.transcripts_dir = s.ai_help_transcripts_dir or None
+        # `!ask` documents go to the site (`/d/<doc_id>`) when it's on, else to BorkedBin.
+        self.doc_store: DocumentStore | None = (
+            DocumentStore(s.site_docs_path) if s.site_docs_active else None
+        )
+        doc_paste = self.site_paste if self.doc_store is not None else self.paste
+        publish_document = self.publish_document if self.doc_store is not None else None
         self.kb = KBStore(s.ai_help_kb_dir, auto_push=s.ai_help_kb_auto_push) if s.ai_help_kb_dir else None
         self.wiki: WikiStore | None = None
         self.wiki_refresher: WikiRefresher | None = None
@@ -434,7 +442,8 @@ class AiHelpService:
                       item_values_path=s.item_values_path, kb=self.kb,
                       max_steps=s.ai_help_data_max_steps,
                       context_limit=s.ai_help_context_limit_tokens,
-                      prometheus=self.prometheus)
+                      prometheus=self.prometheus,
+                      site_docs=self.doc_store is not None)
             if self.client is not None else None
         )
         router_model = s.ai_help_router_model or s.ai_help_data_model or s.ai_help_orchestrator_model
@@ -447,7 +456,8 @@ class AiHelpService:
         if self.client is not None and self.kb is not None and s.ai_help_researcher_model:
             self.researcher = CodeResearcher(
                 self.client, s.ai_help_researcher_model, self.kb, self.sandbox,
-                versions=self.syncer.stamps, paste=self.paste, memory=self.memory, wiki=self.wiki,
+                versions=self.syncer.stamps, paste=doc_paste, publish_document=publish_document,
+                memory=self.memory, wiki=self.wiki,
                 max_steps=s.ai_help_researcher_max_steps,
                 steps_per_steer=s.ai_help_researcher_steps_per_steer,
                 transcripts_dir=self.transcripts_dir,
@@ -483,7 +493,8 @@ class AiHelpService:
                 make_send=self._sender,
                 memory=self.memory,
                 wiki=self.wiki,
-                paste=self.paste,
+                paste=doc_paste,
+                publish_document=publish_document,
                 update_nudge=s.ai_help_update_nudge_seconds,
                 max_steps=s.ai_help_orchestrator_max_steps,
                 steps_per_wake=s.ai_help_orchestrator_steps_per_wake,
@@ -617,6 +628,7 @@ class AiHelpService:
 
     async def _background(self) -> None:
         last_cleanup = 0.0
+        last_doc_cleanup = 0.0
         last_chat_prune = 0.0
         while True:
             try:
@@ -625,6 +637,16 @@ class AiHelpService:
                     __ = await asyncio.to_thread(
                         cleanup_transcripts, self.transcripts_dir, self.settings.ai_help_transcript_retention_days,
                     )
+                if self.doc_store is not None and time.monotonic() - last_doc_cleanup >= CLEANUP_INTERVAL_SECONDS:
+                    last_doc_cleanup = time.monotonic()
+                    try:
+                        removed = await asyncio.to_thread(
+                            self.doc_store.cleanup, self.settings.site_doc_retention_days,
+                        )
+                        if removed:
+                            logger.info("Removed %d expired !ask documents", removed)
+                    except Exception:
+                        logger.warning("Couldn't remove expired !ask documents", exc_info=True)
                 if (
                     self.chat_log_store is not None
                     and self.chat_log is not None
@@ -700,6 +722,60 @@ class AiHelpService:
     async def paste(self, title: str, content: str, markdown: bool = True) -> str | None:
         """Uploads a paste through the configured pastebin."""
         return await upload_to_bin(content, markdown=markdown, title=title)
+
+    def doc_url(self, doc_id: str) -> str:
+        """A published document's link for chat: `rf.borkedcube.moe/d/<doc_id>` (Twitch links a bare domain)."""
+        return f"{self.settings.site_link_base}/d/{doc_id}"
+
+    async def publish_document(self, pub: DocumentPublication) -> tuple[str, str | None] | None:
+        """Publishes a draft on the site, updating its earlier publish in place.
+
+        If the document can't be saved, its Markdown goes to BorkedBin instead
+        (without its widgets), and the draft keeps its earlier site id.
+
+        Args:
+            pub: The draft's title, Markdown, widgets and earlier document id.
+
+        Returns:
+            `(link, document id)`, `(paste link, None)` after a fallback, or None.
+        """
+        store = self.doc_store
+        if store is None:
+            url = await self.paste(pub.title, pub.markdown, True) if pub.markdown.strip() else None
+            return (url, None) if url else None
+        try:
+            saved = await asyncio.to_thread(
+                store.save, pub.title, pub.markdown, [w.published() for w in pub.widgets], doc_id=pub.doc_id,
+            )
+        except Exception:
+            logger.error("Couldn't save the !ask document; pasting it to BorkedBin instead", exc_info=True)
+            if not pub.markdown.strip():
+                return None
+            url = await self.paste(pub.title, pub.markdown, True)
+            return (url, None) if url else None
+        return self.doc_url(saved.id), saved.id
+
+    async def site_paste(self, title: str, content: str, markdown: bool = True) -> str | None:
+        """Publishes an overflowing answer as a new site document (BorkedBin if that fails).
+
+        Args:
+            title: The title.
+            content: The Markdown.
+            markdown: Unused; site documents are always Markdown.
+
+        Returns:
+            The link, or None.
+        """
+        _ = markdown
+        store = self.doc_store
+        if store is None:
+            return await self.paste(title, content, True)
+        try:
+            saved = await asyncio.to_thread(store.save, title, content)
+        except Exception:
+            logger.error("Couldn't save the !ask answer document; pasting it to BorkedBin instead", exc_info=True)
+            return await self.paste(title, content, True)
+        return self.doc_url(saved.id)
 
     def _sender(
         self, ctx: AskContext, parent_session_id: str | None = None,
@@ -1670,6 +1746,7 @@ class AiHelpService:
             subagents=subagents,
             document_title=result.document_title,
             document_content=result.document_content,
+            document_widgets=list(result.document_widgets),
             paste_url=result.paste_url,
             interim_replies=interim,
             final_reply=reply,

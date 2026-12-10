@@ -1,6 +1,7 @@
 """Runs the site: `python -m web` from the repo root.
 
 Reads the bot's `.env` (`SITE_PORT`, `SITE_PUSH_PORT`, `SITE_PUSH_TOKEN`,
+`SITE_PUBLIC_URL`, `SITE_DOCS_DIR`, `SITE_DOC_RETENTION_DAYS`,
 `AI_HELP_TRANSCRIPTS_DIR`, `AI_HELP_TRANSCRIPT_RETENTION_DAYS`). Both ports bind
 to 127.0.0.1 only. Like the bot, it takes a single-instance lock and writes its
 pid (to `site.pid`) for the watchdog.
@@ -40,7 +41,12 @@ async def serve() -> None:
     store = PushStore()
     listener = PushListener(store, settings.site_push_token, settings.site_push_port)
     site = Site(
-        SiteConfig(settings.ai_help_transcripts_dir, settings.ai_help_transcript_retention_days), store,
+        SiteConfig(
+            settings.ai_help_transcripts_dir, settings.ai_help_transcript_retention_days,
+            docs_dir=settings.site_docs_path, doc_retention_days=settings.site_doc_retention_days,
+            public_url=settings.site_public_url,
+        ),
+        store,
     )
     runner = web.AppRunner(
         site.app(), access_log=logging.getLogger("web.access"),
@@ -50,8 +56,8 @@ async def serve() -> None:
     await listener.start()
     tcp = web.TCPSite(runner, "127.0.0.1", settings.site_port)
     await tcp.start()
-    logger.info("Site on http://127.0.0.1:%s, transcripts in %s", settings.site_port,
-                settings.ai_help_transcripts_dir)
+    logger.info("Site on http://127.0.0.1:%s, transcripts in %s, documents in %s", settings.site_port,
+                settings.ai_help_transcripts_dir, settings.site_docs_path)
     try:
         await asyncio.Event().wait()
     finally:

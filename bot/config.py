@@ -90,9 +90,16 @@ class Settings:
     site_port: int = 7300
     site_push_port: int = 7301
     site_push_token: str = ""
+    # Where the published `!ask` documents (`/d/<doc_id>`) live; empty for
+    # `<AI_HELP_TRANSCRIPTS_DIR>/documents`.
+    site_docs_dir: str = ""
+    site_doc_retention_days: int = 30
 
     # AI help (!ask). See docs/ai-help-spec.md.
     ai_help_enabled: bool = False
+    # Publish `!ask` documents on the site (`/d/<doc_id>`) instead of BorkedBin;
+    # needs SITE_PUBLIC_URL.
+    ai_help_site_docs_enabled: bool = True
     # One key for both. Models name their provider: go/<model> or zen/<model>.
     opencode_api_key: str = ""
     opencode_go_base_url: str = "https://opencode.ai/zen/go/v1"
@@ -232,6 +239,9 @@ class Settings:
             site_port=int((env.get("SITE_PORT") or "").strip() or defaults.site_port),
             site_push_port=int((env.get("SITE_PUSH_PORT") or "").strip() or defaults.site_push_port),
             site_push_token=(env.get("SITE_PUSH_TOKEN") or "").strip(),
+            site_docs_dir=(env.get("SITE_DOCS_DIR") or "").strip(),
+            site_doc_retention_days=int(
+                (env.get("SITE_DOC_RETENTION_DAYS") or "").strip() or defaults.site_doc_retention_days),
             **_ai_help_from_env(env, defaults),
         )
 
@@ -239,6 +249,16 @@ class Settings:
     def site_link_base(self) -> str:
         """The public URL without its scheme, for chat (Twitch links a bare domain): `rf.borkedcube.moe`."""
         return self.site_public_url.split("://", 1)[-1]
+
+    @property
+    def site_docs_path(self) -> str:
+        """The folder of published `!ask` documents: `SITE_DOCS_DIR`, or `documents` in the transcripts folder."""
+        return self.site_docs_dir or os.path.join(self.ai_help_transcripts_dir, "documents")
+
+    @property
+    def site_docs_active(self) -> bool:
+        """Whether `!ask` publishes its documents on the site rather than BorkedBin."""
+        return bool(self.site_public_url and self.ai_help_site_docs_enabled)
 
     @property
     def multichat_url(self) -> str:
@@ -348,6 +368,9 @@ def _ai_help_from_env(env: Mapping[str, str], defaults: Settings) -> dict[str, A
     """The AI help settings. An empty variable keeps the default."""
     values: dict[str, Any] = {
         "ai_help_enabled": _flag(env, "AI_HELP_ENABLED", defaults.ai_help_enabled),
+        "ai_help_site_docs_enabled": _flag(
+            env, "AI_HELP_SITE_DOCS_ENABLED", defaults.ai_help_site_docs_enabled,
+        ),
         "ai_help_kb_auto_push": _flag(env, "AI_HELP_KB_AUTO_PUSH", defaults.ai_help_kb_auto_push),
         "ai_help_wiki_enabled": _flag(env, "AI_HELP_WIKI_ENABLED", defaults.ai_help_wiki_enabled),
         "ai_help_chat_log_enabled": _flag(env, "AI_HELP_CHAT_LOG_ENABLED", defaults.ai_help_chat_log_enabled),

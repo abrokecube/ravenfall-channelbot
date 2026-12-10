@@ -1,4 +1,5 @@
-"""The public site: live `!ask` conversations at `/s/<thread_id>`.
+"""The public site: live `!ask` conversations at `/s/<thread_id>`, and the
+documents `!ask` publishes at `/d/<doc_id>`.
 
 It binds to 127.0.0.1 and is reached through a Cloudflare Tunnel, so the
 client's address comes from `CF-Connecting-IP`. There is no login: a
@@ -6,22 +7,29 @@ conversation's link is its random 12-hex thread id, and the site answers only
 ids of that shape that are in its index (or queued in the bot's live state).
 Viewers never cause bot work: pages come from the transcripts on disk and the
 snapshots the bot pushes.
+
+Documents come from the bot's `DocumentStore` folder (`bot/ai_help/doc_store.py`)
+and are rendered by `web/doc_render.py`. Their widgets are served at
+`/d/<doc_id>/w/<widget_id>` with a CSP `sandbox` and are framed with
+`sandbox="allow-scripts"`, so a widget's script never runs with the site's origin.
 """
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import html
 import json
 import logging
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from aiohttp import web
 
+from bot.ai_help.doc_store import DOC_ID_RE, WIDGET_ID_RE, DocumentStore, PublishedDocument
 from web.conversations import (
     KEEPALIVE_S,
     RenderCache,
@@ -29,6 +37,13 @@ from web.conversations import (
     WatcherHub,
     build_view,
     state_event,
+)
+from web.doc_render import (
+    RENDER_VERSION,
+    doc_not_found_page,
+    doc_page,
+    render_document,
+    render_widget,
 )
 from web.index import THREAD_ID_RE, TranscriptIndex
 from web.push import PushStore
@@ -48,12 +63,106 @@ CSP = (
     "style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; "
     "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 )
+DOC_CSP = (
+    "default-src 'none'; script-src 'self'; connect-src 'none'; img-src 'self' data:; "
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; "
+    "frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+)
+RAW_CSP = "default-src 'none'; sandbox"
+DOC_CACHE_SIZE = 256
+# Vendored libraries: widgets load them from an opaque origin, so their fonts need CORS.
+VENDOR_PREFIX = "/static/vendor/"
+
+
+def widget_csp(origin: str) -> str:
+    """The CSP of a widget page.
+
+    Its frame's origin is opaque (`sandbox` without `allow-same-origin`), so
+    `'self'` would match nothing: the vendored libraries are allowed by the
+    site's full origin. The `sandbox` directive keeps the origin opaque even
+    when the widget's URL is opened on its own.
+
+    Args:
+        origin: The site's origin, like `https://rf.borkedcube.moe`.
+
+    Returns:
+        The header value.
+    """
+    vendor = f"{origin.rstrip('/')}{VENDOR_PREFIX}"
+    return (
+        f"default-src 'none'; script-src 'unsafe-inline' {vendor}; "
+        f"style-src 'unsafe-inline' {vendor} https://fonts.googleapis.com; "
+        f"font-src {vendor} https://fonts.gstatic.com; img-src data:; connect-src 'none'; frame-src 'none'; "
+        "object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; sandbox allow-scripts"
+    )
 
 
 @dataclass
 class SiteConfig:
+    """The site's settings.
+
+    Attributes:
+        transcripts_dir: The `!ask` transcripts folder.
+        retention_days: How long conversations are kept.
+        docs_dir: The published documents folder, or empty for no documents.
+        doc_retention_days: How long documents are kept after their last update.
+        public_url: The site's public origin (`SITE_PUBLIC_URL`), for widget
+            pages; empty to use the request's own scheme and host.
+    """
+
     transcripts_dir: str
     retention_days: int = 30
+    docs_dir: str = ""
+    doc_retention_days: int = 30
+    public_url: str = ""
+
+
+@dataclass(frozen=True)
+class DocRender:
+    """A rendered document, valid while its file's stamp is unchanged."""
+
+    stamp: tuple[int, int]
+    doc: PublishedDocument
+    page: str
+    etag: str
+
+
+class DocRenderCache:
+    """The last `DOC_CACHE_SIZE` rendered documents, checked against the file's `(st_mtime_ns, st_size)`."""
+
+    def __init__(self, size: int = DOC_CACHE_SIZE):
+        self.size = size
+        self._items: OrderedDict[str, DocRender] = OrderedDict()
+
+    def get(self, doc_id: str, stamp: tuple[int, int]) -> DocRender | None:
+        """The cached render, or None if there's none or the file changed since."""
+        item = self._items.get(doc_id)
+        if item is None or item.stamp != stamp:
+            return None
+        self._items.move_to_end(doc_id)
+        return item
+
+    def put(self, doc_id: str, item: DocRender) -> None:
+        """Cache a render, dropping the least recently used beyond `size`."""
+        self._items[doc_id] = item
+        self._items.move_to_end(doc_id)
+        while len(self._items) > self.size:
+            __ = self._items.popitem(last=False)
+
+    def __len__(self) -> int:
+        return len(self._items)
+
+
+def _etag(*parts: object) -> str:
+    digest = hashlib.sha256("|".join(str(p) for p in parts).encode("utf-8")).hexdigest()[:20]
+    return f'"{digest}"'
+
+
+def _not_modified(request: web.Request, etag: str) -> bool:
+    header = request.headers.get("If-None-Match", "").strip()
+    if not header:
+        return False
+    return header == "*" or any(tag.strip().removeprefix("W/") == etag for tag in header.split(","))
 
 
 def client_ip(request: web.Request) -> str:
@@ -188,6 +297,8 @@ class Site:
         self.index = index or TranscriptIndex(config.transcripts_dir)
         self.hub = WatcherHub(self.index, store)
         self.renders = RenderCache()
+        self.docs = DocumentStore(config.docs_dir) if config.docs_dir else None
+        self.doc_renders = DocRenderCache()
         self.limits = limits or Limits()
         self.keepalive_s = keepalive_s
         self.index_refresh_s = index_refresh_s
@@ -198,6 +309,9 @@ class Site:
         app.router.add_get("/", self.home)
         app.router.add_get("/s/{thread_id}", self.conversation)
         app.router.add_get("/s/{thread_id}/events", self.events)
+        app.router.add_get("/d/{doc_id}", self.document)
+        app.router.add_get("/d/{doc_id}/raw", self.document_raw)
+        app.router.add_get("/d/{doc_id}/w/{widget_id}", self.widget)
         app.router.add_get("/favicon.ico", self.favicon)
         app.router.add_static("/static/", STATIC_DIR, show_index=False, follow_symlinks=False)
         app.on_startup.append(self._startup)
@@ -229,7 +343,9 @@ class Site:
             return web.Response(status=405, text="Method not allowed", headers={"Allow": "GET, HEAD"})
         if request.content_length:
             return web.Response(status=413, text="Request body not allowed")
-        if not self.limits.allow_request(client_ip(request)):
+        # A document page can load a dozen vendored files at once; they're cached and cheap.
+        vendor = request.path.startswith(VENDOR_PREFIX)
+        if not vendor and not self.limits.allow_request(client_ip(request)):
             return web.Response(status=429, text="Too many requests", headers={"Retry-After": "60"})
         try:
             response = await handler(request)
@@ -241,6 +357,8 @@ class Site:
         response.headers.setdefault("Referrer-Policy", "no-referrer")
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Robots-Tag", "noindex, nofollow")
+        if vendor:
+            response.headers.setdefault("Access-Control-Allow-Origin", "*")
         if request.path.startswith("/static/") or request.path == "/favicon.ico":
             response.headers.setdefault("Cache-Control", "public, max-age=3600")
         else:
@@ -252,6 +370,75 @@ class Site:
 
     async def home(self, _request: web.Request) -> web.Response:
         return web.Response(text=home_page(), content_type="text/html")
+
+    # Documents
+
+    async def doc_render(self, doc_id: str) -> DocRender | None:
+        """The document's rendered page, from the cache while its file is unchanged, or None."""
+        store = self.docs
+        if store is None or not DOC_ID_RE.match(doc_id):
+            return None
+        stamp = await asyncio.to_thread(store.stamp, doc_id)
+        if stamp is None:
+            return None
+        cached = self.doc_renders.get(doc_id, stamp)
+        if cached is not None:
+            return cached
+
+        def build() -> DocRender | None:
+            doc = store.load(doc_id)
+            if doc is None:
+                return None
+            page = doc_page(doc, render_document(doc))
+            return DocRender(stamp=stamp, doc=doc, page=page,
+                             etag=_etag(doc.id, doc.revision, doc.updated_at, stamp, RENDER_VERSION))
+
+        item = await asyncio.to_thread(build)
+        if item is not None:
+            self.doc_renders.put(doc_id, item)
+        return item
+
+    def _doc_not_found(self) -> web.Response:
+        return web.Response(status=404, text=doc_not_found_page(self.config.doc_retention_days),
+                            content_type="text/html")
+
+    async def document(self, request: web.Request) -> web.Response:
+        """`/d/<doc_id>`: a published document."""
+        item = await self.doc_render(request.match_info.get("doc_id", ""))
+        if item is None:
+            return self._doc_not_found()
+        headers = _doc_headers(item.etag, DOC_CSP)
+        if _not_modified(request, item.etag):
+            return web.Response(status=304, headers=headers)
+        return web.Response(text=item.page, content_type="text/html", headers=headers)
+
+    async def document_raw(self, request: web.Request) -> web.Response:
+        """`/d/<doc_id>/raw`: a published document's Markdown."""
+        item = await self.doc_render(request.match_info.get("doc_id", ""))
+        if item is None:
+            return web.Response(status=404, text="Document not found")
+        etag = _etag("raw", item.etag)
+        headers = _doc_headers(etag, RAW_CSP)
+        if _not_modified(request, etag):
+            return web.Response(status=304, headers=headers)
+        return web.Response(text=item.doc.markdown, content_type="text/plain", charset="utf-8", headers=headers)
+
+    async def widget(self, request: web.Request) -> web.Response:
+        """`/d/<doc_id>/w/<widget_id>`: one widget's page, for its sandboxed frame."""
+        widget_id = request.match_info.get("widget_id", "")
+        if not WIDGET_ID_RE.match(widget_id):
+            return web.Response(status=404, text="Widget not found")
+        item = await self.doc_render(request.match_info.get("doc_id", ""))
+        widget = item.doc.widget(widget_id) if item is not None else None
+        if item is None or widget is None:
+            return web.Response(status=404, text="Widget not found")
+        origin = self.config.public_url or f"{request.scheme}://{request.host}"
+        etag = _etag("widget", item.etag, widget_id, origin)
+        headers = _doc_headers(etag, widget_csp(origin))
+        if _not_modified(request, etag):
+            return web.Response(status=304, headers=headers)
+        return web.Response(text=render_widget(widget, static_origin=origin), content_type="text/html",
+                            headers=headers)
 
     async def favicon(self, _request: web.Request) -> web.StreamResponse:
         return web.FileResponse(STATIC_DIR / "favicon.ico")
@@ -350,3 +537,7 @@ class Site:
 async def _send(resp: web.StreamResponse, event: str, data: dict[str, Any]) -> None:
     payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
     await resp.write(f"event: {event}\ndata: {payload}\n\n".encode("utf-8"))
+
+
+def _doc_headers(etag: str, csp: str) -> dict[str, str]:
+    return {"ETag": etag, "Cache-Control": "no-cache", "Content-Security-Policy": csp}
