@@ -7,6 +7,10 @@ an active session, resumes a saved thread, or starts a new one.
 Makes a single low-latency completion call (`max_retries=0`) and fails safe (the
 newest active session, then the newest saved thread, then a new session) if the model
 is unavailable or returns an unparseable response.
+
+Active sessions older than `STALE_ACTIVE_SESSION_SECONDS` are never steered
+(`fresh_active_sessions`): a session parked that long is hung on a child, and an
+unrelated message steered into it would be lost with it.
 """
 
 from __future__ import annotations
@@ -23,6 +27,7 @@ from bot.ai_help.types import ActiveSessionSummary, Completion, RouteDecision, T
 logger = logging.getLogger(__name__)
 
 DEFAULT_ROUTER_TIMEOUT_SECONDS = 10.0
+STALE_ACTIVE_SESSION_SECONDS = 1800.0
 ROUTER_CACHE_KEY = "ai-help-router"
 _FENCE_RE = re.compile(r"<{3,}|>{3,}")
 _CODE_FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE)
@@ -42,6 +47,8 @@ both. Decide whether the new message should:
    (its live children are listed). Steering it wakes that session immediately, so the caller
    can change or cancel the running check ("also check rested exp", "cancel the sailing check")
    or add to it. Never steer a session marked [at_steer_limit]. Only active sessions can be steered.
+   Mind each session's age: the older an active session is, the more clearly the new message
+   must refer to it before you steer it; a message on another topic goes to a new session.
 
 2. "resume" a finished session:
    Choose this when the new message follows up on a finished session's answer: a short
@@ -134,7 +141,7 @@ def _format_user_prompt(
         limit_tag = " [at_steer_limit]" if not sess.can_steer else ""
         state_tag = " [parked on background checks]" if sess.state == "waiting_for_children" else ""
         lines.append(
-            f"- session_id={sess.session_id} (age={sess.age_seconds:.1f}s, state={sess.state}, "
+            f"- session_id={sess.session_id} (age={format_age(sess.age_seconds)}, state={sess.state}, "
             f"channel={_channel_tag(sess.channel_name)}){newest_tag}{limit_tag}{state_tag}"
         )
         lines.append(f"  initial_question:\n{_fence_chatter(sess.initial_question)}")
@@ -167,6 +174,43 @@ def _format_user_prompt(
     lines.append(f"New !ask message from the same chatter{asked_in}:")
     lines.append(_fence_chatter(new_message))
     return "\n".join(lines)
+
+
+def format_age(seconds: float) -> str:
+    """A session age for the router prompt: seconds under a minute, else minutes or hours.
+
+    Args:
+        seconds: The age in seconds.
+
+    Returns:
+        Text like `42.0s`, `12m 5s` or `2h 34m`.
+    """
+    total = max(0.0, float(seconds))
+    if total < 60:
+        return f"{total:.1f}s"
+    whole = int(total)
+    if whole < 3600:
+        return f"{whole // 60}m {whole % 60}s"
+    return f"{whole // 3600}h {whole % 3600 // 60}m"
+
+
+def fresh_active_sessions(
+    active_sessions: list[ActiveSessionSummary],
+    max_age: float | None = STALE_ACTIVE_SESSION_SECONDS,
+) -> list[ActiveSessionSummary]:
+    """The active sessions young enough to be steered.
+
+    Args:
+        active_sessions: The caller's active sessions, oldest first.
+        max_age: Seconds after which an active session is stale, or None to
+            keep them all.
+
+    Returns:
+        The sessions no older than `max_age`, in the same order.
+    """
+    if max_age is None or max_age <= 0:
+        return list(active_sessions)
+    return [s for s in active_sessions if s.age_seconds <= max_age]
 
 
 def _channel_tag(channel_name: str) -> str:
@@ -280,6 +324,8 @@ class SessionRouter:
         client: OpenCode chat completions client.
         model: Model identifier to use for routing decisions.
         timeout: Per-request timeout in seconds for a routing decision.
+        stale_after: Seconds after which an active session can't be steered
+            (None keeps every active session routable).
     """
 
     def __init__(
@@ -288,10 +334,12 @@ class SessionRouter:
         model: str,
         *,
         timeout: float = DEFAULT_ROUTER_TIMEOUT_SECONDS,
+        stale_after: float | None = STALE_ACTIVE_SESSION_SECONDS,
     ):
         self.client = client
         self.model = model
         self.timeout = max(1.0, float(timeout))
+        self.stale_after = stale_after
 
     async def decide(
         self,
@@ -315,8 +363,15 @@ class SessionRouter:
         Returns:
             A validated `RouteDecision` carrying the router completion's `usage`.
             Never raises: falls back to steering the newest active session, then
-            resuming the newest saved thread.
+            resuming the newest saved thread. Active sessions older than
+            `stale_after` are left out, so they are never steered.
         """
+        fresh = fresh_active_sessions(active_sessions, self.stale_after)
+        if len(fresh) != len(active_sessions):
+            logger.info(
+                "Session router skipped %d stale active session(s)", len(active_sessions) - len(fresh),
+            )
+        active_sessions = fresh
         saved = list(saved_sessions or [])
         if not active_sessions and not saved:
             return RouteDecision(action="new_session", reason="no active sessions", fallback=False)

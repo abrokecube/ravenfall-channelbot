@@ -30,6 +30,12 @@ results. If the first turn still parks with nothing posted, its turn text is
 posted; with no text a nudge turn runs at once, and if that posts nothing
 either, a fixed fallback line goes out.
 
+A park is capped at `max_park_seconds` without a wake (`MAX_PARK_SECONDS`):
+a hung child can't hold the ask open for hours. When the cap hits, live `data`
+children are cancelled, researcher/audit children are left to post their own
+answer to chat when they finish, and one last turn answers from whatever
+already came back.
+
 A finished ask can be resumed (`resume=`): the chatter's follow-up within the
 follow-up window continues the saved conversation byte for byte (so the KV
 prompt cache is reused), with one appended user message, the same draft
@@ -101,6 +107,19 @@ ORCHESTRATOR_CACHE_KEY = "ai-help-orchestrator"
 STEPS_PER_STEER = 3
 STEPS_PER_WAKE = 3
 MAX_TOTAL_STEPS = 16
+MAX_PARK_SECONDS = 1800.0
+PARK_EXPIRED_PROMPT = (
+    "System notice (from the bot, not the chatter): you have been waiting {minutes} minutes "
+    "without any subagent finishing, so the wait is over and this is your last turn. Stuck "
+    "lookups were stopped: {stopped}. {research}Give the chatter your final answer NOW from the "
+    "results you already have (every finished subagent result in this conversation), say "
+    "plainly which part you couldn't get, and don't say anything is still running unless a "
+    "background code check is listed above as still running."
+)
+PARK_EXPIRED_RESEARCH = (
+    "These background code checks are still running and will post their own answer in chat "
+    "when they finish: {checks}. "
+)
 ORCHESTRATOR_FINAL_TURN_PROMPT = (
     "You have used all your tool calls. Do not call any more tools. "
     "Write your final answer now from what you already have. "
@@ -212,12 +231,17 @@ How to answer:
   without promising to report back.
 - Managing subagents: task_status(task_id) inspects one child (or lists them all); task_message
   steers a running child or resumes a finished 'data' child with a follow-up; task_wait(task_id)
-  waits again for a 'data' child that a steer or timeout moved to the background (never cancelled);
-  task_cancel stops one, all, or a pending background job id. Never poll task_status in a loop —
-  keep working or end your turn and you'll be woken. A steer arriving mid-work ("Additional message
-  from the caller while you were working") means the caller changed something: read it, acknowledge
-  the caller, then steer or cancel the affected child with task_message/task_cancel, task_wait for
-  a backgrounded child, or answer directly (see Chat updates for acknowledging it in chat).
+  waits again for a 'data' child that a caller steer moved to the background (never cancelled);
+  task_cancel stops one, all, or a pending background job id. Never poll task_status or task_wait
+  in a loop: when a mode='wait' delegation or task_wait TIMES OUT, END YOUR TURN — parking costs
+  nothing and you are woken the moment the child finishes (task_wait refuses to wait again on a
+  child whose wait timed out). A steer arriving mid-work ("Additional message from the caller while
+  you were working") means the caller changed something: read it, acknowledge the caller, then
+  steer or cancel the affected child with task_message/task_cancel, task_wait for a backgrounded
+  child, or answer directly (see Chat updates for acknowledging it in chat).
+- When a subagent result arrives while another child is still running, the arrived result is in
+  hand: use it now. Answer that part (or, if it only makes sense combined, say what came back and
+  that the rest is still coming). Never say a check that already finished is still running.
 - Chat updates (send_chat_update): one short plain-text progress line to the caller, so they know
   you're on it. You get one at the start and one after each follow-up from the caller. Your first
   step must reach the chatter: either it is your final answer (no tool calls), or it calls
@@ -771,6 +795,8 @@ class Orchestrator:
             question's, or None for the question's only.
         context_limit: Compact the conversation before a request estimated at this
             many tokens or more (0 disables compaction).
+        max_park_seconds: Longest the ask stays parked on subagents without any
+            wake before it gives up on them and answers (None or 0 disables).
     """
 
     def __init__(
@@ -799,8 +825,10 @@ class Orchestrator:
         chat_log: ChatLogReader | None = None,
         own_channels: OwnChannels | None = None,
         context_limit: int = DEFAULT_CONTEXT_LIMIT_TOKENS,
+        max_park_seconds: float | None = MAX_PARK_SECONDS,
     ):
         self.client = client
+        self.max_park_seconds = max_park_seconds if max_park_seconds and max_park_seconds > 0 else None
         self.model = model
         self.kb = kb
         self.context_limit = context_limit
@@ -1480,9 +1508,14 @@ class Orchestrator:
         `max_total_steps`.
 
         An exhausted budget ends the ask only when no researcher/audit child is
-        still running: otherwise it keeps parking, and the child's result (or a
+        still running: otherwise it keeps parking, and any child's result (or a
         steer meanwhile) gets a `steps_per_wake` turn outside the budget, so the
-        result comes back here instead of going straight to chat.
+        result comes back here instead of going straight to chat (a finished
+        child's result is never dropped for the previous turn's text).
+
+        A park with no wake for `max_park_seconds` expires (`_expire_park`):
+        hung `data` children are cancelled and one last turn outside the budget
+        answers from the results already in.
 
         The first turn always reaches chat: its first step's tool results get
         the opening reminder when nothing was posted, and its first park posts
@@ -1525,6 +1558,8 @@ class Orchestrator:
         first_turn_nudged = False
         parked_nudge: str | None = None
         wake_reason: str | None = None
+        # Monotonic time the current park gives up; reset by every real wake.
+        park_deadline: float | None = None
         while True:
             live = manager.live_records() if manager is not None else []
             pending = manager.drain_new_completions() if manager is not None else []
@@ -1541,7 +1576,7 @@ class Orchestrator:
                 })
             remaining = self.max_total_steps - used_budget
             long_running = [r for r in live if r.agent in ("researcher", "audit")]
-            if not first_turn and not pending and wake_reason not in ("steer", "nudge"):
+            if not first_turn and not pending and wake_reason not in ("steer", "nudge", "park_expired"):
                 # An exhausted budget still parks on researcher/audit children: they
                 # report back to this session, not straight to chat.
                 if not live or (remaining <= 0 and not long_running):
@@ -1582,34 +1617,47 @@ class Orchestrator:
                 )
                 if session is not None:
                     session.state = "waiting_for_children"
+                if park_deadline is None and self.max_park_seconds is not None:
+                    park_deadline = time.monotonic() + self.max_park_seconds
                 try:
                     if manager is not None:
-                        wake_reason = await manager.wait_for_event(timeout=updates.seconds_until_nudge())
+                        wake_reason = await manager.wait_for_event(
+                            timeout=_park_timeout(updates.seconds_until_nudge(), park_deadline),
+                        )
                     else:
                         wake_reason = "wake"
                 finally:
                     if session is not None:
                         session.state = "working"
-                if wake_reason == "timeout":
+                if wake_reason == "timeout" and park_deadline is not None and time.monotonic() >= park_deadline:
+                    assert manager is not None
+                    parked_nudge = self._expire_park(manager, transcript)
+                    wake_reason = "park_expired"
+                elif wake_reason == "timeout":
                     parked_nudge = updates.take_nudge(parked=True)
                     wake_reason = "nudge" if parked_nudge else None
+                if wake_reason in ("wake", "steer"):
+                    park_deadline = None
                 continue
+            expired_turn = wake_reason == "park_expired"
             nudge_turn = wake_reason == "nudge"
-            # Past the budget, a researcher/audit result (or a steer while one is
-            # still running) gets one wake's worth of steps outside the budget.
+            # Past the budget, any child's result (or a steer while a code check is
+            # still running) gets one wake's worth of steps outside the budget: a
+            # result must never be dropped for the previous turn's progress text.
             bonus_turn = (
                 not nudge_turn
                 and not first_turn
                 and remaining <= 0
                 and (
-                    any(r.agent in ("researcher", "audit") for r in pending)
+                    bool(pending)
                     or (wake_reason == "steer" and bool(long_running))
+                    or expired_turn
                 )
             )
             if remaining <= 0 and not nudge_turn and not bonus_turn:
                 break
             inject_notices: Callable[[], str | None]
-            if nudge_turn:
+            if nudge_turn or expired_turn:
                 step_budget = max(1, self.steps_per_wake)
                 inject_notices = _once(parked_nudge)
                 parked_nudge = None
@@ -1641,8 +1689,11 @@ class Orchestrator:
                 context=tracker,
                 steer_notes=steer_notes,
             )
-            if not nudge_turn and not bonus_turn:
+            if not nudge_turn and not bonus_turn and not expired_turn:
                 used_budget += step_budget
+            if expired_turn:
+                transcript.event("park_expired_answered")
+                break
             first_turn = False
             last_turn_nudged = nudge_turn
             wake_reason = None
@@ -1654,3 +1705,53 @@ class Orchestrator:
                     continue
                 break
         return raw_reply
+
+    def _expire_park(self, manager: SubagentManager, transcript: Transcript) -> str:
+        """Give up on a park that saw no wake for `max_park_seconds`.
+
+        Cancels live `data` children (session-scoped and evidently hung) and
+        leaves researcher/audit children running: once the ask ends, the
+        research queue posts their answers straight to chat.
+
+        Args:
+            manager: The session's subagent manager.
+            transcript: The session transcript.
+
+        Returns:
+            The last-turn notice telling the model to answer now.
+        """
+        live = manager.live_records()
+        stopped = [r for r in live if r.agent == "data"]
+        research = [r for r in live if r.agent != "data"]
+        for record in stopped:
+            manager.cancel_stuck_child(record, "the ask stopped waiting on this task")
+        assert self.max_park_seconds is not None
+        transcript.event(
+            "park_expired",
+            after_s=self.max_park_seconds,
+            cancelled=[r.task_id for r in stopped],
+            left_running=[r.task_id for r in research],
+        )
+        minutes = max(1, round(self.max_park_seconds / 60))
+        stopped_text = ", ".join(f"{r.task_id} ({r.title})" for r in stopped) or "none"
+        research_text = (
+            PARK_EXPIRED_RESEARCH.format(checks=", ".join(f"{r.task_id} ({r.title})" for r in research))
+            if research else ""
+        )
+        return PARK_EXPIRED_PROMPT.format(minutes=minutes, stopped=stopped_text, research=research_text)
+
+
+def _park_timeout(nudge_in: float | None, park_deadline: float | None) -> float | None:
+    """How long one park wait may last: until the nudge or the park cap, whichever is first.
+
+    Args:
+        nudge_in: Seconds until the progress nudge falls due, or None.
+        park_deadline: Monotonic time the park expires, or None without a cap.
+
+    Returns:
+        Seconds to wait, or None to wait without a limit.
+    """
+    if park_deadline is None:
+        return nudge_in
+    left = max(0.0, park_deadline - time.monotonic())
+    return left if nudge_in is None else min(nudge_in, left)
