@@ -407,7 +407,7 @@ class Site:
         item = await self.doc_render(request.match_info.get("doc_id", ""))
         if item is None:
             return self._doc_not_found()
-        headers = _doc_headers(item.etag, DOC_CSP)
+        headers = _doc_headers(item.etag, DOC_CSP, "no-store")
         if _not_modified(request, item.etag):
             return web.Response(status=304, headers=headers)
         return web.Response(text=item.page, content_type="text/html", headers=headers)
@@ -418,7 +418,7 @@ class Site:
         if item is None:
             return web.Response(status=404, text="Document not found")
         etag = _etag("raw", item.etag)
-        headers = _doc_headers(etag, RAW_CSP)
+        headers = _doc_headers(etag, RAW_CSP, "no-store")
         if _not_modified(request, etag):
             return web.Response(status=304, headers=headers)
         return web.Response(text=item.doc.markdown, content_type="text/plain", charset="utf-8", headers=headers)
@@ -539,5 +539,12 @@ async def _send(resp: web.StreamResponse, event: str, data: dict[str, Any]) -> N
     await resp.write(f"event: {event}\ndata: {payload}\n\n".encode("utf-8"))
 
 
-def _doc_headers(etag: str, csp: str) -> dict[str, str]:
-    return {"ETag": etag, "Cache-Control": "no-cache", "Content-Security-Policy": csp}
+def _doc_headers(etag: str, csp: str, cache: str = "no-cache") -> dict[str, str]:
+    """A document response's headers.
+
+    A document keeps its URL across `!ask` edits, so its page and raw Markdown
+    use `no-store`: Cloudflare's Browser Cache TTL turns `no-cache` into
+    `max-age=14400`, and the browser then kept the old version for 4 hours.
+    Widget frames keep `no-cache`, since their URLs carry the revision.
+    """
+    return {"ETag": etag, "Cache-Control": cache, "Content-Security-Policy": csp}

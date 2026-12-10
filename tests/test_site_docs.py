@@ -202,6 +202,8 @@ class DocRoutes(AsyncTestCase):
         self.assertEqual(resp.status, 200)
         self.assertEqual(resp.headers["Content-Security-Policy"], DOC_CSP)
         self.assertIn("Hello", await resp.text())
+        # Cloudflare's Browser Cache TTL rewrites `no-cache`, but not `no-store`.
+        self.assertEqual(resp.headers["Cache-Control"], "no-store")
         etag = resp.headers["ETag"]
         again = await self.client.get(f"/d/{doc.id}", headers={"If-None-Match": etag})
         self.assertEqual(again.status, 304)
@@ -216,6 +218,7 @@ class DocRoutes(AsyncTestCase):
         self.assertEqual(resp.status, 200)
         self.assertTrue(resp.headers["Content-Type"].startswith("text/plain"))
         self.assertEqual(resp.headers["Content-Security-Policy"], "default-src 'none'; sandbox")
+        self.assertEqual(resp.headers["Cache-Control"], "no-store")
         self.assertEqual(await resp.text(), "<b>raw</b> *md*")
 
     async def test_widget(self):
