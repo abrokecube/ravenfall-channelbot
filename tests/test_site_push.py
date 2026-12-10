@@ -7,6 +7,7 @@ import json
 import threading
 import time
 import unittest
+import unittest.mock
 
 from async_case import AsyncTestCase
 
@@ -80,6 +81,17 @@ class PublishWithoutConnection(unittest.TestCase):
         lines = [json.loads(x) for x in pub._take_pending()]
         self.assertEqual([(m["key"], m["payload"]) for m in lines], [("a", 2)])
         self.assertEqual(pub.latest("topic", "a"), 2)
+
+    def test_an_oversized_snapshot_is_dropped(self):
+        # The site can't read it, and resending it on every reconnect broke the connection.
+        pub = SitePublisher("127.0.0.1", 1, "t")
+        with unittest.mock.patch.object(sitepush, "MAX_SNAPSHOT_BYTES", 1000):
+            with self.assertLogs("bot.sitepush", "WARNING"):
+                self.assertFalse(pub.publish("players.history", "town@3600", {"x": "y" * 1000}))
+            self.assertTrue(pub.publish("players.history", "town@600", {"x": "y" * 100}))
+        self.assertIsNone(pub.latest("players.history", "town@3600"))
+        self.assertEqual(pub.dropped, 1)
+        self.assertEqual(len(pub._take_resync()), 1)
 
     def test_none_removes_the_latest(self):
         pub = SitePublisher("127.0.0.1", 1, "t")

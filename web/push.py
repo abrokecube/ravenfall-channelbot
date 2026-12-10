@@ -28,7 +28,9 @@ AUTH_TIMEOUT_S = 5.0
 DEMAND_PROTOCOL = 2
 # The bot pings every 15 s; a silent connection is dead.
 IDLE_TIMEOUT_S = 60.0
-MAX_LINE_BYTES = 1 << 20
+# Only the bot on this machine can connect. Its snapshots stay under
+# bot.sitepush.MAX_SNAPSHOT_BYTES, half of this.
+MAX_LINE_BYTES = 16 << 20
 
 Listener = Callable[[str], None]
 
@@ -92,6 +94,7 @@ class PushListener:
         self.host = host
         self.idle_timeout = idle_timeout
         self._server: asyncio.base_events.Server | None = None
+        self._line_limit = MAX_LINE_BYTES
         self._current: asyncio.StreamWriter | None = None
         self._current_version = 0
         self._demand: dict[str, list[str]] = {}
@@ -121,7 +124,8 @@ class PushListener:
             logger.debug("Couldn't send demand", exc_info=True)
 
     async def start(self) -> None:
-        self._server = await asyncio.start_server(self._handle, self.host, self.port, limit=MAX_LINE_BYTES)
+        self._line_limit = MAX_LINE_BYTES
+        self._server = await asyncio.start_server(self._handle, self.host, self.port, limit=self._line_limit)
         self.port = self._server.sockets[0].getsockname()[1]
         logger.info("Push listener on %s:%s", self.host, self.port)
 
@@ -173,7 +177,11 @@ class PushListener:
             while True:
                 try:
                     line = await asyncio.wait_for(reader.readline(), self.idle_timeout)
-                except (asyncio.TimeoutError, ValueError, ConnectionError, OSError):
+                except ValueError:
+                    # readline's overrun: the bot would resend it on every reconnect
+                    logger.warning("Bot sent a line over %d bytes; dropping the connection", self._line_limit)
+                    break
+                except (asyncio.TimeoutError, ConnectionError, OSError):
                     break
                 if not line:
                     break

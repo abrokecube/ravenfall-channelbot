@@ -253,6 +253,10 @@ lock (`ravenfall-site`) and writes its pid to `site.pid` for the watchdog.
   and a ping when idle. A snapshot is the whole state of one (topic, key), so the site
   keeps the latest per key and a reconnect just resends them. `publish()` never blocks,
   works from any thread or loop, coalesces per key and drops when its queue is full.
+  It also drops (and logs) any snapshot over 8 MiB (`MAX_SNAPSHOT_BYTES`): the site
+  reads lines up to 16 MiB (`MAX_LINE_BYTES`), and an unreadable snapshot would be
+  resent and break the connection on every reconnect. The site logs a line over its
+  limit before dropping the connection.
   The first topic is `ai.jobs` (`AiHelpService.live_payload()`: open `!ask` turns,
   queued and running research and audit jobs, and the threads a follow-up can still
   resume with when their window closes, checked for changes every second). When

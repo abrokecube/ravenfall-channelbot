@@ -52,6 +52,10 @@ PROTOCOL_VERSION = 2
 DEFAULT_MAX_PENDING = 256
 DEFAULT_MAX_KEYS = 1024
 PING_INTERVAL_S = 15.0
+# The largest snapshot line sent; larger ones are dropped. The site reads lines
+# up to web.push.MAX_LINE_BYTES, and a line over that would break the
+# connection on every reconnect, since the latest snapshots are resent.
+MAX_SNAPSHOT_BYTES = 8 << 20
 CONNECT_TIMEOUT_S = 5.0
 WRITE_TIMEOUT_S = 10.0
 MIN_BACKOFF_S = 1.0
@@ -118,6 +122,12 @@ class SitePublisher:
             )
         except (TypeError, ValueError):
             logger.warning("Couldn't serialize a %s snapshot", topic, exc_info=True)
+            return False
+        size = len(line.encode("utf-8"))
+        if size > MAX_SNAPSHOT_BYTES:
+            logger.warning("Dropped a %s snapshot for %s: %d bytes is over %d", k[0], k[1], size, MAX_SNAPSHOT_BYTES)
+            with self._lock:
+                self.dropped += 1
             return False
         with self._lock:
             if payload is None:

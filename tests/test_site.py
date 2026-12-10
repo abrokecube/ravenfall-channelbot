@@ -21,6 +21,7 @@ from tests.test_channel_bugfixes import set_env
 from web import mdlite
 from web.app import Limits, Site, SiteConfig
 from web.index import TranscriptIndex
+from web import push as web_push
 from web.push import PushListener, PushStore
 
 ASK = "a1b2c3d4e5f6"
@@ -406,6 +407,41 @@ class PushChannel(AsyncTestCase):
             self.assertIsNone(store.get("ai.jobs", "all"), "unknown, not stale")
             self.assertIn("*", changes)
         finally:
+            await listener.stop()
+
+    async def test_large_lines_and_overruns(self):
+        store = PushStore()
+        listener = PushListener(store, "secret", 0)
+        await listener.start()
+        pub = SitePublisher("127.0.0.1", listener.port, "secret", min_backoff=0.05, max_backoff=0.1)
+        try:
+            big = {"rows": "x" * (2 << 20)}  # Over the old 1 MiB limit
+            pub.publish("players.history", "town@3600", big)
+            pub.start()
+            for _ in range(200):
+                if store.get("players.history", "town@3600") is not None:
+                    break
+                await asyncio.sleep(0.02)
+            self.assertEqual(store.get("players.history", "town@3600"), big)
+        finally:
+            await pub.stop()
+            await listener.stop()
+
+        with unittest.mock.patch.object(web_push, "MAX_LINE_BYTES", 4096):
+            listener = PushListener(PushStore(), "secret", 0)
+            await listener.start()
+        pub = SitePublisher("127.0.0.1", listener.port, "secret", min_backoff=5, max_backoff=5)
+        try:
+            pub.publish("players.history", "town@3600", {"rows": "x" * 8192})
+            with self.assertLogs("web.push", "WARNING") as logs:
+                pub.start()
+                for _ in range(200):
+                    if any("over 4096 bytes" in r for r in logs.output):
+                        break
+                    await asyncio.sleep(0.02)
+            self.assertTrue(any("over 4096 bytes" in r for r in logs.output), logs.output)
+        finally:
+            await pub.stop()
             await listener.stop()
 
 

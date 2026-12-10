@@ -11,6 +11,7 @@ when nobody is fighting. Pet and title show only when sorting by them. The
 """
 from __future__ import annotations
 
+import math
 import re
 from collections import defaultdict
 from datetime import datetime, timezone
@@ -639,6 +640,14 @@ def _json_key(value: Any) -> Any:
     return value
 
 
+def _graph_value(v: float) -> float | int:
+    """`v` to 3 significant figures, as an int when whole: a graph needs no more, and the payload is smaller."""
+    if v == 0 or not math.isfinite(v):
+        return 0
+    r = round(v, 2 - math.floor(math.log10(abs(v))))
+    return int(r) if r == int(r) else r
+
+
 def graph_points(
     series: ExpSeries | None, now_ts: float, scale: float = 1.0, seconds: int = GRAPH_SECONDS, slack: float = 30,
 ) -> List[List[float]]:
@@ -647,7 +656,7 @@ def graph_points(
     for t, v in series or ():
         offset = float(t) - now_ts
         if -seconds - slack <= offset <= slack:
-            points.append([round(min(offset, 0.0)), round(float(v) * scale, 1)])
+            points.append([round(min(offset, 0.0)), _graph_value(float(v) * scale)])
     return points
 
 

@@ -140,6 +140,14 @@ class PayloadTest(unittest.TestCase):
         self.assertEqual(ids.index("dpsgraph"), ids.index("graph") + 1)
         self.assertNotEqual(zed["cells"]["dpsgraph"].strip(), "")
 
+    def test_graph_values_keep_three_figures(self):
+        now = NOW.timestamp()
+        values = [12345.678, 0.012345, 99.95, 7.0, 0.0, -42.42, float("nan")]
+        points = playerlist.graph_points([[now, v] for v in values], now)
+        self.assertEqual([v for _, v in points], [12300, 0.0123, 100, 7, 0, -42.4, 0])
+        self.assertIsInstance(points[0][1], int)
+        self.assertEqual(json.dumps(points[:1]), "[[0, 12300]]")
+
     def test_history_payload(self):
         self.assertEqual([playerlist.history_step(r) for r in playerlist.GRAPH_RANGES],
                          [20, 20, 24, 72, 144, 288, 576])
