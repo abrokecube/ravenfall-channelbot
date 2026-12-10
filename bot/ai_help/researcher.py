@@ -67,6 +67,15 @@ FAILED_REPLY = "Sorry, I couldn't finish looking into that. Try asking again lat
 # own 20 s limits, and one tool runs at most four of them; this catches anything that
 # still hangs, so the job carries on with an error instead of waiting forever.
 SOURCE_TOOL_TIMEOUT_SECONDS = 120.0
+# Longest a research job may run, wall clock. The longest healthy jobs in the logs took
+# about 12 minutes; past this the job is cancelled and marked failed, so a hung model
+# request can't leave its parent `!ask` session waiting for hours.
+JOB_TIMEOUT_SECONDS = 900.0
+# How long a timed-out or stopped job's runner gets to write its transcript footer.
+JOB_CANCEL_GRACE_SECONDS = 10.0
+# Files cited after a HEAD src_grep match in them, without src_read: the string table
+# the prompt says to search and cite but never read whole.
+GREP_CITABLE_SOURCES = frozenset({"ravenfall_legacy:Assets/Scripts/Localization.cs"})
 _STOPWORDS = frozenset("a an the of to in on for how what is are does do i my me and or with check game code exact".split())
 
 SYSTEM_PROMPT = """You are the Code Researcher for a Ravenfall Twitch help bot.
@@ -81,6 +90,14 @@ Repos you can read (read-only): {repos}
 
 Rules:
 - Verify facts in code. Use src_glob/src_grep to find files and src_read to read them.
+- Work in few, wide turns: every turn resends the whole conversation, so each extra turn is costly.
+  - Call independent tools together in ONE turn: several src_grep patterns or repos at once, the
+    src_read of every file a grep turned up at once, every lookup_item at once.
+  - Read coherent chunks: when a grep finds the code, src_read about 150 lines before to 150 after
+    the match (the whole method or class, up to 200 lines per call, two calls side by side for
+    more) instead of 30-80 line nibbles, and never re-read lines you already have.
+  - Don't kb_read big notes whole to find one fact: kb_search first, then kb_read with
+    start_line/end_line around the part you need.
 - Version history & formula comparisons (game repos only: ravenfall_legacy, ravennest, ravenbot; commits
   ahead of the checked-out release HEAD are blocked):
   - Use src_refs to find release tags and dates, src_log (with path, since_ref/ref, since/until dates,
@@ -99,17 +116,20 @@ Rules:
   carries no Power, Aim, Armor, requirements, drops, or prices. Get a specific item's numbers from
   lookup_item (or list_items), and never state them, or claim an item lacks a stat, unless lookup_item
   returned it in this job. If lookup_item isn't listed, say you couldn't check the item instead of guessing.
-  Notes that name an item must have looked it up in this job, or kb_write_note/kb_edit_note refuse them.
+  Notes that name an item must have looked it up in this job, or kb_write_note/kb_edit_note refuse them:
+  before writing, look up (in one turn) every item the note will name that you haven't looked up yet.
 - """ + PLAYER_TERMS_GUIDE + """
 - Before writing a note or reply, check how the game actually displays any value or name you took from
   code: src_grep `ravenfall_legacy:Assets/Scripts/Localization.cs` (it holds every string players see;
-  search it, don't read it whole) for the term, read the code that formats the value for display (e.g. `ravenfall_legacy:Assets/Scripts/Game/Tower/TowerWords.cs`),
+  search it, don't read it whole; a src_grep match in it at HEAD lets you cite it) for the term, read the code that formats the value for display (e.g. `ravenfall_legacy:Assets/Scripts/Game/Tower/TowerWords.cs`),
   and check RavenBot for the exact command syntax players type. Note bodies use the displayed form; if the
   internal number helps future code readers it may appear at most once, explicitly marked as the code's
   internal count (e.g. "(the code counts this as step 52)").
 - When you find a term where the code naming and what players see differ, add or update one line in the
   KB note `game/player-terms.md` (create it if missing): internal name -> what players see, plus how to
   convert, with `Localization.cs` and the display code among the `sources`. Use kb_edit_note for this.
+  The player terms list is already in your context below: don't kb_read that note whole; to edit it,
+  kb_read only the lines around the one you change (start_line/end_line).
 - Use compute for any calculation instead of doing it in your head, and for any random pick.
   It runs Python-like scripts (loops, functions), so you can port a formula from the source
   and check it over a range of inputs. game.exp_for_level/exp_between give the game's exp table.
@@ -119,7 +139,8 @@ Rules:
   before you run out of tool turns. Notes need a clear title, a one-line summary, a concise Markdown
   body with the formulas and numbers written in plain player-friendly terms (keep file/class/function
   names in `sources`, not in the body, unless essential), and `sources` listing every file you read
-  that supports it, as "repo:path". Only files you actually read with src_read can be cited.
+  that supports it, as "repo:path". Only files you actually read with src_read can be cited (and
+  `ravenfall_legacy:Assets/Scripts/Localization.cs` once src_grep found a match in it at HEAD).
 - Update the existing note (same path) if there is one. To change part of a note, kb_read it and use
   kb_edit_note: it replaces exact text in the body and adds your sources to the note's existing ones,
   leaving everything else as it was. kb_write_note replaces the whole note (body and sources), so use
@@ -262,6 +283,7 @@ class ResearchJob:
     started_at: float | None = None
     parent_task_id: str | None = None
     worker_slot: int | None = None
+    timed_out: bool = False
     pending_chat: list[dict[str, Any]] = field(default_factory=list, repr=False, compare=False)
     _chat_lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
 
@@ -358,7 +380,10 @@ class ResearchQueue:
         hourly_limit: Jobs accepted per rolling hour.
         daily_limit: Jobs accepted per rolling day.
         max_queue_depth: Jobs that may wait behind the running one.
+        max_concurrency: Jobs that may run at once.
         clock: Monotonic clock, replaceable in tests.
+        job_timeout_s: Wall-clock seconds a job may run before it is cancelled and
+            marked failed, or None (or 0) for no limit.
     """
 
     def __init__(
@@ -371,8 +396,10 @@ class ResearchQueue:
         max_queue_depth: int = 3,
         max_concurrency: int = 2,
         clock: Callable[[], float] = time.monotonic,
+        job_timeout_s: float | None = JOB_TIMEOUT_SECONDS,
     ):
         self.runner = runner
+        self.job_timeout_s = job_timeout_s
         self.user_cooldown_s = user_cooldown_s
         self.hourly_limit = hourly_limit
         self.daily_limit = daily_limit
@@ -852,7 +879,13 @@ class ResearchQueue:
             await self._wake.wait()
 
     async def run_job(self, job: ResearchJob) -> None:
-        """Runs one job, notifies live parent orchestrators, and posts to the rest."""
+        """Runs one job, notifies live parent orchestrators, and posts to the rest.
+
+        However the job ends (an answer, an error, `job_timeout_s`, an explicit
+        cancel, or the queue stopping), it leaves with a final status, a closed
+        transcript, and every live parent woken, so no `!ask` session waits on it
+        forever.
+        """
         task: asyncio.Task[str] | None = None
         cancelled_explicitly = False
         try:
@@ -866,7 +899,7 @@ class ResearchQueue:
             if task is not None:
                 self._record_started(job)
             if not cancelled_explicitly and task is not None:
-                job.answer = await task
+                job.answer = await self._await_runner(job, task)
                 with self._lock:
                     if job.status == "cancelled":
                         cancelled_explicitly = True
@@ -875,16 +908,25 @@ class ResearchQueue:
         except asyncio.CancelledError:
             with self._lock:
                 cancelled_explicitly = job.status == "cancelled" and not self._stopping
+                if not cancelled_explicitly and job.status not in ("done", "failed", "cancelled"):
+                    job.status = "failed"
+                    job.error = job.error or "stopped: the research queue shut down"
             if not cancelled_explicitly:
                 if task is not None and not task.done():
                     __ = task.cancel()
+                # The queue is stopping: wake live parents now, as nothing will deliver later.
+                self._finish_transcript(job, "cancelled")
+                __ = self._notify_subscribers(job)
                 raise
         except Exception as e:
             with self._lock:
                 if job.status == "cancelled":
                     cancelled_explicitly = True
                 else:
-                    logger.error("AI help research job %s failed", job.id, exc_info=True)
+                    if job.timed_out:
+                        logger.warning("AI help research job %s timed out: %s", job.id, e)
+                    else:
+                        logger.error("AI help research job %s failed", job.id, exc_info=True)
                     job.status = "failed"
                     job.error = repr(e)
         finally:
@@ -893,8 +935,46 @@ class ResearchQueue:
                 __ = self._active_tasks.pop(job.id, None)
                 requesters = list(job.requesters)
             self.history.append(job)
+        outcome = {"done": "answered", "cancelled": "cancelled"}.get(job.status, "timeout" if job.timed_out else "error")
+        self._finish_transcript(job, outcome)
         with use_transcript(job.transcript):
             await self._deliver(job, requesters, cancelled_explicitly)
+
+    async def _await_runner(self, job: ResearchJob, task: asyncio.Task[str]) -> str:
+        """The runner's answer, or `TimeoutError` once the job passes `job_timeout_s`.
+
+        On timeout the runner is cancelled and given `JOB_CANCEL_GRACE_SECONDS` to
+        write its transcript footer; a runner that ignores the cancel is left behind.
+        """
+        timeout = self.job_timeout_s
+        if not timeout or timeout <= 0:
+            return await task
+        __ = await asyncio.wait({task}, timeout=timeout)
+        if task.done():
+            return task.result()
+        job.timed_out = True
+        __ = task.cancel()
+        __ = await asyncio.wait({task}, timeout=JOB_CANCEL_GRACE_SECONDS)
+        if not task.done():
+            logger.warning(
+                "AI help research job %s didn't stop within %gs of its timeout", job.id, JOB_CANCEL_GRACE_SECONDS,
+            )
+        elif not task.cancelled() and task.exception() is not None:
+            logger.warning("AI help research job %s failed while stopping", job.id, exc_info=task.exception())
+        raise TimeoutError(f"the research job ran over its {timeout:g}s limit and was stopped")
+
+    @staticmethod
+    def _finish_transcript(job: ResearchJob, outcome: str) -> None:
+        """Writes the job transcript's footer if the runner didn't (a crash, hang or stop)."""
+        transcript = job.transcript
+        if transcript is None or getattr(transcript, "closed", True):
+            return
+        try:
+            if job.error:
+                transcript.error(job.error)
+            __ = transcript.finish(job.answer or "", outcome=outcome)
+        except Exception:
+            logger.warning("Couldn't close the transcript of research job %s", job.id, exc_info=True)
 
     @staticmethod
     def _record_started(job: ResearchJob) -> None:
@@ -1007,11 +1087,19 @@ def _all_item_names() -> list[str]:
         return []
 
 
+def _item_key(name: str) -> str:
+    """An item name as `named_items` and the lookup tracking compare it: lowercase, single-spaced."""
+    return " ".join(name.split()).lower()
+
+
 def named_items(text: str, names: list[str] | None = None) -> list[str]:
     """The item names in `text`, as whole words, ignoring case.
 
     Only names of two or more words count: one-word names (like "Gold" or
-    "Ruby") are too often ordinary words.
+    "Ruby") are too often ordinary words. Names are matched longest first, and
+    each match is masked out of the text, so a name inside a longer one
+    ("Atlarus Staff" in "Elder Atlarus Staff", "Treasure Map" in "Torn Treasure
+    Map") only counts where it also appears on its own.
 
     Args:
         text: Note text to scan.
@@ -1020,23 +1108,32 @@ def named_items(text: str, names: list[str] | None = None) -> list[str]:
     Returns:
         The matching names, longest first, each once.
     """
-    lowered = text.lower()
+    masked = text
+    masked_lower = masked.lower()
     found: list[str] = []
+    seen: set[str] = set()
     for name in sorted(names if names is not None else _all_item_names(), key=len, reverse=True):
-        clean = name.strip()
-        if len(clean.split()) < 2 or clean.lower() not in lowered:
+        clean = " ".join(name.split())
+        key = clean.lower()
+        if len(clean.split()) < 2 or key in seen or key not in masked_lower:
             continue
-        if re.search(rf"(?<!\w){re.escape(clean)}(?!\w)", text, re.IGNORECASE) and clean not in found:
-            found.append(clean)
+        spans = [m.span() for m in re.finditer(rf"(?<!\w){re.escape(clean)}(?!\w)", masked, re.IGNORECASE)]
+        if not spans:
+            continue
+        seen.add(key)
+        found.append(clean)
+        for start, end in spans:
+            masked = masked[:start] + " " * (end - start) + masked[end:]
+        masked_lower = masked.lower()
     return found
 
 
 def _result_item_names(result: Any, out: set[str]) -> None:
-    """Collects the `name`/`item_name` strings anywhere in a tool result, lowercased."""
+    """Collects the `name`/`item_name` strings anywhere in a tool result, as `_item_key`s."""
     if isinstance(result, dict):
         for key, value in result.items():
             if key in ("name", "item_name") and isinstance(value, str):
-                out.add(value.strip().lower())
+                out.add(_item_key(value))
             else:
                 _result_item_names(value, out)
     elif isinstance(result, (list, tuple)):
@@ -1186,17 +1283,44 @@ class CodeResearcher:
         # Item names (lowercased) that lookup_item and friends returned in this job.
         # Notes naming an item must have one, but only when lookup_item is available.
         looked_up: set[str] = state.setdefault("items_looked_up", set())
+        # Files src_grep found matches in at HEAD, for a clearer citation error.
+        grepped: set[str] = state.setdefault("files_grepped", set())
         item_check = self.data_agent is not None and ctx is not None
 
         def require_item_lookups(*texts: str | None) -> None:
             if not item_check:
                 return
-            unchecked = [n for n in named_items(" \n ".join(t for t in texts if t)) if n.lower() not in looked_up]
+            unchecked = [n for n in named_items(" \n ".join(t for t in texts if t)) if _item_key(n) not in looked_up]
             if unchecked:
                 raise ToolError(
                     f"This text names items you haven't looked up in this job: {unchecked}. Item stats are "
-                    "game data, not code: call lookup_item for each, then write what it returned."
+                    "game data, not code: call lookup_item for each (all of them in one turn), then write what "
+                    "it returned. Names of items you did look up already count, including the shorter names "
+                    "inside them."
                 )
+
+        def check_sources(sources: Any, what: str) -> list[str]:
+            """The cited sources, cleaned, or a `ToolError` for any that can't be cited."""
+            if not isinstance(sources, list) or not sources:
+                raise ToolError(f"Cite at least one source file you read that supports the {what}, as repo:path")
+            cited = [str(s).replace("\\", "/").strip() for s in sources]
+            unread = [s for s in cited if s not in session.read_files]
+            if unread:
+                grepped_only = [s for s in unread if s in grepped]
+                hint = (
+                    f" {grepped_only} only came up in src_grep: src_read the lines that support the {what} "
+                    "(one call around the matches)."
+                    if grepped_only else ""
+                )
+                raise ToolError(
+                    f"These sources were not read in this job (use src_read or wiki_read first): {unread}.{hint}"
+                )
+            if not any(s.startswith(CODE_SOURCE_PREFIXES) for s in cited):
+                raise ToolError(
+                    f"Wiki-only {what}s are not allowed: cite at least one code source "
+                    "(ravenfall_legacy, ravennest, ravenbot, or channelbot_docs) alongside any wiki: source"
+                )
+            return cited
 
         async def src_glob(repo: str, pattern: str, limit: int = 50, ref: str | None = None) -> Any:
             return await run_source_tool(session.glob, repo, pattern, limit, ref)
@@ -1209,7 +1333,18 @@ class CodeResearcher:
             path: str | None = None,
             ref: str | None = None,
         ) -> Any:
-            return await run_source_tool(session.grep, repo, pattern, path_glob or path, limit, ref)
+            result = await run_source_tool(session.grep, repo, pattern, path_glob or path, limit, ref)
+            if ref is None and isinstance(result, dict):
+                for match in result.get("matches") or []:
+                    source = f"{repo}:{match.get('path')}" if isinstance(match, dict) else ""
+                    if not source:
+                        continue
+                    grepped.add(source)
+                    # The prompt says to search the string table, never read it whole,
+                    # and to cite it: a HEAD match in it counts as reading it.
+                    if source in GREP_CITABLE_SOURCES:
+                        session.read_files.add(source)
+            return result
 
         async def src_read(
             repo: str,
@@ -1295,17 +1430,7 @@ class CodeResearcher:
             path = str(path).replace("\\", "/").strip().lstrip("/")
             if not path.startswith(("game/", "bot/")):
                 raise ToolError("The researcher writes notes under game/ or bot/ only")
-            if not isinstance(sources, list) or not sources:
-                raise ToolError("Cite at least one source file you read, as repo:path")
-            cited = [str(s).replace("\\", "/").strip() for s in sources]
-            unread = [s for s in cited if s not in session.read_files]
-            if unread:
-                raise ToolError(f"These sources were not read in this job (use src_read or wiki_read first): {unread}")
-            if not any(s.startswith(CODE_SOURCE_PREFIXES) for s in cited):
-                raise ToolError(
-                    "Wiki-only notes are not allowed: cite at least one code source "
-                    "(ravenfall_legacy, ravennest, ravenbot, or channelbot_docs) alongside any wiki: source"
-                )
+            cited = check_sources(sources, "note")
             require_item_lookups(title, summary, body)
             stamps = await self.versions() if self.versions else {}
             result = await self.kb.write_note(
@@ -1333,17 +1458,7 @@ class CodeResearcher:
             path = str(path).replace("\\", "/").strip().lstrip("/")
             if not path.startswith(("game/", "bot/")):
                 raise ToolError("The researcher edits notes under game/ or bot/ only")
-            if not isinstance(sources, list) or not sources:
-                raise ToolError("Cite at least one source file you read that supports the edit, as repo:path")
-            cited = [str(s).replace("\\", "/").strip() for s in sources]
-            unread = [s for s in cited if s not in session.read_files]
-            if unread:
-                raise ToolError(f"These sources were not read in this job (use src_read or wiki_read first): {unread}")
-            if not any(s.startswith(CODE_SOURCE_PREFIXES) for s in cited):
-                raise ToolError(
-                    "Wiki-only edits are not allowed: cite at least one code source "
-                    "(ravenfall_legacy, ravennest, ravenbot, or channelbot_docs) alongside any wiki: source"
-                )
+            cited = check_sources(sources, "edit")
             new_texts = [str(e.get("new_text") or "") for e in edits if isinstance(e, dict)]
             require_item_lookups(title, summary, *new_texts)
             stamps = await self.versions() if self.versions else {}
@@ -1372,11 +1487,13 @@ class CodeResearcher:
                  {"type": "object", "properties": {"repo": repo, "pattern": string, "limit": {"type": "integer"}, "ref": string},
                   "required": ["repo", "pattern"]}, src_glob),
             Tool("src_grep",
-                 "Search a repo for a regex. Optional path_glob narrows the files. Optional ref (game repos only) searches an older tag/commit.",
+                 "Search a repo for a regex. Optional path_glob narrows the files. Optional ref (game repos only) searches an older tag/commit. "
+                 "Run independent searches as parallel calls in one turn. A match in Localization.cs at HEAD makes it citable.",
                  {"type": "object", "properties": {"repo": repo, "pattern": string, "path_glob": string, "limit": {"type": "integer"}, "ref": string},
                   "required": ["repo", "pattern"]}, src_grep),
             Tool("src_read",
-                 f"Read numbered lines of a file (max {MAX_READ_LINES} lines per call; read a whole section at once rather than small slices). Optional ref (game repos only) reads an older tag/commit without touching HEAD (only HEAD reads count toward KB note citations).",
+                 f"Read numbered lines of a file (max {MAX_READ_LINES} lines per call). Read whole methods or classes (about 150 lines each side of a grep match), "
+                 "not small slices, and read several files or ranges as parallel calls in one turn. Optional ref (game repos only) reads an older tag/commit without touching HEAD (only HEAD reads count toward KB note citations).",
                  {"type": "object", "properties": {"repo": repo, "path": string, "start_line": {"type": "integer"}, "end_line": {"type": "integer"}, "ref": string},
                   "required": ["repo", "path"]}, src_read),
             Tool("src_refs",
@@ -1400,7 +1517,8 @@ class CodeResearcher:
             Tool("kb_read",
                  "Read a KB note: its frontmatter and its body with each line prefixed by its number as 'N: ' "
                  "(the prefix is not part of the note). A long body is cut off with truncated=true and "
-                 "next_start_line; pass start_line/end_line to read the rest.",
+                 "next_start_line; pass start_line/end_line to read the rest. For a fact in a long note, kb_search first and "
+                 "read only the lines you need.",
                  {"type": "object", "properties": {
                      "path": string, "start_line": {"type": "integer"}, "end_line": {"type": "integer"},
                  }, "required": ["path"]}, kb_read),
@@ -1667,7 +1785,11 @@ class CodeResearcher:
                 if paste_url:
                     state["pastes"] += 1
         except asyncio.CancelledError:
-            outcome = "cancelled"
+            if job.timed_out:
+                outcome = "timeout"
+                transcript.error("timed out: the job ran over its time limit and was stopped")
+            else:
+                outcome = "cancelled"
             raise
         except Exception as e:
             outcome = "error"
@@ -1675,15 +1797,19 @@ class CodeResearcher:
             raise
         finally:
             job.notes_written = list(state["notes_written"])
-            files_event: dict[str, Any] = {
-                "files": sorted(session.read_files),
-                "notes_written": state["notes_written"],
-            }
-            if session.historical_reads:
-                files_event["historical_files_read"] = sorted(session.historical_reads)
-            transcript.event("files_read", **files_event)
-            self._record_session_digest(job, transcript, answer)
-            transcript.finish(answer, outcome=outcome)
+            # Nothing here may skip the footer: the queue and the parent read it.
+            try:
+                files_event: dict[str, Any] = {
+                    "files": sorted(session.read_files),
+                    "notes_written": state["notes_written"],
+                }
+                if session.historical_reads:
+                    files_event["historical_files_read"] = sorted(session.historical_reads)
+                transcript.event("files_read", **files_event)
+                self._record_session_digest(job, transcript, answer)
+            except Exception:
+                logger.warning("Couldn't record the end of research job %s", job.id, exc_info=True)
+            __ = transcript.finish(answer, outcome=outcome)
             await transcript.flush()
         return answer
 

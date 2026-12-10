@@ -45,7 +45,8 @@ from bot.ai_help.kb import PLAYER_TERMS_HEADING, KBStore, dump_note
 from bot.ai_help.orchestrator import FALLBACK_RESEARCH_UPDATE, ORCHESTRATOR_CACHE_KEY, Orchestrator
 from bot.ai_help import researcher as researcher_module
 from bot.ai_help.researcher import (
-    FAILED_REPLY, CodeResearcher, ResearchJob, ResearchQueue, named_items, topic_key, wrap_up_tools,
+    FAILED_REPLY, CodeResearcher, ResearchJob, ResearchQueue, ResearchSubscriber, named_items, topic_key,
+    wrap_up_tools,
 )
 from bot.ai_help.sandbox import SourceSandbox, make_compute_tool
 from bot.ai_help.sanitize import (
@@ -2164,6 +2165,114 @@ class ResearchQueueTests(AsyncTestCase):
         self.assertEqual(sent, [FAILED_REPLY])
         self.assertEqual(job.status, "failed")
 
+    def hanging_job(self, send) -> tuple[ResearchJob, list[ResearchJob], Requester]:
+        """A job with a direct requester and one adopted by a live parent that records notifications."""
+        notified: list[ResearchJob] = []
+        adopted = requester("bob", "2", send)
+        job = ResearchJob("j1", "t", "r", None, [requester("alice", "1", send), adopted], topic_key("t"), 0.0)
+        job.subscribers.append(ResearchSubscriber(
+            loop=asyncio.get_running_loop(), notify=notified.append, is_alive=lambda: True,
+            adopt_requesters=[adopted],
+        ))
+        return job, notified, adopted
+
+    async def test_hung_job_times_out_fails_and_wakes_its_parent(self):
+        # A job once stopped mid-run and left its parent !ask session waiting 2.6 hours.
+        sent: list[str] = []
+
+        async def send(text_: str):
+            sent.append(text_)
+
+        async def runner(job: ResearchJob) -> str:
+            job.attach_transcript(Transcript(None, "research"))
+            await asyncio.Event().wait()
+            return "never"
+
+        queue = ResearchQueue(runner, job_timeout_s=0.05)
+        job, notified, _adopted = self.hanging_job(send)
+        queue._active[job.id] = job
+        with self.assertLogs("bot.ai_help.researcher", "WARNING") as logs:
+            await asyncio.wait_for(queue.run_job(job), timeout=5)
+        await asyncio.sleep(0)  # the parent's notify runs via call_soon_threadsafe
+        self.assertIn("timed out", "\n".join(logs.output))
+        self.assertEqual(job.status, "failed")
+        self.assertTrue(job.timed_out)
+        self.assertIn("0.05s limit", job.error)
+        self.assertTrue(job.transcript.closed, "the queue writes the footer the runner never wrote")
+        self.assertEqual(notified, [job])
+        self.assertEqual(sent, [FAILED_REPLY], "only the requester no live parent adopted gets the apology")
+        self.assertEqual(queue._active, {})
+        self.assertEqual(queue._active_tasks, {})
+        self.assertIs(queue.history[-1], job)
+
+    async def test_runner_that_ignores_the_timeout_cancel_is_left_behind(self):
+        release = asyncio.Event()
+
+        async def runner(job: ResearchJob) -> str:
+            while not release.is_set():
+                try:
+                    await release.wait()
+                except asyncio.CancelledError:
+                    continue
+            return "late"
+
+        queue = ResearchQueue(runner, job_timeout_s=0.05)
+        job, notified, _adopted = self.hanging_job(None)
+        try:
+            with mock.patch.object(researcher_module, "JOB_CANCEL_GRACE_SECONDS", 0.05):
+                with self.assertLogs("bot.ai_help.researcher", "WARNING") as logs:
+                    await asyncio.wait_for(queue.run_job(job), timeout=5)
+        finally:
+            release.set()
+        await asyncio.sleep(0)
+        self.assertIn("didn't stop", "\n".join(logs.output))
+        self.assertEqual(job.status, "failed")
+        self.assertEqual(notified, [job])
+
+    async def test_crashed_runner_gets_its_transcript_closed(self):
+        async def runner(job: ResearchJob) -> str:
+            job.attach_transcript(Transcript(None, "research"))
+            raise RuntimeError("index broke")
+
+        queue = ResearchQueue(runner)
+        job, notified, _adopted = self.hanging_job(None)
+        with self.assertLogs("bot.ai_help.researcher", "ERROR"):
+            await queue.run_job(job)
+        await asyncio.sleep(0)
+        self.assertEqual(job.status, "failed")
+        self.assertTrue(job.transcript.closed)
+        self.assertIn("index broke", job.transcript.errors[0])
+        self.assertEqual(notified, [job])
+
+    async def test_stopping_the_queue_wakes_parents_of_running_jobs(self):
+        started = asyncio.Event()
+
+        async def runner(job: ResearchJob) -> str:
+            job.attach_transcript(Transcript(None, "research"))
+            started.set()
+            await asyncio.Event().wait()
+            return "never"
+
+        queue = ResearchQueue(runner)
+        queue.start()
+        notified: list[ResearchJob] = []
+        try:
+            ticket = queue.submit("sailing", "miss", None, requester("alice", "1"))
+            job = queue.get_job(ticket.job_id)
+            assert job is not None
+            job.subscribers.append(ResearchSubscriber(
+                loop=asyncio.get_running_loop(), notify=notified.append, is_alive=lambda: True,
+            ))
+            await asyncio.wait_for(started.wait(), timeout=5)
+        finally:
+            await queue.stop()
+        await asyncio.sleep(0)
+        self.assertEqual(job.status, "failed")
+        self.assertIn("shut down", job.error)
+        self.assertTrue(job.transcript.closed)
+        self.assertEqual(notified, [job])
+        self.assertEqual(queue._active, {})
+
     async def test_source_tool_that_hangs_times_out_with_a_tool_error(self):
         # A git call stuck in its thread once held a research job, and its parent, for hours.
         release = threading.Event()
@@ -2501,7 +2610,105 @@ class CodeResearcherTests(AsyncTestCase):
         names = ["Warriors Might Ring", "Ruby", "Iron Sword", "Iron Sword of Doom"]
         text = "Warriors might ring has Melee Power 35. A Ruby helps. Iron Swordfish is a fish."
         self.assertEqual(named_items(text, names), ["Warriors Might Ring"])
-        self.assertEqual(named_items("Iron Sword of Doom hits hard.", names), ["Iron Sword of Doom", "Iron Sword"])
+        self.assertEqual(named_items("Iron Sword of Doom hits hard.", names), ["Iron Sword of Doom"])
+
+    def test_named_items_masks_names_inside_longer_ones(self):
+        # Looking up Elder Atlarus Staff was refused three times for "Atlarus Staff".
+        names = ["Atlarus Staff", "Elder Atlarus Staff", "Treasure Map", "Torn Treasure Map", "Atlarus Bow"]
+        self.assertEqual(named_items("The Elder Atlarus Staff has 776 Magic Power.", names), ["Elder Atlarus Staff"])
+        self.assertEqual(named_items("A torn treasure map opens a dungeon.", names), ["Torn Treasure Map"])
+        self.assertEqual(
+            named_items("Elder Atlarus Staff beats the Atlarus Staff. Torn Treasure Map, then a Treasure Map.", names),
+            ["Elder Atlarus Staff", "Torn Treasure Map", "Atlarus Staff", "Treasure Map"],
+            "a shorter name that also stands on its own still counts",
+        )
+        self.assertEqual(named_items("Atlarus Bows and an Atlarus Bowl", names), [], "no plural or partial matches")
+        self.assertEqual(named_items("Elder  Atlarus Staff", [" Elder  Atlarus  Staff "]), [])
+        self.assertEqual(named_items("Elder Atlarus Staff", [" Elder  Atlarus  Staff "]), ["Elder Atlarus Staff"])
+
+    async def test_looking_up_a_long_item_name_covers_the_names_inside_it(self):
+        town = FakeTown("town1", "100", [player("bob", "c-bob")])
+        gctx = GlobalContext()
+        gctx.ravenfall_manager = FakeManager(town)
+        data_agent = DataAgent(None, "data", gctx)
+        data_agent.lookup_item = mock.AsyncMock(return_value=[  # type: ignore[method-assign]
+            {"name": "Elder  Atlarus Staff", "stats": {"MagicPower": 776}},
+        ])
+        note = {
+            "path": "game/staffs.md", "title": "Staffs", "summary": "Top staff.",
+            "body": "The Elder Atlarus Staff has 776 Magic Power.",
+            "sources": ["ravennest:src/Sailing.cs"], "commit_message": "kb: staffs",
+        }
+        client = ScriptedClient([
+            calls(("src_read", {"repo": "ravennest", "path": "src/Sailing.cs"}),
+                  ("lookup_item", {"query": "Elder Atlarus Staff"})),
+            calls(("kb_write_note", note)),
+            text("The best staff has 776 Magic Power."),
+        ])
+        names = ["Atlarus Staff", "Elder Atlarus Staff"]
+        with mock.patch.object(researcher_module, "_all_item_names", return_value=names):
+            __ = await self.researcher(client, data_agent=data_agent).run(self.job())
+        self.assertTrue(client.tool_results(2)[0]["created"], client.tool_results(2))
+
+    async def test_localization_grep_match_makes_it_citable(self):
+        # The prompt says to grep Localization.cs, never read it whole, and to cite it.
+        legacy = Path(self.tmp.name) / "legacy"
+        (legacy / "Assets" / "Scripts").mkdir(parents=True)
+        (legacy / "Assets" / "Scripts" / "Localization.cs").write_text(
+            'Add("tower_floor", "Floor {0}-{1}");\n', encoding="utf-8",
+        )
+        (legacy / "Assets" / "Scripts" / "Tower.cs").write_text("int floor = step / 10;\n", encoding="utf-8")
+        nest = Path(self.tmp.name) / "RavenNest"
+        self.sandbox = SourceSandbox.from_paths(ravennest=nest, ravenfall_legacy=legacy)
+        loc = "ravenfall_legacy:Assets/Scripts/Localization.cs"
+        tower = "ravenfall_legacy:Assets/Scripts/Tower.cs"
+        note = {
+            "path": "game/tower.md", "title": "Tower floors", "summary": "Floor-part notation.",
+            "body": "Floors show as floor-part, like 4-2.", "commit_message": "kb: tower",
+        }
+        client = ScriptedClient([
+            calls(("src_grep", {"repo": "ravenfall_legacy", "pattern": "NoSuchString"}),
+                  ("src_grep", {"repo": "ravenfall_legacy", "pattern": "floor", "ref": "HEAD~1"})),
+            calls(("kb_write_note", {**note, "sources": [loc]})),
+            calls(("src_grep", {"repo": "ravenfall_legacy", "pattern": "[Ff]loor"})),
+            calls(("kb_write_note", {**note, "sources": [loc, tower]})),
+            calls(("kb_write_note", {**note, "sources": [loc]})),
+            text("Tower floors show as floor-part."),
+        ])
+        __ = await self.researcher(client).run(self.job())
+        refused = client.tool_results(2)[0]["error"]
+        self.assertIn("not read in this job", refused, "no match (or a match at an old ref) isn't a read")
+        grep_only = client.tool_results(4)[0]["error"]
+        self.assertIn(tower, grep_only)
+        self.assertNotIn(f"{loc}'", grep_only.split("]")[0], "Localization.cs is citable after a HEAD match")
+        self.assertIn("only came up in src_grep", grep_only)
+        self.assertTrue(client.tool_results(5)[0]["created"])
+        saved = await self.kb.read_note("game/tower.md")
+        assert saved is not None
+        self.assertEqual(saved.sources, [loc])
+
+    async def test_timed_out_run_ends_its_transcript_as_a_timeout(self):
+        started = asyncio.Event()
+
+        async def hang(*_args, **_kwargs):
+            started.set()
+            await asyncio.Event().wait()
+
+        job = self.job()
+        researcher = self.researcher(ScriptedClient([]))
+        with mock.patch.object(researcher_module, "run_agent_loop", hang):
+            task = asyncio.create_task(researcher.run(job))
+            await asyncio.wait_for(started.wait(), timeout=5)
+            job.timed_out = True
+            __ = task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        self.assertTrue(job.transcript.closed)
+        lines = [json.loads(line) for line in job.transcript.jsonl_path.read_text(encoding="utf-8").splitlines()]
+        footer = lines[-1]
+        self.assertEqual(footer["kind"], "footer")
+        self.assertEqual(footer["outcome"], "timeout")
+        self.assertTrue(any("timed out" in e for e in footer["errors"]))
 
     async def test_note_naming_an_item_needs_a_lookup_in_the_job(self):
         # The first live research said Warriors Might Ring had no Power without ever
