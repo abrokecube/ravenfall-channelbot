@@ -85,6 +85,7 @@
     var modalCanvas = null;
     var modalZoomLabel = null;
     var activeModal = null;
+    var modalHistory = false;
     var modalZoom = 1;
     var modalX = 0;
     var modalY = 0;
@@ -312,7 +313,25 @@
         modal.appendChild(modalStage);
         document.body.appendChild(modal);
 
-        modal.addEventListener("close", restoreModalDiagram);
+        modal.addEventListener("close", function () {
+            restoreModalDiagram();
+            // Closed by Esc or [close]: drop the history entry opening pushed.
+            if (modalHistory) {
+                modalHistory = false;
+                if (history.state && history.state.mermaidModal) {
+                    history.back();
+                }
+            }
+        });
+        // Back closes the viewer instead of leaving the page.
+        window.addEventListener("popstate", function () {
+            if (modalHistory) {
+                modalHistory = false;
+                if (modal.open) {
+                    modal.close();
+                }
+            }
+        });
         modal.addEventListener("keydown", function (e) {
             if (!activeModal) {
                 return;
@@ -458,6 +477,14 @@
         modalCanvas.appendChild(d.svg);
         if (!dialog.open) {
             dialog.showModal();
+            if (!modalHistory) {
+                try {
+                    history.pushState({ mermaidModal: true }, "");
+                    modalHistory = true;
+                } catch (err) {
+                    modalHistory = false;
+                }
+            }
         }
         fitModal();
     }
