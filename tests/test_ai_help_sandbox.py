@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import sys
 import threading
 import tempfile
@@ -22,8 +23,10 @@ from unittest.mock import patch
 from bot.ai_help.client import TOOL_RESULTS
 from bot.ai_help.scripting import lang
 from bot.ai_help.scripting.pool import ComputeError, ComputePool, game_data
+from bot.ai_help import grep_worker
 from bot.ai_help.sandbox import (
     MAX_OUTPUT_CHARS,
+    MAX_READ_CHARS,
     MAX_READ_LINES,
     MathError,
     SandboxError,
@@ -114,7 +117,7 @@ class SandboxTests(unittest.TestCase):
     def test_read_caps_characters(self):
         write(self.nest, "wide.txt", "\n".join("x" * 500 for _ in range(100)))
         text = self.sandbox.read("ravennest", "wide.txt")[1]
-        self.assertLess(len(text), 17_000)
+        self.assertLess(len(text), MAX_READ_CHARS + 1_000)
         self.assertIn("output cap reached", text)
 
     def test_glob_and_grep(self):
@@ -186,6 +189,191 @@ class SandboxTests(unittest.TestCase):
         session.read("ravennest", "src\\Game\\DungeonTask.cs")
         session.grep("ravennest", "exp")
         self.assertEqual(session.read_files, {"ravennest:src/Game/DungeonTask.cs"})
+
+    def test_read_returns_a_whole_section_at_once(self):
+        # Researchers re-read a file in 80-line slices when a read stopped at 200 lines
+        self.assertGreaterEqual(MAX_READ_LINES, 350)
+        self.assertGreaterEqual(MAX_READ_CHARS, 24_000)
+        lines = self.sandbox.read("ravennest", "big.txt")[1].splitlines()
+        self.assertEqual(lines[0], f"ravennest:big.txt lines 1-{MAX_READ_LINES} of 1000")
+        self.assertEqual(lines[-1], f"{MAX_READ_LINES}: line {MAX_READ_LINES}")
+
+    def test_literal_glob_prefix_walks_only_that_folder(self):
+        for i in range(20):
+            write(self.nest, f"unrelated/deep/f{i}.txt", "LootRolls\n")
+        scanned: list[str] = []
+        real_scandir = os.scandir
+
+        def recording_scandir(path):
+            scanned.append(Path(path).resolve().relative_to(self.nest.resolve()).as_posix())
+            return real_scandir(path)
+
+        with patch("bot.ai_help.sandbox.os.scandir", recording_scandir):
+            result = self.sandbox.grep("ravennest", "LootRolls", path_glob="src/Game/*.cs")
+            listed = self.sandbox.glob("ravennest", "src/Game/Sailing.cs")
+        self.assertEqual([m["path"] for m in result["matches"]], ["src/Game/DungeonTask.cs"])
+        self.assertEqual(listed, ["src/Game/Sailing.cs"])
+        self.assertTrue(scanned)
+        self.assertFalse([p for p in scanned if p.startswith("unrelated")], scanned)
+
+    def test_folder_path_glob_searches_under_the_folder(self):
+        result = self.sandbox.grep("ravennest", "LootRolls|exp", path_glob="src/Game")
+        self.assertEqual(
+            [m["path"] for m in result["matches"]],
+            ["src/Game/DungeonTask.cs", "src/Game/Sailing.cs", "src/Game/Sailing.cs"],
+        )
+        self.assertEqual(self.sandbox.glob("ravennest", "src/Game/"), ["src/Game/DungeonTask.cs", "src/Game/Sailing.cs"])
+        # A name without "/" still matches anywhere, and a wrong-case folder matches nothing
+        self.assertEqual(self.sandbox.glob("ravennest", "Sailing.cs"), ["src/Game/Sailing.cs"])
+        self.assertEqual(self.sandbox.grep("ravennest", "exp", path_glob="src/game/*.cs")["matches"], [])
+        # Skipped and denied folders stay skipped when named directly
+        write(self.nest, "bin/Debug/Out.cs", "LootRolls\n")
+        self.assertEqual(self.sandbox.grep("ravennest", "LootRolls", path_glob="bin/Debug/*.cs")["matches"], [])
+        self.assertEqual(self.sandbox.glob("ravennest", ".git/config"), [])
+
+    def test_plain_files_are_never_resolved(self):
+        calls: list[Path] = []
+        real_resolve = Path.resolve
+
+        def recording_resolve(path, *args, **kwargs):
+            calls.append(path)
+            return real_resolve(path, *args, **kwargs)
+
+        with patch.object(Path, "resolve", recording_resolve):
+            self.assertTrue(self.sandbox.grep("ravennest", "LootRolls")["matches"])
+            self.assertTrue(self.sandbox.glob("ravennest", "**/*.cs"))
+            self.assertTrue(self.sandbox.grep("ravennest", "LootRolls", path_glob="src/Game/*.cs")["matches"])
+        self.assertEqual(calls, [])
+
+    def test_binary_links_are_skipped_before_they_are_resolved(self):
+        try:
+            os.symlink(self.outside, self.nest / "src" / "escape.png")
+            os.symlink(self.nest / "src" / "Game" / "Sailing.cs", self.nest / "src" / "inside.txt")
+        except (OSError, NotImplementedError):
+            self.skipTest("symlinks need extra privileges here")
+        calls: list[str] = []
+        real_resolve = Path.resolve
+
+        def recording_resolve(path, *args, **kwargs):
+            calls.append(path.name)
+            return real_resolve(path, *args, **kwargs)
+
+        with patch.object(Path, "resolve", recording_resolve):
+            result = self.sandbox.grep("ravennest", "exp")
+        self.assertNotIn("escape.png", calls)
+        self.assertIn("inside.txt", calls)
+        # A link to a readable file inside the repo is searched under its own name
+        self.assertIn("src/inside.txt", [m["path"] for m in result["matches"]])
+
+    def test_symlink_escapes_are_refused_with_a_path_prefix(self):
+        try:
+            os.symlink(self.outside, self.nest / "src" / "escape.txt")
+            os.symlink(self.outside.parent, self.nest / "src" / "outdir", target_is_directory=True)
+            os.symlink(self.bot / ".env", self.bot / "docs" / "env.md")
+            os.symlink(self.bot / "bot" / "config.py", self.bot / "docs" / "config.md")
+        except (OSError, NotImplementedError):
+            self.skipTest("symlinks need extra privileges here")
+        self.assertEqual(self.sandbox.glob("ravennest", "src/escape.txt"), [])
+        self.assertEqual(self.sandbox.glob("ravennest", "src/outdir/secret.txt"), [])
+        self.assertEqual(self.sandbox.grep("ravennest", "top secret", path_glob="src/escape.txt")["matches"], [])
+        self.assertEqual(self.sandbox.grep("ravennest", "top secret", path_glob="src/outdir/*.txt")["matches"], [])
+        self.assertEqual(self.sandbox.grep("ravennest", "top secret", path_glob="src/outdir")["matches"], [])
+        # Links inside the allowlist can't expose files outside it
+        self.assertEqual(self.sandbox.grep("channelbot_docs", "hunter2|API_KEY")["matches"], [])
+        self.assertEqual(self.sandbox.grep("channelbot_docs", "hunter2|API_KEY", path_glob="docs/*.md")["matches"], [])
+        self.assertEqual(self.sandbox.glob("channelbot_docs", "docs/*.md"), ["docs/architecture.md"])
+
+    def test_channelbot_docs_prefix_is_narrowed_to_the_allowlist(self):
+        self.assertEqual(self.sandbox.glob("channelbot_docs", "bot/*/*.py"), ["bot/cogs/redeem_rf.py"])
+        self.assertEqual(self.sandbox.grep("channelbot_docs", "API_KEY", path_glob="bot/*.py")["matches"], [])
+        self.assertEqual(self.sandbox.glob("channelbot_docs", "data/*.json"), ["data/item_values.json"])
+        self.assertEqual(self.sandbox.glob("channelbot_docs", "docs/architecture.md"), ["docs/architecture.md"])
+
+    def test_whole_text_prefilter_only_for_line_local_patterns(self):
+        for pattern in (r"LootRolls\s*=", r"\bFoo\(", "(?i)thorn", "a|b"):
+            with self.subTest(pattern=pattern):
+                self.assertTrue(grep_worker.whole_text_prefilter(re.compile(pattern)))
+        for pattern in ("^Foo", "Foo$", "(?<=x)y", "(?!x)y", "(?s)a.*b", "[^;]*x", r"\Dx", r"a\nb"):
+            with self.subTest(pattern=pattern):
+                self.assertFalse(grep_worker.whole_text_prefilter(re.compile(pattern)))
+        # Anchors still work line by line, with Windows line endings too
+        (self.nest / "crlf.txt").write_bytes(b"first\r\nsecond line\r\n")
+        self.assertEqual(
+            [m["line"] for m in self.sandbox.grep("ravennest", "line$|^first", path_glob="crlf.txt")["matches"]],
+            [1, 2],
+        )
+
+
+
+class SandboxWalkCacheTests(unittest.TestCase):
+    """The cached file list of a git clone: reused, and refreshed when the checkout changes."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.repo = Path(self.tmp.name) / "RavenNest"
+        __ = make_repo(self.repo, {"src/Exp.cs": "int DropRoll() => 100;\n"})
+        self.sandbox = SourceSandbox.from_paths(ravennest=self.repo)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def paths(self, pattern: str) -> list[str]:
+        return [m["path"] for m in self.sandbox.grep("ravennest", pattern)["matches"]]
+
+    def test_list_is_cached_until_head_changes_or_invalidated(self):
+        self.assertEqual(self.paths("DropRoll"), ["src/Exp.cs"])
+        scans: list[int] = []
+        real_scan = SourceSandbox._scan
+
+        def counting_scan(sandbox, root, starts):
+            scans.append(1)
+            return real_scan(sandbox, root, starts)
+
+        with patch.object(SourceSandbox, "_scan", counting_scan):
+            self.assertEqual(self.paths("DropRoll"), ["src/Exp.cs"])
+            self.assertEqual(self.sandbox.glob("ravennest", "src/*.cs"), ["src/Exp.cs"])
+        self.assertEqual(scans, [])
+
+        # A file written outside git is not seen until the list is refreshed
+        write(self.repo, "src/Loose.cs", "int DropRoll2;\n")
+        self.assertEqual(self.paths("DropRoll"), ["src/Exp.cs"])
+        self.sandbox.invalidate("ravennest")
+        self.assertEqual(self.paths("DropRoll"), ["src/Exp.cs", "src/Loose.cs"])
+
+        # A new commit (what a sync does) changes HEAD and the index
+        __ = commit(self.repo, {"src/New.cs": "int DropRoll3;\n"}, "more")
+        self.assertEqual(self.paths("DropRoll"), ["src/Exp.cs", "src/Loose.cs", "src/New.cs"])
+
+        # The cache also expires
+        write(self.repo, "src/Later.cs", "int DropRoll4;\n")
+        with patch("bot.ai_help.sandbox.WALK_CACHE_SECONDS", -1):
+            self.assertIn("src/Later.cs", self.paths("DropRoll"))
+
+    def test_deleted_cached_file_is_skipped(self):
+        self.assertEqual(self.paths("DropRoll"), ["src/Exp.cs"])
+        (self.repo / "src" / "Exp.cs").unlink()
+        self.assertEqual(self.paths("DropRoll"), [])
+
+    def test_ref_grep_path_glob_and_long_lines(self):
+        __ = commit(self.repo, {
+            "src/Deep/Nested/Rules.cs": "int SailExp = 25;\n",
+            "data/items.json": '{"name":"x","stat":1},' * 40_000 + '{"name":"Thorn Ring"}',
+        }, "rules")
+        # A name without "/" matches anywhere, not only at the root
+        found = self.sandbox.grep("ravennest", "SailExp", path_glob="Rules.cs", ref="HEAD")
+        self.assertEqual([m["path"] for m in found["matches"]], ["src/Deep/Nested/Rules.cs"])
+        found = self.sandbox.grep("ravennest", "SailExp", path_glob="src/Deep", ref="HEAD")
+        self.assertEqual([m["path"] for m in found["matches"]], ["src/Deep/Nested/Rules.cs"])
+        # The snippet of a one-line JSON file comes from git's column, around the match
+        start = time.monotonic()
+        [match] = self.sandbox.grep("ravennest", "Thorn Ring|zzz.*qqq", ref="HEAD")["matches"]
+        self.assertLess(time.monotonic() - start, 10)
+        self.assertEqual(match["path"], "data/items.json")
+        self.assertIn("Thorn Ring", match["text"])
+        self.assertTrue(match["text"].startswith("…"))
+        self.assertLessEqual(len(match["text"]), 241)
+        [short] = self.sandbox.grep("ravennest", "DropRoll", ref="HEAD")["matches"]
+        self.assertEqual(short["text"], "int DropRoll() => 100;")
 
 
 class SafeEvalTests(unittest.TestCase):

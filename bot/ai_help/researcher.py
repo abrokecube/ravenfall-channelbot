@@ -43,7 +43,7 @@ from bot.ai_help.kb import KBStore, PLAYER_TERMS_HEADING, make_feedback_tool
 from bot.ai_help.memory import MemoryStore, format_always_for_researcher
 from bot.ai_help.prometheus import PROMETHEUS_RESEARCHER_PROMPT
 from bot.lootlog import LOOT_RESEARCHER_PROMPT
-from bot.ai_help.sandbox import HISTORY_REPO_NAMES, REPO_NAMES, SourceSandbox, SourceSession, make_compute_tool
+from bot.ai_help.sandbox import HISTORY_REPO_NAMES, MAX_READ_LINES, REPO_NAMES, SourceSandbox, SourceSession, make_compute_tool
 from bot.ai_help.sanitize import reply_budget, sanitize, split_for_chat, with_ai_prefix, with_mention
 from bot.ai_help.session_store import SessionDigest
 from bot.ai_help.transcript import CURRENT_TRANSCRIPT, Transcript, new_session_id, use_transcript
@@ -1376,7 +1376,7 @@ class CodeResearcher:
                  {"type": "object", "properties": {"repo": repo, "pattern": string, "path_glob": string, "limit": {"type": "integer"}, "ref": string},
                   "required": ["repo", "pattern"]}, src_grep),
             Tool("src_read",
-                 "Read numbered lines of a file (max 200 lines per call). Optional ref (game repos only) reads an older tag/commit without touching HEAD (only HEAD reads count toward KB note citations).",
+                 f"Read numbered lines of a file (max {MAX_READ_LINES} lines per call; read a whole section at once rather than small slices). Optional ref (game repos only) reads an older tag/commit without touching HEAD (only HEAD reads count toward KB note citations).",
                  {"type": "object", "properties": {"repo": repo, "path": string, "start_line": {"type": "integer"}, "end_line": {"type": "integer"}, "ref": string},
                   "required": ["repo", "path"]}, src_read),
             Tool("src_refs",
