@@ -14,6 +14,42 @@
     var status = document.getElementById("live-status");
     var badge = document.getElementById("live-badge");
     var finished = false;
+    // The tab title gets a mark when a run this page watched finishes, so a
+    // background tab shows it. It clears once the tab is looked at.
+    var baseTitle = document.title;
+    var sawRun = false;
+    var alerting = false;
+    var alertTimer = null;
+
+    function showTitle() {
+        document.title = alerting ? "✅ Done · " + baseTitle : baseTitle;
+    }
+
+    function clearAlert() {
+        if (alertTimer) {
+            clearTimeout(alertTimer);
+            alertTimer = null;
+        }
+        if (alerting) {
+            alerting = false;
+            showTitle();
+        }
+    }
+
+    function raiseAlert() {
+        alerting = true;
+        showTitle();
+        if (!document.hidden) {
+            // Already looking: show it briefly.
+            alertTimer = setTimeout(clearAlert, 5000);
+        }
+    }
+
+    document.addEventListener("visibilitychange", function () {
+        if (!document.hidden && alerting && !alertTimer) {
+            alertTimer = setTimeout(clearAlert, 3000);
+        }
+    });
 
     function nearBottom() {
         var doc = document.documentElement;
@@ -32,10 +68,18 @@
         status.setAttribute("data-state", state);
         if (state === "finished" || state === "waiting") {
             setBadge(state, "[finished]");
+            if (sawRun) {
+                sawRun = false;
+                raiseAlert();
+            }
         } else if (state === "unknown") {
             setBadge("unknown", "[live?]");
         } else {
             setBadge("live", "[live]");
+        }
+        if (state === "live" || state === "unknown") {
+            sawRun = true;
+            clearAlert();
         }
     }
 
@@ -46,7 +90,8 @@
         title.textContent = text;
         barTitle.textContent = text;
         barTitle.title = text;
-        document.title = text;
+        baseTitle = text;
+        showTitle();
     }
 
     function replaceLines(from, items, mark) {
