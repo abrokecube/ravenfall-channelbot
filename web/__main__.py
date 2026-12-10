@@ -66,7 +66,9 @@ async def serve() -> None:
 
 
 def main() -> None:
-    setup_logging(level=logging.INFO, loggers_config={
+    # Everything else goes to site.log too: the bot has ravenfall-bot.log open, and
+    # on Windows neither process could rotate a file the other has open.
+    setup_logging(level=logging.INFO, default_file="site.log", loggers_config={
         "web": {"filename": "site.log", "console_level": logging.INFO},
         "web.access": {"filename": "site_access.log", "console_level": logging.WARNING},
         "aiohttp": {"filename": "site.log", "console_level": logging.WARNING},

@@ -13,6 +13,7 @@ def setup_logging(
     formatter: logging.Formatter | None = None,
     level: int = logging.INFO,  # Default console level
     loggers_config: dict[str, str | dict] | None = None,
+    default_file: str = 'ravenfall-bot.log',
 ) -> None:
     """
     Set up logging with both console and rotating file handlers.
@@ -43,6 +44,10 @@ def setup_logging(
                 },
                 'module4': 'shared.log'  # Will share the same file as module3
             }
+        default_file: The file in `logs/` for every logger not in `loggers_config`.
+            Each process needs its own files: on Windows a file another process
+            has open can't be renamed, so rotating a shared file fails on every
+            record once it's full (and shifts the backups each time).
     """
     # Create logs directory if it doesn't exist
     os.makedirs('logs', exist_ok=True)
@@ -155,23 +160,28 @@ def setup_logging(
         logger.addHandler(console_handler)
         logger.propagate = False  # Prevent logs from propagating to root logger
     
-    # Set up default file handler for all other loggers
-    default_file_handler = logging.handlers.RotatingFileHandler(
-        'logs/ravenfall-bot.log',
-        maxBytes=5*1024*1024,  # 5MB
-        backupCount=5,
-        encoding='utf-8'
-    )
-    default_file_handler.setLevel(logging.DEBUG)
-    
-    # Use a simple formatter for the default file output with milliseconds
-    default_file_formatter = logging.Formatter(
-        '[{asctime}.{msecs:03.0f}] [{levelname:<8}] {name}: {message}',
-        datefmt='%Y-%m-%d %H:%M:%S',
-        style='{'
-    )
-    default_file_handler.setFormatter(default_file_formatter)
-    
+    # Set up default file handler for all other loggers. A file that already has a
+    # handler reuses it: two handles on one file can't rotate it either.
+    if default_file in file_handlers:
+        default_file_handler = file_handlers[default_file]
+    else:
+        default_file_handler = logging.handlers.RotatingFileHandler(
+            f'logs/{default_file}',
+            maxBytes=5*1024*1024,  # 5MB
+            backupCount=5,
+            encoding='utf-8'
+        )
+        default_file_handler.setLevel(logging.DEBUG)
+
+        # Use a simple formatter for the default file output with milliseconds
+        default_file_formatter = logging.Formatter(
+            '[{asctime}.{msecs:03.0f}] [{levelname:<8}] {name}: {message}',
+            datefmt='%Y-%m-%d %H:%M:%S',
+            style='{'
+        )
+        default_file_handler.setFormatter(default_file_formatter)
+        file_handlers[default_file] = default_file_handler
+
     # Add default file handler to root logger for any unconfigured loggers
     root_logger.addHandler(default_file_handler)
     
@@ -193,10 +203,9 @@ def setup_logging(
             logged_files.add(filename)
     
     # Also log to the default log file if we haven't already
-    default_log_file = 'logs/ravenfall-bot.log'
-    if default_log_file not in logged_files:
+    if default_file not in logged_files:
         root_logger.debug(startup_msg)
-        logged_files.add(default_log_file)
+        logged_files.add(default_file)
 
 def stream_supports_colour(stream: Any) -> bool:
     is_a_tty = hasattr(stream, "isatty") and stream.isatty()
