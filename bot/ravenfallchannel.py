@@ -22,6 +22,7 @@ from .multichat_command import send_multichat_command, get_scroll_counts
 from .messageprocessor import RavenMessage, MessageMetadata
 from .ravenfallloc import RavenfallLocalization, TranslatedString, decode_obscured, round_skill_bonuses, FSTRINGS
 from .chatbursts import ChatBursts, BurstEntry, NAME_ARGS, ARRIVALS, DROPS
+from . import lootlog
 from .lootlog import ANNOUNCEMENT_SOURCES, ONE_PLAYER_KEYS, LootRecorder
 from . import autojoinrefund
 from .autojoinrefund import AutoJoinTracker
@@ -286,7 +287,11 @@ class RFChannel:
         self.middleman_connection_status: middleman.ConnectionStatus = middleman.ConnectionStatus()
         
         # The loot log (bot/lootlog.py): drop bursts and one-player loot messages
-        self.loot = LootRecorder(self.channel_id, is_gate=lambda: self.event_info.gate is not None)
+        # The kind of the last dungeon, gate, break or classic raid seen
+        # (lootlog.DUNGEON, GATE, BREAK, RAID): a won break posts the dungeon
+        # victory line, so the loot log asks which it was.
+        self.loot_event: str | None = None
+        self.loot = LootRecorder(self.channel_id, event_kind=lambda: self.loot_event)
         self.chat_bursts = ChatBursts(self.send_burst_line, town=self.channel_name, on_drops=self.loot.on_drops)
         # Auto join refunds (bot/autojoinrefund.py), in towns that have them on
         self.autojoin: AutoJoinTracker | None = AutoJoinTracker(
@@ -661,6 +666,7 @@ class RFChannel:
                 self.event_info.update(key, match.extract_args(message['Format'], message['Args']))
             except Exception:
                 logger.exception(f"{self.channel_name}: could not read event message {message['Format']!r}")
+            self.note_loot_event_message(key)
         if match is not None and (key in ANNOUNCEMENT_SOURCES or key in ONE_PLAYER_KEYS):
             self._record_loot(message, match, key)
         if match is not None and key in autojoinrefund.TRACKED_KEYS:
@@ -795,6 +801,17 @@ class RFChannel:
                 on_drops=loot.on_drops if loot is not None else None,
             )
         return bursts
+
+    def note_loot_event_message(self, key: str):
+        """Note the kind of event an announcement (`eventinfo.EVENT_INFO_KEYS`) is about, for the loot log."""
+        if key == "dungeon_spawned":
+            self.loot_event = lootlog.GATE if self.event_info.gate is not None else lootlog.DUNGEON
+        elif key.startswith("gate_"):
+            self.loot_event = lootlog.GATE
+        elif key == "raid_start":
+            self.loot_event = lootlog.BREAK if self.event_info.brk is not None else lootlog.RAID
+        elif key in ("break_grows", "break_spreads"):
+            self.loot_event = lootlog.BREAK
 
     def _record_loot(self, message: RavenfallMessage, match, key: str):
         """Hand a loot announcement or a one-player loot message to the loot log. Never blocks."""
@@ -1326,6 +1343,10 @@ class RFChannel:
         # A gate or break the town has left behind is forgotten. Announcements
         # come before the query shows the event, so only an event that was seen
         # and is now gone clears them.
+        if sub_event in DUNGEON_SUB_EVENTS:
+            self.loot_event = lootlog.GATE if eventinfo.gate_loading(dungeon) or info.is_gate(dungeon) else lootlog.DUNGEON
+        elif sub_event == RFChannelSubEvent.RAID:
+            self.loot_event = lootlog.BREAK if info.is_break(raid) else lootlog.RAID
         if old_sub_event in DUNGEON_SUB_EVENTS and sub_event not in DUNGEON_SUB_EVENTS:
             info.clear_gate()
         if old_sub_event == RFChannelSubEvent.RAID and sub_event != RFChannelSubEvent.RAID:

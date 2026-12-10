@@ -68,22 +68,23 @@ class DBCase(AsyncTestCase):
 class Filters(unittest.TestCase):
     def test_game_examples(self):
         q = parse_filter("raid")
-        self.assertEqual(q.terms, [Term("source", frozenset({"raid"}))])
+        self.assertEqual(q.terms, [Term("source", frozenset({"raid", "break"}))])
         q = parse_filter("dungeon")
         self.assertEqual(q.terms, [Term("source", frozenset({"dungeon", "gate"}))])
-        self.assertEqual(parse_filter("last raid").terms, [Term("last", frozenset({"raid"}))])
+        self.assertEqual(parse_filter("last raid").terms, [Term("last", frozenset({"raid", "break"}))])
         self.assertEqual(parse_filter("last dungeon").terms, [Term("last", frozenset({"dungeon", "gate"}))])
         self.assertEqual(parse_filter("Rune Sword").terms, [Term("item", "rune sword")])
         q = parse_filter("sword and raid")
-        self.assertEqual((q.mode, q.terms), ("and", [Term("item", "sword"), Term("source", frozenset({"raid"}))]))
+        self.assertEqual((q.mode, q.terms),
+                         ("and", [Term("item", "sword"), Term("source", frozenset({"raid", "break"}))]))
         q = parse_filter("raid or dungeon")
         self.assertEqual(q.mode, "or")
         self.assertEqual(len(q.terms), 2)
         # the game matches anything that contains raid or dungeon
-        self.assertEqual(parse_filter("raids").terms, [Term("source", frozenset({"raid"}))])
+        self.assertEqual(parse_filter("raids").terms, [Term("source", frozenset({"raid", "break"}))])
 
     def test_new_source_words(self):
-        for word, source in (("tower", "tower"), ("gate", "gate"), ("hero wave", "hero wave"),
+        for word, source in (("tower", "tower"), ("gate", "gate"), ("break", "break"), ("hero wave", "hero wave"),
                              ("pirates", "pirates"), ("chest", "chest"), ("treasure", "treasure"),
                              ("found", "found"), ("egg", "egg"), ("quest", "quest"), ("token", "token")):
             self.assertEqual(parse_filter(word).terms, [Term("source", frozenset({source}))], word)
@@ -350,6 +351,12 @@ class Command(DBCase):
 TOWER_CLEARED = ("Floor {floor}, part {part} cleared by {players} player(s). Each got {coins} coins, "
                  "and the chest held {items} item(s).")
 RAID_WON = "Victorious!! The raid boss was slain and yielded {itemCount} item treasures!"
+RAID_START = "A level {raidLevel} raid boss has appeared! Help fight him by typing !raid"
+BREAK_START = ("{name} (level {level}) has broken out on {island}! Its horde goes for anyone there. "
+               "Type !raid to fight it.")
+DUNGEON_START = "{dungeonName} is available. Type !dungeon to join."
+GATE_START = ("{gate} has opened (floor {floor}): {goal}. Its guardian is {boss}, level {level}. "
+              "Type !dungeon to join.")
 DUNGEON_WON = "Victorious!! The dungeon boss was slain and yielded {itemCount} item treasures!"
 
 
@@ -381,7 +388,8 @@ class Towns(DBCase):
         town.record_character = mock.AsyncMock()
         town.process_auto_raid_sessionless = mock.AsyncMock()
         town.get_player = mock.AsyncMock(return_value=None)
-        town.loot = LootRecorder("100", is_gate=lambda: town.event_info.gate is not None)
+        town.loot_event = None
+        town.loot = LootRecorder("100", event_kind=lambda: town.loot_event)
         self.sent = []
 
         async def send(text):
@@ -429,14 +437,46 @@ class Towns(DBCase):
         await self.feed(town, system("Ruby was found by aaa."))
         self.assertEqual(await self.loot(), [("chest", "aaa", "Ruby", 1)])
 
-    async def test_victory_lines_name_raids_dungeons_and_gates(self):
+    async def test_victory_lines_name_raids_dungeons_gates_and_breaks(self):
         town = self.make_town()
         await self.feed(town, system(RAID_WON, "1"), system("Ruby was found by aaa."))
+        # a dungeon victory with no event seen is a dungeon
         await self.feed(town, system(DUNGEON_WON, "1"), system("Emerald was found by aaa."))
-        town.event_info.gate = mock.Mock()
+        await self.feed(town, system(GATE_START, "A C-rank gate to the Crypt", "3", "Clear 5 waves", "Lich", "90"))
         await self.feed(town, system(DUNGEON_WON, "2"), system("Sapphire was found by aaa and aaa."))
-        self.assertEqual(await self.loot(), [("dungeon", "aaa", "Emerald", 1), ("gate", "aaa", "Sapphire", 2),
-                                             ("raid", "aaa", "Ruby", 1)])
+        await self.feed(town, system(DUNGEON_START, "The Basement"))
+        await self.feed(town, system(DUNGEON_WON, "1"), system("Topaz was found by aaa."))
+        # a won break posts the dungeon victory line (a game bug)
+        await self.feed(town, system(BREAK_START, "Break: Lich", "90", "Kyo"))
+        await self.feed(town, system(DUNGEON_WON, "1"), system("Opal was found by aaa."))
+        # a classic raid after it: a dungeon line now comes from a dungeon the bot didn't see
+        await self.feed(town, system(RAID_START, "120"))
+        await self.feed(town, system(DUNGEON_WON, "1"), system("Jade was found by aaa."))
+        self.assertEqual(await self.loot(), [
+            ("break", "aaa", "Opal", 1), ("dungeon", "aaa", "Emerald", 1), ("dungeon", "aaa", "Jade", 1),
+            ("dungeon", "aaa", "Topaz", 1), ("gate", "aaa", "Sapphire", 2), ("raid", "aaa", "Ruby", 1),
+        ])
+
+    async def test_a_gate_message_after_a_missed_spawn_makes_it_a_gate(self):
+        town = self.make_town()
+        await self.feed(town, system(DUNGEON_START, "The Basement"))
+        town.event_info.update("gate_guardian", {"boss": "Lich", "level": "90"})
+        town.note_loot_event_message("gate_guardian")
+        await self.feed(town, system(DUNGEON_WON, "1"), system("Ruby was found by aaa."))
+        self.assertEqual(await self.loot(), [("gate", "aaa", "Ruby", 1)])
+
+    async def test_break_loot_matches_raid_and_break(self):
+        town = self.make_town()
+        town.loot_event = lootlog.BREAK
+        await self.feed(town, system(DUNGEON_WON, "1"), system("Ruby was found by aaa."))
+        for text in ("raid", "break", "last raid"):
+            q = parse_filter(text)
+            q.player = "aaa"
+            rows = (await query(q))[0]
+            self.assertEqual([r.item for r in rows], ["Ruby"], text)
+        q = parse_filter("dungeon")
+        q.player = "aaa"
+        self.assertEqual((await query(q))[0], [])
 
     async def test_one_player_messages_are_recorded(self):
         town = self.make_town()

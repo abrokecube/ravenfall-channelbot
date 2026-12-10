@@ -168,8 +168,12 @@ What is recorded, all of it only as announced in chat:
 - **Drop bursts**, through `ChatBursts.on_drops`, called once per drop burst before
   its line goes out (even when the line is silenced) and from `flush()`. One row per
   player per item, the same item twice adds up `amount`, and the rows of a burst
-  share an `event_id`. The victory line makes it `raid` or `dungeon` (`gate` when the
-  town's `EventInfo` has a gate); otherwise the loot announcement seen up to 15 s
+  share an `event_id`. The raid victory line makes it `raid`. The dungeon victory line
+  takes the kind of the town's last dungeon-like event (`RFChannel.loot_event`, set
+  from `dungeon_spawned`, `gate_*`, `raid_start` and `break_*` and from each events
+  query's `isgate`/`isbreak`, and kept after the event ends): `dungeon`, `gate`, or
+  `break`, since a won v0.9.8 break posts the dungeon line (a game bug: it pays as a
+  gate). Otherwise the loot announcement seen up to 15 s
   before the first drop does (`tower_cleared*`/`tower_boss_again` tower,
   `gate_vault_done`/`gate_race_won` gate, `pirates_held` pirates, `hero_chest` and the
   `wave_*over*`/`wave_retreat` lines hero wave), and a burst with none is `chest`.
@@ -189,9 +193,9 @@ missing.
 - The window is 2 days by default; `--time` (or a bare time in the filter, like
   `!loot 5d` or `!loot from 5 days ago`) takes `12h`, `3d`, `30d` or `all`, capped at
   30 days. `--player` works for everyone.
-- The filter follows `PlayerLootManager.Query`: `raid`, `dungeon` (gates included),
+- The filter follows `PlayerLootManager.Query`: `raid` (breaks included), `dungeon` (gates included),
   `last raid`, `last dungeon` (the newest event of that source, however old), an item
-  name as a substring, joined by ` and ` or ` or `; plus `gate`, `tower`, `hero wave`,
+  name as a substring, joined by ` and ` or ` or `; plus `break`, `gate`, `tower`, `hero wave`,
   `pirates`, `chest`, `treasure`, `found`, `egg`, `quest`, `token` and `last <source>`.
 - The reply is GetLoot.cs's, newest first: `3x Iron Ore - from dungeon 2h 4m ago.`,
   with `Utility.FormatTime` times. One that doesn't fit in a chat message is the first

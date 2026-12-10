@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 class LootCog(Cog):
     help_doc = """
     `!loot` lists what you've looted in the last 2 days (newest first), keeping up to 30 days of history
-    across restarts. Only includes loot announced in chat: raid, dungeon, gate, tower, hero wave, pirates
+    across restarts. Only includes loot announced in chat: raid, break, dungeon, gate, tower, hero wave, pirates
     and chest drops, treasure, items found while training, pet eggs, quest rewards, and tokens.
 
     - **Filter:** `!loot raid`, `!loot last dungeon`, `!loot tower`, `!loot egg`, `!loot sword`,

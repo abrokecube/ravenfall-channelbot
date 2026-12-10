@@ -451,6 +451,27 @@ class Channel(AsyncTestCase):
         self.assertEqual(out, {"block": True})
         self.assertEqual(town.event_info.brk.island, "Kyo")
 
+    async def test_loot_event_follows_the_query_and_outlasts_the_event(self):
+        # The loot log names a dungeon victory line from the last event seen,
+        # here with no announcement (the bot restarted during the gate).
+        town = make_town(gate_columns(started=True))
+        await self.tick(town)
+        self.assertEqual(town.loot_event, "gate")
+        town.rows["dungeon"] = None
+        await self.tick(town)
+        self.assertEqual(town.loot_event, "gate")  # the victory comes after the event ends
+
+        town.rows["raid"] = break_columns()
+        await self.tick(town)
+        self.assertEqual(town.loot_event, "break")
+        town.rows["raid"] = raid_row(isbreak=False)
+        await self.tick(town)
+        self.assertEqual(town.loot_event, "raid")
+        town.rows["raid"] = None
+        town.rows["dungeon"] = gate_columns(isgate=False, name="The Basement", started=True)
+        await self.tick(town)
+        self.assertEqual(town.loot_event, "dungeon")
+
     async def test_gate_sub_events_follow_the_guardian(self):
         town = make_town(dungeon_row())
         await town.process_ravenfall_message(

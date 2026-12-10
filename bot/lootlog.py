@@ -8,8 +8,10 @@ restarts. The bot sees every loot message, so it records them here and answers
 What is recorded, and from where:
 
 - Item drop bursts (`ChatBursts.on_drops`): one row per player per item, all
-  rows of a burst sharing an `event_id`. The victory line says raid or dungeon
-  (gate when the town's current dungeon is a gate); otherwise the loot
+  rows of a burst sharing an `event_id`. The victory line says raid or dungeon;
+  the dungeon line is also what a won v0.9.8 break posts (a game bug: it pays as
+  a gate), so it takes the kind of the town's last dungeon-like event, a
+  dungeon, gate or break (`RFChannel.loot_event`). Otherwise the loot
   announcement just before the burst says where it came from
   (`ANNOUNCEMENT_SOURCES`), and a burst with none is a chest.
 - Messages for one player (`ONE_PLAYER_KEYS`): treasure, items found while
@@ -58,20 +60,24 @@ ANNOUNCEMENT_BEFORE = 15.0
 # Drops of the same reward can come a moment before the announcement that names it.
 ANNOUNCEMENT_AFTER = 2.0
 
-RAID, DUNGEON, GATE, TOWER, HERO_WAVE, PIRATES, CHEST, TREASURE, FOUND, EGG, QUEST, TOKEN = (
-    "raid", "dungeon", "gate", "tower", "hero wave", "pirates", "chest", "treasure",
+RAID, BREAK, DUNGEON, GATE, TOWER, HERO_WAVE, PIRATES, CHEST, TREASURE, FOUND, EGG, QUEST, TOKEN = (
+    "raid", "break", "dungeon", "gate", "tower", "hero wave", "pirates", "chest", "treasure",
     "found", "egg", "quest", "token",
 )
-SOURCES = (RAID, DUNGEON, GATE, TOWER, HERO_WAVE, PIRATES, CHEST, TREASURE, FOUND, EGG, QUEST, TOKEN)
+SOURCES = (RAID, BREAK, DUNGEON, GATE, TOWER, HERO_WAVE, PIRATES, CHEST, TREASURE, FOUND, EGG, QUEST, TOKEN)
+# Kinds of event a dungeon victory line can come from.
+DUNGEON_VICTORY_SOURCES = frozenset({DUNGEON, GATE, BREAK})
 
 # How each source reads in a reply: "Dragon Sword - from raid 1d 3h ago."
 ORIGIN = {s: f"from {s}" for s in SOURCES}
 ORIGIN[FOUND] = "found"
 ORIGIN[TOKEN] = "rewarded"
 
-# Filter words for each source. The game's `dungeon` covers every dungeon, gates included.
+# Filter words for each source. The game's `dungeon` covers every dungeon, gates
+# included, and `raid` every raid, breaks included.
 SOURCE_WORDS: dict[str, frozenset[str]] = {
-    "raid": frozenset({RAID}), "raids": frozenset({RAID}),
+    "raid": frozenset({RAID, BREAK}), "raids": frozenset({RAID, BREAK}),
+    "break": frozenset({BREAK}), "breaks": frozenset({BREAK}),
     "dungeon": frozenset({DUNGEON, GATE}), "dungeons": frozenset({DUNGEON, GATE}),
     "gate": frozenset({GATE}), "gates": frozenset({GATE}),
     "tower": frozenset({TOWER}),
@@ -768,10 +774,12 @@ async def answer(
 class LootRecorder:
     """Records one town's loot. Every write runs in its own task, so chat never waits for it."""
 
-    def __init__(self, channel_id: str, is_gate: Callable[[], bool] | None = None,
+    def __init__(self, channel_id: str, event_kind: Callable[[], str | None] | None = None,
                  clock: Callable[[], float] = time.monotonic):
+        """`event_kind` gives the town's last dungeon-like event (`DUNGEON`, `GATE`,
+        `BREAK`, or `RAID` for a classic raid), or None when it has seen none."""
         self.channel_id = str(channel_id)
-        self.is_gate = is_gate or (lambda: False)
+        self.event_kind = event_kind or (lambda: None)
         self.clock = clock
         self.last_announcement: tuple[str, float] | None = None  # (source, clock time)
         self.tasks: set[asyncio.Task] = set()
@@ -801,10 +809,13 @@ class LootRecorder:
         if header_key == "raid_finished_with_treasure":
             return RAID
         if header_key == "dungeon_finished_with_treasure":
+            # Breaks post this line too (a game bug), and raids and dungeons
+            # never run at once, so the last such event says which it was.
             try:
-                return GATE if self.is_gate() else DUNGEON
+                kind = self.event_kind()
             except Exception:
-                return DUNGEON
+                kind = None
+            return kind if kind in DUNGEON_VICTORY_SOURCES else DUNGEON
         if self.last_announcement is not None:
             source, at = self.last_announcement
             when = first_drop_at if first_drop_at is not None else self.clock()
@@ -929,7 +940,7 @@ def make_loot_tools(towns: Callable[[], Mapping[str, str]]) -> list:
     return [Tool(
         "search_loot",
         "Search the loot log: items players got in the bot's towns over the last 30 days, as announced in "
-        "chat (raid, dungeon, gate, tower, hero wave, pirates and chest drops, treasure, items found while "
+        "chat (raid, break, dungeon, gate, tower, hero wave, pirates and chest drops, treasure, items found while "
         "training, pet eggs, quest rewards, tokens). Leave player out to search every player (e.g. who got a "
         "Dragon Sword this week). Returns totals, optional grouped counts, and the newest rows.",
         {"type": "object", "properties": {
@@ -948,7 +959,7 @@ def make_loot_tools(towns: Callable[[], Mapping[str, str]]) -> list:
 
 
 LOOT_DATA_PROMPT = """## Loot History (`search_loot`)
-- 30 days of chat-announced loot across towns (raid/dungeon/gate/tower/hero/pirate/chest drops, treasure, training finds, pet eggs, quest rewards, tokens). Omit `player` to search everyone; use `group_by` for counts. Note that only chat-announced loot is tracked."""
+- 30 days of chat-announced loot across towns (raid/break/dungeon/gate/tower/hero/pirate/chest drops, treasure, training finds, pet eggs, quest rewards, tokens). Omit `player` to search everyone; use `group_by` for counts. Note that only chat-announced loot is tracked."""
 
 LOOT_ORCHESTRATOR_PROMPT = """## Loot History
 - `delegate_task(agent='data')` searches 30 days of chat-announced loot (drops, treasure, eggs, quest rewards) for one player or everyone."""
