@@ -14,10 +14,10 @@ from utils.routines import routine
 
 from .. import autojoinrefund
 from ..autojoinrefund import CLAIM_LIMIT, LimitReached, NothingToClaim, TownLimitReached
-from ..commands.checks import TwitchOnly
+from ..commands.checks import MinPermissionLevel, TwitchOnly
 from ..commands.cog import Cog
 from ..commands.decorators import checks, command, cooldown, on_twitch_redeem
-from ..commands.enums import BucketType
+from ..commands.enums import BucketType, UserRole
 from ..commands.events import CommandEvent, TwitchRedemptionEvent
 from ..config import get_settings
 from ..gameio import (
@@ -138,6 +138,24 @@ class AutoJoinRefundCog(Cog):
             town_daily_limit=getattr(town, "autojoin_refund_daily_limit", 0),
         )
         await msg.reply(autojoinrefund.balance_text(b))
+
+    @command(
+        name="autorefund total",
+        aliases=[
+            "autojoinrefund total",
+            "autorefund balance all",
+            "autojoinrefund balance all",
+            "autorefund bal all",
+            "autorefund all",
+            "autojoinrefund all",
+        ],
+    )
+    @checks(MinPermissionLevel(UserRole.MODERATOR))
+    @cooldown(1, 5, BucketType.USER)
+    async def autorefund_total(self, ctx: CommandEvent) -> None:
+        """Show the combined unclaimed auto-join refund balance across all users."""
+        total = await autojoinrefund.total_balance()
+        await ctx.message.reply(autojoinrefund.total_balance_text(total))
 
     @on_twitch_redeem(lambda e: e.redeem_name == REDEEM_NAME)
     async def claim_redeem(self, ctx: TwitchRedemptionEvent, result=None):

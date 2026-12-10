@@ -111,7 +111,7 @@ Added in this order in `main.py`:
 | `RedeemRFCog` | `bot/cogs/redeem_rf.py` | Redeems, credits, stock, scroll queue |
 | `ExchangeCog` | `bot/cogs/exchange.py` | `exchange` (craft, uncraft, cancel, pending, log) |
 | `LootCog` | `bot/cogs/loot.py` | `loot` (the loot log, in place of the game's `!loot`) and the hourly loot purge |
-| `AutoJoinRefundCog` | `bot/cogs/autojoin_refund.py` | `autorefund`, `autorefund balance`, the *Claim auto join refund* reward, and the hourly purge |
+| `AutoJoinRefundCog` | `bot/cogs/autojoin_refund.py` | `autorefund`, `autorefund balance`, `autorefund total` (mod/admin), the *Claim auto join refund* reward, and the hourly purge |
 | `ControlCog` | `bot/cogs/control.py` | `control` (chatter control of owner characters) and admin kill switch |
 | `GameCog` | `bot/cogs/game.py` | Restarts, `rfupdate`, `rfshutdown`, `rfstart`, scroll admin, backups |
 | `InfoCog` | `bot/cogs/info.py` | Towns, events, uptime, system info, character stats |
@@ -292,7 +292,8 @@ from `Character.twitch_id`, or only the character ID until a claim resolves it.
 **Claiming** (`bot/cogs/autojoin_refund.py`): `!autorefund` (Twitch only) or the
 *Claim auto join refund* reward claims in the town the player is in; refunds from
 every town pool. `!autorefund balance` shows the unclaimed total and what a claim
-now would pay. `autojoinrefund.claim`, under the user's `credit_locks` lock:
+now would pay. `!autorefund total` (moderators and admins only) shows the combined
+unclaimed balance across all users. `autojoinrefund.claim`, under the user's `credit_locks` lock:
 
 - A player gets at most 50,000,000 coins in any 12 hours (`autojoin_refund_claims`,
   `AutoJoinRefundClaim`). The oldest unclaimed refunds that fit are paid, stopping at

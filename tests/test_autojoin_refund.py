@@ -14,12 +14,18 @@ from sqlalchemy.pool import StaticPool
 
 from bot import autojoinrefund
 from bot.autojoinrefund import (
-    CLAIM_LIMIT, DUNGEON, RAID, AutoJoinTracker, Joiner, LimitReached, NothingToClaim, TownLimitReached,
-    announced_count, available_after, balance, balance_text, claim, limit_text, price, purge_old_refunds,
-    record_refunds, sent_text,
+    CLAIM_LIMIT, DUNGEON, RAID, AutoJoinTracker, Joiner, LimitReached, NothingToClaim, TotalBalance,
+    TownLimitReached, announced_count, available_after, balance, balance_text, claim, limit_text, price,
+    purge_old_refunds, record_refunds, sent_text, total_balance, total_balance_text,
 )
 from bot.cogs import autojoin_refund as cog_module
 from bot.cogs.autojoin_refund import AutoJoinRefundCog
+from bot.commands.dispatchers import CommandDispatcher, TwitchRedeemDispatcher
+from bot.commands.enums import EventSource, UserRole
+from bot.commands.event_manager import EventManager
+from bot.commands.events import MessageEvent
+from bot.commands.exceptions import CheckFailure
+from bot.commands.global_context import GlobalContext
 from bot.gameio import CouldNotSendItemsError, OutOfItemsError, PartialSendError, RecipientNotFoundError
 from bot.ravenfallchannel import RFChannel
 from database.models import AutoJoinRefund, AutoJoinRefundClaim, Base, Character, User
@@ -459,6 +465,34 @@ class Claims(DBCase):
         )
         self.assertEqual(balance_text(await balance("9", now=NOW)), "You have no auto-join refunds to claim.")
 
+    async def test_total_balance(self):
+        self.assertEqual(await total_balance(), TotalBalance(0, 0, 0))
+        self.assertEqual(total_balance_text(await total_balance()), "There are no unclaimed auto-join refunds.")
+
+        # Claimed and zero-coin rows do not count toward the unclaimed total
+        await self.add_refund(5_000, twitch_id="1", char_id="c1", claim_id=1)
+        await self.add_refund(0, twitch_id="2", char_id="c2")
+        self.assertEqual(await total_balance(), TotalBalance(0, 0, 0))
+
+        # Single user across two towns + an unresolved row for their linked character
+        await self.character("c1_alt", 1)
+        await self.add_refund(1_000, twitch_id="1", char_id="c1", channel="100")
+        await self.add_refund(1_500, twitch_id="1", char_id="c1", channel="200")
+        await self.add_refund(500, twitch_id=None, char_id="c1_alt", channel="100")
+        single = await total_balance()
+        self.assertEqual(single, TotalBalance(3_000, 1, 3))
+        self.assertEqual(total_balance_text(single), "Total unclaimed auto-join refunds: 3,000 coins across 1 user.")
+
+        # Second known user and an unresolved unknown character both add distinct players
+        await self.add_refund(2_500, twitch_id="2", char_id="c2", channel="100")
+        await self.add_refund(750, twitch_id=None, char_id="unknown_char", channel="200")
+        combined = await total_balance()
+        self.assertEqual(combined, TotalBalance(6_250, 3, 5))
+        self.assertEqual(
+            total_balance_text(combined),
+            "Total unclaimed auto-join refunds: 6,250 coins across 3 users.",
+        )
+
     async def test_purge_keeps_unclaimed(self):
         await self.add_refund(1, ago=timedelta(days=31), claim_id=1)
         await self.add_refund(2, ago=timedelta(days=31))
@@ -578,6 +612,78 @@ class Cog(DBCase):
         ctx = await self.run_redeem()
         ctx.cancel.assert_awaited_once()
         self.send_coins.assert_not_awaited()
+
+
+class TotalCommand(DBCase):
+    """`!autorefund total` and its aliases: mod/admin-only combined balance command."""
+
+    async def asyncSetUp(self) -> None:
+        await super().asyncSetUp()
+        self.g_ctx = GlobalContext()
+        self.event_manager = EventManager(self.g_ctx)
+        self.dispatcher = CommandDispatcher()
+        self.event_manager.add_dispatcher(self.dispatcher)
+        self.event_manager.add_dispatcher(TwitchRedeemDispatcher())
+        with mock.patch.object(AutoJoinRefundCog.purge, "start"):
+            await self.event_manager.add_cog(AutoJoinRefundCog)
+
+    async def dispatch(self, text: str, *, roles: set[UserRole], author_id: str = "1"):
+        msg = MessageEvent(
+            data={},
+            text=text,
+            id="msg-1",
+            author_login="tester",
+            author_name="tester",
+            author_id=author_id,
+            author_roles=roles,
+            room_name="town",
+            room_id="100",
+            room_capabilities=None,
+            bot_user_login="bot",
+            bot_user_name="bot",
+            bot_user_id="b1",
+            platform=EventSource.Twitch,
+        )
+        reply_mock = mock.AsyncMock()
+        msg.reply = reply_mock  # type: ignore[method-assign]
+        result = await self.dispatcher.dispatch(self.g_ctx, msg, respond_to_errors=False)
+        return result, reply_mock
+
+    async def test_regular_user_is_denied(self) -> None:
+        await self.add_refund(1_500, twitch_id="1", char_id="c1")
+        with self.assertRaises(CheckFailure):
+            __ = await self.dispatch("!autorefund total", roles={UserRole.USER})
+
+    async def test_moderator_and_admins_are_allowed(self) -> None:
+        await self.add_refund(1_500, twitch_id="1", char_id="c1")
+        await self.add_refund(2_500, twitch_id="2", char_id="c2")
+        for idx, role in enumerate((UserRole.MODERATOR, UserRole.ADMINISTRATOR, UserRole.BOT_ADMINISTRATOR), start=1):
+            result, reply_mock = await self.dispatch(
+                "!autorefund total", roles={role}, author_id=str(100 + idx)
+            )
+            self.assertIsNone(result.error)
+            reply_mock.assert_awaited_once_with(
+                "Total unclaimed auto-join refunds: 4,000 coins across 2 users."
+            )
+
+    async def test_aliases_dispatch_to_total(self) -> None:
+        await self.add_refund(1_200, twitch_id="1", char_id="c1")
+        aliases = (
+            "!autojoinrefund total",
+            "!autorefund balance all",
+            "!autojoinrefund balance all",
+            "!autorefund bal all",
+            "!autorefund all",
+            "!autojoinrefund all",
+        )
+        for idx, text in enumerate(aliases, start=1):
+            result, reply_mock = await self.dispatch(
+                text, roles={UserRole.MODERATOR}, author_id=str(200 + idx)
+            )
+            self.assertIsNone(result.error, msg=f"Failed for {text}")
+            reply_mock.assert_awaited_once_with(
+                "Total unclaimed auto-join refunds: 1,200 coins across 1 user."
+            )
 
 
 if __name__ == "__main__":

@@ -29,7 +29,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Iterable, Mapping, Sequence
 
-from sqlalchemy import delete, func, insert, select, update
+from sqlalchemy import String, case, cast, delete, func, insert, literal, select, update
 
 from database.models import AutoJoinRefund, AutoJoinRefundClaim, Character
 from database.session import get_async_session
@@ -314,6 +314,22 @@ class Balance:
 
 
 @dataclass
+class TotalBalance:
+    """Combined unclaimed auto-join refund balance across all players.
+
+    Attributes:
+        unclaimed: Total unclaimed coins across all players and towns.
+        players: Distinct players with unclaimed coins, grouped by Twitch ID
+            when known and otherwise by character ID.
+        refunds: Number of unclaimed refund entries with positive coins.
+    """
+
+    unclaimed: int
+    players: int
+    refunds: int
+
+
+@dataclass
 class ClaimResult:
     sent: int
     balance: Balance        # after the claim
@@ -451,6 +467,32 @@ async def balance(twitch_id: str, *, channel_id: str | None = None, town_daily_l
     return _balance(rows, claims, now, town_room)
 
 
+async def total_balance() -> TotalBalance:
+    """Return the combined unclaimed auto-join refund balance across all users.
+
+    Returns:
+        A ``TotalBalance`` summarizing all unclaimed coins, distinct players,
+        and unclaimed refund entries.
+    """
+    resolved_twitch_id = func.coalesce(AutoJoinRefund.twitch_id, cast(Character.twitch_id, String))
+    owner_key = case(
+        (resolved_twitch_id.is_not(None), literal("u:").concat(resolved_twitch_id)),
+        else_=literal("c:").concat(AutoJoinRefund.char_id),
+    )
+    async with get_async_session() as session:
+        result = await session.execute(
+            select(
+                func.coalesce(func.sum(AutoJoinRefund.coins), 0),
+                func.count(func.distinct(owner_key)),
+                func.count(AutoJoinRefund.id),
+            )
+            .outerjoin(Character, Character.id == AutoJoinRefund.char_id)
+            .where(AutoJoinRefund.claim_id.is_(None), AutoJoinRefund.coins > 0)
+        )
+        unclaimed, players, refunds = result.one()
+    return TotalBalance(int(unclaimed or 0), int(players or 0), int(refunds or 0))
+
+
 async def claim(
     twitch_id: str,
     channel_id: str,
@@ -570,3 +612,18 @@ def balance_text(b: Balance) -> str:
     elif b.town_limited:
         text += "; this town has reached its daily payout limit"
     return text + ")."
+
+
+def total_balance_text(total: TotalBalance) -> str:
+    """Format the combined unclaimed auto-join refund balance for chat.
+
+    Args:
+        total: Combined unclaimed balance summary across all users.
+
+    Returns:
+        Human-readable reply text.
+    """
+    if total.unclaimed <= 0:
+        return "There are no unclaimed auto-join refunds."
+    user_word = "user" if total.players == 1 else "users"
+    return f"Total unclaimed auto-join refunds: {total.unclaimed:,} coins across {total.players:,} {user_word}."
