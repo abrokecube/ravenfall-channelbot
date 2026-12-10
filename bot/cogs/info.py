@@ -25,7 +25,7 @@ from ..prometheus import get_prometheus_instant, get_prometheus_series
 
 from ..ravenfallmanager import RFChannelManager
 from ..models import Village, GameSession, GameMultiplier, RFChannelEvent, parse_boost
-from .. import braille, playerlist
+from .. import braille, eventinfo, playerlist
 from ..ravenfall import Character, Skills
 
 from ..ravenfallchannel import RFChannel
@@ -45,6 +45,25 @@ import time
 from numerize.numerize import numerize
 
 
+def _player_combat_level(player: Player) -> int:
+    """Return a player's combat level from a `players` query row.
+
+    Args:
+        player: Row from `select * from players`.
+
+    Returns:
+        The player's combat level as an integer.
+    """
+    stats = player.get("stats")
+    if isinstance(stats, dict):
+        combat = stats.get("combatlevel")
+        if isinstance(combat, dict):
+            combat = combat.get("level")
+        if isinstance(combat, (int, float)) and not isinstance(combat, bool):
+            return int(combat)
+    return Character(player).combat_level
+
+
 class InfoCog(Cog):
     """Cog exposing informational queries about towns, players and system status.
 
@@ -54,7 +73,7 @@ class InfoCog(Cog):
     help_doc = """
     Read-only queries for towns, active events, player stats, and bot/game health.
 
-    - **Town & event info:** `!towns` lists all active towns, `!event` shows the current event, the tower climb and Ravebridge, `!eventcount` shows monthly dungeon/raid completions (UTC), `!streamquests` lists today's stream quest options, the active quest and the streamer's bounties, and `!mult` shows the global EXP multiplier.
+    - **Town & event info:** `!towns` lists all active towns, `!event` shows the current event, the tower climb and Ravebridge, `!eventcount` shows monthly dungeon/raid completions (UTC), `!streamquests` lists today's stream quest options, the active quest and the streamer's bounties, `!avgcombatlevel` shows a town's average combat level and gate rank, and `!mult` shows the global EXP multiplier.
     - **Player lookups:** `!character` inspects a player's levels and training, `!exprate` reports EXP/hour, `!highest_` finds top player(s) in a skill, and `!playerlist` lists players in a town with optional glob filtering, sorting, and grouping.
     """
     @command(name="towns")
@@ -103,6 +122,43 @@ class InfoCog(Cog):
         extra = await channel.get_extra_event_texts()
         texts = [channel.event_text] if channel.event != RFChannelEvent.NONE or not extra else []
         await ctx.message.reply(" | ".join(texts + extra))
+
+    @command(name="avgcombatlevel", aliases=["avgcombat", "avgcl", "gaterank"])
+    @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
+    async def avgcombatlevel(self, ctx: CommandEvent, *, channel: RFChannel = 'this'):
+        """Show a town's average combat level and the gate rank it gives.
+
+        Args:
+            channel: Ravenfall channel to check.
+        """
+        players: list[Player] | None = await channel.get_players()
+        if players is None:
+            await ctx.message.reply("Ravenfall seems to be offline!")
+            return
+        if not players:
+            await ctx.message.reply(f"No players in {channel.channel_name}!")
+            return
+
+        levels = [_player_combat_level(player) for player in players]
+        avg_level = max(1, sum(levels) // len(levels))
+        own_rank = eventinfo.gate_rank_for_level(avg_level)
+
+        tower = (
+            await channel.get_tower()
+            if getattr(channel, "has_new_query_tables", False)
+            else None
+        )
+        cap_rank = eventinfo.tower_gate_rank_cap(tower)
+        effective_rank, capped = eventinfo.gate_rank_capped(own_rank, cap_rank)
+
+        if capped:
+            rank_text = f"{effective_rank}-rank gate, capped by tower; {own_rank}-rank uncapped"
+        else:
+            rank_text = f"{effective_rank}-rank gate"
+
+        await ctx.message.reply(
+            f"Average combat level in {channel.channel_name}: {avg_level} ({rank_text})"
+        )
 
     @command(name="eventcount", aliases=["eventstats", "monthlyevents"])
     @parameter("all_", display_name="all", aliases=["a"])

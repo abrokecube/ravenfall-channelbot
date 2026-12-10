@@ -34,6 +34,17 @@ from .models import Dungeon, Raid
 # The game names a gate "A C-rank gate to the Crypt" (or "A red ...").
 GATE_NAME_MARK = "-rank gate"
 
+# Gate rank thresholds, E to S (RavenNest.Combat.Gates.RankFloor).
+GATE_RANKS: tuple[tuple[int, str], ...] = (
+    (1, "E"),
+    (50, "D"),
+    (100, "C"),
+    (200, "B"),
+    (350, "A"),
+    (600, "S"),
+)
+_GATE_RANK_ORDER: dict[str, int] = {name: idx for idx, (_, name) in enumerate(GATE_RANKS)}
+
 # A red gate is lost when its guardian still stands after this long
 # (GateRun.RedGateSeconds).
 RED_GATE_SECONDS = 15 * 60
@@ -581,3 +592,87 @@ def ravebridge_text(ravebridge: Mapping[str, Any] | None) -> str | None:
     if seconds_left is not None and seconds_left >= 0:
         parts.append(f"Time left: {format_seconds(seconds_left)}")
     return " – ".join(parts)
+
+
+def gate_rank_for_level(level: int) -> str:
+    """Return the gate rank (E through S) for a combat or climb level.
+
+    Matches `RavenNest.Combat.Gates.RankOf`.
+
+    Args:
+        level: Combat level or tower climb level.
+
+    Returns:
+        Single-letter gate rank: "E", "D", "C", "B", "A", or "S".
+    """
+    rank = "E"
+    for floor, name in GATE_RANKS:
+        if level >= floor:
+            rank = name
+    return rank
+
+
+def tower_step_level(step: int) -> int:
+    """Return the monster level for a tower climb step.
+
+    Matches `RavenNest.Combat.Tower.Level`.
+
+    Args:
+        step: 1-based climb step.
+
+    Returns:
+        The monster level for that step, clamped between 1 and 999.
+    """
+    if step <= 10:
+        return max(1, step * 10)
+    if step <= 30:
+        return 100 + 15 * (step - 10)
+    if step >= 100:
+        return 999
+    left = (100 - step) / 70.0
+    return int(round(999 - (999 - 400) * (left ** 1.75)))
+
+
+def tower_gate_rank_cap(tower: Mapping[str, Any] | None) -> str | None:
+    """Return the highest gate rank a town's tower climb allows, or None if unknown.
+
+    Matches `RavenNest.Combat.Gates.Cap`.
+
+    Args:
+        tower: Row from the `tower` query table, or None.
+
+    Returns:
+        Single-letter gate rank cap, or None when tower data is unavailable.
+    """
+    if not isinstance(tower, Mapping):
+        return None
+    step = _int(tower.get("step"))
+    steps = _int(tower.get("steps"))
+    if step is not None and step > 0:
+        climb_step = min(steps, step) if steps and steps > 0 else step
+        return gate_rank_for_level(tower_step_level(climb_step))
+    if tower.get("allcleared"):
+        return "S"
+    level = _int(tower.get("level"))
+    if level is not None and level > 0:
+        return gate_rank_for_level(level)
+    return None
+
+
+def gate_rank_capped(own_rank: str, cap_rank: str | None) -> tuple[str, bool]:
+    """Apply a tower cap to a group's gate rank.
+
+    Matches `RavenNest.Combat.Gates.Pick`.
+
+    Args:
+        own_rank: Gate rank from the group's average combat level.
+        cap_rank: Gate rank cap from the tower climb, or None if unknown.
+
+    Returns:
+        A tuple of `(effective_rank, was_capped)`.
+    """
+    if cap_rank is None:
+        return own_rank, False
+    if _GATE_RANK_ORDER.get(cap_rank, 99) < _GATE_RANK_ORDER.get(own_rank, 0):
+        return cap_rank, True
+    return own_rank, False
