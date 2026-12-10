@@ -111,6 +111,7 @@ Added in this order in `main.py`:
 | `RedeemRFCog` | `bot/cogs/redeem_rf.py` | Redeems, credits, stock, scroll queue |
 | `ExchangeCog` | `bot/cogs/exchange.py` | `exchange` (craft, uncraft, cancel, pending, log) |
 | `LootCog` | `bot/cogs/loot.py` | `loot` (the loot log, in place of the game's `!loot`) and the hourly loot purge |
+| `AutoJoinRefundCog` | `bot/cogs/autojoin_refund.py` | `autorefund`, `autorefund balance`, the *Claim auto join refund* reward, and the hourly purge |
 | `ControlCog` | `bot/cogs/control.py` | `control` (chatter control of owner characters) and admin kill switch |
 | `GameCog` | `bot/cogs/game.py` | Restarts, `rfupdate`, `rfshutdown`, `rfstart`, scroll admin, backups |
 | `InfoCog` | `bot/cogs/info.py` | Towns, events, uptime, system info, character stats |
@@ -252,6 +253,60 @@ The code is in `bot/cogs/redeem_rf.py`, with storage in `database/models.py`
   for it.
 
 Keep the deduct-after-success order for anything else that spends credits.
+
+## Auto join refunds
+
+In towns with `autojoin_refunds` on in `channels.json` (off by default), auto
+joining raids and dungeons is free in effect: the bot notes what each auto join cost
+and players claim it back as coins from town stock. The price is the game's
+(RavenNest `AutoJoinPrices`): a raid costs 3 × combat level, at most 1,500, and a
+dungeon 5 × combat level, at most 2,500. The refund is that price whether or not
+the player paid it (patrons join free).
+
+**Detection** (`AutoJoinTracker` in `bot/autojoinrefund.py`, one per town, fed by
+`RFChannel._track_autojoin` from `process_ravenfall_message`). It only counts, and
+never reads names:
+
+- Each event's hand joins are kept by `Recipent.CharacterId` from the replies
+  (`join_raid`, `raid_scroll_used_joined`, `join_raid_from_tower`; `dungeon_joined`,
+  `dungeon_scroll_used_joined`, `dungeon_join_from_tower`). An event's opening
+  announcement (`raid_start*`, `dungeon_spawned`, `dungeon_available_code`) starts a
+  new set, keeping joins of the last 15 s: a scroll user's reply comes just before
+  the announcement.
+- Any auto join message (`raid_auto_joined`, `*_auto_joined_count`, or a reply to
+  the one player: `auto_raid_joined`, `autojoin_raid_joined_counter`, ...) runs one
+  fresh `players` query through `RFChannel.get_players(fresh=True)`. Auto joiners are
+  the players in the event (`inraid` / `indungeon`) not in the hand-join set, which
+  they then join, so a second message in one event can't count them twice. The game
+  sets `indungeon` only when the dungeon starts, so a dungeon's query waits for that
+  (`RFChannel.wait_for_dungeon_start`). Hand-join replies get 2 s to arrive after
+  the query.
+- The announced count (names listed, `playerCount`, 1 for a reply) is a check: more
+  found than announced records nothing and logs a warning, fewer records those
+  found. An auto join message more than 3 minutes after a start the bot saw (or with
+  none, after the bot started mid-event) records nothing.
+
+Each joiner is a row in `autojoin_refunds` (`AutoJoinRefund`), with the Twitch ID
+from `Character.twitch_id`, or only the character ID until a claim resolves it.
+
+**Claiming** (`bot/cogs/autojoin_refund.py`): `!autorefund` (Twitch only) or the
+*Claim auto join refund* reward claims in the town the player is in; refunds from
+every town pool. `!autorefund balance` shows the unclaimed total and what a claim
+now would pay. `autojoinrefund.claim`, under the user's `credit_locks` lock:
+
+- A player gets at most 50,000,000 coins in any 12 hours (`autojoin_refund_claims`,
+  `AutoJoinRefundClaim`). The oldest unclaimed refunds that fit are paid, stopping at
+  the first that doesn't fit; a refund is never split.
+- `send_coins` pays them. Only after the coins arrive are the claim saved and the
+  rows marked. A partial send marks the rows its coins cover. Nothing to claim, not
+  in game, short stock or a failed send cancels a redeem (points back).
+- The reply: `Sent 50,000,000 coins. You can claim 12,500,000 more after 21:30 UTC`.
+  The amount is min(unclaimed, 50M), the time the earliest at which enough of the
+  window's claims turn 12 hours old (rounded up to the minute).
+- `autojoin_refund_daily_limit` in `channels.json` caps what one town pays out in
+  24 hours, to protect its stock (0, the default, is no limit).
+
+Claimed rows and claims older than 30 days are purged hourly; unclaimed rows stay.
 
 ## The `!control` translation layer
 

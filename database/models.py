@@ -350,6 +350,44 @@ class LootRecord(Base):
     found_at = Column(DateTime, nullable=False)
 
 
+
+class AutoJoinRefund(Base):
+    """The coins one raid or dungeon auto join cost a player, to claim back (bot/autojoinrefund.py).
+
+    `twitch_id` is None until the character's Twitch ID is known (filled at claim).
+    `claim_id` is the `autojoin_refund_claims` row that paid it, None while unclaimed.
+    `timestamp` is naive UTC. Claimed rows are kept 30 days, unclaimed ones until claimed.
+    """
+    __tablename__ = 'autojoin_refunds'
+    __table_args__ = (
+        Index('ix_autojoin_refunds_user_claim', 'twitch_id', 'claim_id'),
+        Index('ix_autojoin_refunds_char', 'char_id'),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    twitch_id = Column(String, nullable=True)
+    char_id = Column(String, nullable=False)
+    channel_id = Column(String, nullable=False)
+    kind = Column(String, nullable=False)  # raid or dungeon
+    coins = Column(Integer, nullable=False)
+    timestamp = Column(DateTime, nullable=False)
+    claim_id = Column(Integer, nullable=True)
+
+
+class AutoJoinRefundClaim(Base):
+    """Coins paid out for auto join refunds, for the 12-hour per-player limit. Naive UTC. Kept 30 days."""
+    __tablename__ = 'autojoin_refund_claims'
+    __table_args__ = (
+        Index('ix_autojoin_refund_claims_user_time', 'twitch_id', 'timestamp'),
+        Index('ix_autojoin_refund_claims_channel_time', 'channel_id', 'timestamp'),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    twitch_id = Column(String, nullable=False)
+    channel_id = Column(String, nullable=False)
+    coins = Column(Integer, nullable=False)
+    timestamp = Column(DateTime, nullable=False)
+
 async def create_all_tables():
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)

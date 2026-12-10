@@ -23,6 +23,8 @@ from .messageprocessor import RavenMessage, MessageMetadata
 from .ravenfallloc import RavenfallLocalization, TranslatedString, decode_obscured, round_skill_bonuses, FSTRINGS
 from .chatbursts import ChatBursts, BurstEntry, NAME_ARGS, ARRIVALS, DROPS
 from .lootlog import ANNOUNCEMENT_SOURCES, ONE_PLAYER_KEYS, LootRecorder
+from . import autojoinrefund
+from .autojoinrefund import AutoJoinTracker
 from .ravenbotfallback import RavenBotChatFallback
 from .ravenfall import Character as GameCharacter
 from . import eventinfo
@@ -160,6 +162,8 @@ class RFChannel:
             - sandboxie_box (str, optional): Sandboxie box name. Defaults to ''
             - ravenfall_start_script (str, optional): Path to Ravenfall start script. Defaults to ''
             - clan_name (str, optional): The clan a failed !clan join points to. Defaults to 'hexahedrons'
+            - autojoin_refunds (bool, optional): Whether to refund auto join costs. Defaults to False
+            - autojoin_refund_daily_limit (int, optional): Most refund coins paid out per 24 hours, 0 for no limit
     """
 
     # The stream's tower climb, a row of the `tower` table (v0.9.8.3a), read
@@ -212,6 +216,8 @@ class RFChannel:
         self.restart_timeout: int = config.restart_timeout
         self.town_level_notifications: bool = config.town_level_notifications
         self.clan_name: str = config.clan_name
+        self.autojoin_refunds: bool = config.autojoin_refunds
+        self.autojoin_refund_daily_limit: int = config.autojoin_refund_daily_limit
 
         # Correlation ids of observes and !big/!small aimed at a name, whose not_playing reply is wrong
         self.named_observes: deque[str] = deque(maxlen=50)
@@ -278,6 +284,11 @@ class RFChannel:
         # The loot log (bot/lootlog.py): drop bursts and one-player loot messages
         self.loot = LootRecorder(self.channel_id, is_gate=lambda: self.event_info.gate is not None)
         self.chat_bursts = ChatBursts(self.send_burst_line, town=self.channel_name, on_drops=self.loot.on_drops)
+        # Auto join refunds (bot/autojoinrefund.py), in towns that have them on
+        self.autojoin: AutoJoinTracker | None = AutoJoinTracker(
+            self.channel_id, lambda: self.get_players(fresh=True), self.wait_for_dungeon_start,
+            town=self.channel_name,
+        ) if self.autojoin_refunds else None
         
         self.update_events_routine_first_iteration = True
         self.scroll_queue: deque[QueuedScroll] = deque()
@@ -645,6 +656,8 @@ class RFChannel:
                 logger.exception(f"{self.channel_name}: could not read event message {message['Format']!r}")
         if match is not None and (key in ANNOUNCEMENT_SOURCES or key in ONE_PLAYER_KEYS):
             self._record_loot(message, match, key)
+        if match is not None and key in autojoinrefund.TRACKED_KEYS:
+            self._track_autojoin(message, match, key)
         message_args = message['Args']
         additional_args = {}
         translation_key = None
@@ -796,6 +809,32 @@ class RFChannel:
             recipient=(recipient.get('PlatformUserName') or '') if is_twitch else '',
             user_id=str(recipient.get('PlatformId') or '') or None if is_twitch else None,
         )
+
+    def _track_autojoin(self, message: RavenfallMessage, match, key: str):
+        """Hand an event start, a hand join or an auto join message to the auto join tracker. Never blocks."""
+        tracker: AutoJoinTracker | None = getattr(self, "autojoin", None)
+        if tracker is None:
+            return
+        args = {}
+        if key in autojoinrefund.AUTOJOIN_KEYS:
+            try:
+                args = match.extract_args(message['Format'], list(message['Args'] or []))
+            except Exception:
+                logger.warning(f"{self.channel_name}: could not read {message['Format']!r}", exc_info=True)
+                return
+        recipient = message['Recipent']
+        char_id = recipient.get('CharacterId') if (recipient.get('Platform') or '').lower() != 'system' else None
+        tracker.on_message(key, args, char_id=str(char_id) if char_id else None)
+
+    async def wait_for_dungeon_start(self, kind: str = autojoinrefund.DUNGEON, timeout: float = 15 * 60) -> bool:
+        """Wait until the town's dungeon has started (its players are `indungeon` from then). False if it didn't."""
+        started = (RFChannelSubEvent.DUNGEON_STARTED, RFChannelSubEvent.DUNGEON_BOSS)
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if self.sub_event in started:
+                return True
+            await asyncio.sleep(1)
+        return False
 
     async def send_burst_line(self, text: str):
         await self.send_chat_message(text, ignore_error=True)

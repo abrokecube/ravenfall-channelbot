@@ -221,12 +221,22 @@ class Channels(unittest.TestCase):
         self.assertIsNone(config.ravenfall_loc_strings_path)
         self.assertEqual(config.command_prefix, "!")
         self.assertEqual(config.clan_name, "hexahedrons")
+        self.assertIs(config.autojoin_refunds, False)
+        self.assertEqual(config.autojoin_refund_daily_limit, 0)
 
     def test_clan_name(self):
         config = ChannelConfig.from_dict({
             "channel_id": "1", "channel_name": "town", "rf_query_url": "http://a", "clan_name": "cubes",
         })
         self.assertEqual(config.clan_name, "cubes")
+
+    def test_autojoin_refunds(self):
+        config = ChannelConfig.from_dict({
+            "channel_id": "1", "channel_name": "town", "rf_query_url": "http://a",
+            "autojoin_refunds": True, "autojoin_refund_daily_limit": 5000000,
+        })
+        self.assertIs(config.autojoin_refunds, True)
+        self.assertEqual(config.autojoin_refund_daily_limit, 5_000_000)
 
     def test_missing_required_key(self):
         with self.assertRaises(KeyError):

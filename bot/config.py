@@ -412,6 +412,10 @@ class ChannelConfig:
     command_prefix: str = "!"
     resend_dropped_ravenbot_messages: bool = True
     clan_name: str = "hexahedrons"
+    # Refund the coins auto joining raids and dungeons costs (bot/autojoinrefund.py)
+    autojoin_refunds: bool = False
+    # Most auto join refund coins this town pays out in any 24 hours; 0 for no limit
+    autojoin_refund_daily_limit: int = 0
 
     @classmethod
     def from_dict(cls, raw: Mapping[str, Any]) -> ChannelConfig:
@@ -443,6 +447,9 @@ class ChannelConfig:
             resend_dropped_ravenbot_messages=bool(raw.get(
                 "resend_dropped_ravenbot_messages", defaults.resend_dropped_ravenbot_messages)),
             clan_name=raw.get("clan_name", defaults.clan_name),
+            autojoin_refunds=bool(raw.get("autojoin_refunds", defaults.autojoin_refunds)),
+            autojoin_refund_daily_limit=int(raw.get(
+                "autojoin_refund_daily_limit", defaults.autojoin_refund_daily_limit)),
         )
 
 
