@@ -92,6 +92,7 @@ class BurstEntry:
     text: str  # the message as it would go out alone, names unpinged
     recipient: str = ""  # the player a reply is for; empty for announcements
     raw: str = ""  # the game's text, for messages that come with no arguments (item drops)
+    at: float = field(default_factory=time.monotonic)  # when the bot got it
 
 
 @dataclass
@@ -360,8 +361,12 @@ class ChatBursts:
         drop_quiet: float = DROP_QUIET_SECONDS,
         drop_quiet_with_header: float = DROP_QUIET_WITH_HEADER,
         drop_max_hold: float = DROP_MAX_HOLD_SECONDS,
+        on_drops: Optional[Callable[[List[BurstEntry]], None]] = None,
     ):
         self.send = send
+        # Called once with each drop burst, before it goes to chat, even when its line is silenced
+        # (the loot log, bot/lootlog.py). It must not block.
+        self.on_drops = on_drops
         self.town = town
         self.quiet = quiet
         self.max_hold = max_hold
@@ -468,6 +473,11 @@ class ChatBursts:
     async def send_burst(self, group: str, entries: List[BurstEntry]):
         if not entries:
             return
+        if group == DROPS and self.on_drops is not None:
+            try:
+                self.on_drops(entries)
+            except Exception:
+                logger.exception(f"{self.town}: could not record the item drops")
         if len(entries) == 1 and (group in PASSTHROUGH_ALONE or group.startswith(REPEAT_PREFIX)):
             await self._send_lines(entries[0].text)
             return

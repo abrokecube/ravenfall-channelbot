@@ -328,6 +328,8 @@ async def run():
     await event_manager.add_cog(RedeemRFCog)
     from bot.cogs.exchange import ExchangeCog
     await event_manager.add_cog(ExchangeCog)
+    from bot.cogs.loot import LootCog
+    await event_manager.add_cog(LootCog)
     from bot.cogs.control import ControlCog
     await event_manager.add_cog(ControlCog)
     from bot.cogs.ai_help import AiHelpCog

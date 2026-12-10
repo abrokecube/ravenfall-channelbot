@@ -22,6 +22,7 @@ from .multichat_command import send_multichat_command, get_scroll_counts
 from .messageprocessor import RavenMessage, MessageMetadata
 from .ravenfallloc import RavenfallLocalization, decode_obscured, round_skill_bonuses, FSTRINGS
 from .chatbursts import ChatBursts, BurstEntry, NAME_ARGS, ARRIVALS, DROPS
+from .lootlog import ANNOUNCEMENT_SOURCES, ONE_PLAYER_KEYS, LootRecorder
 from .ravenbotfallback import RavenBotChatFallback
 from .ravenfall import Character as GameCharacter
 from . import eventinfo
@@ -271,7 +272,9 @@ class RFChannel:
 
         self.middleman_connection_status: middleman.ConnectionStatus = middleman.ConnectionStatus()
         
-        self.chat_bursts = ChatBursts(self.send_burst_line, town=self.channel_name)
+        # The loot log (bot/lootlog.py): drop bursts and one-player loot messages
+        self.loot = LootRecorder(self.channel_id, is_gate=lambda: self.event_info.gate is not None)
+        self.chat_bursts = ChatBursts(self.send_burst_line, town=self.channel_name, on_drops=self.loot.on_drops)
         
         self.update_events_routine_first_iteration = True
         self.scroll_queue: deque[QueuedScroll] = deque()
@@ -503,6 +506,9 @@ class RFChannel:
             await self.fetch_training(message['Sender']['Username'])
         elif message['Identifier'] == 'inspect':
             return None
+        elif message['Identifier'] == 'get_loot':
+            # The bot answers !loot from its loot log (bot/cogs/loot.py); the game never sees it
+            return None
         elif message['Identifier'] == 'set_player_scale':
             sender = message['Sender']
             if not (sender.get('IsModerator') or sender.get('IsBroadcaster')):
@@ -603,6 +609,8 @@ class RFChannel:
                 self.event_info.update(key, match.extract_args(message['Format'], message['Args']))
             except Exception:
                 logger.exception(f"{self.channel_name}: could not read event message {message['Format']!r}")
+        if match is not None and (key in ANNOUNCEMENT_SOURCES or key in ONE_PLAYER_KEYS):
+            self._record_loot(message, match, key)
         message_args = message['Args']
         additional_args = {}
         translation_key = None
@@ -727,8 +735,33 @@ class RFChannel:
     def _bursts(self) -> ChatBursts:
         bursts = getattr(self, "chat_bursts", None)
         if bursts is None:
-            bursts = self.chat_bursts = ChatBursts(self.send_burst_line, town=getattr(self, "channel_name", ""))
+            loot = getattr(self, "loot", None)
+            bursts = self.chat_bursts = ChatBursts(
+                self.send_burst_line, town=getattr(self, "channel_name", ""),
+                on_drops=loot.on_drops if loot is not None else None,
+            )
         return bursts
+
+    def _record_loot(self, message: RavenfallMessage, match, key: str):
+        """Hand a loot announcement or a one-player loot message to the loot log. Never blocks."""
+        loot: LootRecorder | None = getattr(self, "loot", None)
+        if loot is None:
+            return
+        if key in ANNOUNCEMENT_SOURCES:
+            loot.announcement(key)
+            return
+        try:
+            args = match.extract_args(message['Format'], list(message['Args'] or []))
+        except Exception:
+            logger.warning(f"{self.channel_name}: could not read the loot in {message['Format']!r}", exc_info=True)
+            return
+        recipient = message['Recipent']
+        is_twitch = (recipient.get('Platform') or '').lower() == 'twitch'
+        loot.on_message(
+            key, args,
+            recipient=(recipient.get('PlatformUserName') or '') if is_twitch else '',
+            user_id=str(recipient.get('PlatformId') or '') or None if is_twitch else None,
+        )
 
     async def send_burst_line(self, text: str):
         await self.send_chat_message(text, ignore_error=True)

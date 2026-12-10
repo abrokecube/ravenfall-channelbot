@@ -327,6 +327,29 @@ class AiHelpMemory(Base):
     expires_at = Column(DateTime, nullable=True, index=True)
 
 
+class LootRecord(Base):
+    """One player's loot from one event, as announced in chat (bot/lootlog.py). Kept 30 days.
+
+    `player_name` is lowercase, `found_at` naive UTC. Rows from one drop burst share `event_id`.
+    """
+    __tablename__ = 'loot_records'
+    __table_args__ = (
+        Index('ix_loot_records_player_time', 'player_name', 'found_at'),
+        Index('ix_loot_records_item_time', 'item_name', 'found_at'),
+        Index('ix_loot_records_time', 'found_at'),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    channel_id = Column(String, nullable=False)
+    event_id = Column(String, nullable=False)
+    source = Column(String, nullable=False)
+    player_name = Column(String, nullable=False)
+    user_id = Column(String, nullable=True)
+    item_name = Column(String, nullable=False)
+    amount = Column(Integer, nullable=False, default=1)
+    found_at = Column(DateTime, nullable=False)
+
+
 async def create_all_tables():
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)

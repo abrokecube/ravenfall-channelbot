@@ -4,7 +4,7 @@ from collections import deque
 from unittest import mock
 
 from bot import chatbursts
-from bot.chatbursts import CHAT_LIMIT, ChatBursts, chat_length
+from bot.chatbursts import CHAT_LIMIT, BurstEntry, ChatBursts, chat_length
 from bot.ravenfallchannel import RFChannel
 from shared_loc import shared_localization
 from tests.async_case import AsyncTestCase
@@ -256,6 +256,57 @@ class Bursts(AsyncTestCase):
         town.chat_bursts.cancel()
         await asyncio.sleep(0.1)
         self.assertEqual(self.sent, [])
+
+
+class DropCallback(AsyncTestCase):
+    def entries(self, *raws):
+        return [BurstEntry(key="item_drops", args={}, text="", raw=r) for r in raws]
+
+    async def test_on_drops_runs_once_per_burst(self):
+        seen, sent = [], []
+
+        async def send(text):
+            sent.append(text)
+
+        bursts = ChatBursts(send, drop_quiet=0.05, on_drops=lambda entries: seen.append(list(entries)))
+        for e in self.entries("Ruby was found by aaa.", "Emerald was found by bbb."):
+            bursts.add("drops", e)
+        bursts.add("eggs", self.entries("x")[0])
+        await asyncio.sleep(0.3)
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(len(seen[0]), 2)
+        self.assertEqual(len(sent), 1)  # the drops line; a lone egg with no text sends nothing
+
+    async def test_on_drops_runs_when_the_line_is_silenced(self):
+        seen, sent = [], []
+
+        async def send(text):
+            sent.append(text)
+
+        bursts = ChatBursts(send, on_drops=lambda entries: seen.append(entries))
+        with mock.patch.object(bursts, "combine", return_value=chatbursts.Combined("", "", "", "")):
+            await bursts.send_burst("drops", self.entries("Ruby was found by aaa."))
+        self.assertEqual((len(seen), sent), (1, []))
+
+    async def test_on_drops_runs_from_flush(self):
+        seen = []
+        bursts = ChatBursts(mock.AsyncMock(), drop_quiet=60, on_drops=lambda entries: seen.append(entries))
+        bursts.add("drops", self.entries("Ruby was found by aaa.")[0])
+        await bursts.flush()
+        self.assertEqual(len(seen), 1)
+
+    async def test_a_failing_callback_does_not_stop_the_line(self):
+        sent = []
+
+        async def send(text):
+            sent.append(text)
+
+        def boom(entries):
+            raise RuntimeError("no")
+
+        bursts = ChatBursts(send, on_drops=boom)
+        await bursts.send_burst("drops", self.entries("Ruby was found by aaa."))
+        self.assertEqual(len(sent), 1)
 
 
 if __name__ == "__main__":
