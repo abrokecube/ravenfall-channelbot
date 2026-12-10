@@ -251,10 +251,11 @@ class SafeEvalTests(unittest.TestCase):
             "math.__dict__",
             "x",
             "(y := 3)",
-            "[1] * 10",
+            "[1] * 200000",
             "sum(range(3), start=1)",
             "import os",
-            "import random as r",
+            "import random as math",
+            "import os as o",
             "from math import *",
             "math = 1",
             "_x = 1",
@@ -327,7 +328,7 @@ class SafeEvalDataTests(unittest.TestCase):
         self.assertEqual(self.ev("{k: v * 2 for k, v in dict([['a', 1], ['b', 2]]).items()}"), {"a": 2, "b": 4})
         self.assertEqual(self.ev("{'a': {'b': [5, 6]}}['a']['b'][1]"), 6)
         self.assertEqual(self.ev("[None, True, False]"), [None, True, False])
-        self.refused("{'a': 1}['b']", "{[1]: 2}", "{**{'a': 1}}", "{1: 2}[[1]]", "[1] in 5", "1 in 'abc'")
+        self.refused("{'a': 1}['b']", "{[[1]]: 2}", "{**{'a': 1}}", "{1: 2}[[1]]", "[1] in 5", "1 in 'abc'")
 
     def test_dicts_count_against_size_limits(self):
         self.refused(
@@ -370,7 +371,7 @@ class SafeEvalDataTests(unittest.TestCase):
                 self.assertEqual(self.ev(expr), expected)
 
     def test_builtin_misuse_is_refused(self):
-        self.refused("zip(1, 2)", "set([[1]])", "dict([1, 2])", "divmod(1, 0)", "enumerate(5)", "map(1, [1])",
+        self.refused("zip(1, 2)", "set([[[1]]])", "dict([1, 2])", "divmod(1, 0)", "enumerate(5)", "map(1, [1])",
                      "len(5)", "any(3)")
 
     def test_lambdas_with_sorted_min_max_filter_map(self):
@@ -587,7 +588,7 @@ class SafeEvalDataTests(unittest.TestCase):
             self.assertIn("f'", tool.description)
             self.assertIn("def/return", tool.description)
             self.assertIn("game", tool.description)
-            self.assertIn("60 seconds", tool.description)
+            self.assertIn("15 seconds", tool.description)
             self.assertLess(len(tool.description), 4500)
 
     def test_misc_errors_are_math_errors(self):
@@ -950,8 +951,8 @@ class ScriptModuleTests(unittest.TestCase):
         self.assertEqual(safe_eval("{'a': 1, 'b': 3}.most_common()"), [["b", 3], ["a", 1]])
         self.assertEqual(safe_eval("collections.Counter({'a': 2, 'b': 5})"), {"b": 5, "a": 2})
         self.assertEqual(safe_eval("collections.Counter()"), {})
-        for expr in ("collections.Counter([[1]])", "collections.Counter({'a': 'x'})", "collections.deque([1])",
-                     "collections.defaultdict(list)"):
+        for expr in ("collections.Counter([[[1]]])", "collections.Counter({'a': 'x'})", "collections.deque([1])",
+                     "collections.defaultdict(5)"):
             with self.subTest(expr=expr), self.assertRaises(MathError):
                 safe_eval(expr)
 

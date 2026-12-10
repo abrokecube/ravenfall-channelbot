@@ -10,10 +10,18 @@ The bot runs scripts in worker processes (`worker.py`) with a wall-clock limit o
 Statements: expressions, `=` (names, tuple unpacking, `d[k]`, `xs[i]`), `+=` and the
 other augmented operators, `if`/`elif`/`else`, `for`/`while` (with `else`),
 `break`/`continue`/`pass`, `def`/`return`, `lambda`, `try`/`except`/`else`/`finally`,
-`raise`, `assert`, `del`, and no-op imports of the modules below.
+`raise`, `assert`, `del`, and imports of the modules below (`import m as n` and
+`from m import f as g` bind names; a plain `import m` changes nothing).
 Refused: `class`, `with`, `global`/`nonlocal`, `yield`, `async`, decorators, walrus,
 `*args`/`**kwargs`, names starting with `_`, and every attribute that isn't an
-allowlisted module function or method.
+allowlisted module function, method, or `datetime` field.
+
+Python idioms that work although the values are plain: sets are lists, so `-`, `|`, `&`
+and `^` on two lists are set operations; `True`/`False` count as 1/0 in arithmetic; a
+list repeats with `*` up to the list limit; a list (or tuple) of scalars is a dict key
+(`d[(town, skill)]`); `dict(name=...)` takes keywords; `collections.defaultdict`; and a
+small `datetime` module (`datetime`, `date`, `timedelta`, `timezone`) whose local time
+is UTC and which reads no files or time zones.
 
 `except` only catches the script's own errors (`KeyError`, `ValueError`, ...). The
 sandbox's limits and refusals raise `ScriptError`, which no `except` can catch.
@@ -38,7 +46,7 @@ import string
 import textwrap
 import time as _time
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable
 
 
@@ -162,8 +170,10 @@ _MATH_NAMES = frozenset({
     "comb", "perm", "factorial", "pow", "degrees", "radians", "copysign", "fmod", "isclose",
 })
 _RESULT_NAME = re.compile(r"r[1-9][0-9]{0,5}")
-# An f-string format spec: [[fill]align][sign][,|_][width][.precision][type]
-_FORMAT_SPEC = re.compile(r"(?:.?[<>^=])?[+\- ]?[,_]?([0-9]{1,3})?(?:\.([0-9]{1,2}))?[feEgd%s]?", re.DOTALL)
+# An f-string format spec, in Python's order: [[fill]align][sign][z][#][0][width][,|_][.precision][type]
+_FORMAT_SPEC = re.compile(
+    r"(?:.?[<>^=])?[+\- ]?z?#?0?([0-9]{1,3})?[,_]?(?:\.([0-9]{1,2}))?[feEgd%s]?", re.DOTALL,
+)
 _SCALARS = (str, int, float, bool, type(None))
 _TYPE_NAMES = {"int": int, "float": float, "str": str, "list": list, "dict": dict, "bool": bool}
 
@@ -228,10 +238,100 @@ class _Function:
 _CALLABLES = (_Builtin, _Function)
 
 
+class _Module:
+    """A module bound to a new name (`import statistics as st`)."""
+
+    __slots__ = ("name",)
+
+    def __init__(self, name: str):
+        self.name = name
+
+    def __repr__(self) -> str:
+        return f"<module {self.name}>"
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> "_Module":
+        return self
+
+
+class _TupleKey(tuple):
+    """A dict key or set item made from a list of scalars (`d[(town, skill)]`).
+
+    Tuples are lists everywhere else in a script, so a key equals (and sorts with) the
+    list it was made from: `[k for k in d if k == ('a', 1)]` finds it.
+    """
+
+    __slots__ = ()
+
+    def __eq__(self, other: object) -> bool:
+        return tuple.__eq__(self, tuple(other) if isinstance(other, list) else other)
+
+    def __ne__(self, other: object) -> bool:
+        equal = self.__eq__(other)
+        return equal if equal is NotImplemented else not equal
+
+    __hash__ = tuple.__hash__
+
+    def __lt__(self, other: object) -> bool:
+        return tuple.__lt__(self, tuple(other) if isinstance(other, list) else other)
+
+    def __le__(self, other: object) -> bool:
+        return tuple.__le__(self, tuple(other) if isinstance(other, list) else other)
+
+    def __gt__(self, other: object) -> bool:
+        return tuple.__gt__(self, tuple(other) if isinstance(other, list) else other)
+
+    def __ge__(self, other: object) -> bool:
+        return tuple.__ge__(self, tuple(other) if isinstance(other, list) else other)
+
+    def __copy__(self) -> "_TupleKey":
+        return self
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> "_TupleKey":
+        return self
+
+
+class _DefaultDict(dict):
+    """`collections.defaultdict`: reading a missing key with `d[k]` stores `factory()`."""
+
+    __slots__ = ("factory",)
+
+    def __copy__(self) -> "_DefaultDict":
+        out = _DefaultDict(self)
+        out.factory = self.factory
+        return out
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> "_DefaultDict":
+        out = _DefaultDict(copy.deepcopy(dict(self), memo))
+        out.factory = self.factory
+        return out
+
+
+# datetime values a script may hold. All are immutable and small.
+_TEMPORAL = (datetime, date, timedelta, timezone)
+
+
 def _number(value: Any) -> Any:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise _err("TypeError", "Arithmetic only works on numbers")
+    """A number for arithmetic; True and False count as 1 and 0, as in Python."""
+    if isinstance(value, bool):
+        return int(value)
+    if not isinstance(value, (int, float)):
+        raise _err("TypeError", f"Arithmetic only works on numbers, not {_type_name(value)}")
     return value
+
+
+def _type_name(value: Any) -> str:
+    """The script-facing name of a value's type, for error messages."""
+    if value is None:
+        return "None"
+    if isinstance(value, _CALLABLES):
+        return "a function"
+    for name, kind in (
+        ("a string", str), ("a list", (list, tuple)), ("a dict", dict), ("a datetime", datetime),
+        ("a date", date), ("a timedelta", timedelta), ("a timezone", timezone), ("a module", _Module),
+    ):
+        if isinstance(value, kind):
+            return name
+    return type(value).__name__
 
 
 def _int(value: Any, what: str = "Expected an integer") -> int:
@@ -271,7 +371,7 @@ def _weight(value: Any) -> int:
     while stack:
         item = stack.pop()
         total += 1
-        if isinstance(item, list):
+        if isinstance(item, (list, tuple)):
             stack.extend(item)
         elif isinstance(item, dict):
             stack.extend(item.keys())
@@ -296,17 +396,33 @@ def _iter(value: Any) -> list[Any]:
     raise _err("TypeError", "Expected a list, string or dict")
 
 
+MAX_KEY_ITEMS = 64
+
+
 def _key(value: Any) -> Any:
-    if not isinstance(value, _SCALARS):
-        raise _err("TypeError", "Dict keys must be strings or numbers")
-    return value
+    """A value usable as a dict key or set item: a scalar, a datetime value, or a list or
+    tuple of up to `MAX_KEY_ITEMS` scalars, which becomes a `_TupleKey`."""
+    if isinstance(value, _SCALARS) or isinstance(value, _TEMPORAL):
+        return value
+    if isinstance(value, _TupleKey):
+        return value
+    if (
+        isinstance(value, (list, tuple))
+        and len(value) <= MAX_KEY_ITEMS
+        and all(isinstance(v, _SCALARS) for v in value)
+    ):
+        return _TupleKey(value)
+    raise _err(
+        "TypeError",
+        f"Dict keys and set items must be strings, numbers, or tuples of up to {MAX_KEY_ITEMS} of those",
+    )
 
 
 def _norm(value: Any) -> Any:
     """Checks that a builtin returned a plain value; tuples become lists."""
     if isinstance(value, tuple):
         return [_norm(v) for v in value]
-    if not isinstance(value, (*_SCALARS, list, dict, *_CALLABLES)):
+    if not isinstance(value, (*_SCALARS, *_TEMPORAL, list, dict, *_CALLABLES)):
         raise ScriptError("That function returned something not allowed")
     return value
 
@@ -434,21 +550,36 @@ def _set(xs: Any = ()) -> list[Any]:
     return list(dict.fromkeys(_key(x) for x in _iter(xs)))
 
 
-def _dict(xs: Any = None) -> dict[Any, Any]:
-    if xs is None:
-        return {}
-    if isinstance(xs, dict):
-        return dict(xs)
+def _dict(*args: Any, **kwargs: Any) -> dict[Any, Any]:
+    """`dict()`, `dict(d)`, `dict(pairs)` and `dict(name=value, ...)`, or a mapping or pairs
+    plus keywords. Keywords are any names, so the function takes no named parameters."""
+    if len(args) > 1:
+        raise _err("TypeError", "dict() takes at most one positional argument")
+    xs = args[0] if args else None
     out: dict[Any, Any] = {}
-    for pair in _seq(xs):
-        if not isinstance(pair, (list, tuple)) or len(pair) != 2:
-            raise _err("TypeError", "dict() takes a list of [key, value] pairs")
-        out[_key(pair[0])] = pair[1]
+    if isinstance(xs, dict):
+        out = dict(xs)
+    elif xs is not None:
+        for pair in _seq(xs):
+            if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+                raise _err("TypeError", "dict() takes a list of [key, value] pairs")
+            out[_key(pair[0])] = pair[1]
+    out.update(kwargs)
     return out
 
 
+def _fromkeys(xs: Any, value: Any = None) -> dict[Any, Any]:
+    """`dict.fromkeys(xs, value)`: every item of `xs` mapped to the same `value`."""
+    return {_key(x): value for x in _iter(xs)}
+
+
 def _sum(xs: Any, start: Any = 0) -> Any:
-    return sum(_seq(xs), _number(start))
+    items = _seq(xs)
+    if isinstance(start, timedelta):
+        if not all(isinstance(x, timedelta) for x in items):
+            raise _err("TypeError", "sum() with a timedelta start takes a list of timedeltas")
+        return sum(items, start)
+    return sum((_number(x) for x in items), _number(start))
 
 
 def _len(x: Any) -> int:
@@ -457,7 +588,7 @@ def _len(x: Any) -> int:
     return len(x)
 
 
-def _to_int(x: Any, base: Any = _MISSING) -> int:
+def _to_int(x: Any = 0, base: Any = _MISSING) -> int:
     if isinstance(x, str):
         if len(x) > 1000:
             raise ScriptError("String too long to convert")
@@ -469,7 +600,7 @@ def _to_int(x: Any, base: Any = _MISSING) -> int:
     return int(_number(x))
 
 
-def _to_float(x: Any) -> float:
+def _to_float(x: Any = 0.0) -> float:
     if isinstance(x, str):
         if len(x) > 1000:
             raise ScriptError("String too long to convert")
@@ -515,6 +646,8 @@ def _isinstance(value: Any, kind: Any) -> bool:
         if not isinstance(k, _Builtin) or k.name not in _TYPE_NAMES:
             raise _err("TypeError", "isinstance() takes int, float, str, list, dict or bool")
         types.append(_TYPE_NAMES[k.name])
+        if k.name == "list":
+            types.append(tuple)
     if isinstance(value, bool) and bool not in types:
         return False
     return isinstance(value, tuple(types))
@@ -544,9 +677,14 @@ def _type(x: Any) -> Any:
         return "NoneType"
     if isinstance(x, _CALLABLES):
         return "function"
+    if isinstance(x, _Module):
+        return "module"
     for name, kind in (("bool", bool), ("int", int), ("float", float), ("str", str), ("list", (list, tuple)), ("dict", dict)):
         if isinstance(x, kind):
             return _BUILTINS[name]
+    for name, kind in (("datetime", datetime), ("date", date), ("timedelta", timedelta), ("timezone", timezone)):
+        if isinstance(x, kind):
+            return _MODULES["datetime"][name]
     raise _err("TypeError", "Unknown value type")
 
 
@@ -603,7 +741,7 @@ def _table(rows: Any, headers: Any = None) -> str:
 
 
 _FUNCS: dict[str, Callable[..., Any]] = {
-    "abs": lambda x: abs(_number(x)),
+    "abs": lambda x: abs(x) if isinstance(x, timedelta) else abs(_number(x)),
     "round": _round,
     "min": _minmax(min),
     "max": _minmax(max),
@@ -636,7 +774,10 @@ _FUNCS: dict[str, Callable[..., Any]] = {
     "type": _type,
     "table": _table,
 }
+# A builtin whose keywords include this takes any keyword argument (no name can be "*").
+_ANY_KEYWORD = "*"
 _FUNC_KEYWORDS: dict[str, frozenset[str]] = {
+    "dict": frozenset({_ANY_KEYWORD}),
     "table": frozenset({"headers"}),
     "sorted": frozenset({"key", "reverse"}),
     "min": frozenset({"key", "default"}),
@@ -976,6 +1117,148 @@ def _pairwise(xs: Any) -> list[Any]:
     return _materialize(itertools.pairwise(_iter(xs)))
 
 
+def _combinations_with_replacement(xs: Any, r: Any) -> list[Any]:
+    return _materialize(itertools.combinations_with_replacement(_iter(xs), _int(r)))
+
+
+def _defaultdict(factory: Any = None, xs: Any = None) -> _DefaultDict:
+    """`collections.defaultdict(factory)`, e.g. `defaultdict(list)` or `defaultdict(lambda: 0)`."""
+    if factory is not None:
+        __ = _callable(factory, "defaultdict() takes a function such as list, int or a lambda")
+    out = _DefaultDict(_dict(xs) if xs is not None else {})
+    out.factory = factory
+    return out
+
+
+# datetime: a safe subset over the real (immutable, pure) datetime classes. The sandbox's
+# local time is UTC: naive values are UTC, and nothing reads the machine's time zone.
+
+MAX_TIME_TEXT = 200
+# strftime/strptime directives, with no flags or widths (glibc would honour `%999999Y`)
+_STRFTIME = re.compile(r"(?:[^%]|%[aAbBcdfGHIjmMpSuUVwWxXyYzZ%])*", re.DOTALL)
+
+
+def _time_format(fmt: Any) -> str:
+    fmt = _str_arg(fmt)
+    if len(fmt) > MAX_TIME_TEXT or not _STRFTIME.fullmatch(fmt):
+        raise ScriptError(
+            f"Time format {fmt[:40]!r} is not allowed: use plain % codes such as %Y-%m-%d %H:%M:%S, "
+            f"%a %b %d, %I:%M %p (no flags or widths, at most {MAX_TIME_TEXT} characters)"
+        )
+    return fmt
+
+
+def _tz(value: Any) -> timezone | None:
+    if value is not None and not isinstance(value, timezone):
+        raise _err("TypeError", "tzinfo must be timezone.utc, timezone(timedelta(hours=...)) or None")
+    return value
+
+
+def _as_utc(value: datetime) -> datetime:
+    """An aware datetime: naive ones are UTC here."""
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value
+
+
+def _from_seconds(seconds: Any, tz: Any = None) -> datetime:
+    tz = _tz(tz)
+    try:
+        value = datetime.fromtimestamp(float(_number(seconds)), timezone.utc)
+    except (OverflowError, OSError, ValueError):
+        raise _err("ValueError", "Time out of range") from None
+    return value.replace(tzinfo=None) if tz is None else value.astimezone(tz)
+
+
+def _now(tz: Any = None) -> datetime:
+    return _from_seconds(_time.time(), tz)
+
+
+def _datetime_new(
+    year: Any, month: Any = 1, day: Any = 1, hour: Any = 0, minute: Any = 0, second: Any = 0,
+    microsecond: Any = 0, tzinfo: Any = None,
+) -> datetime:
+    parts = [_int(v, "datetime() takes integers") for v in (year, month, day, hour, minute, second, microsecond)]
+    return datetime(*parts, tzinfo=_tz(tzinfo))
+
+
+def _date_new(year: Any, month: Any, day: Any) -> date:
+    return date(*(_int(v, "date() takes integers") for v in (year, month, day)))
+
+
+def _timedelta_new(
+    days: Any = 0, seconds: Any = 0, microseconds: Any = 0, milliseconds: Any = 0, minutes: Any = 0,
+    hours: Any = 0, weeks: Any = 0,
+) -> timedelta:
+    parts = [_number(v) for v in (days, seconds, microseconds, milliseconds, minutes, hours, weeks)]
+    if not all(math.isfinite(v) for v in parts):
+        raise _err("ValueError", "timedelta() takes finite numbers")
+    return timedelta(*parts)
+
+
+def _timezone_new(offset: Any, name: Any = None) -> timezone:
+    if not isinstance(offset, timedelta):
+        raise _err("TypeError", "timezone() takes a timedelta, e.g. timezone(timedelta(hours=-6))")
+    if name is None:
+        return timezone(offset)
+    name = _str_arg(name)
+    if len(name) > 64:
+        raise _err("ValueError", "Time zone name too long")
+    return timezone(offset, name)
+
+
+def _iso_text(text: Any) -> str:
+    text = _str_arg(text).strip()
+    if len(text) > 64:
+        raise _err("ValueError", "Time string too long")
+    return text
+
+
+def _datetime_fromisoformat(text: Any) -> datetime:
+    return datetime.fromisoformat(_iso_text(text))
+
+
+def _date_fromisoformat(text: Any) -> date:
+    return date.fromisoformat(_iso_text(text))
+
+
+def _strptime(text: Any, fmt: Any) -> datetime:
+    text = _str_arg(text)
+    if len(text) > MAX_TIME_TEXT:
+        raise _err("ValueError", "Time string too long")
+    return datetime.strptime(text, _time_format(fmt))
+
+
+def _strftime(value: date, fmt: Any) -> str:
+    return value.strftime(_time_format(fmt))
+
+
+def _dt_timestamp(value: datetime) -> float:
+    return _as_utc(value).timestamp()
+
+
+def _dt_astimezone(value: datetime, tz: Any = None) -> datetime:
+    if tz is None:
+        raise _err("TypeError", "astimezone() needs a timezone here (local time is UTC)")
+    return _as_utc(value).astimezone(_tz(tz))
+
+
+_DATETIME_FIELDS = ("year", "month", "day", "hour", "minute", "second", "microsecond")
+
+
+def _dt_replace(value: date, **kwargs: Any) -> date:
+    for name, v in kwargs.items():
+        if name == "tzinfo":
+            __ = _tz(v)
+        else:
+            __ = _int(v, f"{name} must be an integer")
+    return value.replace(**kwargs)
+
+
+def _isoformat(value: date, sep: Any = "T", timespec: Any = "auto") -> str:
+    if isinstance(value, datetime):
+        return value.isoformat(_str_arg(sep), _str_arg(timespec))
+    return value.isoformat()
+
+
 # Game data, set by the bot (`set_game_data`) or sent to the worker when it starts.
 _GAME: dict[str, Any] = {"exp": None, "cumulative": None, "item_values": None}
 MAX_LEVEL = 999
@@ -1007,7 +1290,7 @@ def _game_table(name: str) -> Any:
 def _level(n: Any) -> int:
     n = _int(n, "Levels are integers")
     if not 1 <= n <= MAX_LEVEL:
-        raise _err("ValueError", f"Levels go from 1 to {MAX_LEVEL}")
+        raise _err("ValueError", f"Levels go from 1 to {MAX_LEVEL}, not {n}")
     return n
 
 
@@ -1026,7 +1309,7 @@ def _exp_between(a: Any, b: Any) -> int:
 def _exp_to_next(level: Any) -> int:
     level = _level(level)
     if level >= MAX_LEVEL:
-        raise _err("ValueError", f"Level {MAX_LEVEL} is the highest")
+        raise _err("ValueError", f"Level {MAX_LEVEL} is the highest, so it has no next level")
     return _game_table("exp")[level + 1]
 
 
@@ -1095,6 +1378,7 @@ _MODULES: dict[str, dict[str, _Builtin]] = {
             ("product", _product, frozenset({"repeat"})),
             ("chain", _chain, frozenset()),
             ("pairwise", _pairwise, frozenset()),
+            ("combinations_with_replacement", _combinations_with_replacement, frozenset()),
         )
     },
     "game": {
@@ -1107,7 +1391,20 @@ _MODULES: dict[str, dict[str, _Builtin]] = {
         )
     },
     "collections": {
-        name: _Builtin(f"collections.{name}", _counter) for name in ("Counter", "counter")
+        **{name: _Builtin(f"collections.{name}", _counter) for name in ("Counter", "counter")},
+        "defaultdict": _Builtin("collections.defaultdict", _defaultdict),
+        "OrderedDict": _Builtin("collections.OrderedDict", _dict, frozenset({_ANY_KEYWORD})),
+    },
+    "datetime": {
+        "datetime": _Builtin(
+            "datetime.datetime", _datetime_new, frozenset({*_DATETIME_FIELDS, "tzinfo"}),
+        ),
+        "date": _Builtin("datetime.date", _date_new, frozenset({"year", "month", "day"})),
+        "timedelta": _Builtin(
+            "datetime.timedelta", _timedelta_new,
+            frozenset({"days", "seconds", "microseconds", "milliseconds", "minutes", "hours", "weeks"}),
+        ),
+        "timezone": _Builtin("datetime.timezone", _timezone_new, frozenset({"name"})),
     },
     "re": {
         name: _Builtin(f"re.{name}", fn, kws) for name, fn, kws in (
@@ -1144,6 +1441,7 @@ _MODULES: dict[str, dict[str, _Builtin]] = {
 _MODULE_CONSTANTS: dict[str, dict[str, Any]] = {
     "math": {"pi": math.pi, "e": math.e, "tau": math.tau, "inf": math.inf},
     "game": {"max_level": MAX_LEVEL},
+    "datetime": {"UTC": timezone.utc, "MINYEAR": 1, "MAXYEAR": 9999},
     "re": dict(_RE_FLAGS),
 }
 _BUILTINS: dict[str, _Builtin] = {
@@ -1151,6 +1449,15 @@ _BUILTINS: dict[str, _Builtin] = {
     # Bare math names (`floor(x)`), as before; a builtin of the same name wins.
     **{name: b for name, b in _MODULES["math"].items() if name not in _FUNCS},
 }
+
+
+def _module_member(module: str, attr: str) -> Any:
+    if attr in _MODULE_CONSTANTS.get(module, {}):
+        return _MODULE_CONSTANTS[module][attr]
+    if attr in _MODULES[module]:
+        return _MODULES[module][attr]
+    hint = " (use datetime.datetime.now(), or `from datetime import datetime` first)" if module == "datetime" else ""
+    raise ScriptError(f"{module}.{attr} is not available{hint}")
 
 
 # Methods
@@ -1267,9 +1574,51 @@ def _setdefault(d: dict[Any, Any], k: Any, default: Any = None) -> Any:
     return value
 
 
-def _update(d: dict[Any, Any], other: Any) -> None:
-    d.update(_dict(other))
+def _update(d: dict[Any, Any], *args: Any, **kwargs: Any) -> None:
+    d.update(_dict(*args, **kwargs))
     _grown(d)
+
+
+def _set_op(op: type, a: list[Any], b: list[Any]) -> list[Any]:
+    """A set operation on two lists (sets are lists here): unique items, in first-seen order."""
+    left = list(dict.fromkeys(_key(x) for x in a))
+    right = dict.fromkeys(_key(x) for x in b)
+    if op is ast.Sub:
+        return [x for x in left if x not in right]
+    if op is ast.BitAnd:
+        return [x for x in left if x in right]
+    if op is ast.BitOr:
+        return list(dict.fromkeys([*left, *right]))
+    seen = dict.fromkeys(left)
+    return [x for x in left if x not in right] + [x for x in right if x not in seen]
+
+
+def _set_add(xs: list[Any], x: Any) -> None:
+    """`s.add(x)` on a set made with `set()`: appends `x` unless it's already there."""
+    x = _key(x)
+    if x not in xs:
+        _append(xs, x)
+
+
+def _set_discard(xs: list[Any], x: Any) -> None:
+    if _key(x) in xs:
+        xs.remove(x)
+
+
+def _set_method(op: type) -> Callable[..., list[Any]]:
+    def fn(xs: list[Any], *others: Any) -> list[Any]:
+        out = xs
+        for other in others:
+            out = _set_op(op, out, _iter(other))
+        return _set(out)
+    return fn
+
+
+def _str_index(s: str, sub: Any) -> int:
+    i = s.find(_str_arg(sub))
+    if i < 0:
+        raise _err("ValueError", "substring not found")
+    return i
 
 
 def _str_format(s: str, *args: Any, **kwargs: Any) -> str:
@@ -1334,6 +1683,8 @@ _METHODS: dict[type, dict[str, Callable[..., Any]]] = {
         "endswith": lambda s, p: s.endswith(_str_arg(p)),
         "count": lambda s, sub: s.count(_str_arg(sub)),
         "find": lambda s, sub: s.find(_str_arg(sub)),
+        "rfind": lambda s, sub: s.rfind(_str_arg(sub)),
+        "index": _str_index,
         "isdigit": lambda s: s.isdigit(),
         "isalpha": lambda s: s.isalpha(),
         "isalnum": lambda s: s.isalnum(),
@@ -1354,6 +1705,14 @@ _METHODS: dict[type, dict[str, Callable[..., Any]]] = {
         "sort": _sort,
         "reverse": lambda xs: xs.reverse(),
         "copy": lambda xs: list(xs),
+        # Sets are lists, so these work on a list made with set()
+        "add": _set_add,
+        "discard": _set_discard,
+        "union": _set_method(ast.BitOr),
+        "intersection": _set_method(ast.BitAnd),
+        "difference": _set_method(ast.Sub),
+        "issubset": lambda xs, other: not _set_op(ast.Sub, xs, _iter(other)),
+        "issuperset": lambda xs, other: not _set_op(ast.Sub, _iter(other), xs),
     },
     dict: {
         "get": lambda d, k, default=None: d.get(_key(k), default),
@@ -1378,16 +1737,68 @@ _METHODS[_Match] = {
     "end": lambda m, i=0: m.spans[_group_key(m, i)][1],
     "span": lambda m, i=0: list(m.spans[_group_key(m, i)]),
 }
+_METHODS[_DefaultDict] = _METHODS[dict]
+_DATE_METHODS: dict[str, Callable[..., Any]] = {
+    "strftime": _strftime,
+    "isoformat": _isoformat,
+    "weekday": lambda d: d.weekday(),
+    "isoweekday": lambda d: d.isoweekday(),
+    "replace": _dt_replace,
+}
+_METHODS[date] = _DATE_METHODS
+_METHODS[datetime] = {
+    **_DATE_METHODS,
+    "timestamp": _dt_timestamp,
+    "astimezone": _dt_astimezone,
+    "date": lambda d: d.date(),
+}
+_METHODS[timedelta] = {"total_seconds": lambda td: td.total_seconds()}
 _METHOD_KEYWORDS: dict[tuple[type, str], frozenset[str]] = {
     (list, "sort"): frozenset({"key", "reverse"}),
+    (datetime, "replace"): frozenset({*_DATETIME_FIELDS, "tzinfo"}),
+    (date, "replace"): frozenset({"year", "month", "day"}),
+    (datetime, "isoformat"): frozenset({"sep", "timespec"}),
+    (datetime, "astimezone"): frozenset({"tz"}),
 }
 # Methods that take any keyword argument.
-_ANY_KEYWORDS = frozenset({(str, "format")})
+_ANY_KEYWORDS = frozenset({(str, "format"), (dict, "update"), (_DefaultDict, "update")})
+
+# Read-only fields of datetime values (`dt.hour`, `td.days`), by exact type.
+_VALUE_ATTRS: dict[type, frozenset[str]] = {
+    datetime: frozenset({*_DATETIME_FIELDS, "tzinfo"}),
+    date: frozenset({"year", "month", "day"}),
+    timedelta: frozenset({"days", "seconds", "microseconds"}),
+}
+# Functions and constants reached through a builtin, like `dict.fromkeys` or `datetime.now`.
+_CLASS_MEMBERS: dict[str, dict[str, Any]] = {
+    "dict": {"fromkeys": _Builtin("dict.fromkeys", _fromkeys)},
+    "datetime.datetime": {
+        "now": _Builtin("datetime.datetime.now", _now, frozenset({"tz"})),
+        "utcnow": _Builtin("datetime.datetime.utcnow", lambda: _now()),
+        "today": _Builtin("datetime.datetime.today", lambda: _now()),
+        "fromtimestamp": _Builtin("datetime.datetime.fromtimestamp", _from_seconds, frozenset({"tz"})),
+        "utcfromtimestamp": _Builtin("datetime.datetime.utcfromtimestamp", lambda ts: _from_seconds(ts)),
+        "fromisoformat": _Builtin("datetime.datetime.fromisoformat", _datetime_fromisoformat),
+        "strptime": _Builtin("datetime.datetime.strptime", _strptime),
+        "min": datetime.min,
+        "max": datetime.max,
+    },
+    "datetime.date": {
+        "today": _Builtin("datetime.date.today", lambda: _now().date()),
+        "fromisoformat": _Builtin("datetime.date.fromisoformat", _date_fromisoformat),
+        "fromtimestamp": _Builtin("datetime.date.fromtimestamp", lambda ts: _from_seconds(ts).date()),
+    },
+    "datetime.timezone": {"utc": timezone.utc},
+    "datetime.timedelta": {"min": timedelta.min, "max": timedelta.max},
+}
 # Methods that take constant time, so they aren't charged for the receiver's size.
 _CHEAP_METHODS = frozenset({"append", "pop", "get", "setdefault"})
 
 
 def _format_field(value: Any, spec: str) -> str:
+    if isinstance(value, date) and spec:
+        # f'{when:%Y-%m-%d %H:%M}' is strftime
+        return _strftime(value, spec)
     match = _FORMAT_SPEC.fullmatch(spec)
     if match is None:
         raise ScriptError(f"Format spec {spec!r} is not allowed")
@@ -1495,7 +1906,9 @@ class _Evaluator:
     def _shadowed(self, name: str) -> bool:
         return any(name in scope for scope in self.scopes)
 
-    def _check_name(self, name: str) -> str:
+    def _check_name(self, name: str, module_ok: bool = False) -> str:
+        if module_ok and name in _MODULES:
+            return name
         if (name.startswith("_") and name != "_") or name in _RESERVED:
             raise ScriptError(f"Can't assign to {name!r}")
         return name
@@ -1543,13 +1956,9 @@ class _Evaluator:
             case ast.Name(id=name):
                 return self.lookup(name)
             case ast.Attribute(value=ast.Name(id=module), attr=attr) if module in _MODULES and not self._shadowed(module):
-                if attr in _MODULE_CONSTANTS.get(module, {}):
-                    return _MODULE_CONSTANTS[module][attr]
-                if attr in _MODULES[module]:
-                    return _MODULES[module][attr]
-                raise ScriptError(f"{module}.{attr} is not available")
-            case ast.Attribute():
-                raise ScriptError("Attributes are not allowed (only module functions and method calls)")
+                return _module_member(module, attr)
+            case ast.Attribute(value=value, attr=attr):
+                return self._attribute(self.eval(value), attr)
             case ast.BinOp(left=left, op=op, right=right):
                 return self._binop(op, self.eval(left), self.eval(right))
             case ast.UnaryOp(op=op, operand=operand):
@@ -1557,7 +1966,9 @@ class _Evaluator:
                 if fn is None:
                     raise ScriptError("Operator not allowed")
                 value = self.eval(operand)
-                return fn(value) if isinstance(op, ast.Not) else fn(_number(value))
+                if isinstance(op, ast.Not) or isinstance(value, timedelta):
+                    return fn(value)
+                return fn(_number(value))
             case ast.BoolOp(op=op, values=values):
                 result: Any = None
                 for v in values:
@@ -1620,6 +2031,34 @@ class _Evaluator:
             case _:
                 raise ScriptError(f"{type(node).__name__} is not allowed")
 
+    def _attribute(self, target: Any, attr: str) -> Any:
+        """`x.attr` on a value: a renamed module's member, a builtin's member (`dict.fromkeys`,
+        `timezone.utc`), or a datetime field (`dt.hour`, `td.days`)."""
+        if isinstance(target, _Module):
+            return _module_member(target.name, attr)
+        if isinstance(target, _Builtin):
+            members = _CLASS_MEMBERS.get(target.name, {})
+            if attr in members:
+                return members[attr]
+            raise ScriptError(f"{target.name}.{attr} is not available")
+        if attr in _VALUE_ATTRS.get(type(target), ()):
+            return getattr(target, attr)
+        if type(target) in _VALUE_ATTRS:
+            fields = ", ".join(sorted(_VALUE_ATTRS[type(target)]))
+            raise ScriptError(f"{_type_name(target)} has the fields {fields}, not {attr!r}")
+        raise ScriptError("Attributes are not allowed (only module functions, method calls and datetime fields)")
+
+    def _missing_default(self, d: _DefaultDict, key: Any) -> Any:
+        """Stores and returns `d.factory()` for a key a defaultdict doesn't have."""
+        factory = d.factory
+        if isinstance(factory, _Builtin):
+            value = self._invoke(factory, [], {})
+        else:
+            value = factory()
+        d[key] = value
+        _grown(d)
+        return value
+
     def _collect(self, elt: ast.expr, gens: list[ast.comprehension]) -> list[Any]:
         items: list[Any] = []
 
@@ -1641,6 +2080,17 @@ class _Evaluator:
         fn = _BIN_OPS.get(type(op))
         if fn is None:
             raise ScriptError(f"Operator {type(op).__name__} is not allowed")
+        # Tuples (dict keys) work like the lists they were made from
+        a = list(a) if isinstance(a, tuple) else a
+        b = list(b) if isinstance(b, tuple) else b
+        if isinstance(a, list) and isinstance(b, list) and isinstance(op, (ast.Sub, *_BITWISE)):
+            # Sets are lists, so set(a) - set(b), |, & and ^ work on lists
+            self.tick(len(a) + len(b))
+            return self._built(_set_op(type(op), a, b))
+        if isinstance(op, ast.Mult) and (isinstance(a, list) or isinstance(b, list)):
+            return self._repeat(a, b)
+        if isinstance(a, _TEMPORAL) or isinstance(b, _TEMPORAL):
+            return self._temporal_op(op, fn, a, b)
         if isinstance(op, ast.Add) and isinstance(a, (str, list)) and type(a) is type(b):
             if len(a) + len(b) > (LIMITS.max_str if isinstance(a, str) else LIMITS.max_sequence):
                 raise ScriptError("String too long" if isinstance(a, str) else "List too long")
@@ -1657,8 +2107,13 @@ class _Evaluator:
             return text * n
         if isinstance(op, ast.Mod) and isinstance(a, str):
             raise ScriptError("% formatting is not allowed; use an f-string")
-        if isinstance(op, _BITWISE) and not (_is_int(a) and _is_int(b)):
-            raise _err("TypeError", f"{type(op).__name__} only works on integers")
+        if isinstance(op, _BITWISE):
+            if not (isinstance(a, int) and isinstance(b, int)):
+                raise _err(
+                    "TypeError", f"{type(op).__name__} only works on integers, booleans, or two lists (as sets)",
+                )
+            # Integers only grow to the larger one's size here; bools stay bools, as in Python
+            return fn(a, b)
         a, b = _number(a), _number(b)
         if isinstance(op, ast.Pow):
             return _pow(a, b)
@@ -1668,6 +2123,35 @@ class _Evaluator:
         try:
             return _check_size(fn(a, b))
         except (ZeroDivisionError, OverflowError, ValueError) as e:
+            raise _as_runtime(e) from None
+
+    def _repeat(self, a: Any, b: Any) -> list[Any]:
+        """`xs * n` and `n * xs`, up to the list and value-size limits."""
+        items, n = (a, b) if isinstance(a, list) else (b, a)
+        if not _is_int(n) or not isinstance(items, list):
+            raise _err("TypeError", "A list can only be repeated by an integer")
+        n = max(n, 0)
+        if len(items) * n > LIMITS.max_sequence:
+            raise ScriptError(f"List too long ({len(items)} items x {n} is over {LIMITS.max_sequence:,})")
+        # Each repeat shares the same items, but expanded they weigh as much again
+        if (_weight(items) - 1) * n > LIMITS.max_weight:
+            raise ScriptError("Value too large")
+        return self._built(items * n)
+
+    def _temporal_op(self, op: ast.operator, fn: Callable[[Any, Any], Any], a: Any, b: Any) -> Any:
+        """Arithmetic with datetime values: datetime +/- timedelta, datetime - datetime,
+        timedelta with timedelta or a number."""
+        if not isinstance(op, (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.FloorDiv, ast.Mod)):
+            raise _err("TypeError", f"{type(op).__name__} doesn't work on dates and times")
+        a = a if isinstance(a, _TEMPORAL) else _number(a)
+        b = b if isinstance(b, _TEMPORAL) else _number(b)
+        try:
+            return fn(a, b)
+        except TypeError:
+            raise _err(
+                "TypeError", f"Can't use {type(op).__name__} on {_type_name(a)} and {_type_name(b)}",
+            ) from None
+        except (OverflowError, ValueError, ZeroDivisionError) as e:
             raise _as_runtime(e) from None
 
     def _compare(self, op: ast.cmpop, a: Any, b: Any) -> bool:
@@ -1712,8 +2196,11 @@ class _Evaluator:
             return out
         i = self.eval(index)
         if isinstance(value, dict):
+            k = _key(i)
+            if k not in value and isinstance(value, _DefaultDict) and value.factory is not None:
+                return self._missing_default(value, k)
             try:
-                return value[_key(i)]
+                return value[k]
             except KeyError:
                 raise _err("KeyError", repr(i)) from None
         if not isinstance(value, (list, tuple, str)):
@@ -1813,17 +2300,19 @@ class _Evaluator:
             isinstance(func.value, ast.Name) and func.value.id in _MODULES and not self._shadowed(func.value.id)
         ):
             return self._method_call(func, args, keywords)
-        fn = self.eval(func)
+        return self._call_value(self.eval(func), args, keywords)
+
+    def _call_value(self, fn: Any, args: list[ast.expr], keywords: list[ast.keyword]) -> Any:
         if isinstance(fn, _Function):
             values = [self.eval(a) for a in args]
             kwargs = {kw.arg: self.eval(kw.value) for kw in keywords}
             return fn(*values, **kwargs)
         if not isinstance(fn, _Builtin):
-            raise _err("TypeError", f"{type(fn).__name__} is not callable")
+            raise _err("TypeError", f"{_type_name(fn)} is not callable")
         if fn.fn in (_first, _FUNCS["any"], _FUNCS["all"]) and args and isinstance(args[0], ast.GeneratorExp):
             return self._lazy(fn, args, keywords)
         for kw in keywords:
-            if kw.arg not in fn.keywords:
+            if kw.arg not in fn.keywords and _ANY_KEYWORD not in fn.keywords:
                 raise ScriptError(f"Keyword argument {kw.arg!r} is not allowed for {fn.name}()")
         values = [self.eval(a) for a in args]
         kwargs = {kw.arg: self.eval(kw.value) for kw in keywords}
@@ -1879,9 +2368,12 @@ class _Evaluator:
         if attr.startswith("_"):
             raise ScriptError("Names starting with '_' are not allowed")
         target = self.eval(func.value)
+        if isinstance(target, (_Module, _Builtin)):
+            # st.mean(xs) after `import statistics as st`, dict.fromkeys(xs), datetime.now()
+            return self._call_value(self._attribute(target, attr), args, keywords)
         method = _METHODS.get(type(target), {}).get(attr)
         if method is None:
-            raise ScriptError(f"{attr!r} is not an allowed method for {type(target).__name__}")
+            raise ScriptError(f"{attr!r} is not an allowed method for {_type_name(target)}")
         allowed = _METHOD_KEYWORDS.get((type(target), attr), frozenset())
         for kw in keywords:
             if kw.arg not in allowed and (type(target), attr) not in _ANY_KEYWORDS:
@@ -2012,8 +2504,10 @@ class _Evaluator:
             case ast.Delete(targets=targets):
                 for t in targets:
                     self._delete(t)
-            case ast.Import(names=names) if all(a.name in _ALLOWED_IMPORTS and a.asname is None for a in names):
-                pass
+            case ast.Import(names=names) if all(a.name in _ALLOWED_IMPORTS for a in names):
+                for a in names:
+                    if a.asname is not None and a.asname != a.name:
+                        self.scopes[-1][self._check_name(a.asname)] = _Module(a.name)
             case ast.ImportFrom(module=module, names=names, level=0) if module in _ALLOWED_IMPORTS:
                 constants = _MODULE_CONSTANTS.get(module, {})
                 for a in names:
@@ -2023,7 +2517,8 @@ class _Evaluator:
                         value = constants[a.name]
                     else:
                         raise ScriptError(f"Can't import {a.name!r} from {module}")
-                    self.scopes[-1][self._check_name(a.asname or a.name)] = value
+                    # `from datetime import datetime` may reuse a module's name
+                    self.scopes[-1][self._check_name(a.asname or a.name, module_ok=True)] = value
             case ast.Import() | ast.ImportFrom():
                 raise ScriptError(f"Only these modules can be imported: {', '.join(sorted(_ALLOWED_IMPORTS))}")
             case _:
@@ -2040,7 +2535,9 @@ class _Evaluator:
                 if isinstance(container, dict):
                     k = _key(key)
                     if k not in container:
-                        raise _err("KeyError", repr(key))
+                        if not isinstance(container, _DefaultDict) or container.factory is None:
+                            raise _err("KeyError", repr(key))
+                        __ = self._missing_default(container, k)
                     container[k] = self._binop(op, container[k], self.eval(value_node))
                 elif isinstance(container, list):
                     if not _is_int(key):
@@ -2149,7 +2646,7 @@ class _Evaluator:
             raise ScriptError("break/continue outside a loop") from None
         has_value = isinstance(last, ast.Expr)
         if not has_value:
-            value = {k: v for k, v in variables.items() if not isinstance(v, _CALLABLES)}
+            value = {k: v for k, v in variables.items() if not isinstance(v, (*_CALLABLES, _Module))}
         self.tick(_weight(value))
         return ScriptResult(value, has_value, "".join(self.printed), self.printed_truncated)
 

@@ -140,7 +140,7 @@ class Settings:
     ai_help_ravenbot_sync_interval_minutes: int = 180
     ai_help_frontend_timeout_seconds: int = 60
     ai_help_update_nudge_seconds: float = 5.0
-    ai_help_compute_timeout_seconds: int = 60
+    ai_help_compute_timeout_seconds: int = 15
     ai_help_compute_memory_mb: int = 512
     ai_help_compute_workers: int = 2
     ai_help_user_rate_limit: int = 3
