@@ -299,7 +299,7 @@ class Live(SiteCase):
         page = await (await self.client.get("/s/" + ASK)).text()
         self.assertIn("live.js", page, "a resumable conversation keeps listening")
         self.assertIn("[finished]", page)
-        self.assertIn("follow-ups show up here for another 2", page)
+        self.assertIn("follow-ups will appear here for another 2", page)
         resp = await self.client.get(f"/s/{ASK}/events")
         state = await self.events(resp, "state")
         self.assertTrue(state[-1][1]["waiting"])

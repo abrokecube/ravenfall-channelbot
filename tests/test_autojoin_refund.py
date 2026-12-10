@@ -384,7 +384,7 @@ class Claims(DBCase):
         oldest_left = min(r.timestamp for r in rows if r.claim_id is None)
         self.assertLess(newest_claimed, oldest_left)
         # 12.5M left; the 50M paid now turns 12 hours old at 00:00
-        self.assertEqual(sent_text(result), "Sent 50,000,000 coins. You can claim 12,500,000 more after 00:00 UTC")
+        self.assertEqual(sent_text(result), "Sent 50,000,000 coins. You can claim 12,500,000 more after 00:00 UTC.")
 
     async def test_reply_names_the_time_the_window_allows_the_rest(self):
         await self.add_claim(30_000_000, ago=timedelta(hours=9, minutes=29, seconds=30))  # 02:30:30
@@ -396,7 +396,7 @@ class Claims(DBCase):
         # 40M paid in the window: 10M of room takes the 2,500 and four 2M rows (8,002,500)
         self.assertEqual(result.sent, 8_002_500)
         # 2M left: needs 30M's claim to age out at 14:30:30, rounded up to 14:31
-        self.assertEqual(sent_text(result), "Sent 8,002,500 coins. You can claim 2,000,000 more after 14:31 UTC")
+        self.assertEqual(sent_text(result), "Sent 8,002,500 coins. You can claim 2,000,000 more after 14:31 UTC.")
 
     async def test_limit_used_up(self):
         await self.add_claim(CLAIM_LIMIT, ago=timedelta(hours=3))
@@ -405,8 +405,8 @@ class Claims(DBCase):
             await claim("1", "100", Sender(), now=self.at())
         b = caught.exception.balance
         self.assertEqual((b.claimable, b.next_amount, b.after), (0, 1_000, NOW + timedelta(hours=9)))
-        self.assertEqual(limit_text(b), "You have claimed 50,000,000 coins in the last 12 hours, the most you "
-                                        "can. You can claim 1,000 more after 21:00 UTC")
+        self.assertEqual(limit_text(b), "You've reached the 12-hour claim limit (50,000,000 coins). "
+                                        "You can claim 1,000 more after 21:00 UTC.")
 
     async def test_a_claim_after_the_window_is_allowed(self):
         await self.add_claim(CLAIM_LIMIT, ago=timedelta(hours=12, seconds=1))
@@ -422,7 +422,7 @@ class Claims(DBCase):
         result = await claim("1", "100", Sender(), now=self.at())
         # 2,000 of room: the 1,500 fits, the next 1,000 doesn't, so stop (no skipping ahead to the 100)
         self.assertEqual(result.sent, 1_500)
-        self.assertEqual(sent_text(result), "Sent 1,500 coins. You can claim 1,100 more after 13:00 UTC")
+        self.assertEqual(sent_text(result), "Sent 1,500 coins. You can claim 1,100 more after 13:00 UTC.")
 
     async def test_other_players_claims_do_not_count(self):
         await self.add_claim(CLAIM_LIMIT, twitch_id="2")
@@ -446,9 +446,18 @@ class Claims(DBCase):
         await self.add_refund(800, ago=timedelta(hours=1))
         b = await balance("1", now=NOW)
         self.assertEqual((b.unclaimed, b.claimable), (1_600, 800))
-        self.assertEqual(balance_text(b), "You have 1,600 coins of auto join refunds. You can claim 800 now, "
-                                          "or 1,600 after 20:00 UTC.")
-        self.assertEqual(balance_text(await balance("9", now=NOW)), "You have no auto join refunds to claim.")
+        self.assertEqual(balance_text(b), "You have 1,600 coins in auto-join refunds "
+                                          "(800 claimable now, or 1,600 after 20:00 UTC).")
+        await self.add_refund(1_200, twitch_id="2", ago=timedelta(hours=1))
+        self.assertEqual(balance_text(await balance("2", now=NOW)),
+                         "You have 1,200 coins in auto-join refunds ready to claim.")
+        await self.add_claim(CLAIM_LIMIT, twitch_id="3", ago=timedelta(hours=2))
+        await self.add_refund(2_000, twitch_id="3", ago=timedelta(hours=1))
+        self.assertEqual(
+            balance_text(await balance("3", now=NOW)),
+            "You have 2,000 coins in auto-join refunds (12-hour limit reached — you can claim 2,000 after 22:00 UTC).",
+        )
+        self.assertEqual(balance_text(await balance("9", now=NOW)), "You have no auto-join refunds to claim.")
 
     async def test_purge_keeps_unclaimed(self):
         await self.add_refund(1, ago=timedelta(days=31), claim_id=1)
@@ -525,7 +534,7 @@ class Cog(DBCase):
     async def test_redeem_with_nothing_cancels(self):
         ctx = await self.run_redeem()
         ctx.cancel.assert_awaited_once()
-        ctx.send.assert_awaited_with("@alice You have no auto join refunds to claim. Your points were refunded.")
+        ctx.send.assert_awaited_with("@alice You have no auto-join refunds to claim. Your points were refunded.")
 
     async def test_redeem_not_in_game_cancels(self):
         await self.add_refund(1_200)

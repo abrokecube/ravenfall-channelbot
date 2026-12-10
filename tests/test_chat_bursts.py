@@ -162,14 +162,41 @@ class Bursts(AsyncTestCase):
             await self.feed(town, system(RAID_WON, "120"), *[system(m) for m in messages])
             await town.chat_bursts.flush()
         self.assertEqual(self.sent, [
-            "Victorious!! The raid boss was slain and yielded 120 item treasures! Who got what: https://paste/x"
+            "Victorious!! The raid boss was slain and yielded 120 item treasures! Full list: https://paste/x"
         ])
         pasted = upload.await_args.args[0]
         self.assertTrue(upload.await_args.kwargs["markdown"])
+        self.assertIn("120 items dropped across 120 players.", pasted)
         self.assertIn("## By item", pasted)
         self.assertIn("| Rune Sword | 30 |", pasted)
         self.assertIn("| player119 | Ruby |", pasted)
         self.assertNotIn("\U000e0000", pasted)
+
+    async def test_burst_paste_summaries_avoid_redundant_counts(self):
+        egg_same = chatbursts.format_eggs([
+            BurstEntry("pet_streak_egg", {"player": "a", "days": 7, "egg": "Goose Egg"}, ""),
+            BurstEntry("pet_streak_egg", {"player": "b", "days": 7, "egg": "Lamb Egg"}, ""),
+        ])
+        self.assertTrue(egg_same.paste.startswith("2 players found pet eggs."))
+        self.assertTrue(egg_same.summary.endswith("Full list:"))
+
+        egg_multi = chatbursts.format_eggs([
+            BurstEntry("pet_egg_found", {"player": "a", "egg": "Goose Egg"}, ""),
+            BurstEntry("pet_egg_found", {"player": "a", "egg": "Lamb Egg"}, ""),
+        ])
+        self.assertTrue(egg_multi.paste.startswith("2 pet eggs found by 1 player."))
+
+        ach_same = chatbursts.format_achievements([
+            BurstEntry("achievement", {"player": "a", "achievement": "Raider", "medal": "Gold", "title": ""}, ""),
+            BurstEntry("achievement", {"player": "b", "achievement": "Raider", "medal": "Gold", "title": ""}, ""),
+        ])
+        self.assertEqual(ach_same.summary, "2 players unlocked achievements! Wear new titles with !title. Full list:")
+
+        pets_one_action = chatbursts.format_pets([
+            BurstEntry("pet_hatched", {"player": "a", "egg": "Goose Egg", "kind": "Goose"}, ""),
+            BurstEntry("pet_hatched", {"player": "b", "egg": "Lamb Egg", "kind": "Lamb"}, ""),
+        ])
+        self.assertEqual(pets_one_action.summary, "2 battle pets hatched! Full list:")
 
     async def test_a_failed_paste_splits_the_line(self):
         town = self.make_town()

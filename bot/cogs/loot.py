@@ -26,16 +26,15 @@ logger = logging.getLogger(__name__)
 
 class LootCog(Cog):
     help_doc = """
-    `!loot` lists what you got in the last 2 days, newest first, the way the game's `!loot` does, but it
-    keeps 30 days of every player's loot and lasts through restarts. It covers raid, dungeon, gate, tower,
-    hero wave, pirates and chest drops, treasure, items found while training, pet eggs, quest rewards and
-    tokens, as announced in chat.
+    `!loot` lists what you've looted in the last 2 days (newest first), keeping up to 30 days of history
+    across restarts. Only includes loot announced in chat: raid, dungeon, gate, tower, hero wave, pirates
+    and chest drops, treasure, items found while training, pet eggs, quest rewards, and tokens.
 
     - **Filter:** `!loot raid`, `!loot last dungeon`, `!loot tower`, `!loot egg`, `!loot sword`,
       `!loot raid or dungeon`, `!loot sword and raid`.
     - **Window:** `!loot 5d`, `!loot --time=12h` (or `-t 12h`), `!loot all` (30 days).
     - **Someone else:** `!loot --player=name` (or `-p name`).
-    - Long answers come as the first 3 and a paste link. `!loot clear` does nothing: the log is kept.
+    - Long lists show the latest 3 items with a paste link for the rest. `!loot clear` does nothing.
     """
 
     async def setup(self):
@@ -56,7 +55,7 @@ class LootCog(Cog):
     @parameter("text", raw=True)
     @cooldown(1, 5, BucketType.USER)
     async def loot(self, ctx: CommandEvent, text: Optional[str] = None):
-        """Show your loot of the last 2 days (up to 30), newest first, as the game's !loot does.
+        """Show your loot from the last 2 days (up to 30), newest first.
 
         Args:
             text: A filter (`raid`, `last dungeon`, `tower`, an item name, `... and ...`, `... or ...`), a window (`5d`, `--time=12h`, `-t all`), and `--player=name` / `-p name` for someone else's loot.

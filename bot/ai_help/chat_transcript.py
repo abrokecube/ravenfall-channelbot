@@ -220,7 +220,7 @@ class SinceResult:
     error: str | None = None
 
 
-SINCE_ERROR = "Couldn't read that duration. Try --since=12h or --since=2d."
+SINCE_ERROR = "Couldn't understand that duration — try --since=12h or --since=2d."
 
 
 def parse_since(value: Any) -> SinceResult:
@@ -1315,8 +1315,8 @@ def render_paste(
         current_day = day
     if left_out:
         body.append(
-            f"{left_out} older conversation{'s' if left_out != 1 else ''} left out (size limit). "
-            "Narrow it with --since, @user or --search.\n"
+            f"{left_out:,} older conversation{'s' if left_out != 1 else ''} omitted due to the size limit. "
+            "Narrow the results with --since, @user, or --search.\n"
         )
     return title, "\n".join(head) + "\n" + "".join(body)
 

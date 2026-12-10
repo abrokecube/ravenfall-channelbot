@@ -1061,9 +1061,9 @@ class AiHelpCog(Cog):
 
     @staticmethod
     def _no_conversations(scope: Scope, own: bool, what: str) -> str:
-        """`You have no !ask {what}`, `{login} has no !ask {what}` or `Nobody has an !ask {what}`."""
+        """`You have no !ask {what}`, `{login} has no !ask {what}` or `No !ask {what}`."""
         if scope.everyone:
-            return f"Nobody has an !ask {what}"
+            return f"No !ask {what}"
         if own:
             return f"You have no !ask {what}"
         return f"{scope.login} has no !ask {what}"
@@ -1115,7 +1115,7 @@ class AiHelpCog(Cog):
         range_label = last_range_text(since_r.seconds)
         if not chosen and not queued:
             found = " matching that" if (search or "").strip() else ""
-            await msg.reply(self._no_conversations(scope, own, f"conversation{found} in the {range_label} (UTC)."))
+            await msg.reply(self._no_conversations(scope, own, f"conversations{found} in the {range_label} (UTC)."))
             return
         estimate = research_estimate(files, now)
         items: list[RunningItem] = []
@@ -1175,16 +1175,16 @@ class AiHelpCog(Cog):
         own, _whose = self._whose(scope, msg.author_login)
         if not hits:
             if query.last:
-                await msg.reply(self._no_conversations(scope, own, "conversation in the last 7 days."))
+                await msg.reply(self._no_conversations(scope, own, "conversations in the last 7 days."))
             else:
                 await msg.reply(self._no_conversations(
-                    scope, own, f"conversation that started at {query.text()} (UTC) in the last 7 days.",
+                    scope, own, f"conversation from {query.text()} UTC in the last 7 days.",
                 ))
             return
         if len(hits) > 1:
             listed = ", ".join(clock(c.start, seconds=True) + ("" if own else f" {c.owner}") for c in hits[:8])
             more = "Add the seconds" + ("" if own else " or @user")
-            await msg.reply(f"{len(hits)} conversations started then: {listed}. {more}.")
+            await msg.reply(f"{len(hits)} conversations started at that time: {listed}. {more}.")
             return
         conv = hits[0]
         title, markdown = render_single(conv, now)

@@ -534,7 +534,7 @@ def sent_text(result: ClaimResult) -> str:
     if b.unclaimed <= 0:
         return text
     if b.after is not None:
-        return f"{text} You can claim {b.next_amount:,} more after {format_after(b.after)}"
+        return f"{text} You can claim {b.next_amount:,} more after {format_after(b.after)}."
     return f"{text} You can claim {b.unclaimed:,} more."
 
 
@@ -542,18 +542,31 @@ def limit_text(b: Balance) -> str:
     """The reply when the 12-hour limit is used up."""
     when = f" after {format_after(b.after)}" if b.after is not None else ""
     return (
-        f"You have claimed {b.paid_in_window:,} coins in the last 12 hours, the most you can. "
-        f"You can claim {b.next_amount:,} more{when}"
+        f"You've reached the 12-hour claim limit ({b.paid_in_window:,} coins). "
+        f"You can claim {b.next_amount:,} more{when}."
     )
 
 
 def balance_text(b: Balance) -> str:
     if b.unclaimed <= 0:
-        return "You have no auto join refunds to claim."
-    text = f"You have {b.unclaimed:,} coins of auto join refunds. You can claim {b.claimable:,} now"
-    if b.claimable < b.unclaimed:
+        return "You have no auto-join refunds to claim."
+    if b.claimable >= b.unclaimed:
+        return f"You have {b.unclaimed:,} coins in auto-join refunds ready to claim."
+    if b.claimable <= 0:
         if b.after is not None:
-            text += f", or {b.next_amount:,} after {format_after(b.after)}"
-        elif b.town_limited:
-            text += " (this town has paid out all it can today)"
-    return text + "."
+            return (
+                f"You have {b.unclaimed:,} coins in auto-join refunds "
+                f"(12-hour limit reached — you can claim {b.next_amount:,} after {format_after(b.after)})."
+            )
+        if b.town_limited:
+            return (
+                f"You have {b.unclaimed:,} coins in auto-join refunds, "
+                "but this town has reached its daily payout limit."
+            )
+        return f"You have {b.unclaimed:,} coins in auto-join refunds, none claimable right now."
+    text = f"You have {b.unclaimed:,} coins in auto-join refunds ({b.claimable:,} claimable now"
+    if b.after is not None:
+        text += f", or {b.next_amount:,} after {format_after(b.after)}"
+    elif b.town_limited:
+        text += "; this town has reached its daily payout limit"
+    return text + ")."

@@ -3361,9 +3361,9 @@ class SearchLootTool(AsyncTestCase):
         self.assertEqual(len(out["rows"]), 2)
         self.assertTrue(out["truncated"])
         self.assertEqual(out["totals"]["rows"], 5)
-        self.assertIn("as announced in chat", out["coverage"])
+        self.assertIn("announced in chat", out["coverage"])
         self.assertIn("30 days", out["coverage"])
-        self.assertIn("Oldest row on record:", out["coverage"])
+        self.assertIn("Oldest logged drop:", out["coverage"])
 
 
 # Service and cog

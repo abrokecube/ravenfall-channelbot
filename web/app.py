@@ -138,7 +138,7 @@ def not_found_page(retention_days: int) -> str:
     body = f"""    <main class="simple-page">
         <h1>¯\\_(ツ)_/¯</h1>
         <p>This conversation isn't available. Conversations are kept for {retention_days} days,
-        so it may have ended before that, or the link is wrong.</p>
+        so it may have expired or the link may be wrong.</p>
     </main>"""
     return _page("Not found", body, top_left='<span>404</span>', top_right='<a href="/" class="button">[home]</a>')
 

@@ -105,8 +105,12 @@ ONE_PLAYER_KEYS: dict[str, str] = {
     "sub_token_reward": TOKEN, "tictactoe_won_token": TOKEN,
 }
 
-COVERAGE = ("Loot as announced in chat in the bot's towns, kept for 30 days. Loot the game never "
-            "announced (rewards after a lost connection, towns with drop messages turned off) is missing.")
+COVERAGE = ("Only includes loot announced in chat across the bot's towns (kept for 30 days). "
+            "Unannounced loot (such as rewards after a disconnect, or towns with drop messages off) isn't tracked.")
+
+
+def _plural(count: int, one: str, many: str) -> str:
+    return f"{count:,} {one if count == 1 else many}"
 
 
 def utcnow() -> datetime:
@@ -331,7 +335,7 @@ def parse_command(text: str | None) -> LootCommand:
     if time_text is not None:
         window = parse_window(time_text)
         if window is None:
-            return LootCommand(q, player, f"Can't read the time {time_text!r}: use 12h, 3d, 30d or all.")
+            return LootCommand(q, player, f"Couldn't understand the time {time_text!r} — try 12h, 3d, 30d, or all.")
         q.window = window
         q.window_set = True
     return LootCommand(q, player)
@@ -662,20 +666,24 @@ def build_paste(rows: Sequence[LootRow], *, player: str, towns: Mapping[str, str
     label = window_label(q.window if q.window_set or not any(t.kind == "last" for t in q.terms) else RETENTION)
     title = f"Loot · {player} · {town_text}"
     since = q.since(now)
+    town_label = "Town" if len(shown_towns) == 1 else "Towns"
     lines = [
         f"# {title}",
         "",
         f"**Player:** {player}  ",
-        f"**Towns:** {town_text}  ",
-        f"**Window:** {label} (since {_utc(since)} UTC, as of {_utc(now)} UTC)  ",
+        f"**{town_label}:** {town_text}  ",
+        f"**Window:** {label} ({_utc(since)} – {_utc(now)} UTC)  ",
     ]
     if q.text:
         lines.append(f"**Filter:** {q.text}  ")
     items = sum(r.amount for r in rows)
-    lines += ["", f"{items:,} items in {len(rows):,} records, as announced in chat. "
-                  "Loot the game never announced in chat is not here.", ""]
+    if items == len(rows):
+        count_text = _plural(items, "item", "items")
+    else:
+        count_text = f"{_plural(items, 'item', 'items')} across {_plural(len(rows), 'drop', 'drops')}"
+    lines += ["", f"{count_text}. Only includes loot announced in chat.", ""]
     if total > len(rows):
-        lines += [f"Only the newest {len(rows):,} of {total:,} records are shown.", ""]
+        lines += [f"Showing the newest {len(rows):,} of {total:,} drops.", ""]
     by_item: dict[str, list[LootRow]] = defaultdict(list)
     for r in rows:
         by_item[r.item].append(r)
@@ -913,7 +921,7 @@ def make_loot_tools(towns: Callable[[], Mapping[str, str]]) -> list:
         } for r in rows]
         out["truncated"] = total > len(rows)
         coverage = COVERAGE
-        coverage += f" Oldest row on record: {iso(oldest)}." if oldest else " Nothing is on record yet."
+        coverage += f" Oldest logged drop: {iso(oldest)}." if oldest else " No loot logged yet."
         out["coverage"] = coverage
         return out
 
@@ -940,12 +948,12 @@ def make_loot_tools(towns: Callable[[], Mapping[str, str]]) -> list:
 
 
 LOOT_DATA_PROMPT = """Loot history (search_loot):
-- The bot keeps 30 days of loot as announced in chat, for every player in its towns: raid, dungeon,
+- The bot keeps 30 days of chat-announced loot for every player in its towns: raid, dungeon,
   gate, tower, hero wave, pirates and chest drops, treasure, items found while training, pet eggs,
   quest rewards and tokens. Use it for "what did I get from the last raid", "who got a Dragon Sword
   this week", "how many eggs dropped today".
 - Leave player out to search everyone; group_by item/player/source/event/day for counts.
-- Say it is loot as announced in chat: rewards the game never announced are missing."""
+- Mention that this only covers loot announced in chat (unannounced rewards aren't tracked)."""
 
 LOOT_ORCHESTRATOR_PROMPT = """Loot history:
 - delegate_task(agent='data') can search 30 days of loot as announced in chat (drops, treasure,

@@ -109,7 +109,7 @@ class Filters(unittest.TestCase):
             self.assertEqual((cmd.query.window, cmd.error), (window, None), text)
         cmd = parse_command("raid -t 7d")
         self.assertEqual((cmd.query.text, cmd.query.window), ("raid", timedelta(days=7)))
-        self.assertIn("Can't read the time", parse_command("-t soon").error)
+        self.assertIn("Couldn't understand the time", parse_command("-t soon").error)
 
     def test_player_flag(self):
         for text in ("-p Bob", "--player=@Bob", "--player bob", "sword -p BOB"):
@@ -263,11 +263,20 @@ class Answers(DBCase):
         paste = self.upload.await_args.args[0]
         self.assertTrue(self.upload.await_args.kwargs["markdown"])
         self.assertIn("# Loot · alice · town1", paste)
+        self.assertIn("**Town:** town1", paste)
         self.assertIn("**Window:** last 2 days", paste)
-        self.assertIn("as announced in chat", paste)
+        self.assertIn("30 items. Only includes loot announced in chat.", paste)
         self.assertIn("## By item", paste)
         self.assertIn("| Very Long Item Name 29 | 1 | 1 | tower |", paste)
         self.assertIn("## All loot", paste)
+
+    async def test_paste_shows_drops_count_only_when_items_are_stacked(self):
+        for i in range(25):
+            await self.add("alice", f"Very Long Stacked Item {i:02}", "dungeon", amount=2 if i == 0 else 1,
+                           ago=timedelta(minutes=10 + i))
+        await self.answer("")
+        paste = self.upload.await_args.args[0]
+        self.assertIn("26 items across 25 drops. Only includes loot announced in chat.", paste)
 
     async def test_clear_does_nothing(self):
         await self.add("alice", "Ruby")

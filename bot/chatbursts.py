@@ -141,7 +141,7 @@ def _player(entry: BurstEntry) -> str:
 
 
 def _plural(count: int, one: str, many: str) -> str:
-    return f"{count} {one if count == 1 else many}"
+    return f"{count:,} {one if count == 1 else many}"
 
 
 # --- [ group formatters ] ---------------------------------------------------
@@ -168,12 +168,15 @@ def format_eggs(entries: List[BurstEntry]) -> Combined:
         clauses.append(finds if source == "found" else f"{source}: {finds}")
     hatch = "!pets hatch puts them in the stable to warm."
     players = len({_player(e) for e in entries})
+    if len(entries) == players:
+        egg_summary = "1 player found a pet egg." if players == 1 else f"{players:,} players found pet eggs."
+    else:
+        egg_summary = f"{_plural(len(entries), 'pet egg', 'pet eggs')} found by {_plural(players, 'player', 'players')}."
     return Combined(
         line=f"Pet eggs! {'; '.join(clauses)}. {hatch}",
-        summary=f"{_plural(players, 'player', 'players')} found pet eggs! {hatch} Who found what:",
+        summary=f"{_plural(players, 'player', 'players')} found pet eggs! {hatch} Full list:",
         paste_title="Pet eggs",
-        paste=f"{_plural(len(entries), 'egg', 'eggs')} for {_plural(players, 'player', 'players')}. "
-              f"{hatch}\n\n"
+        paste=f"{egg_summary} {hatch}\n\n"
               + table(["Player", "Egg", "How"], [[_player(e), _arg(e, "egg"), _egg_source(e)] for e in entries]),
     )
 
@@ -195,10 +198,17 @@ def format_achievements(entries: List[BurstEntry]) -> Combined:
     players = len({_player(e) for e in entries})
     rows = [[_player(e), _arg(e, "achievement"),
              "secret" if e.key == "achievement_secret" else _arg(e, "medal"), _arg(e, "title")] for e in entries]
+    if len(entries) == players:
+        ach_summary = (
+            "1 player unlocked an achievement!"
+            if players == 1
+            else f"{players:,} players unlocked achievements!"
+        )
+    else:
+        ach_summary = f"{_plural(len(entries), 'achievement', 'achievements')} unlocked by {_plural(players, 'player', 'players')}!"
     return Combined(
         line=f"Achievements! {'; '.join(clauses)}. Wear new titles with !title.",
-        summary=f"{_plural(len(entries), 'achievement', 'achievements')} reached by "
-                f"{_plural(players, 'player', 'players')}! Wear new titles with !title. All of them:",
+        summary=f"{ach_summary} Wear new titles with !title. Full list:",
         paste_title="Achievements",
         paste="Wear new titles with !title.\n\n" + table(["Player", "Achievement", "Medal", "Title"], rows),
     )
@@ -222,9 +232,10 @@ def format_pets(entries: List[BurstEntry]) -> Combined:
         by_what[what].append(f"{unping(_player(e))} ({pet})")
         rows.append([_player(e), what, pet])
     clauses = [f"{what}: {', '.join(items)}" for what, items in by_what.items()]
+    actions = utils.strjoin(", ", *by_what.keys(), before_end=" and ")
     return Combined(
         line=f"Battle pets! {'; '.join(clauses)}.",
-        summary=f"{_plural(len(entries), 'battle pet', 'battle pets')} hatched, evolved or tamed! All of them:",
+        summary=f"{_plural(len(entries), 'battle pet', 'battle pets')} {actions}! Full list:",
         paste_title="Battle pets",
         paste=table(["Player", "What", "Pet"], rows),
     )
@@ -237,7 +248,7 @@ def format_titles(entries: List[BurstEntry]) -> Combined:
     clauses = [f"{unping(p)}: {utils.strjoin(', ', *titles, before_end=' and ')}" for p, titles in by_player.items()]
     return Combined(
         line=f"New titles! {'; '.join(clauses)}. Wear them with !title.",
-        summary=f"{_plural(len(entries), 'new title', 'new titles')}! Wear them with !title. All of them:",
+        summary=f"{_plural(len(entries), 'new title', 'new titles')} unlocked! Wear them with !title. Full list:",
         paste_title="New titles",
         paste="Wear them with !title.\n\n" + table(["Player", "Title"], [[_player(e), _arg(e, "title")] for e in entries]),
     )
@@ -256,7 +267,7 @@ def format_arrivals(entries: List[BurstEntry]) -> Combined:
     islands = ", ".join(by_island)
     return Combined(
         line="; ".join(clauses) + ".",
-        summary=f"{_plural(len(entries), 'player has', 'players have')} arrived at {islands}. Who:",
+        summary=f"{_plural(len(entries), 'player has', 'players have')} arrived at {islands}. Full list:",
         paste_title="Ferry arrivals",
         paste=table(["Island", "Players"], [[i, ", ".join(p)] for i, p in by_island.items()]),
     )
@@ -299,7 +310,11 @@ def format_drops(entries: List[BurstEntry]) -> Combined:
             by_player[p].append(item)
     items = sum(len(p) for p in drops.values())
     lead = header or f"Item drops for {_plural(len(by_player), 'player', 'players')}!"
-    paste = [f"{_plural(items, 'item', 'items')} for {_plural(len(by_player), 'player', 'players')}.", ""]
+    if items == 1 and len(by_player) == 1:
+        drop_summary = "1 item dropped."
+    else:
+        drop_summary = f"{_plural(items, 'item', 'items')} dropped across {_plural(len(by_player), 'player', 'players')}."
+    paste = [drop_summary, ""]
     if header:
         paste[0:0] = [header, ""]
     paste += ["## By item", "", table(["Item", "Count", "Found by"],
@@ -308,7 +323,7 @@ def format_drops(entries: List[BurstEntry]) -> Combined:
                                             [[p, ", ".join(i)] for p, i in sorted(by_player.items(), key=lambda x: x[0].lower())])]
     return Combined(
         line=f"{lead} Found: {found}.",
-        summary=f"{lead} Who got what:",
+        summary=f"{lead} Full list:",
         paste_title="Item drops",
         paste="\n".join(paste),
     )
@@ -321,7 +336,7 @@ def format_repeats(entries: List[BurstEntry]) -> Combined:
         line = f"{distinct[0]} (×{len(texts)})"
     else:
         line = " ✦ ".join(distinct)
-    more = f"✦ {len(texts) - 1} more like it:"
+    more = f"✦ +{len(texts) - 1} more:"
     first = texts[0]
     # leave room for the link (about 60) after the summary
     while first and chat_length(f"{first}… {more}") > CHAT_LIMIT - 70:

@@ -39,17 +39,17 @@ REDEEM_NAME = "Claim auto join refund"
 
 class AutoJoinRefundCog(Cog):
     help_doc = f"""
-    **Auto join refunds**
+    **Auto-join refunds**
 
-    In towns with refunds on, every raid or dungeon you auto join (`!raid join on`, `!dungeon join on`) is
-    refunded: what the game charges for it, 3 × your combat level for a raid (at most 1,500) and 5 × your
-    combat level for a dungeon (at most 2,500), even if you joined free.
+    In towns with refunds enabled, every raid or dungeon you auto-join (`!raid join on`, `!dungeon join on`)
+    is refunded at the game's cost: 3 × your combat level for a raid (up to 1,500) and 5 × your combat level
+    for a dungeon (up to 2,500), even if you joined for free.
 
-    - `!autorefund` sends you the refunds as coins from town stock. Refunds from every town add up; claim
-      them in any town with refunds on that you are in. The *{REDEEM_NAME}* Channel Point reward does the
-      same, and gives the points back if nothing could be sent.
-    - `!autorefund balance` shows what you have to claim and how much you can claim now.
-    - You can claim at most {CLAIM_LIMIT:,} coins in any 12 hours, oldest refunds first.
+    - `!autorefund` sends your refunds as coins from town stock. Refunds pool across towns and can be claimed
+      in any participating town you're currently in. The *{REDEEM_NAME}* Channel Point reward does the same,
+      and refunds your points if nothing could be sent.
+    - `!autorefund balance` shows your unclaimed refunds and how much you can claim right now.
+    - You can claim up to {CLAIM_LIMIT:,} coins per 12 hours, oldest refunds first.
     """
 
     async def setup(self):
@@ -72,7 +72,7 @@ class AutoJoinRefundCog(Cog):
         """Claim for a user in a town. Returns (whether coins were sent, the reply)."""
         player = await town.get_player(login)
         if player == {}:
-            return False, "You are not in the game. Join the town first, then claim."
+            return False, "You're not in the game. Join the town first, then try again."
         try:
             async with credit_locks[str(user_id)]:
                 result = await autojoinrefund.claim(
@@ -81,25 +81,25 @@ class AutoJoinRefundCog(Cog):
                     town_daily_limit=town.autojoin_refund_daily_limit,
                 )
         except NothingToClaim:
-            return False, "You have no auto join refunds to claim."
+            return False, "You have no auto-join refunds to claim."
         except LimitReached as e:
             return False, autojoinrefund.limit_text(e.balance)
         except TownLimitReached:
-            return False, "This town has paid out all the auto join refunds it can today. Try again later."
+            return False, "This town has reached its daily auto-join refund limit. Try again later."
         except OutOfItemsError:
-            return False, "There are not enough coins in stock to send your refunds."
+            return False, "Not enough coins in stock to send your refund right now."
         except RecipientNotFoundError as e:
             if e.items_sent:
-                return True, f"Sent {e.items_sent:,} coins, then you left the game. Claim again for the rest."
-            return False, "You are not in the game. Join the town first, then claim."
+                return True, f"Sent {e.items_sent:,} coins before you left the game. Claim again for the rest."
+            return False, "You're not in the game. Join the town first, then try again."
         except PartialSendError as e:
             logger.error(f"Partial send in auto join refund claim for {login}: {e}")
-            return True, (f"Sent {e.items_sent:,} coins, then stock ran out. Claim again later for the rest. "
-                          f"pinging @{get_settings().owner_twitch_username}")
+            return True, (f"Sent {e.items_sent:,} coins before stock ran out. Claim again later for the rest. "
+                          f"(pinging @{get_settings().owner_twitch_username})")
         except (CouldNotSendMessageError, CouldNotSendItemsError, GameTimeoutError, BaseItemSendException) as e:
             logger.error(f"Error in auto join refund claim for {login}: {e}")
             if e.items_sent:
-                return True, f"Sent {e.items_sent:,} coins, then: {e}. Claim again for the rest."
+                return True, f"Sent {e.items_sent:,} coins before an error occurred ({e}). Claim again for the rest."
             return False, f"❌ Error: {e}. Please try again."
         except Exception:
             logger.error(f"Unknown error in auto join refund claim for {login}", exc_info=True)
@@ -116,7 +116,7 @@ class AutoJoinRefundCog(Cog):
         if town is None:
             return
         if not town.autojoin_refunds:
-            await msg.reply("Auto join refunds are not on in this town.")
+            await msg.reply("Auto-join refunds aren't enabled in this town.")
             return
         _, reply = await self._claim(
             town, msg.author_id, msg.author_login,
@@ -146,7 +146,7 @@ class AutoJoinRefundCog(Cog):
             return
         if not town.autojoin_refunds:
             await ctx.cancel()
-            await ctx.send(f"@{ctx.data.user_login} Auto join refunds are not on in this town. Your points were refunded.")
+            await ctx.send(f"@{ctx.data.user_login} Auto-join refunds aren't enabled in this town. Your points were refunded.")
             return
         sent, reply = await self._claim(
             town, ctx.data.user_id, ctx.data.user_login,

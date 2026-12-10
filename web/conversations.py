@@ -169,7 +169,7 @@ def _status_text(conv: Conversation | None, info: LiveInfo, now: float, *, waiti
     if not info.known:
         return "live status unknown (the bot isn't connected)"
     if waiting and info.follow_until is not None:
-        return f"finished · follow-ups show up here for another {span_text(info.follow_until - now)}"
+        return f"finished · follow-ups will appear here for another {span_text(info.follow_until - now)}"
     parts: list[str] = []
     if conv is not None and conv.running:
         parts.append(f"running {span_text(now - conv.turn_started)}")

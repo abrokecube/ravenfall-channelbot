@@ -436,7 +436,7 @@ class ControlCog(Cog):
         if len(names) <= LIST_SHOWN:
             return f"{count}: {', '.join(names)}"
         paste = [
-            f"Characters !control can drive in {channel.channel_name} "
+            f"Controllable characters in {channel.channel_name} "
             f"({len(names)}, {datetime.now(timezone.utc).strftime('%d %B %Y %H:%M:%S UTC')}):",
             "",
             *names,

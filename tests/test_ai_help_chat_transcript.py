@@ -349,7 +349,7 @@ class PasteTests(AsyncTestCase):
         self.assertIn(r"**bot:** \[AI\] Fishing is level x 20.", md)
         _title, capped = render_paste(convs, since=parse_since("7d"), now=NOW.timestamp(),
                                       label="x", char_cap=700)
-        self.assertIn("1 older conversation left out (size limit)", capped)
+        self.assertIn("1 older conversation omitted due to the size limit.", capped)
         self.assertNotIn("yesterday", capped)
 
     def test_conversation_across_channels_is_labelled(self) -> None:
@@ -517,7 +517,7 @@ class CommandTests(AsyncTestCase):
         replies = await self.dispatch("!aisessions --since=soon")
         self.assertEqual(replies, [SINCE_ERROR])
         replies = await self.dispatch("!aisessions --search=nothing-like-this", user="bob", user_id="200")
-        self.assertEqual(replies, ["You have no !ask conversation matching that in the last day (UTC)."])
+        self.assertEqual(replies, ["You have no !ask conversations matching that in the last day (UTC)."])
 
     async def test_running_conversation_goes_in_the_chat_line(self) -> None:
         now = NOW.timestamp()
@@ -542,9 +542,9 @@ class CommandTests(AsyncTestCase):
         self.assertIn("!ask conversation: Dec 6 14:32 (UTC), alice", self.uploads[0][0])
 
         replies = await self.dispatch("!aisession 14:32 --all", user="mod1", user_id="1", roles={UserRole.MODERATOR})
-        self.assertEqual(replies, ["2 conversations started then: 14:32:45 bob, 14:32:05 alice. Add the seconds or @user."])
+        self.assertEqual(replies, ["2 conversations started at that time: 14:32:45 bob, 14:32:05 alice. Add the seconds or @user."])
         replies = await self.dispatch("!aisession 09:00")
-        self.assertEqual(replies, ["You have no !ask conversation that started at 09:00 (UTC) in the last 7 days."])
+        self.assertEqual(replies, ["You have no !ask conversation from 09:00 UTC in the last 7 days."])
         replies = await self.dispatch("!aisession whenever")
         self.assertIn("Give a start time (UTC)", replies[0])
 
