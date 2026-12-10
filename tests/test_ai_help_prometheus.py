@@ -28,6 +28,8 @@ from bot.ai_help.kb import KBStore
 from bot.ai_help.memory import MemoryStore
 from bot.ai_help.orchestrator import Orchestrator
 from bot.ai_help.prometheus import (
+    DEFAULT_MAX_INSTANT_SERIES,
+    HARD_MAX_INSTANT_SERIES,
     HARD_MAX_SERIES,
     PROMETHEUS_DATA_PROMPT,
     PROMETHEUS_ORCHESTRATOR_PROMPT,
@@ -404,20 +406,49 @@ class QueryTests(PrometheusCase):
 
     async def test_series_cap_and_truncation_hint(self):
         self.prom.handlers["/api/v1/query"] = lambda info: vector(
-            *(({"player_name": f"p{i}"}, str(i)) for i in range(60))
+            *(({"player_name": f"p{i}"}, str(i)) for i in range(300))
         )
         result = await self.reader().query("rf_x")
-        self.assertEqual(result["series_count"], 25)
-        self.assertEqual(result["total_series"], 60)
+        self.assertEqual(result["series_count"], DEFAULT_MAX_INSTANT_SERIES)
+        self.assertEqual(result["total_series"], 300)
         self.assertTrue(result["truncated"])
         self.assertIn("sum by", result["note"])
         self.assertIn("topk", result["note"])
         result = await self.reader().query("rf_x", max_series=5)
         self.assertEqual(result["series_count"], 5)
+        result = await self.reader().query("rf_x", max_series=150)
+        self.assertEqual(result["series_count"], 150, "a whole town fits in one instant query")
         result = await self.reader().query("rf_x", max_series=500)
+        self.assertEqual(result["series_count"], HARD_MAX_INSTANT_SERIES)
+        result = await self.reader(max_instant_series=80).query("rf_x", max_series=500)
+        self.assertEqual(result["series_count"], 80, "the configured instant maximum caps the argument")
+        result = await self.reader(max_instant_series=5000).query("rf_x", max_series=5000)
+        self.assertEqual(result["series_count"], HARD_MAX_INSTANT_SERIES)
+
+    async def test_range_series_cap_stays_small(self):
+        self.prom.handlers["/api/v1/query_range"] = lambda info: matrix(
+            *(({"player_name": f"p{i}"}, [(NOW - 60, "1"), (NOW, "2")]) for i in range(120))
+        )
+        result = await self.reader().query("rf_x", mode="range", duration="1h")
+        self.assertEqual(result["series_count"], 25)
+        self.assertTrue(result["truncated"])
+        result = await self.reader().query("rf_x", mode="range", duration="1h", max_series=500)
         self.assertEqual(result["series_count"], 25, "the configured maximum caps the argument")
-        result = await self.reader(max_series=500).query("rf_x", max_series=500)
+        result = await self.reader(max_series=500).query("rf_x", mode="range", duration="1h", max_series=500)
         self.assertEqual(result["series_count"], HARD_MAX_SERIES)
+
+    async def test_instant_default_never_below_range_cap(self):
+        reader = self.reader(max_series=10)
+        self.assertEqual(reader._series_limit(None, "instant"), DEFAULT_MAX_INSTANT_SERIES)
+        self.assertEqual(reader._series_limit(None, "range"), 10)
+        reader = self.reader(max_series=50, max_instant_series=20)
+        self.assertEqual(reader.max_instant_series, 50, "instant cap is at least the range cap")
+
+    async def test_query_tool_describes_instant_cap(self):
+        tools = {t.name: t for t in make_prometheus_tools(self.reader())}
+        desc = tools["prometheus_query"].parameters["properties"]["max_series"]["description"]
+        self.assertIn(f"1-{HARD_MAX_INSTANT_SERIES}", desc)
+        self.assertIn("Range: 1-25", desc)
 
     async def test_promql_errors_pass_through(self):
         self.prom.handlers["/api/v1/query"] = lambda info: (400, {

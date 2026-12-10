@@ -5,6 +5,7 @@ Run with: uv run python -m unittest tests.test_ai_help_data_tools
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import json
 import tempfile
@@ -520,6 +521,233 @@ class Phase2DataAgentTests(AsyncTestCase):
         with_doc_second = [t.schema() for t in agent.tools(CTX, document=doc)]
         self.assertEqual(with_doc_first, with_doc_second)
         self.assertIn("document", {t["function"]["name"] for t in with_doc_first})
+
+
+
+class CountingTown(RichFakeTown):
+    """A town that counts `get_players` calls and can hold them until released."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.player_calls = 0
+        self.gate: asyncio.Event | None = None
+
+    async def get_players(self) -> list[dict]:
+        self.player_calls += 1
+        if self.gate is not None:
+            await self.gate.wait()
+        return list(self.players)
+
+
+def _town_player(i: int) -> dict:
+    p = _rich_player(
+        f"p{i:03d}",
+        combat=10 + i,
+        mining_lvl=i,
+        island=("Home", "Heim", "Kyo")[i % 3],
+    )
+    p["training"] = ("Mining", "Woodcutting", "Magic", "Healing")[i % 4]
+    p["stats"]["magic"] = {"level": 100 + i}
+    p["stats"]["healing"] = {"level": 200 + i}
+    p["inraid"] = i % 5 == 0
+    return p
+
+
+class TownPlayersBulkTests(AsyncTestCase):
+    """`get_town_players` paging, filters, batch names, skill columns and aggregates."""
+
+    async def asyncSetUp(self):
+        self.town = CountingTown("big", "300", [_town_player(i) for i in range(150)])
+        self.gctx = GlobalContext()
+        self.gctx.ravenfall_manager = FakeManager(self.town)
+        self.gctx.ravennest = SimpleNamespace()
+
+    def agent(self, **kwargs) -> DataAgent:
+        return DataAgent(None, "data", self.gctx, item_values_path="missing.json", **kwargs)
+
+    async def test_paging_metadata_walks_every_player(self):
+        agent = self.agent()
+        first = await agent.get_town_players("big")
+        self.assertEqual(first["total"], 150)
+        self.assertEqual((first["offset"], first["returned"], first["truncated"]), (0, 25, True))
+        self.assertEqual(first["next_offset"], 25)
+
+        seen: list[str] = []
+        offset = 0
+        while True:
+            page = await agent.get_town_players("big", limit=60, offset=offset)
+            seen.extend(p["name"] for p in page["players"])
+            if not page["truncated"]:
+                self.assertNotIn("next_offset", page)
+                break
+            offset = page["next_offset"]
+        self.assertEqual(len(seen), 150)
+        self.assertEqual(len(set(seen)), 150)
+
+        whole = await agent.get_town_players("big", limit=500)
+        self.assertEqual(whole["returned"], 150, "compact rows page up to 200")
+        self.assertFalse(whole["truncated"])
+        past_end = await agent.get_town_players("big", offset=999)
+        self.assertEqual((past_end["returned"], past_end["truncated"], past_end["players"]), (0, False, []))
+
+    async def test_skills_columns_cap_rows_at_100(self):
+        agent = self.agent()
+        page = await agent.get_town_players("big", skills=["Magic", "healing"], limit=500)
+        self.assertEqual(page["returned"], 100)
+        self.assertTrue(page["truncated"])
+        self.assertEqual(page["next_offset"], 100)
+        self.assertEqual(page["players"][0]["skills"], {"magic": 100, "healing": 200})
+
+        combat = await agent.get_town_players("big", skills="combat", usernames=["p007"])
+        self.assertEqual(set(combat["players"][0]["skills"]), set(data_agent_module.COMBAT_SKILLS))
+        self.assertEqual(combat["players"][0]["skills"]["magic"], 107)
+        self.assertIsNone(combat["players"][0]["skills"]["attack"], "a missing skill is null")
+
+        every = await agent.get_town_players("big", skills=["all"], usernames="p001")
+        self.assertEqual(
+            set(every["players"][0]["skills"]), {"mining", "woodcutting", "magic", "healing"},
+            "'all' lists every skill but the combat level",
+        )
+
+    async def test_filters_training_island_and_usernames(self):
+        agent = self.agent()
+        mining = await agent.get_town_players("big", training="mining", limit=200)
+        self.assertEqual(mining["total"], 38)
+        self.assertTrue(all(p["training"] == "Mining" for p in mining["players"]))
+
+        kyo = await agent.get_town_players("big", island="ky", limit=200)
+        self.assertEqual(kyo["total"], 50)
+        self.assertTrue(all(p["island"] == "Kyo" for p in kyo["players"]))
+
+        both = await agent.get_town_players("big", training="Magic", island="home", limit=200)
+        self.assertTrue(all(p["training"] == "Magic" and p["island"] == "Home" for p in both["players"]))
+        self.assertEqual(both["total"], len([i for i in range(150) if i % 4 == 2 and i % 3 == 0]))
+
+        named = await agent.get_town_players("big", usernames=["P010", "@p002", "ghost", "p010"])
+        self.assertEqual([p["name"] for p in named["players"]], ["p010", "p002"])
+        self.assertEqual(named["total"], 2)
+        self.assertEqual(named["not_found"], ["ghost"])
+
+        csv = await agent.get_town_players("big", usernames="p001, p003", sort="level_desc")
+        self.assertEqual([p["name"] for p in csv["players"]], ["p003", "p001"])
+
+    async def test_aggregate_covers_every_matching_player(self):
+        agent = self.agent()
+        result = await agent.get_town_players("big", aggregate=True, skill="Mining", skills=["Magic"])
+        self.assertNotIn("players", result)
+        self.assertEqual(result["total"], 150)
+        agg = result["aggregate"]
+        self.assertEqual(agg["combat_level"], {
+            "count": 150, "sum": sum(10 + i for i in range(150)), "avg": 84.5,
+            "min": 10, "max": 159, "median": 84.5,
+        })
+        self.assertEqual(agg["by_training"], {"Mining": 38, "Woodcutting": 38, "Healing": 37, "Magic": 37})
+        self.assertEqual(agg["by_island"], {"Heim": 50, "Home": 50, "Kyo": 50})
+        self.assertEqual(agg["by_status"], {"inraid": 30})
+        self.assertEqual(list(agg["skills"]), ["mining", "magic"])
+        self.assertEqual(agg["skills"]["mining"]["max"], 149)
+        self.assertEqual(agg["skills"]["magic"]["min"], 100)
+
+        filtered = await agent.get_town_players("big", aggregate=True, training="Mining")
+        self.assertEqual(filtered["total"], 38)
+        self.assertEqual(filtered["aggregate"]["by_training"], {"Mining": 38})
+        self.assertNotIn("skills", filtered["aggregate"])
+
+        empty = await agent.get_town_players("big", aggregate=True, island="nowhere")
+        self.assertEqual(empty["aggregate"]["combat_level"], {"count": 0})
+
+    async def test_parallel_calls_share_one_players_query(self):
+        agent = self.agent()
+        self.town.gate = asyncio.Event()
+        calls = [
+            asyncio.ensure_future(agent.get_town_players("big", training=skill))
+            for skill in ("Mining", "Magic", "Healing", "Woodcutting")
+        ]
+        await asyncio.sleep(0)
+        self.town.gate.set()
+        results = await asyncio.gather(*calls)
+        self.assertEqual(self.town.player_calls, 1)
+        self.assertEqual(sum(r["total"] for r in results), 150)
+
+        __ = await agent.get_town_players("big")
+        self.assertEqual(self.town.player_calls, 1, "reused within the TTL")
+
+        with mock.patch.object(data_agent_module.time, "monotonic", return_value=time.monotonic() + 60):
+            __ = await agent.get_town_players("big")
+        self.assertEqual(self.town.player_calls, 2, "fetched again after the TTL")
+
+    async def test_cache_off_and_failed_answer_not_cached(self):
+        agent = self.agent(players_cache_ttl=0)
+        __ = await agent.get_town_players("big")
+        __ = await agent.get_town_players("big")
+        self.assertEqual(self.town.player_calls, 2)
+
+        agent = self.agent()
+        real = self.town.players
+        self.town.get_players = mock.AsyncMock(side_effect=[None, list(real)])  # type: ignore[method-assign]
+        with self.assertRaises(ToolError):
+            __ = await agent.get_town_players("big")
+        answered = await agent.get_town_players("big")
+        self.assertEqual(answered["total"], 150)
+
+    async def test_tool_schema_lists_new_arguments(self):
+        tools = {t.name: t for t in self.agent().live_data_tools(CTX)}
+        props = tools["get_town_players"].parameters["properties"]
+        for key in ("offset", "training", "island", "usernames", "skills", "aggregate"):
+            self.assertIn(key, props)
+        self.assertIn("queries", tools["lookup_item"].parameters["properties"])
+        self.assertNotIn("required", tools["lookup_item"].parameters)
+        for key in ("soulbound", "offset"):
+            self.assertIn(key, tools["list_items"].parameters["properties"])
+        self.assertIn("next_offset", data_agent_module.SYSTEM_PROMPT)
+
+
+class ItemBatchTests(AsyncTestCase):
+    """`lookup_item` batches and `list_items` soulbound filter and paging, on real item data."""
+
+    def agent(self) -> DataAgent:
+        gctx = GlobalContext()
+        gctx.ravenfall_manager = FakeManager()
+        return DataAgent(None, "data", gctx, item_values_path="missing.json")
+
+    async def test_lookup_item_batch_keeps_single_form(self):
+        agent = self.agent()
+        single = await agent.lookup_item("Apple Pie")
+        self.assertIsInstance(single, list)
+        self.assertEqual(single[0]["name"], "Apple Pie")
+
+        batch = await agent.lookup_item(queries=["Apple Pie", "Abraxas Ore"], limit=1)
+        self.assertEqual([r["query"] for r in batch["results"]], ["Apple Pie", "Abraxas Ore"])
+        self.assertEqual([r["items"][0]["name"] for r in batch["results"]], ["Apple Pie", "Abraxas Ore"])
+
+        mixed = await agent.lookup_item("Apple Pie", queries="Abraxas Ore, Apple Pie", limit=1)
+        self.assertEqual([r["query"] for r in mixed["results"]], ["Apple Pie", "Abraxas Ore"], "deduplicated")
+
+        with self.assertRaises(ToolError):
+            __ = await agent.lookup_item()
+        with self.assertRaises(ToolError):
+            __ = await agent.lookup_item(queries=[f"item {i}" for i in range(30)])
+
+    async def test_list_items_soulbound_filter_and_paging(self):
+        agent = self.agent()
+        bound = await agent.list_items(soulbound=True, limit=60)
+        expected = sum(1 for i in ravenpy.get_all_items() if getattr(i, "soulbound", False))
+        self.assertGreater(expected, 0)
+        self.assertEqual(bound["total"], expected)
+        self.assertTrue(all(row.get("soulbound") for row in bound["items"]))
+
+        tradeable = await agent.list_items(category="Armor", soulbound=False, limit=10)
+        self.assertTrue(all("soulbound" not in row for row in tradeable["items"]))
+
+        first = await agent.list_items(category="Armor", limit=10)
+        self.assertEqual((first["offset"], first["returned"], first["truncated"]), (0, 10, True))
+        self.assertEqual(first["next_offset"], 10)
+        second = await agent.list_items(category="Armor", limit=10, offset=first["next_offset"])
+        self.assertEqual(second["offset"], 10)
+        self.assertFalse({r["name"] for r in first["items"]} & {r["name"] for r in second["items"]})
+        last = await agent.list_items(category="Armor", limit=10, offset=first["total"] - 3)
+        self.assertEqual((last["returned"], last["truncated"]), (3, False))
+        self.assertNotIn("next_offset", last)
 
 
 if __name__ == "__main__":

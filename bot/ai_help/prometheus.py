@@ -43,8 +43,12 @@ HIGH_CARDINALITY_LABELS = frozenset({
 })
 DEFAULT_TIMEOUT_SECONDS = 10
 DEFAULT_MAX_RANGE_DAYS = 90
+# Range queries return many points per series, so they stay small.
 DEFAULT_MAX_SERIES = 25
 HARD_MAX_SERIES = 50
+# Instant queries return one sample per series, so a whole town's players (50-200) fit in one call.
+DEFAULT_MAX_INSTANT_SERIES = 60
+HARD_MAX_INSTANT_SERIES = 200
 DEFAULT_MAX_POINTS = 120
 DEFAULT_CACHE_SECONDS = 300
 DEFAULT_MAX_BYTES = 2 * 1024 * 1024
@@ -178,7 +182,10 @@ class PrometheusReader:
         base_url: The Prometheus server, like `http://host:9090`.
         timeout_seconds: Prometheus's own query timeout; the HTTP request gets 2 s more.
         max_range_days: The longest range a query may cover.
-        max_series: Series returned per query by default and at most (capped at `HARD_MAX_SERIES`).
+        max_series: Series a range query returns by default and at most (capped at `HARD_MAX_SERIES`).
+        max_instant_series: Series an instant query returns at most (capped at
+            `HARD_MAX_INSTANT_SERIES`, and never below `max_series`). Instant queries return
+            `DEFAULT_MAX_INSTANT_SERIES` by default.
         max_points: Points per series in a range query.
         cache_seconds: How long metric lists and label lookups are cached.
         max_bytes: The largest response body read.
@@ -195,6 +202,7 @@ class PrometheusReader:
         timeout_seconds: int | float = DEFAULT_TIMEOUT_SECONDS,
         max_range_days: int = DEFAULT_MAX_RANGE_DAYS,
         max_series: int = DEFAULT_MAX_SERIES,
+        max_instant_series: int = HARD_MAX_INSTANT_SERIES,
         max_points: int = DEFAULT_MAX_POINTS,
         cache_seconds: int | float = DEFAULT_CACHE_SECONDS,
         max_bytes: int = DEFAULT_MAX_BYTES,
@@ -209,6 +217,7 @@ class PrometheusReader:
         self.timeout_seconds = max(1.0, float(timeout_seconds))
         self.max_range_days = max(1, int(max_range_days))
         self.max_series = max(1, min(int(max_series), HARD_MAX_SERIES))
+        self.max_instant_series = max(self.max_series, min(int(max_instant_series), HARD_MAX_INSTANT_SERIES))
         self.max_points = max(2, int(max_points))
         self.cache_seconds = max(0.0, float(cache_seconds))
         self.max_bytes = max(1024, int(max_bytes))
@@ -600,10 +609,24 @@ class PrometheusReader:
 
     # Queries
 
-    def _series_limit(self, max_series: int | None) -> int:
+    def _series_limit(self, max_series: int | None, mode: str = "range") -> int:
+        """Series to return for a query.
+
+        Args:
+            max_series: The caller's request, or None for the mode's default.
+            mode: `instant` (one sample per series, higher caps) or `range`.
+
+        Returns:
+            The number of series to keep.
+        """
+        if mode == "instant":
+            cap = self.max_instant_series
+            default = min(max(self.max_series, DEFAULT_MAX_INSTANT_SERIES), cap)
+        else:
+            cap = default = self.max_series
         if max_series is None:
-            return self.max_series
-        return max(1, min(int(max_series), self.max_series))
+            return default
+        return max(1, min(int(max_series), cap))
 
     def _range(
         self,
@@ -651,7 +674,7 @@ class PrometheusReader:
         """Runs an instant or range PromQL query and returns compact, JSON-safe series."""
         expression = self.validate_query(query)
         mode = (mode or "instant").strip().lower()
-        limit = self._series_limit(max_series)
+        limit = self._series_limit(max_series, mode)
         timeout = f"{int(self.timeout_seconds)}s"
         notes: list[str] = []
         if mode == "instant":
@@ -859,7 +882,9 @@ def make_prometheus_tools(reader: PrometheusReader) -> list[Tool]:
             "mode='instant' (default) evaluates at time (default now); mode='range' returns points "
             "between start and end (or the duration before end) with a per-series summary "
             "(count/min/max/avg/first/last). Times: ISO-8601 UTC, 'now', or offsets like -6h. "
-            "Aggregate with sum by (...), topk(...), rate(...), increase(...) instead of pulling many series.",
+            "Aggregate with sum by (...), topk(...), rate(...), increase(...) instead of pulling many series. "
+            f"An instant query returns up to {reader.max_instant_series} series (one value each), so ask "
+            "for every player in one call with max_series instead of sharding by name.",
             {
                 "type": "object",
                 "properties": {
@@ -870,7 +895,11 @@ def make_prometheus_tools(reader: PrometheusReader) -> list[Tool]:
                     "end": {"type": "string", "description": "Range end. Default now."},
                     "duration": {"type": "string", "description": "Range length before end, like 6h or 7d (instead of start)."},
                     "step": {"type": "string", "description": "Range resolution, like 5m. Chosen automatically when omitted."},
-                    "max_series": {"type": "integer", "description": f"Series to return (1-{reader.max_series})."},
+                    "max_series": {"type": "integer", "description": (
+                        f"Series to return. Instant: 1-{reader.max_instant_series}, default "
+                        f"{reader._series_limit(None, 'instant')} (enough for a whole town's players in one "
+                        f"call; don't split players into regex groups). Range: 1-{reader.max_series}."
+                    )},
                 },
                 "required": ["query"],
             },
@@ -894,6 +923,8 @@ PROMETHEUS_DATA_PROMPT = """Ravenfall history (prometheus_metrics, prometheus_qu
 - When unsure of a metric or label name, call prometheus_metrics first.
 - Aggregate in the query (sum by (...), topk(...), rate(...), increase(...)) instead of pulling many raw
   series; work out totals and averages with compute on the [rN] result.
+- One instant query covers a whole town's players (pass max_series up to 200): never split players
+  into name or regex groups across several calls, and never copy rows by hand; read [rN] in compute.
 - Report values in plain units (exp/hr, levels gained, dungeons/raids finished, seconds of desync).
   Never mention Prometheus, PromQL or metric names unless the question asked for technical details."""
 

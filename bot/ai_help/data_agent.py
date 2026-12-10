@@ -16,6 +16,7 @@ import re
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 import ravenpy
@@ -36,8 +37,6 @@ from database.models import User, UserCredits
 from database.session import get_async_session
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
-
     from bot.commands.global_context import GlobalContext
     from bot.ravenfallchannel import RFChannel
 
@@ -69,6 +68,14 @@ REDEEMABLES_CACHE_TTL = 300.0
 DESYNC_STALE_SECONDS = 300.0
 MAX_USED_IN = 40
 MAX_LIST_ITEMS = 60
+# `get_town_players` rows: compact rows page up to the larger cap, rows with `skills` to the smaller.
+DEFAULT_TOWN_PLAYERS = 25
+MAX_TOWN_PLAYERS = 200
+MAX_TOWN_PLAYERS_WITH_SKILLS = 100
+# Seconds a town's `players` answer is reused, so parallel `get_town_players` calls share one query.
+PLAYERS_CACHE_TTL = 3.0
+MAX_LOOKUP_QUERIES = 20
+COMBAT_SKILLS = ("attack", "defense", "strength", "health", "magic", "ranged", "healing")
 MAX_MARKET_LISTINGS = 25
 MAX_SELLER_LOOKUPS = 10
 MAX_HIGHSCORE_PER_PAGE = 25
@@ -125,6 +132,11 @@ instead return the relevant live facts you can see at once (the character's leve
 gear, sockets, skill_build, loadout, status effects, or the town's state) and plainly
 state that the exact mechanic needs a code lookup.
 "my"/"me" means the caller; "this town" means the caller's channel.
+Fetch in bulk, never one by one: get_town_players pages a whole town (follow next_offset; never
+scrape with single-letter name_filter calls), filters by training/island/usernames, adds several
+skill levels per row with skills=[...], and aggregate=true counts and averages over every matching
+player. Use it instead of looping get_player_in_town or get_character_profile per player.
+lookup_item takes queries=[...] for several items at once; list_items pages with offset.
 Shared Markdown document (`document` tool, when available): you share a mutable draft document with
 the orchestrator (it stays in memory and is only published when the orchestrator sends its final reply).
 You may `read`, `write`, or `edit` it when the live data is a large structured list or table
@@ -475,6 +487,98 @@ def _player_snapshot(p: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _normalize_name(name: str) -> str:
+    return str(name or "").strip().lstrip("@").lower()
+
+
+def _as_list(value: Any) -> list[str]:
+    """A list argument the model may also send as one comma-separated string."""
+    if value is None:
+        return []
+    parts = value.split(",") if isinstance(value, str) else [str(v) for v in value]
+    return [part.strip() for part in parts if part and part.strip()]
+
+
+def _player_combat_level(p: dict[str, Any]) -> int:
+    stats = p.get("stats") or {}
+    combat = stats.get("combatlevel") if isinstance(stats, dict) else None
+    lvl = combat.get("level") if isinstance(combat, dict) else combat
+    try:
+        return int(lvl or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _stat_level(raw: Any) -> int | None:
+    value = _ci_get(raw, "level") if isinstance(raw, dict) else raw
+    try:
+        return int(value) if value is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _resolve_skill_names(players: list[dict[str, Any]], wanted: list[str]) -> list[str]:
+    """Expand `all` and `combat` in a `skills` argument into skill keys.
+
+    Args:
+        players: PipeSQL player rows (for `all`, the skills seen in their stats).
+        wanted: Skill names, `all` (every skill), or `combat` (the combat skills).
+
+    Returns:
+        Normalized skill names, in the order asked, without duplicates.
+    """
+    out: list[str] = []
+    for raw in wanted:
+        token = _normalize_token(raw)
+        if token == "all":
+            seen: list[str] = []
+            for p in players:
+                stats = p.get("stats")
+                if isinstance(stats, dict):
+                    seen.extend(_normalize_token(str(k)) for k in stats)
+            names = [n for n in dict.fromkeys(seen) if n != "combatlevel"]
+        elif token == "combat":
+            names = list(COMBAT_SKILLS)
+        else:
+            names = [token]
+        out.extend(n for n in names if n not in out)
+    return out
+
+
+def _player_skill_levels(p: dict[str, Any], skill_names: list[str]) -> dict[str, int | None]:
+    """The levels of `skill_names` (normalized) from a player's stats, None for a missing skill."""
+    stats = p.get("stats") or {}
+    by_key = {_normalize_token(str(k)): v for k, v in stats.items()} if isinstance(stats, dict) else {}
+    return {name: _stat_level(by_key.get(name)) for name in skill_names}
+
+
+def _number_stats(values: list[float | int]) -> dict[str, Any]:
+    """`count`, `sum`, `avg`, `min`, `max` and `median` of some numbers (`{"count": 0}` for none)."""
+    if not values:
+        return {"count": 0}
+    ordered = sorted(values)
+    mid = len(ordered) // 2
+    median = ordered[mid] if len(ordered) % 2 else (ordered[mid - 1] + ordered[mid]) / 2
+    total = sum(ordered)
+    return {
+        "count": len(ordered),
+        "sum": total,
+        "avg": round(total / len(ordered), 2),
+        "min": ordered[0],
+        "max": ordered[-1],
+        "median": median,
+    }
+
+
+def _count_by(players: list[dict[str, Any]], key: Callable[[dict[str, Any]], Any]) -> dict[str, int]:
+    """Counts per value of `key`, most common first (`none` for an empty value)."""
+    counts: dict[str, int] = {}
+    for p in players:
+        label = str(key(p) or "").strip() or "none"
+        counts[label] = counts.get(label, 0) + 1
+    return dict(sorted(counts.items(), key=lambda kv: (-kv[1], kv[0].lower())))
+
+
 def _clean_name(username: str) -> str:
     name = str(username or "").strip().lstrip("@")
     if not PLAYER_NAME_RE.match(name):
@@ -799,6 +903,8 @@ class DataAgent:
             many tokens or more (0 disables compaction).
         prometheus: Optional reader for recorded metric history. Decided once at
             startup, so the prompt and tool list stay the same for every conversation.
+        players_cache_ttl: Seconds a town's player list is reused across `get_town_players`
+            calls (0 turns the reuse off; calls running at once still share one query).
     """
 
     def __init__(
@@ -813,6 +919,7 @@ class DataAgent:
         max_steps: int = MAX_STEPS,
         context_limit: int = DEFAULT_CONTEXT_LIMIT_TOKENS,
         prometheus: PrometheusReader | None = None,
+        players_cache_ttl: float = PLAYERS_CACHE_TTL,
     ):
         self.client = client
         self.context_limit = context_limit
@@ -829,6 +936,11 @@ class DataAgent:
         self._item_values: dict[str, int] | None = None
         self._marketplace_cache: tuple[float, tuple[Any, ...]] | None = None
         self._redeemables_cache: tuple[float, tuple[Any, ...]] | None = None
+        self.players_cache_ttl = max(0.0, float(players_cache_ttl))
+        # id(town) -> (town, fetched at, players); the town is kept to rule out a reused id.
+        self._players_cache: dict[int, tuple[Any, float, list[dict[str, Any]]]] = {}
+        # (id(town), id(loop)) -> the running fetch. Keyed by loop: the bot runs several.
+        self._players_inflight: dict[tuple[int, int], asyncio.Future[Any]] = {}
 
     @property
     def has_prometheus(self) -> bool:
@@ -952,6 +1064,37 @@ class DataAgent:
             subs.sort(key=lambda pair: (-pair[1], len(pair[0].name), pair[0].name))
             return subs[:limit]
         return [(item, score) for item, score in results if score >= 35][:limit]
+
+    async def _town_players(self, town: RFChannel) -> list[dict[str, Any]] | None:
+        """A town's players, shared by calls running at once and reused for `players_cache_ttl`.
+
+        Args:
+            town: The town to ask.
+
+        Returns:
+            The player rows, or None when the game didn't answer (never cached).
+        """
+        key = id(town)
+        cached = self._players_cache.get(key)
+        if cached is not None and cached[0] is town and time.monotonic() - cached[1] < self.players_cache_ttl:
+            return cached[2]
+        flight_key = (key, id(asyncio.get_running_loop()))
+        task = self._players_inflight.get(flight_key)
+        if task is None:
+            task = asyncio.ensure_future(town.get_players())
+            self._players_inflight[flight_key] = task
+
+            def _done(finished: asyncio.Future[Any]) -> None:
+                if self._players_inflight.get(flight_key) is finished:
+                    __ = self._players_inflight.pop(flight_key, None)
+                if finished.cancelled() or finished.exception() is not None:
+                    return
+                result = finished.result()
+                if result is not None and self.players_cache_ttl > 0:
+                    self._players_cache[key] = (town, time.monotonic(), result)
+
+            task.add_done_callback(_done)
+        return await asyncio.shield(task)
 
     # Town tools
 
@@ -1080,16 +1223,60 @@ class DataAgent:
         name_filter: str | None = None,
         sort: str | None = None,
         skill: str | None = None,
-        limit: int = 25,
+        limit: int = DEFAULT_TOWN_PLAYERS,
+        offset: int = 0,
+        training: str | None = None,
+        island: str | None = None,
+        usernames: list[str] | str | None = None,
+        skills: list[str] | str | None = None,
+        aggregate: bool = False,
     ) -> dict[str, Any]:
-        """Players in a town, optionally filtered by name and sorted by combat level, skill, or idle time."""
+        """Players in a town: filtered, sorted, paged, with chosen skill levels, or as aggregates.
+
+        Args:
+            channel: The town's channel name or id.
+            name_filter: Case-insensitive substring of the player's name.
+            sort: `level_desc` (combat), `idle_desc`, or `skill:<name>`.
+            skill: A skill whose level and experience each row includes (sorts by it if `sort` is omitted).
+            limit: Rows to return (up to `MAX_TOWN_PLAYERS`, or `MAX_TOWN_PLAYERS_WITH_SKILLS` with `skills`).
+            offset: Rows to skip, for the next page (`next_offset` of the last answer).
+            training: Only players training this skill (case-insensitive).
+            island: Only players on an island whose name contains this (case-insensitive).
+            usernames: Only these players (case-insensitive exact names); ones not in town come back
+                in `not_found`.
+            skills: Skill levels to add to each row (`skills` map), like `["Magic", "Healing"]`;
+                `combat` adds the combat skills and `all` every skill.
+            aggregate: Return statistics over every matching player instead of rows: combat level
+                and skill stats (count/sum/avg/min/max/median) and counts by training, island and status.
+
+        Returns:
+            `total` matching players plus either `players` with `offset`, `returned`, `truncated` and
+            `next_offset` (when more remain), or `aggregate`.
+
+        Raises:
+            ToolError: The town is unknown, its game didn't answer, or an argument is invalid.
+        """
         town = self._town(channel)
-        players = await town.get_players()
+        players = await self._town_players(town)
         if players is None:
             raise ToolError(f"{town.channel_name}'s game didn't answer{_restarting_note(town)}")
+        players = [p for p in players if isinstance(p, dict)]
+
+        wanted_names = [n for n in dict.fromkeys(_normalize_name(n) for n in _as_list(usernames)) if n]
+        not_found: list[str] = []
+        if wanted_names:
+            by_name = {str(p.get("name", "")).lower(): p for p in players}
+            players = [by_name[n] for n in wanted_names if n in by_name]
+            not_found = [n for n in wanted_names if n not in by_name]
         if name_filter:
             needle = str(name_filter).lower()
             players = [p for p in players if needle in str(p.get("name", "")).lower()]
+        if training:
+            wanted_training = _normalize_token(str(training))
+            players = [p for p in players if _normalize_token(str(p.get("training") or "")) == wanted_training]
+        if island:
+            wanted_island = str(island).strip().lower()
+            players = [p for p in players if wanted_island in str(p.get("island") or "").lower()]
 
         sort_norm = str(sort or "").strip().lower()
         skill_key = str(skill or "").strip() or None
@@ -1107,15 +1294,20 @@ class DataAgent:
         if sort_norm == "skill_desc" and not skill_key:
             raise ToolError("Provide skill='<name>' or sort='skill:<name>' when sorting by skill")
 
+        skill_names = _resolve_skill_names(players, _as_list(skills))
+        meta: dict[str, Any] = {"total": len(players)}
+        if not_found:
+            meta["not_found"] = not_found
+
+        if aggregate:
+            stat_skills = list(skill_names)
+            if skill_key and _normalize_token(skill_key) not in stat_skills:
+                stat_skills.insert(0, _normalize_token(skill_key))
+            return {**meta, "aggregate": self._aggregate_players(players, stat_skills)}
+
         ordered = list(players)
         if sort_norm == "level_desc":
-            def _combat_key(p: dict[str, Any]) -> tuple[int, str]:
-                stats = p.get("stats") or {}
-                combat = stats.get("combatlevel") if isinstance(stats, dict) else None
-                lvl = combat.get("level") if isinstance(combat, dict) else combat
-                return (-int(lvl or 0), str(p.get("name", "")).lower())
-
-            ordered.sort(key=_combat_key)
+            ordered.sort(key=lambda p: (-_player_combat_level(p), str(p.get("name", "")).lower()))
         elif sort_norm == "idle_desc":
             include_idle = True
             ordered.sort(
@@ -1126,21 +1318,61 @@ class DataAgent:
                 stats = p.get("stats") or {}
                 if not isinstance(stats, dict):
                     return (0, 0.0, str(p.get("name", "")).lower())
-                _, detail = _extract_player_skill(stats, skill_key)
+                __, detail = _extract_player_skill(stats, skill_key)
                 if detail is None:
                     return (0, 0.0, str(p.get("name", "")).lower())
                 return (-int(detail.get("level") or 0), -float(detail.get("experience") or 0.0), str(p.get("name", "")).lower())
 
             ordered.sort(key=_skill_key)
 
-        limit = max(1, min(int(limit), 50))
-        return {
-            "total": len(ordered),
-            "players": [
-                _player_summary(p, skill_key=skill_key, include_idle=include_idle)
-                for p in ordered[:limit]
-            ],
+        cap = MAX_TOWN_PLAYERS_WITH_SKILLS if skill_names else MAX_TOWN_PLAYERS
+        limit = max(1, min(int(limit), cap))
+        offset = max(0, int(offset))
+        page = ordered[offset:offset + limit]
+        rows: list[dict[str, Any]] = []
+        for p in page:
+            row = _player_summary(p, skill_key=skill_key, include_idle=include_idle)
+            if skill_names:
+                row["skills"] = _player_skill_levels(p, skill_names)
+            rows.append(row)
+        truncated = offset + len(page) < len(ordered)
+        meta.update({"offset": offset, "returned": len(rows), "truncated": truncated})
+        if truncated:
+            meta["next_offset"] = offset + len(page)
+        return {**meta, "players": rows}
+
+    @staticmethod
+    def _aggregate_players(players: list[dict[str, Any]], skill_names: list[str]) -> dict[str, Any]:
+        """Statistics over every given player, for `get_town_players(aggregate=True)`.
+
+        Args:
+            players: The matching PipeSQL player rows.
+            skill_names: Normalized skill names to add level statistics for.
+
+        Returns:
+            `combat_level` stats, counts `by_training`, `by_island` and `by_status`, and `skills` stats.
+        """
+        status_flags = (
+            "sailing", "resting", "indungeon", "inraid", "inarena", "induel",
+            "intower", "intowertown", "inravebridge",
+        )
+        by_status = {flag: sum(1 for p in players if p.get(flag)) for flag in status_flags}
+        out: dict[str, Any] = {
+            "combat_level": _number_stats([_player_combat_level(p) for p in players]),
+            "by_training": _count_by(players, lambda p: p.get("training")),
+            "by_island": _count_by(players, lambda p: p.get("island")),
+            "by_status": {flag: n for flag, n in by_status.items() if n},
         }
+        if skill_names:
+            skill_stats: dict[str, Any] = {}
+            for name in skill_names:
+                levels = [
+                    lvl for p in players
+                    if (lvl := _player_skill_levels(p, [name])[name]) is not None
+                ]
+                skill_stats[name] = _number_stats(levels)
+            out["skills"] = skill_stats
+        return out
 
     async def get_town_bot_state(
         self,
@@ -1590,15 +1822,47 @@ class DataAgent:
 
     # Item tools
 
-    async def lookup_item(self, query: str, limit: int = 5) -> list[dict[str, Any]]:
-        """Item definitions matching a name, with full stats, effects, crafting, drops, raid drops, and values."""
-        query = str(query or "").strip()
-        if not query:
-            raise ToolError("Pass an item name")
+    async def lookup_item(
+        self,
+        query: str | None = None,
+        limit: int = 5,
+        queries: list[str] | str | None = None,
+    ) -> list[dict[str, Any]] | dict[str, Any]:
+        """Item definitions matching a name, with full stats, effects, crafting, drops, raid drops, and values.
+
+        Args:
+            query: One item name (fuzzy).
+            limit: Matches per name (1-25).
+            queries: Several item names to look up in one call (a list or comma-separated string),
+                with or without `query`.
+
+        Returns:
+            For `query` alone, the list of matching items. With `queries`,
+            `{"results": [{"query", "items"}]}` with one entry per name, in order.
+
+        Raises:
+            ToolError: No name was given, or too many.
+        """
+        names = [str(query).strip()] if query and str(query).strip() else []
+        batch = _as_list(queries)
+        names.extend(n for n in batch if n not in names)
+        if not names:
+            raise ToolError("Pass an item name in query, or several in queries")
+        if len(names) > MAX_LOOKUP_QUERIES:
+            raise ToolError(f"Look up at most {MAX_LOOKUP_QUERIES} items per call")
         cap = max(1, min(int(limit), 25))
-        results = await asyncio.to_thread(self._match_items, query, cap)
         values = self._values()
-        return [_format_item_entry(item, values, match_score=score) for item, score in results]
+
+        def _run() -> list[list[dict[str, Any]]]:
+            return [
+                [_format_item_entry(item, values, match_score=score) for item, score in self._match_items(name, cap)]
+                for name in names
+            ]
+
+        found = await asyncio.to_thread(_run)
+        if not batch:
+            return found[0]
+        return {"results": [{"query": name, "items": items} for name, items in zip(names, found, strict=True)]}
 
     async def list_items(
         self,
@@ -1616,6 +1880,8 @@ class DataAgent:
         redeemable_only: bool = False,
         sort: str | None = None,
         limit: int = 50,
+        soulbound: bool | None = None,
+        offset: int = 0,
     ) -> dict[str, Any]:
         """List Ravenfall items filtered by type/slot, category, stats, level range, skill, material, ingredient, raid drops, or redeemables.
 
@@ -1636,19 +1902,24 @@ class DataAgent:
             redeemable_only: When True, only include items with redeemable offers.
             sort: `level_asc` (default) or `level_desc`.
             limit: Maximum number of items to return (capped at `MAX_LIST_ITEMS`).
+            soulbound: True for only soulbound items, False for only tradeable ones.
+            offset: Items to skip, for the next page (`next_offset` of the last answer).
 
         Returns:
-            A dict with `total` matching count and `items` list.
+            A dict with `total` matching count, `offset`, `returned`, `truncated`, `next_offset`
+            (when more remain), and the `items` list.
         """
         if not any((
             drop_skill, craft_skill, category, item_type, material, stat, equip_skill,
             min_level is not None, max_level is not None, uses_ingredient, raid_drops_only,
-            redeemable_only,
+            redeemable_only, soulbound is not None,
         )):
             raise ToolError(
                 "Pass at least one filter (item_type, category, stat, equip_skill, min_level, max_level, "
-                "drop_skill, craft_skill, material, uses_ingredient, raid_drops_only, or redeemable_only)"
+                "drop_skill, craft_skill, material, uses_ingredient, raid_drops_only, redeemable_only, "
+                "or soulbound)"
             )
+        start = max(0, int(offset))
 
         valid_categories = {c.name.lower(): c.name for c in ravenpy.ItemCategory}
         valid_types = {t.name.lower(): t.name for t in ravenpy.ItemTypes}
@@ -1752,7 +2023,7 @@ class DataAgent:
             if uses_ingredient:
                 ing_matches = self._match_items(uses_ingredient.strip(), 1)
                 if not ing_matches:
-                    return {"total": 0, "items": []}
+                    return {"total": 0, "offset": start, "returned": 0, "truncated": False, "items": []}
                 ing_item = ing_matches[0][0]
                 used_ids = {u.id for u in (getattr(ing_item, "used_in", None) or [])}
                 items = [i for i in items if i.id in used_ids]
@@ -1760,6 +2031,8 @@ class DataAgent:
                 items = [i for i in items if (getattr(i, "raid_min_drop", 0) or 0) > 0]
             if redeemable_only:
                 items = [i for i in items if _item_redeemables(i)]
+            if soulbound is not None:
+                items = [i for i in items if bool(getattr(i, "soulbound", False)) == bool(soulbound)]
 
             desc = effective_sort == "level_desc"
             if drop_skill:
@@ -1772,7 +2045,8 @@ class DataAgent:
             cap = max(1, min(int(limit), MAX_LIST_ITEMS))
             values = self._values()
             out_items: list[dict[str, Any]] = []
-            for item in items[:cap]:
+            page = items[start:start + cap]
+            for item in page:
                 row: dict[str, Any] = {
                     "name": item.name,
                     "level": item.level,
@@ -1783,6 +2057,8 @@ class DataAgent:
                 item_material = getattr(item, "material", None)
                 if item_material is not None:
                     row["material"] = item_material.name
+                if getattr(item, "soulbound", False):
+                    row["soulbound"] = True
                 stats = {s.stat.name: s.level for s in (getattr(item, "stats", None) or [])}
                 if stats:
                     row["stats"] = stats
@@ -1818,7 +2094,14 @@ class DataAgent:
                 if redeems:
                     row["redeemables"] = redeems
                 out_items.append(row)
-            return {"total": len(items), "items": out_items}
+            truncated = start + len(page) < len(items)
+            result: dict[str, Any] = {
+                "total": len(items), "offset": start, "returned": len(out_items), "truncated": truncated,
+            }
+            if truncated:
+                result["next_offset"] = start + len(page)
+            result["items"] = out_items
+            return result
 
         return await asyncio.to_thread(_filter)
 
@@ -2135,13 +2418,28 @@ class DataAgent:
             Tool("get_stream_quests", "Today's stream quest offers, the running stream quest, and the streamer's open bounties in a town.",
                  {"type": "object", "properties": {"channel": string}, "required": ["channel"]}, self.get_stream_quests),
             Tool("get_town_players",
-                 "Players in a town, optionally filtered by name substring and sorted by level_desc, idle_desc, or skill:<name> (returns that skill's level and experience).",
+                 "Players in a town (training, island, combat level, status), filtered by name substring, training, "
+                 "island, or an exact usernames list, sorted by level_desc, idle_desc, or skill:<name> (adds that "
+                 "skill's level and experience). Paged: total, returned, truncated and next_offset say what's "
+                 f"left; pass offset=next_offset for the next page (limit up to {MAX_TOWN_PLAYERS}, "
+                 f"{MAX_TOWN_PLAYERS_WITH_SKILLS} with skills). skills=['Magic','Healing'] (or 'combat'/'all') "
+                 "adds those levels to each row, so many players' stats come from one call. aggregate=true "
+                 "returns stats over EVERY matching player (combat level, skill levels, counts by "
+                 "training/island/status) with no rows: use it for how-many/average/highest questions.",
                  {"type": "object", "properties": {
                      "channel": string,
                      "name_filter": string,
+                     "training": {"type": "string", "description": "Only players training this skill."},
+                     "island": {"type": "string", "description": "Only players on this island."},
+                     "usernames": {"type": "array", "items": string,
+                                   "description": "Only these players (one call for many names)."},
                      "sort": string,
                      "skill": string,
+                     "skills": {"type": "array", "items": string,
+                                "description": "Skill levels to add to each row; 'combat' or 'all' allowed."},
+                     "aggregate": {"type": "boolean"},
                      "limit": {"type": "integer"},
+                     "offset": {"type": "integer"},
                  }, "required": ["channel"]},
                  self.get_town_players),
             Tool("get_player_in_town", "A player's live in-town state (training, island, dungeon/raid/sailing/tower/Ravebridge, tower floor, title, clan, active pet, session combat stats like dps/total damage/kills, rested time, coins, skill levels & experience). Searches the caller's town first when channel is omitted.",
@@ -2165,8 +2463,13 @@ class DataAgent:
                      "username": string, "item_query": string, "char_index": {"type": "integer"},
                  }, "required": ["username", "item_query"]},
                  character_items),
-            Tool("lookup_item", "Item definitions by fuzzy name: stats, gear_stats, food/potion effects, equip requirements, crafting & fail item/rates, gathering drops & cooldowns, raid/seasonal drops & slayer req, redeemables (currency/cost/dates), recipe uses, vendor sell/buy price, enchantment slots, credit value.",
-                 {"type": "object", "properties": {"query": string, "limit": {"type": "integer"}}, "required": ["query"]},
+            Tool("lookup_item", "Item definitions by fuzzy name: stats, gear_stats, food/potion effects, equip requirements, crafting & fail item/rates, gathering drops & cooldowns, raid/seasonal drops & slayer req, redeemables (currency/cost/dates), recipe uses, vendor sell/buy price, enchantment slots, soulbound, credit value. "
+                 f"Pass queries (up to {MAX_LOOKUP_QUERIES} names) to look up several items in one call.",
+                 {"type": "object", "properties": {
+                     "query": string,
+                     "queries": {"type": "array", "items": string},
+                     "limit": {"type": "integer"},
+                 }},
                  self.lookup_item),
             Tool("list_items",
                  "List items with stats/gear_stats/equip_requirements, filtered by item_type (e.g. head/headwear, "
@@ -2175,7 +2478,8 @@ class DataAgent:
                  "category (Weapon, Armor, Ring, Amulet, Food, Potion, Pet, Resource, Scroll, Cosmetic, etc.), "
                  "stat (substring match on gear_stats/stats/effects, e.g. Mining, CRIT_DAMAGE, FIRE_RESISTANCE), "
                  "equip_skill, min_level, max_level, drop_skill, craft_skill, material, uses_ingredient, "
-                 "raid_drops_only, or redeemable_only. Supports sort='level_asc' (default) or 'level_desc'.",
+                 "raid_drops_only, redeemable_only, or soulbound (true/false). Supports sort='level_asc' (default) "
+                 "or 'level_desc'. Paged: pass offset=next_offset while truncated is true.",
                  {"type": "object", "properties": {
                      "item_type": string,
                      "category": string,
@@ -2189,8 +2493,10 @@ class DataAgent:
                      "uses_ingredient": string,
                      "raid_drops_only": {"type": "boolean"},
                      "redeemable_only": {"type": "boolean"},
+                     "soulbound": {"type": "boolean"},
                      "sort": {"type": "string", "enum": ["level_asc", "level_desc"]},
                      "limit": {"type": "integer"},
+                     "offset": {"type": "integer"},
                  }},
                  self.list_items),
             Tool("lookup_marketplace", "Live RavenNest marketplace listings and item valuation: search for an item or browse sorted listings (cheapest, expensive, newest, oldest), with enchantments, socket gems, age, market valuation, and optional seller info.",
