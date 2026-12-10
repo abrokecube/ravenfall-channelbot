@@ -1,25 +1,37 @@
-/* The bot's command list (/help): contents, filter box, and one card per command,
-   on top of doc.css. */
+/* The bot's command list (/help): the command sidebar, its filter box, and one
+   card per command, on top of doc.css.
 
-.help .help-scope {
-    margin-top: -0.25em;
+   Wide screens: the sidebar is a fixed column on the left and the page shifts
+   right to make room. Narrow screens: help.js (html.help-js) makes it a drawer
+   opened from the top bar; without scripts it sits above the list. */
+
+.help-page {
+    --bar-h: calc(1.5rem + 7px);
+    --side-w: 260px;
 }
 
-.help .help-filter {
-    position: sticky;
-    top: calc(1.5rem + 8px);
-    z-index: 2;
-    display: flex;
-    align-items: center;
-    gap: 0.75em;
-    margin: 1em 0;
-    padding: 0.4em 0;
+/* The sidebar */
+
+.help-side {
+    box-sizing: border-box;
+    font-size: 0.95em;
     background: var(--bg);
 }
 
-.help .help-filter input {
-    flex: 1 1 auto;
-    min-width: 0;
+.help-side .help-filter {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 0.25em;
+    padding: 0.6em 0;
+    background: var(--bg);
+}
+
+.help-side .help-filter input {
+    box-sizing: border-box;
+    width: 100%;
     padding: 0.35em 0.5em;
     border: 1px solid var(--line);
     border-radius: 0;
@@ -28,34 +40,178 @@
     font-size: 1em;
 }
 
-.help .help-filter input:focus-visible {
+.help-side .help-filter input:focus-visible {
     outline: 1px solid var(--focus);
     outline-offset: 1px;
 }
 
-.help .help-filter .muted {
+.help-side ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.help-side .side-cat {
+    margin: 0.15em 0;
+}
+
+.help-side summary {
+    display: flex;
+    align-items: baseline;
+    gap: 0.4em;
+    padding: 0.15em 0.2em;
+    cursor: pointer;
+    font-weight: 600;
+}
+
+.help-side summary::before {
+    content: "▸";
     flex: 0 0 auto;
-    white-space: nowrap;
-}
-
-.help .help-toc ul {
-    padding-left: 1.2em;
-}
-
-.help .help-toc li + li {
-    margin-top: 0.35em;
-}
-
-.help .help-toc .toc-cmd:not([hidden]) ~ .toc-cmd:not([hidden])::before {
-    content: ", ";
-}
-
-.help .help-toc a.restricted code {
+    width: 0.8em;
     color: var(--muted);
 }
 
+.help-side details[open] > summary::before {
+    content: "▾";
+}
+
+.help-side summary {
+    list-style: none;
+}
+
+.help-side summary::-webkit-details-marker {
+    display: none;
+}
+
+.help-side summary a {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    text-decoration: none;
+}
+
+.help-side .side-n {
+    margin-left: auto;
+    color: var(--muted);
+    font-size: 0.85em;
+    font-weight: 400;
+}
+
+.help-side details ul {
+    margin: 0.1em 0 0.4em 0.5em;
+    border-left: 1px solid var(--line);
+}
+
+.help-side details li a {
+    display: block;
+    padding: 0.08em 0.5em;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    text-decoration: none;
+    border-left: 2px solid transparent;
+    margin-left: -1px;
+}
+
+.help-side a:hover {
+    background: var(--hover);
+}
+
+.help-side a.restricted {
+    color: var(--muted);
+}
+
+.help-side a[aria-current="true"] {
+    border-left-color: var(--focus);
+    background: var(--hover);
+    color: var(--text);
+}
+
+.help-side summary a[aria-current="true"] {
+    background: transparent;
+    text-decoration: underline;
+    text-underline-offset: 0.15em;
+}
+
+/* Wide: a fixed column */
+
+@media (min-width: 1100px) {
+    .help-side {
+        position: fixed;
+        top: var(--bar-h);
+        bottom: 0;
+        left: 0;
+        z-index: 50;
+        width: var(--side-w);
+        padding: 0 0.75em 2rem;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        border-right: 1px solid var(--line);
+    }
+
+    .help-page .markdown-content.help {
+        width: min(800px, calc(100% - var(--side-w) - 48px));
+        margin-left: max(calc(var(--side-w) + 24px), calc((100% - 800px) / 2));
+    }
+
+    #side-toggle {
+        display: none !important;
+    }
+}
+
+/* Narrow, without scripts: a block above the list */
+
+@media (max-width: 1099.98px) {
+    .help-side {
+        width: min(800px, calc(100% - 24px));
+        margin: 0 auto;
+        padding-top: calc(var(--bar-h) + 0.5rem);
+    }
+
+    .help-side + .markdown-content.help {
+        padding-top: 1rem;
+    }
+
+    /* Narrow, with scripts: a drawer */
+
+    .help-js .help-side {
+        position: fixed;
+        top: var(--bar-h);
+        bottom: 0;
+        left: 0;
+        z-index: 90;
+        width: min(300px, 85vw);
+        margin: 0;
+        padding: 0 0.75em 2rem;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        border-right: 1px solid var(--line);
+        box-shadow: 4px 0 16px rgb(0 0 0 / 0.25);
+        transform: translateX(-105%);
+        visibility: hidden;
+        transition: transform 0.18s ease, visibility 0s linear 0.18s;
+    }
+
+    .help-js .help-side.open {
+        transform: none;
+        visibility: visible;
+        transition: transform 0.18s ease;
+    }
+
+    .help-js .help-side + .markdown-content.help {
+        padding-top: calc(1.5rem + 12px);
+    }
+}
+
+/* The list */
+
+.help .help-scope {
+    margin-top: -0.25em;
+}
+
 .help .help-cat {
-    scroll-margin-top: 4rem;
+    scroll-margin-top: calc(var(--bar-h) + 0.5rem);
 }
 
 .help .help-cat > h2 a {
@@ -72,7 +228,7 @@
     margin: 1em 0;
     padding: 0 0.9em 0.1em;
     border: 1px solid var(--line);
-    scroll-margin-top: 4rem;
+    scroll-margin-top: calc(var(--bar-h) + 0.5rem);
 }
 
 .help .help-cmd:target {
@@ -117,5 +273,12 @@
     .help .help-cmd h3 {
         padding-right: 0;
         padding-top: 1.2em;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .help-js .help-side,
+    .help-js .help-side.open {
+        transition: none;
     }
 }

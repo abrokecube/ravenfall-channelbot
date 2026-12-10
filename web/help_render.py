@@ -3,8 +3,10 @@
 The bot saves the list as `help.json` (`bot/helppage.py`). `/help` shows the
 commands every viewer can use and `/help/all` adds the mod, admin and owner
 ones with a badge. Each command has an anchor (`/help#stock`) that `!help
-<command>` links to, and `static/help.js` adds a filter box. Every block is
-Markdown from the bot, rendered like an `!ask` document (no raw HTML).
+<command>` links to. A sidebar lists every command by category; `static/help.js`
+adds its filter box, marks the section in view, and makes the sidebar a drawer
+on narrow screens. Every block is Markdown from the bot, rendered like an
+`!ask` document (no raw HTML).
 """
 
 from __future__ import annotations
@@ -16,7 +18,7 @@ from bot.helppage import HelpCategory, HelpCommand, HelpPage
 from web.doc_render import render_markdown
 
 # Bump when the HTML output changes, so cached pages and ETags change too.
-HELP_RENDER_VERSION = 1
+HELP_RENDER_VERSION = 2
 # The category whose guide (the syntax primer) starts open.
 OPEN_GUIDE = "Help"
 _RESTRICTED = ' class="restricted" title="Not everyone can use this"'
@@ -82,18 +84,37 @@ def _category(category: HelpCategory, commands: tuple[HelpCommand, ...]) -> str:
     )
 
 
-def _toc(groups: list[tuple[HelpCategory, tuple[HelpCommand, ...]]]) -> str:
-    rows = []
+def _sidebar(groups: list[tuple[HelpCategory, tuple[HelpCommand, ...]]], shown: int) -> str:
+    """The command sidebar: the filter box and every category's commands.
+
+    On wide screens it stays beside the page; on narrow ones `help.js` makes it
+    a drawer (`[commands]` in the top bar), and without scripts it sits above
+    the list. Each category is a `<details>`, so it folds without scripts too.
+    """
+    cats = []
     for category, commands in groups:
-        # Commas come from help.css, so filtered-out commands leave none behind.
-        links = "".join(
-            f'<span class="toc-cmd" data-cmd="{_esc(c.id)}"><a href="#{_esc(c.id)}"'
-            f'{_RESTRICTED if c.restricted else ""}><code>{_esc(c.display)}</code></a></span>'
+        items = "".join(
+            f'<li data-cmd="{_esc(c.id)}"><a href="#{_esc(c.id)}"{_RESTRICTED if c.restricted else ""}>'
+            f"{_esc(c.display)}</a></li>"
             for c in commands
         )
-        rows.append(f'<li data-cat="{_esc(category.id)}"><a href="#{_esc(category.id)}"><strong>'
-                    f"{_esc(category.name)}</strong></a>: {links}</li>")
-    return '<nav class="help-toc" aria-label="Commands by category"><ul>\n' + "\n".join(rows) + "\n</ul></nav>\n"
+        cats.append(
+            f'<li class="side-cat" data-cat="{_esc(category.id)}"><details open>'
+            f'<summary><a href="#{_esc(category.id)}">{_esc(category.name)}</a>'
+            f' <span class="side-n">{len(commands)}</span></summary>'
+            f"<ul>{items}</ul></details></li>"
+        )
+    return f"""    <aside class="help-side" id="help-side" aria-label="Commands">
+        <div class="help-filter" id="help-filter-wrap" hidden>
+            <input type="search" id="help-filter" placeholder="Filter (press /)"
+                aria-label="Filter commands by name, alias or description" autocomplete="off" spellcheck="false">
+            <span class="muted" id="help-count" aria-live="polite">{shown} commands</span>
+        </div>
+        <nav class="side-nav"><ul>
+{chr(10).join(cats)}
+        </ul></nav>
+    </aside>
+"""
 
 
 def _timestamp(iso: str) -> str:
@@ -132,26 +153,23 @@ def help_page(page: HelpPage, *, show_all: bool) -> str:
     stamp = f"Updated {updated} UTC. " if updated else ""
     body = "".join(_category(c, cmds) for c, cmds in groups)
     return f"""{_head(title, scripts=True)}
-<body>
+<body class="help-page">
     <div class="top-bar-hover">
         <div class="top-bar single-line">
             <div class="left item-title-wrap"><span class="item-title">{_esc(title)}</span></div>
             <div class="right">
+                <button type="button" class="button" id="side-toggle" aria-controls="help-side"
+                    aria-expanded="false" hidden>[commands]</button>
                 {toggle}
                 <button type="button" class="button" id="copy-link" hidden>[copy url]</button>
             </div>
         </div>
     </div>
+{_sidebar(groups, shown)}
     <main class="markdown-content doc help" id="doc">
         <h1>{_esc(title)}</h1>
         <p>Type these in a town's Twitch chat. {help_cmd} in chat gives a command's usage in one line.</p>
         <p class="muted help-scope">{scope}</p>
-        <div class="help-filter" id="help-filter-wrap" hidden>
-            <input type="search" id="help-filter" placeholder="Filter: name, alias or description"
-                aria-label="Filter commands" autocomplete="off" spellcheck="false">
-            <span class="muted" id="help-count" aria-live="polite">{shown} commands</span>
-        </div>
-{_toc(groups)}
         <p class="muted" id="help-empty" hidden>No commands match.</p>
 {body}
         <p class="muted page-note">{stamp}The list comes from the bot's running commands.</p>

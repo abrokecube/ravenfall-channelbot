@@ -90,6 +90,19 @@ class Render(unittest.TestCase):
         self.assertIn('data-search="!stock stock s shows stock."', page)
         self.assertIn("Updated 2026-12-10 12:00 UTC.", page)
 
+    def test_sidebar_lists_the_shown_commands(self):
+        page = help_page(sample_page(), show_all=False)
+        side = page[page.index('<aside class="help-side"'):page.index("</aside>")]
+        self.assertIn('id="help-filter"', side)
+        self.assertIn('<li data-cmd="stock"><a href="#stock">!stock</a></li>', side)
+        self.assertIn('<a href="#cat-credits">Credits</a> <span class="side-n">1</span>', side)
+        self.assertNotIn("givecredits", side)
+        self.assertIn('id="side-toggle"', page)
+        self.assertLess(page.index("</aside>"), page.index('<main class="markdown-content doc help"'))
+        side_all = help_page(sample_page(), show_all=True)
+        self.assertIn('<li data-cmd="givecredits"><a href="#givecredits" class="restricted"', side_all)
+        self.assertIn('<span class="side-n">2</span>', side_all)
+
     def test_all_page_badges_restricted(self):
         page = help_page(sample_page(), show_all=True)
         self.assertIn('id="givecredits"', page)

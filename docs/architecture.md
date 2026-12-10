@@ -286,8 +286,10 @@ lock (`ravenfall-site`) and writes its pid to `site.pid` for the watchdog.
   `bot/helppage.py`) when it changed. It's a file, not a push topic, so the page stays up
   while the bot is down. Commands a plain Twitch viewer's `!help` wouldn't list are marked
   restricted: `/help` leaves them out and `/help/all` badges them with their checks.
-  `web/help_render.py` renders it (contents, a guide per category, a card per command,
-  and the `static/help.js` filter box). Until the bot first saves the list, `/help`
+  `web/help_render.py` renders it: a sidebar of every command by category (a fixed
+  column on wide screens, a `[commands]` drawer on narrow ones), a guide per category
+  and a card per command. `static/help.js` adds the sidebar's filter box and marks the
+  command in view. Until the bot first saves the list, `/help`
   answers 503. Without the site, or when saving fails, `!help` uploads the paste as before.
 
 ## Global routines
