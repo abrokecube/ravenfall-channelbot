@@ -6,6 +6,11 @@ time: a newly authenticated one replaces the old. On auth the store forgets
 every snapshot (the bot resends all it has, then `synced`), and until `synced`
 arrives, or whenever the connection drops, the store is not `live`: the site
 then shows the AI job state as unknown rather than stale.
+
+The site also tells the bot which keys of a topic its viewers are watching
+(`set_demand`), with a `demand` line sent on every change and again to each new
+connection. Only a bot that said protocol 2 or later in its auth line gets
+them: protocol 1 bots take any line from the site as the connection closing.
 """
 
 from __future__ import annotations
@@ -19,6 +24,8 @@ from typing import Any, Callable
 logger = logging.getLogger(__name__)
 
 AUTH_TIMEOUT_S = 5.0
+# The first protocol whose bot reads demand lines.
+DEMAND_PROTOCOL = 2
 # The bot pings every 15 s; a silent connection is dead.
 IDLE_TIMEOUT_S = 60.0
 MAX_LINE_BYTES = 1 << 20
@@ -86,6 +93,32 @@ class PushListener:
         self.idle_timeout = idle_timeout
         self._server: asyncio.base_events.Server | None = None
         self._current: asyncio.StreamWriter | None = None
+        self._current_version = 0
+        self._demand: dict[str, list[str]] = {}
+
+    def set_demand(self, topic: str, keys: set[str] | frozenset[str]) -> None:
+        """The keys of `topic` someone is watching now; sent to the bot when they change."""
+        wanted = sorted(keys)
+        if self._demand.get(topic, []) == wanted:
+            return
+        if wanted:
+            self._demand[topic] = wanted
+        else:
+            self._demand.pop(topic, None)
+        self._send_demand(topic, wanted)
+
+    def demand(self, topic: str) -> list[str]:
+        return list(self._demand.get(topic, []))
+
+    def _send_demand(self, topic: str, keys: list[str], writer: asyncio.StreamWriter | None = None) -> None:
+        writer = writer or self._current
+        if writer is None or self._current_version < DEMAND_PROTOCOL or writer.is_closing():
+            return
+        line = json.dumps({"type": "demand", "topic": topic, "keys": keys}, separators=(",", ":")) + "\n"
+        try:
+            writer.write(line.encode("utf-8"))
+        except (ConnectionError, OSError, RuntimeError):
+            logger.debug("Couldn't send demand", exc_info=True)
 
     async def start(self) -> None:
         self._server = await asyncio.start_server(self._handle, self.host, self.port, limit=MAX_LINE_BYTES)
@@ -101,16 +134,22 @@ class PushListener:
             self._server = None
         self.store.disconnected()
 
-    def _authorized(self, line: bytes) -> bool:
+    def _authorized(self, line: bytes) -> int:
+        """The bot's protocol version if the auth line is good, else 0."""
         if not self.token:
-            return False
+            return 0
         try:
             msg = json.loads(line)
         except (ValueError, UnicodeDecodeError):
-            return False
+            return 0
         if not isinstance(msg, dict) or msg.get("type") != "auth":
-            return False
-        return hmac.compare_digest(str(msg.get("token") or "").encode(), self.token.encode())
+            return 0
+        if not hmac.compare_digest(str(msg.get("token") or "").encode(), self.token.encode()):
+            return 0
+        try:
+            return max(1, int(msg.get("v") or 1))
+        except (TypeError, ValueError):
+            return 1
 
     async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         peer = writer.get_extra_info("peername")
@@ -119,14 +158,18 @@ class PushListener:
                 first = await asyncio.wait_for(reader.readline(), AUTH_TIMEOUT_S)
             except (asyncio.TimeoutError, ValueError, ConnectionError, OSError):
                 return
-            if not self._authorized(first):
+            version = self._authorized(first)
+            if not version:
                 logger.warning("Push connection from %s refused: bad auth", peer)
                 return
             previous, self._current = self._current, writer
+            self._current_version = version
             if previous is not None:
                 previous.close()
             self.store.begin_sync()
-            logger.info("Bot connected from %s", peer)
+            logger.info("Bot connected from %s (protocol %s)", peer, version)
+            for topic, keys in self._demand.items():
+                self._send_demand(topic, keys, writer)
             while True:
                 try:
                     line = await asyncio.wait_for(reader.readline(), self.idle_timeout)

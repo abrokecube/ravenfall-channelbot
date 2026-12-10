@@ -13,7 +13,7 @@
 | Watchdog | `watchdog` | Process watcher used through `bot/process_watchdog_client.py` |
 | RavenNest | `ravenpy/` | Game API: login, items, online status |
 | This bot | `main.py` | Runs everything above as asyncio tasks in one process |
-| Public site | `python -m web` (`web/`) | Live `!ask` conversations at `rf.borkedcube.moe/s/<thread_id>`, fed by the bot's push channel. See [The public site](#the-public-site) |
+| Public site | `python -m web` (`web/`) | Live `!ask` conversations at `rf.borkedcube.moe/s/<thread_id>` and each town's live player list at `/p/<town>`, fed by the bot's push channel. See [The public site](#the-public-site) |
 
 In the middleman, "client" is RavenBot and "server" is Ravenfall. Message sources
 are `client`, `server`, `api-client` and `api-server`, where `api-*` messages were
@@ -257,6 +257,10 @@ lock (`ravenfall-site`) and writes its pid to `site.pid` for the watchdog.
   queued and running research and audit jobs, and the threads a follow-up can still
   resume with when their window closes, checked for changes every second). When
   the bot isn't connected the site shows the live state as unknown, not stale.
+  Since protocol 2 the site sends one kind of line back: `demand`, the keys of a topic
+  its viewers are watching, on every change and to each new connection. The bot forgets
+  all demand when the connection drops. The site sends demand only to a bot whose auth
+  line says `v` 2 or later, since a protocol 1 bot takes any line as the site closing.
 - **Transcripts.** The site reads the `!ask` transcripts (`AI_HELP_TRANSCRIPTS_DIR`)
   from disk. `web/index.py` maps thread id → files across every day folder, re-listing
   only folders whose time changed, every 2 s. `GET /s/<thread_id>` renders the same
@@ -291,6 +295,41 @@ lock (`ravenfall-site`) and writes its pid to `site.pid` for the watchdog.
   and a card per command. `static/help.js` adds the sidebar's filter box and marks the
   command in view. Until the bot first saves the list, `/help`
   answers 503. Without the site, or when saving fails, `!help` uploads the paste as before.
+- **Player lists.** With the site on, `!playerlist` links `rf.borkedcube.moe/p/<town>`,
+  with its sort, grouping, columns and name filter in the query string, instead of
+  querying the game and uploading a paste (`--paste` still uploads one). The bot
+  publishes its towns on `players.towns`. `web/players.py`'s `PlayerHub` counts each
+  town's viewers (`GET /p/<town>/events`, server-sent events) and sends the watched
+  towns as `players` demand. `bot/playerfeed.py`'s `PlayerFeed` polls each demanded
+  town every 15 s, stopping 30 s after its last viewer leaves, never two polls of a
+  town at once. Each poll runs `!playerlist`'s queries through `TownQuery`, builds
+  `playerlist.build_player_payload` and publishes it on `players` (key: the town). So
+  however many people watch, a town gets at most one `players` query per 15 s. The
+  payload has the paste's own cell text, a sort key per column (`sort_keys`) and each
+  group's order, so the page sorts and groups exactly like the paste. Each row also
+  carries the last 10 minutes of its exp rate, DPS and HPS (`series`, as seconds before
+  now and a value; DPS and HPS are Prometheus's `rf_player_damage_per_second` and
+  `rf_player_healing_per_second`, fetched only when the town's game has them), which
+  `players.js` draws as SVG graphs in the XP RATE GRAPH, DPS GRAPH and HPS GRAPH columns. Unlike
+  the paste, whose DPS column shows healing when it's higher, the page has separate DPS
+  (damage only) and HPS columns, each shown by default when anyone has it. Clan and
+  the DPS and HPS graphs are hidden by default, though the paste shows clan; the cells
+  keep the paste's braille for the no-JavaScript page. The page's
+  Graphs setting picks a longer range (30 minutes to 24 hours, `?range=`): its events
+  stream then carries `?range=<seconds>`, the hub demands `<town>@<seconds>` on
+  `players.history`, and `PlayerFeed` fetches that range from Prometheus only (with the
+  characters of the town's last poll, about 150 points per player, each the average
+  over its step) every `playerlist.history_refresh` (1 to 5 minutes) while it's
+  demanded, publishing `build_history_payload`. Until the history arrives the graphs
+  show the payload's 10 minutes. While the town
+  restarts, is shut down or doesn't answer, the last table goes out again marked
+  `offline` with the reason. The page is rendered without JavaScript (default columns,
+  by name). `static/players.js` adds sorting (shift-click for more keys), filters,
+  grouping, a column menu, a graph range, and pins, which live only in the
+  viewer's `localStorage`. It holds updates while the mouse is over the table, and
+  closes the stream after a tab has been hidden for 60 s. Cells never wrap: the table
+  scrolls sideways in its own box. Unknown towns are a 404 once the bot has said which
+  towns it runs.
 
 ## Global routines
 

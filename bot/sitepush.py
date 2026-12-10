@@ -12,6 +12,12 @@ A snapshot is the whole current state for one (topic, key), so the site keeps th
 latest one per key and nothing is lost by coalescing or by a reconnect: after
 reconnecting the bot resends the latest snapshot of every key.
 
+The site sends one kind of line back (protocol 2): `{"type": "demand", "topic",
+"keys"}`, the keys of a topic someone is watching, whenever they change and
+after each connect. The bot produces those keys only while they're demanded
+(`demand()`), and forgets all demand when the connection drops. A site that
+speaks protocol 1 never sends demand.
+
 `publish()` never blocks and is safe from any thread or event loop (twitchAPI
 runs commands on its own loops). It serializes the payload right away, coalesces
 with an update to the same key that hasn't gone out yet, and drops the update
@@ -23,6 +29,10 @@ Topics:
 
 - `ai.jobs` (key `all`): the open `!ask` turns and the queued and running
   research and audit jobs. See `AiHelpService.live_payload()`.
+- `players` (key: town name): a town's players for `/p/<town>`, every 15 s
+  while demanded. `players.towns` (key `all`): the towns the bot runs.
+  `players.history` (key `<town>@<seconds>`): a town's graphs over a longer
+  range, every 1 to 5 minutes while demanded. See `bot/playerfeed.py`.
 """
 
 from __future__ import annotations
@@ -34,11 +44,11 @@ import random
 import threading
 import time
 from collections import OrderedDict
-from typing import Any
+from typing import Any, Callable
 
 logger = logging.getLogger(__name__)
 
-PROTOCOL_VERSION = 1
+PROTOCOL_VERSION = 2
 DEFAULT_MAX_PENDING = 256
 DEFAULT_MAX_KEYS = 1024
 PING_INTERVAL_S = 15.0
@@ -48,6 +58,8 @@ MIN_BACKOFF_S = 1.0
 MAX_BACKOFF_S = 30.0
 
 Key = tuple[str, str]
+DemandListener = Callable[[str, frozenset[str]], None]
+MAX_DEMAND_KEYS = 256
 
 
 class SitePublisher:
@@ -90,6 +102,9 @@ class SitePublisher:
         self.dropped = 0
         self.connected = False
         self.connections = 0
+        # topic -> the keys the site wants now (main loop only)
+        self._demand: dict[str, frozenset[str]] = {}
+        self._demand_listeners: list[DemandListener] = []
 
     # Any thread
 
@@ -124,6 +139,54 @@ class SitePublisher:
         with self._lock:
             line = self._latest.get((topic, key))
         return json.loads(line)["payload"] if line is not None else None
+
+    def demand(self, topic: str) -> frozenset[str]:
+        """The keys of `topic` the site's viewers are watching; empty while disconnected."""
+        return self._demand.get(topic, frozenset())
+
+    def add_demand_listener(self, listener: DemandListener) -> Callable[[], None]:
+        """Calls `listener(topic, keys)` on the main loop when a topic's demand changes. Returns the removal."""
+        self._demand_listeners.append(listener)
+        return lambda: self._demand_listeners.remove(listener) if listener in self._demand_listeners else None
+
+    def _set_demand(self, topic: str, keys: frozenset[str]) -> None:
+        if self._demand.get(topic, frozenset()) == keys:
+            return
+        if keys:
+            self._demand[topic] = keys
+        else:
+            self._demand.pop(topic, None)
+        for listener in list(self._demand_listeners):
+            try:
+                listener(topic, keys)
+            except Exception:
+                logger.exception("Demand listener failed")
+
+    def _clear_demand(self) -> None:
+        for topic in list(self._demand):
+            self._set_demand(topic, frozenset())
+
+    def _receive(self, line: bytes) -> None:
+        """One line from the site."""
+        try:
+            msg = json.loads(line)
+        except (ValueError, UnicodeDecodeError):
+            logger.warning("Site push: bad line from the site")
+            return
+        if not isinstance(msg, dict) or msg.get("type") != "demand":
+            return
+        topic, keys = msg.get("topic"), msg.get("keys")
+        if not isinstance(topic, str) or not isinstance(keys, list):
+            return
+        self._set_demand(topic, frozenset(k for k in keys[:MAX_DEMAND_KEYS] if isinstance(k, str)))
+
+    async def _read(self, reader: asyncio.StreamReader) -> None:
+        """Reads the site's lines until it closes the connection."""
+        while True:
+            line = await reader.readline()
+            if not line:
+                return
+            self._receive(line)
 
     def _signal(self) -> None:
         loop, wake = self._loop, self._wake
@@ -172,6 +235,7 @@ class SitePublisher:
             except (asyncio.CancelledError, Exception):
                 pass
         self.connected = False
+        self._clear_demand()
 
     async def _run(self) -> None:
         backoff = self.min_backoff
@@ -190,6 +254,7 @@ class SitePublisher:
                     logger.info("Site push connection lost: %r", e)
                 finally:
                     self.connected = False
+                    self._clear_demand()
                     if self.connections > before:
                         backoff = self.min_backoff
                     writer.close()
@@ -214,8 +279,8 @@ class SitePublisher:
         self.connected = True
         self.connections += 1
         logger.info("Site push connected to %s:%s", self.host, self.port)
-        # The site never sends anything; a read that ends means it closed the connection.
-        closed = asyncio.create_task(reader.read(1))
+        # The site sends only demand lines; a read that ends means it closed the connection.
+        closed = asyncio.create_task(self._read(reader))
         try:
             while True:
                 waiter = asyncio.create_task(self._wake.wait())
@@ -230,6 +295,8 @@ class SitePublisher:
                 await self._send(writer, lines or [json.dumps({"type": "ping"})])
         finally:
             closed.cancel()
+            if closed.done() and not closed.cancelled() and closed.exception() is not None:
+                logger.info("Site push: reading from the site failed: %r", closed.exception())
 
 
 _publisher: SitePublisher | None = None
@@ -248,6 +315,12 @@ def publish(topic: str, key: str, payload: Any) -> bool:
     """Publishes through the process's publisher; does nothing (False) when the site is off."""
     pub = _publisher
     return pub.publish(topic, key, payload) if pub is not None else False
+
+
+def demand(topic: str) -> frozenset[str]:
+    """The keys of `topic` the site wants now; empty when the site is off or disconnected."""
+    pub = _publisher
+    return pub.demand(topic) if pub is not None else frozenset()
 
 
 def start_publisher(settings: Any) -> SitePublisher | None:

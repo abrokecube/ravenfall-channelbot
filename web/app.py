@@ -15,6 +15,9 @@ and are rendered by `web/doc_render.py`. Their widgets are served at
 
 The bot's command list (`!help`) is at `/help` and `/help/all`, from the
 `help.json` the bot saves (`bot/helppage.py`) and `web/help_render.py`.
+
+Each town's live player list (`!playerlist`) is at `/p/<town>`, from the
+`players` snapshots the bot pushes while someone watches (`web/players.py`).
 """
 
 from __future__ import annotations
@@ -28,7 +31,7 @@ import time
 from collections import OrderedDict, deque
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from aiohttp import web
 
@@ -51,6 +54,7 @@ from web.doc_render import (
 )
 from web.help_render import HELP_RENDER_VERSION, help_missing_page, help_page
 from web.index import THREAD_ID_RE, TranscriptIndex
+from web.players import DEFAULT_RANGE, HISTORY_RANGES, PlayerHub, players_not_found_page, players_page
 from web.push import PushStore
 
 logger = logging.getLogger(__name__)
@@ -299,11 +303,13 @@ def conversation_page(thread_id: str, view: View) -> str:
 class Site:
     def __init__(self, config: SiteConfig, store: PushStore, *, limits: Limits | None = None,
                  index: TranscriptIndex | None = None, keepalive_s: float = KEEPALIVE_S,
-                 index_refresh_s: float = INDEX_REFRESH_S):
+                 index_refresh_s: float = INDEX_REFRESH_S,
+                 set_demand: Callable[[str, set[str]], None] | None = None):
         self.config = config
         self.store = store
         self.index = index or TranscriptIndex(config.transcripts_dir)
         self.hub = WatcherHub(self.index, store)
+        self.players = PlayerHub(store, set_demand)
         self.renders = RenderCache()
         self.docs = DocumentStore(config.docs_dir) if config.docs_dir else None
         self.doc_renders = DocRenderCache()
@@ -324,6 +330,8 @@ class Site:
         app.router.add_get("/d/{doc_id}/w/{widget_id}", self.widget)
         app.router.add_get("/help", self.help)
         app.router.add_get("/help/all", self.help_all)
+        app.router.add_get("/p/{town}", self.player_list)
+        app.router.add_get("/p/{town}/events", self.player_events)
         app.router.add_get("/favicon.ico", self.favicon)
         app.router.add_static("/static/", STATIC_DIR, show_index=False, follow_symlinks=False)
         app.on_startup.append(self._startup)
@@ -333,12 +341,14 @@ class Site:
     async def _startup(self, _app: web.Application) -> None:
         await asyncio.to_thread(self.index.refresh)
         self.hub.start()
+        self.players.start()
         self._refresher = asyncio.create_task(self._refresh_loop(), name="site-index")
 
     async def _cleanup(self, _app: web.Application) -> None:
         if self._refresher is not None:
             self._refresher.cancel()
         self.hub.stop()
+        self.players.stop()
 
     async def _refresh_loop(self) -> None:
         while True:
@@ -496,6 +506,66 @@ class Site:
     async def help_all(self, request: web.Request) -> web.Response:
         """`/help/all`: every command, the restricted ones badged."""
         return await self._help_response(request, True)
+
+    # Player lists
+
+    def _town(self, request: web.Request) -> str | None:
+        town = request.match_info.get("town", "").lower()
+        return town if self.players.known(town) else None
+
+    async def player_list(self, request: web.Request) -> web.Response:
+        """`/p/<town>`: the town's live player list."""
+        town = self._town(request)
+        if town is None:
+            return web.Response(status=404, text=players_not_found_page(), content_type="text/html")
+        page = players_page(town, self.players.payload(town), self.players.state(town))
+        return web.Response(text=page, content_type="text/html")
+
+    async def player_events(self, request: web.Request) -> web.StreamResponse:
+        """`/p/<town>/events`: SSE with each new payload (`snapshot`) and the town's `status`."""
+        town = self._town(request)
+        if town is None:
+            return web.Response(status=404, text="Not found")
+        ip = client_ip(request)
+        if not self.limits.open_sse(ip):
+            return web.Response(status=429, text="Too many live connections", headers={"Retry-After": "30"})
+        try:
+            range_s = int(request.query.get("range", DEFAULT_RANGE))
+        except ValueError:
+            range_s = DEFAULT_RANGE
+        if range_s not in HISTORY_RANGES:
+            range_s = DEFAULT_RANGE
+        q = self.players.subscribe(town, range_s)
+        resp = web.StreamResponse(headers={
+            "Content-Type": "text/event-stream",
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        })
+        try:
+            await resp.prepare(request)
+            await resp.write(f"retry: {SSE_RETRY_MS}\n\n".encode())
+            await _send(resp, "status", self.players.state(town))
+            first = self.players.snapshot_event(town)
+            if first is not None:
+                await _send(resp, *first)
+            if range_s != DEFAULT_RANGE:
+                history = self.players.history_event(town, range_s)
+                if history is not None:
+                    await _send(resp, *history)
+            while True:
+                try:
+                    event = await asyncio.wait_for(q.get(), self.keepalive_s)
+                except asyncio.TimeoutError:
+                    await resp.write(b": keepalive\n\n")
+                    continue
+                if event is None:
+                    return resp
+                await _send(resp, *event)
+        except (ConnectionError, asyncio.CancelledError):
+            return resp
+        finally:
+            self.players.unsubscribe(town, q)
+            self.limits.close_sse(ip)
 
     async def favicon(self, _request: web.Request) -> web.StreamResponse:
         return web.FileResponse(STATIC_DIR / "favicon.ico")

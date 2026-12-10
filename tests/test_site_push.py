@@ -119,7 +119,7 @@ class PublishToSite(AsyncTestCase):
         await self.site.wait_for(lambda: self.site.connections and any(
             m["type"] == "synced" for m in self.site.connections[0]))
         first = self.site.connections[0]
-        self.assertEqual(first[0], {"type": "auth", "token": "secret", "v": 1})
+        self.assertEqual(first[0], {"type": "auth", "token": "secret", "v": 2})
         self.assertEqual(first[1]["payload"], {"jobs": []})
         self.pub.publish("ai.jobs", "all", {"jobs": [1]})
         await self.site.wait_for(lambda: len(self.site.snapshots(0)) == 2)

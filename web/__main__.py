@@ -47,6 +47,7 @@ async def serve() -> None:
             public_url=settings.site_public_url, help_path=settings.site_help_path,
         ),
         store,
+        set_demand=listener.set_demand,
     )
     runner = web.AppRunner(
         site.app(), access_log=logging.getLogger("web.access"),

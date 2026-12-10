@@ -1,0 +1,1306 @@
+// The live player list (/p/<town>). The server renders the table with the
+// default columns; this script adds sorting (click a header, shift-click for
+// another key), filters, grouping, the column menu, pins (kept in this
+// browser only) and the updates the bot sends every 15 seconds.
+(function () {
+    "use strict";
+
+    var main = document.getElementById("pl");
+    var dataEl = document.getElementById("pl-data");
+    if (!main || !dataEl) {
+        return;
+    }
+    var headEl = document.getElementById("pl-head");
+    var statusEl = document.getElementById("pl-status");
+    var controlsEl = document.getElementById("pl-controls");
+    var wrapEl = document.getElementById("pl-wrap");
+    var emptyEl = document.getElementById("pl-empty");
+    var countEl = document.getElementById("pl-count");
+    var badgeEl = document.getElementById("pl-badge");
+    var pauseBtn = document.getElementById("pl-pause");
+    var linkBtn = document.getElementById("pl-link");
+
+    var VIEW_KEY = "rf-players-view";
+    var PINS_KEY = "rf-players-pins";
+    var STALE_S = 45;
+    var HIDDEN_CLOSE_MS = 60000;
+    var MAX_SORTS = 3;
+    var FILTERS = ["island", "training", "status", "clan"];
+    var FILTER_LABELS = { island: "Island", training: "Training", status: "Status", clan: "Clan" };
+    var GROUPS = ["none", "training", "island", "clan"];
+    // The graph ranges. Every payload has the first; the others come as
+    // `history` events, fetched every minute or few while someone watches.
+    var RANGES = [
+        { s: 600, key: "10m", label: "10 min" },
+        { s: 1800, key: "30m", label: "30 min" },
+        { s: 3600, key: "1h", label: "1 hour" },
+        { s: 10800, key: "3h", label: "3 hours" },
+        { s: 21600, key: "6h", label: "6 hours" },
+        { s: 43200, key: "12h", label: "12 hours" },
+        { s: 86400, key: "24h", label: "24 hours" },
+    ];
+    var DEFAULT_RANGE = 600;
+
+    function rangeOf(value) {
+        for (var i = 0; i < RANGES.length; i++) {
+            if (RANGES[i].key === value || RANGES[i].s === value) {
+                return RANGES[i];
+            }
+        }
+        return null;
+    }
+
+    var init;
+    try {
+        init = JSON.parse(dataEl.textContent || "{}");
+    } catch (e) {
+        init = {};
+    }
+    var payload = init.payload || null;
+    var receivedAt = Date.now() - (init.age || 0) * 1000;
+    var state = init.state || { state: "waiting", reason: "" };
+    var pending = null;
+    // The graphs over the chosen range, when it isn't the payload's 10 minutes.
+    var history = null;
+    var historyPending = false;
+    var es = null;
+    var paused = false;
+    var hiddenTimer = null;
+    var pointerInTable = false;
+
+    // Storage (may be blocked: everything still works for this visit)
+
+    function load(key) {
+        try {
+            var raw = window.localStorage.getItem(key);
+            return raw ? JSON.parse(raw) : null;
+        } catch (e) {
+            return null;
+        }
+    }
+
+    function save(key, value) {
+        try {
+            window.localStorage.setItem(key, JSON.stringify(value));
+        } catch (e) {
+            // Not saved
+        }
+    }
+
+    var pins = (function () {
+        var stored = load(PINS_KEY);
+        return Array.isArray(stored) ? stored.filter(function (n) { return typeof n === "string"; }) : [];
+    })();
+
+    // The view: from the URL, else this browser's last choice
+
+    function parseSorts(text) {
+        return String(text || "").split(",").filter(Boolean).slice(0, MAX_SORTS).map(function (s) {
+            return s.charAt(0) === "-" ? { id: s.slice(1), desc: true } : { id: s, desc: false };
+        });
+    }
+
+    function sortsText(sorts) {
+        return sorts.map(function (s) { return (s.desc ? "-" : "") + s.id; }).join(",");
+    }
+
+    var view = (function () {
+        var params = new URLSearchParams(window.location.search);
+        var prefs = load(VIEW_KEY) || {};
+        var v = {
+            sorts: params.has("sort") ? parseSorts(params.get("sort"))
+                : (Array.isArray(prefs.sorts) ? prefs.sorts : []),
+            group: params.get("group") || prefs.group || "none",
+            cols: params.has("cols") ? params.get("cols").split(",").filter(Boolean)
+                : (Array.isArray(prefs.cols) ? prefs.cols : null),
+            q: params.get("q") || "",
+            not: params.get("not") === "1",
+            lvmin: params.get("lvmin") || "",
+            lvmax: params.get("lvmax") || "",
+            act: params.get("act") === "1",
+            range: (rangeOf(params.get("range")) || rangeOf(prefs.range) || RANGES[0]).s,
+        };
+        FILTERS.forEach(function (f) { v[f] = params.get(f) || ""; });
+        if (GROUPS.indexOf(v.group) < 0) {
+            v.group = "none";
+        }
+        return v;
+    })();
+
+
+    function syncUrl() {
+        var params = new URLSearchParams();
+        if (view.sorts.length) {
+            params.set("sort", sortsText(view.sorts));
+        }
+        if (view.group !== "none") {
+            params.set("group", view.group);
+        }
+        if (view.cols) {
+            params.set("cols", view.cols.join(","));
+        }
+        if (view.q) {
+            params.set("q", view.q);
+            if (view.not) {
+                params.set("not", "1");
+            }
+        }
+        FILTERS.forEach(function (f) {
+            if (view[f]) {
+                params.set(f, view[f]);
+            }
+        });
+        if (view.lvmin) {
+            params.set("lvmin", view.lvmin);
+        }
+        if (view.lvmax) {
+            params.set("lvmax", view.lvmax);
+        }
+        if (view.act) {
+            params.set("act", "1");
+        }
+        if (view.range !== DEFAULT_RANGE) {
+            params.set("range", rangeOf(view.range).key);
+        }
+        var qs = params.toString().replace(/%2C/g, ",").replace(/%2A/g, "*");
+        try {
+            window.history.replaceState(null, "", window.location.pathname + (qs ? "?" + qs : ""));
+        } catch (e) {
+            // Not allowed here
+        }
+        savePrefs();
+    }
+
+    function savePrefs() {
+        save(VIEW_KEY, {
+            sorts: view.sorts, group: view.group, cols: view.cols, range: view.range,
+        });
+    }
+
+    // Helpers
+
+    function el(tag, className, text) {
+        var node = document.createElement(tag);
+        if (className) {
+            node.className = className;
+        }
+        if (text !== undefined && text !== null) {
+            node.textContent = text;
+        }
+        return node;
+    }
+
+    function cmp(a, b) {
+        if (Array.isArray(a) && Array.isArray(b)) {
+            for (var i = 0; i < Math.min(a.length, b.length); i++) {
+                var c = cmp(a[i], b[i]);
+                if (c) {
+                    return c;
+                }
+            }
+            return a.length - b.length;
+        }
+        if (typeof a === "number" && typeof b === "number") {
+            return a - b;
+        }
+        a = a === undefined || a === null ? "" : String(a);
+        b = b === undefined || b === null ? "" : String(b);
+        return a < b ? -1 : a > b ? 1 : 0;
+    }
+
+    function lower(name) {
+        return String(name || "").toLowerCase();
+    }
+
+    function columns() {
+        return (payload && payload.columns) || [];
+    }
+
+    function column(id) {
+        var cols = columns();
+        for (var i = 0; i < cols.length; i++) {
+            if (cols[i].id === id) {
+                return cols[i];
+            }
+        }
+        return null;
+    }
+
+    function defaultColIds() {
+        return columns().filter(function (c) { return c.default && c.id !== "name"; })
+            .map(function (c) { return c.id; });
+    }
+
+    // The columns shown after USER NAME. Without a choice, the defaults plus
+    // the first sort's column, as the paste does.
+    function shownColIds() {
+        var ids;
+        if (view.cols) {
+            ids = view.cols.filter(function (id) { return id !== "name" && column(id); });
+        } else {
+            ids = defaultColIds();
+            var first = view.sorts.length ? view.sorts[0].id : "";
+            if (first && first !== "name" && ids.indexOf(first) < 0 && column(first)) {
+                var order = columns().map(function (c) { return c.id; });
+                ids.push(first);
+                ids.sort(function (a, b) { return order.indexOf(a) - order.indexOf(b); });
+            }
+        }
+        return ids;
+    }
+
+    function shownCols() {
+        var name = column("name");
+        return (name ? [name] : []).concat(shownColIds().map(column));
+    }
+
+    function nameMatcher() {
+        var q = view.q.trim();
+        if (!q) {
+            return null;
+        }
+        var escaped = q.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".");
+        try {
+            return new RegExp(/[*?]/.test(q) ? "^" + escaped + "$" : escaped, "i");
+        } catch (e) {
+            return null;
+        }
+    }
+
+    function matches(row, re) {
+        if (re && re.test(row.name) === view.not) {
+            return false;
+        }
+        var filters = row.filters || {};
+        for (var i = 0; i < FILTERS.length; i++) {
+            var f = FILTERS[i];
+            if (view[f] && filters[f] !== view[f]) {
+                return false;
+            }
+        }
+        var min = parseInt(view.lvmin, 10);
+        var max = parseInt(view.lvmax, 10);
+        if (!isNaN(min) && row.level < min) {
+            return false;
+        }
+        if (!isNaN(max) && row.level > max) {
+            return false;
+        }
+        if (view.act && !row.notes) {
+            return false;
+        }
+        return true;
+    }
+
+    function compareRows(a, b) {
+        for (var i = 0; i < view.sorts.length; i++) {
+            var s = view.sorts[i];
+            var c = cmp((a.keys || {})[s.id], (b.keys || {})[s.id]);
+            if (c) {
+                return s.desc ? -c : c;
+            }
+        }
+        return cmp(lower(a.name), lower(b.name));
+    }
+
+    // Rows by group, in the paste's group order.
+    function grouped(rows) {
+        if (view.group === "none") {
+            return [{ name: "", rows: rows }];
+        }
+        var byName = {};
+        var list = [];
+        rows.forEach(function (r) {
+            var g = (r.groups || {})[view.group] || "";
+            if (!byName[g]) {
+                byName[g] = { name: g, key: (r.group_keys || {})[view.group], rows: [] };
+                list.push(byName[g]);
+            }
+            byName[g].rows.push(r);
+        });
+        list.sort(function (a, b) { return cmp(a.key, b.key); });
+        return list;
+    }
+
+    function isPinned(name) {
+        return pins.indexOf(lower(name)) >= 0;
+    }
+
+    function togglePin(name) {
+        var n = lower(name);
+        var at = pins.indexOf(n);
+        if (at >= 0) {
+            pins.splice(at, 1);
+        } else {
+            pins.push(n);
+        }
+        save(PINS_KEY, pins);
+        render();
+    }
+
+    function plural(n, one, many) {
+        return n + " " + (n === 1 ? one : many);
+    }
+
+    // What the page shows now: pinned rows (ignoring filters) and the rest by group.
+    function layout() {
+        var rows = (payload && payload.rows) || [];
+        var byName = {};
+        rows.forEach(function (r) { byName[lower(r.name)] = r; });
+        var re = nameMatcher();
+        var rest = rows.filter(function (r) { return !isPinned(r.name) && matches(r, re); });
+        rest.sort(compareRows);
+        return {
+            all: rows,
+            pinned: pins.map(function (n) { return { name: n, row: byName[n] || null }; }),
+            groups: grouped(rest),
+            shown: rest.length,
+        };
+    }
+
+    // The header lines
+
+    function renderHead() {
+        headEl.textContent = "";
+        var h = (payload && payload.header) || {};
+        [["Global multiplier", h.multiplier], ["Boosts", h.boosts], ["Current event", h.event], ["Tower", h.tower]]
+            .forEach(function (pair) {
+                if (!pair[1]) {
+                    return;
+                }
+                var line = el("div");
+                line.appendChild(el("span", "muted", pair[0] + ":"));
+                line.appendChild(document.createTextNode(" " + pair[1]));
+                headEl.appendChild(line);
+            });
+    }
+
+    // The table
+
+    function sortIndex(id) {
+        for (var i = 0; i < view.sorts.length; i++) {
+            if (view.sorts[i].id === id) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    function onSortClick(id, add) {
+        var at = sortIndex(id);
+        if (add) {
+            if (at >= 0) {
+                view.sorts[at].desc = !view.sorts[at].desc;
+            } else if (view.sorts.length < MAX_SORTS) {
+                view.sorts.push({ id: id, desc: false });
+            }
+        } else if (at === 0 && view.sorts.length === 1) {
+            view.sorts[0].desc = !view.sorts[0].desc;
+        } else {
+            view.sorts = [{ id: id, desc: false }];
+        }
+        syncUrl();
+        render();
+    }
+
+    function headerCell(col) {
+        var th = el("th", (col.right ? "pl-r" : "") + (col.id === "name" ? " pl-name" : ""));
+        var at = sortIndex(col.id);
+        var label = col.label;
+        if (GRAPHS[col.id]) {
+            label = label.replace("10min", rangeOf(graphRange().seconds).key);
+        }
+        if (at >= 0) {
+            th.setAttribute("aria-sort", view.sorts[at].desc ? "descending" : "ascending");
+            label += (view.sorts[at].desc ? " ▼" : " ▲") + (view.sorts.length > 1 ? String(at + 1) : "");
+        }
+        var btn = el("button", "button", label);
+        btn.type = "button";
+        var full = col.title || col.label;
+        if (GRAPHS[col.id]) {
+            full += ", last " + rangeOf(graphRange().seconds).label;
+        }
+        btn.title = full + "\nClick to sort, shift-click to add as another sort";
+        btn.addEventListener("click", function (e) { onSortClick(col.id, e.shiftKey); });
+        th.appendChild(btn);
+        return th;
+    }
+
+    function dataRow(row, cols, extraClass) {
+        var tr = el("tr", extraClass || "");
+        tr.setAttribute("data-name", lower(row.name));
+        var a = el("td", "pl-a", row.action || "");
+        if (row.notes) {
+            a.title = row.notes;
+        }
+        tr.appendChild(a);
+        tr.appendChild(pinCell(row.name));
+        var cells = row.cells || {};
+        cols.forEach(function (col) {
+            var text = cells[col.id] || "";
+            var graph = GRAPHS[col.id];
+            var td;
+            if (graph) {
+                td = el("td", "pl-graph");
+                td.appendChild(sparkline(graphData(row, graph), graph));
+            } else {
+                td = el("td", (col.right ? "pl-r" : "") + (col.id === "name" ? " pl-name" : ""), text);
+            }
+            td.setAttribute("data-col", col.id);
+            tr.appendChild(td);
+        });
+        return tr;
+    }
+
+    // The graph columns, drawn as SVG (the payload's cell text is the paste's
+    // braille, for the page without JavaScript).
+    var GRAPHS = {
+        graph: { series: "exp", unit: "exp/h", kind: "exp" },
+        dpsgraph: { series: "dps", unit: "DPS", kind: "dps" },
+        hpsgraph: { series: "hps", unit: "HPS", kind: "hps" },
+    };
+    // Points further apart than this (or 2.5 steps) are a gap, not a line.
+    var GRAPH_MAX_GAP = 45;
+
+    // The range the graphs show now: the chosen one once its history is here,
+    // the payload's 10 minutes until then.
+    function graphRange() {
+        if (view.range !== DEFAULT_RANGE && history && history.range === view.range) {
+            return { seconds: history.range, gap: Math.max(GRAPH_MAX_GAP, 2.5 * (history.step || 0)) };
+        }
+        return { seconds: DEFAULT_RANGE, gap: GRAPH_MAX_GAP };
+    }
+
+    function graphData(row, graph) {
+        var r = graphRange();
+        var points;
+        if (r.seconds !== DEFAULT_RANGE) {
+            points = ((history.rows || {})[row.name] || {})[graph.series] || [];
+        } else {
+            points = (row.series || {})[graph.series] || [];
+        }
+        return { points: points, seconds: r.seconds, gap: r.gap };
+    }
+    var VIEW_W = 600;
+    var VIEW_H = 100;
+
+    function formatNumber(v) {
+        return Math.round(v).toLocaleString("en-US");
+    }
+
+    function sparkline(data, graph) {
+        var points = data.points;
+        var seconds = data.seconds;
+        var svg = document.createElementNS(SVG_NS, "svg");
+        svg.setAttribute("viewBox", "0 0 " + VIEW_W + " " + VIEW_H);
+        svg.setAttribute("preserveAspectRatio", "none");
+        svg.setAttribute("class", "pl-spark pl-spark-" + graph.kind);
+        svg.setAttribute("role", "img");
+        var peak = 0;
+        points.forEach(function (p) { peak = Math.max(peak, p[1]); });
+        var latest = points.length ? points[points.length - 1][1] : 0;
+        var label = points.length
+            ? "Now " + formatNumber(latest) + " " + graph.unit + ", peak " + formatNumber(peak)
+                + " (" + rangeOf(seconds).label + ")"
+            : "No data";
+        svg.setAttribute("aria-label", label);
+        var title = document.createElementNS(SVG_NS, "title");
+        title.textContent = label;
+        svg.appendChild(title);
+        var base = document.createElementNS(SVG_NS, "line");
+        base.setAttribute("class", "pl-spark-base");
+        base.setAttribute("x1", "0");
+        base.setAttribute("x2", String(VIEW_W));
+        base.setAttribute("y1", String(VIEW_H - 1));
+        base.setAttribute("y2", String(VIEW_H - 1));
+        svg.appendChild(base);
+        if (!points.length || peak <= 0) {
+            return svg;
+        }
+        var scale = Math.max(peak, 1);
+        function x(p) {
+            return Math.max(0, Math.min(VIEW_W, (p[0] + seconds) / seconds * VIEW_W));
+        }
+        function y(p) {
+            return VIEW_H - 2 - (Math.max(0, p[1]) / scale) * (VIEW_H - 8);
+        }
+        // Runs of points without gaps.
+        var runs = [];
+        var run = [];
+        points.forEach(function (p, i) {
+            if (i && p[0] - points[i - 1][0] > data.gap) {
+                runs.push(run);
+                run = [];
+            }
+            run.push(p);
+        });
+        runs.push(run);
+        runs.forEach(function (r) {
+            var line = r.map(function (p) { return x(p).toFixed(1) + "," + y(p).toFixed(1); });
+            if (r.length === 1) {
+                // A lone point: a short tick so it shows.
+                var px = x(r[0]);
+                line = [(px - 3).toFixed(1) + "," + y(r[0]).toFixed(1), (px + 3).toFixed(1) + "," + y(r[0]).toFixed(1)];
+            }
+            var first = line[0].split(",")[0];
+            var last = line[line.length - 1].split(",")[0];
+            var area = document.createElementNS(SVG_NS, "polygon");
+            area.setAttribute("class", "pl-spark-area");
+            area.setAttribute("points", first + "," + VIEW_H + " " + line.join(" ") + " " + last + "," + VIEW_H);
+            svg.appendChild(area);
+            var stroke = document.createElementNS(SVG_NS, "polyline");
+            stroke.setAttribute("class", "pl-spark-line");
+            stroke.setAttribute("points", line.join(" "));
+            svg.appendChild(stroke);
+        });
+        return svg;
+    }
+
+    // A flat pushpin in the text color (the shape of Lucide's "pin", ISC license).
+    // Outlined when unpinned, filled when pinned (see players.css).
+    var SVG_NS = "http://www.w3.org/2000/svg";
+
+    function pinIcon() {
+        var svg = document.createElementNS(SVG_NS, "svg");
+        svg.setAttribute("viewBox", "0 0 24 24");
+        svg.setAttribute("aria-hidden", "true");
+        svg.setAttribute("class", "pl-pin-icon");
+        var line = document.createElementNS(SVG_NS, "path");
+        line.setAttribute("d", "M12 17v5");
+        var head = document.createElementNS(SVG_NS, "path");
+        head.setAttribute("class", "pl-pin-head");
+        head.setAttribute("d", "M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8"
+            + "a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z");
+        svg.appendChild(line);
+        svg.appendChild(head);
+        return svg;
+    }
+
+    function pinCell(name) {
+        var td = el("td", "pl-pin");
+        var pinned = isPinned(name);
+        var btn = el("button", "button");
+        btn.appendChild(pinIcon());
+        btn.type = "button";
+        btn.setAttribute("aria-pressed", pinned ? "true" : "false");
+        btn.title = pinned ? "Unpin " + name : "Pin " + name + " to the top";
+        btn.setAttribute("aria-label", btn.title);
+        btn.addEventListener("click", function () { togglePin(name); });
+        td.appendChild(btn);
+        return td;
+    }
+
+    function goneRow(name, cols) {
+        var tr = el("tr", "pl-pinned pl-gone");
+        tr.appendChild(el("td", "pl-a"));
+        tr.appendChild(pinCell(name));
+        cols.forEach(function (col, i) {
+            var text = i === 0 ? name : i === 1 ? "not in town" : "";
+            tr.appendChild(el("td", col.id === "name" ? "pl-name" : "", text));
+        });
+        return tr;
+    }
+
+    function groupRow(text, span) {
+        var tr = el("tr", "pl-group");
+        var td = el("td", "", text);
+        td.colSpan = span;
+        tr.appendChild(td);
+        return tr;
+    }
+
+    // The A, pin and USER NAME columns stay put in a table of their own beside
+    // the one that scrolls sideways. (A sticky column shook while scrolling.)
+    var FIXED_CELLS = 3;
+    var scrollEl = null;
+    var hoverIndex = null;
+
+    function splitTable(table) {
+        var fixedTable = el("table", "pl-table pl-fixed-table");
+        var index = 0;
+        Array.prototype.forEach.call(table.children, function (section) {
+            var part = el(section.tagName.toLowerCase(), section.className);
+            Array.prototype.slice.call(section.rows).forEach(function (tr) {
+                var ftr = el("tr", tr.className);
+                if (tr.classList.contains("pl-group")) {
+                    // The label sits on the fixed side and runs across the other.
+                    var cell = tr.cells[0];
+                    var label = el("td");
+                    label.colSpan = FIXED_CELLS;
+                    label.appendChild(el("div", "pl-group-label", cell.textContent));
+                    ftr.appendChild(label);
+                    cell.textContent = "";
+                    cell.colSpan = Math.max(1, cell.colSpan - FIXED_CELLS);
+                } else {
+                    for (var k = 0; k < FIXED_CELLS && tr.cells.length; k++) {
+                        ftr.appendChild(tr.cells[0]);
+                    }
+                    if (!tr.cells.length) {
+                        tr.appendChild(el(section.tagName === "THEAD" ? "th" : "td"));
+                    }
+                    if (section.tagName !== "THEAD") {
+                        ftr.setAttribute("data-i", String(index));
+                        tr.setAttribute("data-i", String(index));
+                        index++;
+                    }
+                }
+                part.appendChild(ftr);
+            });
+            fixedTable.appendChild(part);
+        });
+        var fixed = el("div", "pl-fixed");
+        fixed.appendChild(fixedTable);
+        var scroll = el("div", "pl-scroll");
+        scroll.appendChild(table);
+        return { fixed: fixed, scroll: scroll };
+    }
+
+    // Both halves of each row the same height: read them all, then set them.
+    function syncHeights() {
+        var fixedTable = wrapEl.querySelector(".pl-fixed-table");
+        var table = document.getElementById("pl-table");
+        if (!fixedTable || !table) {
+            return;
+        }
+        var a = fixedTable.rows;
+        var b = table.rows;
+        var n = Math.min(a.length, b.length);
+        var i;
+        for (i = 0; i < n; i++) {
+            a[i].style.height = "";
+            b[i].style.height = "";
+        }
+        var heights = [];
+        for (i = 0; i < n; i++) {
+            heights.push(Math.max(a[i].getBoundingClientRect().height, b[i].getBoundingClientRect().height));
+        }
+        for (i = 0; i < n; i++) {
+            a[i].style.height = heights[i] + "px";
+            b[i].style.height = heights[i] + "px";
+        }
+    }
+
+    function setHover(index) {
+        if (index === hoverIndex) {
+            return;
+        }
+        Array.prototype.forEach.call(wrapEl.querySelectorAll("tr.pl-hover"), function (tr) {
+            tr.classList.remove("pl-hover");
+        });
+        hoverIndex = index;
+        if (index !== null) {
+            Array.prototype.forEach.call(wrapEl.querySelectorAll('tr[data-i="' + index + '"]'), function (tr) {
+                tr.classList.add("pl-hover");
+            });
+        }
+    }
+
+    wrapEl.addEventListener("mouseover", function (e) {
+        var tr = e.target.closest ? e.target.closest("tr[data-i]") : null;
+        setHover(tr ? tr.getAttribute("data-i") : null);
+    });
+    wrapEl.addEventListener("mouseleave", function () { setHover(null); });
+    if (document.fonts && document.fonts.ready) {
+        document.fonts.ready.then(syncHeights);
+    }
+
+    function render() {
+        renderHead();
+        refreshFilterOptions();
+        var cols = shownCols();
+        if (!payload || !cols.length) {
+            wrapEl.textContent = "";
+            countEl.textContent = "";
+            emptyEl.hidden = true;
+            return;
+        }
+        var lay = layout();
+        var span = cols.length + 2;
+        var table = el("table", "pl-table");
+        table.id = "pl-table";
+        var thead = el("thead");
+        var htr = el("tr");
+        var a = el("th", "pl-a", "A");
+        a.title = "x: not earning EXP, *: should sail, -: skill maxed";
+        htr.appendChild(a);
+        var p = el("th", "pl-pin");
+        p.title = "Pinned players stay at the top, in this browser only";
+        htr.appendChild(p);
+        cols.forEach(function (col) { htr.appendChild(headerCell(col)); });
+        thead.appendChild(htr);
+        table.appendChild(thead);
+
+        if (lay.pinned.length) {
+            var pinBody = el("tbody", "pl-pins");
+            lay.pinned.forEach(function (pin) {
+                pinBody.appendChild(pin.row ? dataRow(pin.row, cols, "pl-pinned") : goneRow(pin.name, cols));
+            });
+            table.appendChild(pinBody);
+        }
+        lay.groups.forEach(function (g) {
+            var body = el("tbody");
+            if (g.name) {
+                body.appendChild(groupRow(g.name + " (" + g.rows.length + ")", span));
+            }
+            g.rows.forEach(function (r) { body.appendChild(dataRow(r, cols)); });
+            table.appendChild(body);
+        });
+
+        var left = scrollEl ? scrollEl.scrollLeft : 0;
+        var split = splitTable(table);
+        wrapEl.textContent = "";
+        wrapEl.classList.add("pl-split");
+        wrapEl.appendChild(split.fixed);
+        wrapEl.appendChild(split.scroll);
+        scrollEl = split.scroll;
+        scrollEl.scrollLeft = left;
+        hoverIndex = null;
+        syncHeights();
+
+        emptyEl.hidden = lay.shown > 0 || lay.all.length === 0;
+        var total = lay.all.length;
+        var visiblePins = lay.pinned.filter(function (x) { return x.row; }).length;
+        var visible = lay.shown + visiblePins;
+        countEl.textContent = visible === total ? plural(total, "player", "players") + " total"
+            : visible + "/" + total + " players shown";
+    }
+
+    // The controls
+
+    var inputs = {};
+    var colsPanel;
+    var colsBtn;
+
+    function control(labelText, input) {
+        var label = el("label");
+        if (labelText) {
+            label.appendChild(document.createTextNode(labelText + " "));
+        }
+        label.appendChild(input);
+        return label;
+    }
+
+    function changed() {
+        syncUrl();
+        render();
+    }
+
+    function buildControls() {
+        var q = el("input");
+        q.type = "text";
+        q.placeholder = "name, * ? wildcards";
+        q.value = view.q;
+        q.addEventListener("input", function () { view.q = q.value; changed(); });
+        inputs.q = q;
+        // The name and its "exclude" switch as one control: the switch only
+        // turns the name filter around, not the others.
+        var nameGroup = el("span", "pl-name-filter");
+        nameGroup.appendChild(control("Name", q));
+
+        var not = el("input");
+        not.type = "checkbox";
+        not.checked = view.not;
+        not.addEventListener("change", function () { view.not = not.checked; changed(); });
+        inputs.not = not;
+        var notLabel = control("", not);
+        notLabel.appendChild(document.createTextNode(" exclude"));
+        notLabel.title = "Show the players whose names don't match";
+        nameGroup.appendChild(notLabel);
+        controlsEl.appendChild(nameGroup);
+
+        FILTERS.forEach(function (f) {
+            var sel = el("select");
+            sel.addEventListener("change", function () { view[f] = sel.value; changed(); });
+            inputs[f] = sel;
+            controlsEl.appendChild(control(FILTER_LABELS[f], sel));
+        });
+
+        var lvLabel = el("label");
+        lvLabel.appendChild(document.createTextNode("Level "));
+        ["lvmin", "lvmax"].forEach(function (k, i) {
+            var n = el("input");
+            n.type = "number";
+            n.min = "0";
+            n.placeholder = i ? "max" : "min";
+            n.value = view[k];
+            n.addEventListener("input", function () { view[k] = n.value; changed(); });
+            inputs[k] = n;
+            if (i) {
+                lvLabel.appendChild(document.createTextNode(" – "));
+            }
+            lvLabel.appendChild(n);
+        });
+        controlsEl.appendChild(lvLabel);
+
+        var act = el("input");
+        act.type = "checkbox";
+        act.checked = view.act;
+        act.addEventListener("change", function () { view.act = act.checked; changed(); });
+        inputs.act = act;
+        var actLabel = control("", act);
+        actLabel.appendChild(document.createTextNode(" needs action"));
+        controlsEl.appendChild(actLabel);
+
+        controlsEl.appendChild(el("span", "pl-sep"));
+
+        var group = el("select");
+        GROUPS.forEach(function (g) {
+            var o = el("option", "", g);
+            o.value = g;
+            group.appendChild(o);
+        });
+        group.value = view.group;
+        group.addEventListener("change", function () { view.group = group.value; changed(); });
+        inputs.group = group;
+        controlsEl.appendChild(control("Group", group));
+
+        var range = el("select");
+        RANGES.forEach(function (r) {
+            var o = el("option", "", r.label);
+            o.value = String(r.s);
+            range.appendChild(o);
+        });
+        range.value = String(view.range);
+        range.addEventListener("change", function () {
+            view.range = Number(range.value);
+            history = null;
+            historyPending = false;
+            changed();
+            // The stream asks the site for this range's graphs.
+            disconnect();
+            connect();
+        });
+        var rangeLabel = control("Graphs", range);
+        rangeLabel.title = "How far back the EXP and DPS graphs go";
+        controlsEl.appendChild(rangeLabel);
+
+        var colsWrap = el("span", "pl-cols");
+        colsBtn = el("button", "button", "[columns]");
+        colsBtn.type = "button";
+        colsBtn.setAttribute("aria-expanded", "false");
+        colsPanel = el("div", "pl-cols-panel");
+        colsPanel.hidden = true;
+        colsBtn.addEventListener("click", function () { setPanel(colsPanel.hidden); });
+        colsWrap.appendChild(colsBtn);
+        colsWrap.appendChild(colsPanel);
+        controlsEl.appendChild(colsWrap);
+
+        var reset = el("button", "button", "[reset]");
+        reset.type = "button";
+        reset.title = "Clear the filters, sorting, grouping and column choice (pins stay)";
+        reset.addEventListener("click", function () {
+            view.sorts = [];
+            view.group = "none";
+            view.cols = null;
+            view.q = "";
+            view.not = false;
+            view.lvmin = "";
+            view.lvmax = "";
+            view.act = false;
+            FILTERS.forEach(function (f) { view[f] = ""; });
+            q.value = "";
+            not.checked = false;
+            act.checked = false;
+            inputs.lvmin.value = "";
+            inputs.lvmax.value = "";
+            group.value = "none";
+            changed();
+            if (!colsPanel.hidden) {
+                buildColsPanel();
+            }
+        });
+        controlsEl.appendChild(reset);
+
+        if (pins.length) {
+            controlsEl.appendChild(unpinAllButton());
+        }
+
+        document.addEventListener("click", function (e) {
+            // The click's path as it was when it happened: the panel redraws on its
+            // own clicks, so the clicked button may no longer be in it.
+            var path = e.composedPath ? e.composedPath() : [e.target];
+            if (!colsPanel.hidden && path.indexOf(colsWrap) < 0) {
+                setPanel(false);
+            }
+        });
+        document.addEventListener("keydown", function (e) {
+            if (e.key === "Escape" && !colsPanel.hidden) {
+                setPanel(false);
+                colsBtn.focus();
+            }
+        });
+        controlsEl.hidden = false;
+    }
+
+    function unpinAllButton() {
+        var btn = el("button", "button", "[unpin all]");
+        btn.type = "button";
+        btn.id = "pl-unpin-all";
+        btn.addEventListener("click", function () {
+            pins = [];
+            save(PINS_KEY, pins);
+            render();
+        });
+        return btn;
+    }
+
+    function refreshPinButton() {
+        var existing = document.getElementById("pl-unpin-all");
+        if (pins.length && !existing && controlsEl.childNodes.length) {
+            controlsEl.appendChild(unpinAllButton());
+        } else if (!pins.length && existing) {
+            existing.parentNode.removeChild(existing);
+        }
+    }
+
+    function filterValues(f) {
+        var seen = {};
+        var list = [];
+        var groupKey = { island: "island", training: "training", clan: "clan" }[f];
+        ((payload && payload.rows) || []).forEach(function (r) {
+            var v = (r.filters || {})[f];
+            if (v && !seen[v]) {
+                seen[v] = true;
+                list.push({ value: v, key: groupKey ? (r.group_keys || {})[groupKey] : [v === "none" ? 1 : 0, v] });
+            }
+        });
+        list.sort(function (a, b) { return cmp(a.key, b.key); });
+        return list.map(function (x) { return x.value; });
+    }
+
+    function refreshFilterOptions() {
+        if (!inputs.island) {
+            return;
+        }
+        FILTERS.forEach(function (f) {
+            var sel = inputs[f];
+            if (document.activeElement === sel) {
+                return;  // Rebuilding would close it.
+            }
+            var values = filterValues(f);
+            if (view[f] && values.indexOf(view[f]) < 0) {
+                values.push(view[f]);
+            }
+            sel.textContent = "";
+            var any = el("option", "", "any");
+            any.value = "";
+            sel.appendChild(any);
+            values.forEach(function (v) {
+                var o = el("option", "", v);
+                o.value = v;
+                sel.appendChild(o);
+            });
+            sel.value = view[f];
+        });
+        refreshPinButton();
+    }
+
+    function setPanel(open) {
+        if (open) {
+            buildColsPanel();
+        }
+        colsPanel.hidden = !open;
+        colsBtn.setAttribute("aria-expanded", open ? "true" : "false");
+        if (!open) {
+            applyPending();
+        }
+    }
+
+    // The columns panel's list, every column but USER NAME. It keeps its order
+    // while columns are hidden and shown, so a column doesn't jump around when
+    // it's unchecked; the shown columns are in it in the table's order.
+    var panelOrder = null;
+
+    function sameIds(a, b) {
+        return a.length === b.length && a.every(function (x, i) { return x === b[i]; });
+    }
+
+    function colsPanelOrder(shown) {
+        var all = columns().filter(function (c) { return c.id !== "name"; }).map(function (c) { return c.id; });
+        var keep = panelOrder && sameIds(panelOrder.slice().sort(), all.slice().sort())
+            && sameIds(panelOrder.filter(function (x) { return shown.indexOf(x) >= 0; }), shown);
+        if (!keep) {
+            // Hidden columns in their usual places, the shown ones in the
+            // slots the shown columns take, in the table's order.
+            var next = 0;
+            panelOrder = all.map(function (id) {
+                return shown.indexOf(id) >= 0 ? shown[next++] : id;
+            });
+        }
+        return panelOrder;
+    }
+
+    function buildColsPanel() {
+        colsPanel.textContent = "";
+        var shown = shownColIds();
+        var order = colsPanelOrder(shown);
+        var ul = el("ul");
+        order.forEach(function (id) {
+            var col = column(id);
+            var li = el("li");
+            li.setAttribute("data-col", id);
+            var box = el("input");
+            box.type = "checkbox";
+            box.checked = shown.indexOf(id) >= 0;
+            box.addEventListener("change", function () {
+                var now = shownColIds();
+                view.cols = order.filter(function (x) {
+                    return x === id ? box.checked : now.indexOf(x) >= 0;
+                });
+                changed();
+                buildColsPanel();
+            });
+            var label = el("label");
+            label.appendChild(box);
+            label.appendChild(document.createTextNode(" " + col.label));
+            li.appendChild(label);
+            [["↑", -1], ["↓", 1]].forEach(function (m) {
+                var b = el("button", "button", m[0]);
+                b.type = "button";
+                b.title = "Move " + (m[1] < 0 ? "left" : "right");
+                var at = shown.indexOf(id);
+                b.disabled = at < 0 || (m[1] < 0 ? at === 0 : at >= shown.length - 1);
+                b.addEventListener("click", function () {
+                    // Past the next shown column; hidden ones keep their places.
+                    var now = shownColIds();
+                    var from = now.indexOf(id);
+                    var other = now[from + m[1]];
+                    if (from < 0 || other === undefined) {
+                        return;
+                    }
+                    order.splice(order.indexOf(id), 1);
+                    order.splice(order.indexOf(other) + (m[1] < 0 ? 0 : 1), 0, id);
+                    view.cols = order.filter(function (x) { return now.indexOf(x) >= 0; });
+                    changed();
+                    buildColsPanel();
+                    // Keep the keyboard on the moved column, or its other arrow at an end.
+                    var moved = colsPanel.querySelector('li[data-col="' + id + '"]');
+                    var buttons = moved ? moved.querySelectorAll("button") : [];
+                    var again = buttons[m[1] < 0 ? 0 : 1];
+                    var target = again && !again.disabled ? again : buttons[m[1] < 0 ? 1 : 0];
+                    if (target) {
+                        target.focus();
+                    }
+                });
+                li.appendChild(b);
+            });
+            ul.appendChild(li);
+        });
+        colsPanel.appendChild(ul);
+        var reset = el("button", "button", "[default columns]");
+        reset.type = "button";
+        reset.addEventListener("click", function () {
+            view.cols = null;
+            panelOrder = null;
+            changed();
+            buildColsPanel();
+        });
+        colsPanel.appendChild(reset);
+    }
+
+    // Live updates
+
+    function formatAge(s) {
+        s = Math.max(0, Math.round(s));
+        if (s < 60) {
+            return s + "s";
+        }
+        if (s < 3600) {
+            return Math.floor(s / 60) + "m " + (s % 60) + "s";
+        }
+        return Math.floor(s / 3600) + "h " + Math.floor((s % 3600) / 60) + "m";
+    }
+
+    function showStatus() {
+        var age = payload && payload.at ? (Date.now() - receivedAt) / 1000 : null;
+        var since = age === null ? "" : "Updated " + formatAge(age) + " ago.";
+        var s = state.state;
+        var text;
+        var badge;
+        if (paused) {
+            s = "paused";
+            badge = "[paused]";
+            text = "Paused. " + since;
+        } else if (s === "live") {
+            if (age !== null && age > STALE_S) {
+                s = "stale";
+                badge = "[stale]";
+                text = "No update for " + formatAge(age) + ".";
+            } else {
+                badge = "[live]";
+                text = since;
+            }
+        } else if (s === "offline") {
+            badge = "[offline]";
+            text = (state.reason || "The town isn't answering.") + (since ? " " + since : "");
+        } else if (s === "disconnected") {
+            badge = "[bot offline]";
+            text = (state.reason || "The bot isn't connected.") + (since ? " " + since : "");
+        } else {
+            badge = "[waiting]";
+            text = "Getting the town's players…";
+        }
+        if (pending) {
+            text += " New data waiting.";
+        }
+        statusEl.setAttribute("data-state", s);
+        statusEl.textContent = text;
+        badgeEl.setAttribute("data-state", s);
+        badgeEl.textContent = badge;
+    }
+
+    function busy() {
+        return pointerInTable || (colsPanel && !colsPanel.hidden);
+    }
+
+    function apply(p, at) {
+        payload = p;
+        receivedAt = at;
+        render();
+        showStatus();
+    }
+
+    function applyPending() {
+        if (busy()) {
+            return;
+        }
+        if (pending) {
+            var next = pending;
+            pending = null;
+            historyPending = false;
+            apply(next.payload, next.at);
+        } else if (historyPending) {
+            historyPending = false;
+            render();
+        }
+    }
+
+    function receiveHistory(h) {
+        if (!h || h.range !== view.range) {
+            return;
+        }
+        history = h;
+        if (busy()) {
+            historyPending = true;
+            return;
+        }
+        render();
+    }
+
+    function receive(p, age) {
+        if (!p) {
+            return;
+        }
+        var at = Date.now() - (age || 0) * 1000;
+        if (busy()) {
+            pending = { payload: p, at: at };
+            showStatus();
+            return;
+        }
+        pending = null;
+        apply(p, at);
+    }
+
+    function connect() {
+        if (es || paused || !window.EventSource) {
+            return;
+        }
+        var url = main.getAttribute("data-events");
+        if (view.range !== DEFAULT_RANGE) {
+            url += "?range=" + view.range;
+        }
+        es = new EventSource(url);
+        es.addEventListener("history", function (e) {
+            try {
+                receiveHistory(JSON.parse(e.data).payload);
+            } catch (err) {
+                // Ignore a bad event
+            }
+        });
+        es.addEventListener("snapshot", function (e) {
+            try {
+                var d = JSON.parse(e.data);
+                receive(d.payload, d.age);
+            } catch (err) {
+                // Ignore a bad event
+            }
+        });
+        es.addEventListener("status", function (e) {
+            try {
+                state = JSON.parse(e.data);
+            } catch (err) {
+                return;
+            }
+            showStatus();
+        });
+    }
+
+    function disconnect() {
+        if (es) {
+            es.close();
+            es = null;
+        }
+    }
+
+    document.addEventListener("visibilitychange", function () {
+        if (document.hidden) {
+            clearTimeout(hiddenTimer);
+            hiddenTimer = setTimeout(disconnect, HIDDEN_CLOSE_MS);
+        } else {
+            clearTimeout(hiddenTimer);
+            hiddenTimer = null;
+            connect();
+        }
+    });
+
+    wrapEl.addEventListener("pointerenter", function (e) {
+        if (e.pointerType === "mouse") {
+            pointerInTable = true;
+        }
+    });
+    wrapEl.addEventListener("pointerleave", function () {
+        pointerInTable = false;
+        applyPending();
+    });
+
+    // The bar's buttons
+
+    pauseBtn.hidden = false;
+    pauseBtn.addEventListener("click", function () {
+        paused = !paused;
+        pauseBtn.textContent = paused ? "[resume]" : "[pause]";
+        if (paused) {
+            disconnect();
+        } else {
+            connect();
+        }
+        showStatus();
+    });
+
+    function flash(btn, text) {
+        var before = btn.textContent;
+        btn.textContent = text;
+        setTimeout(function () { btn.textContent = before; }, 1500);
+    }
+
+    function copy(text, btn) {
+        if (!navigator.clipboard) {
+            flash(btn, "[can't copy]");
+            return;
+        }
+        navigator.clipboard.writeText(text).then(function () { flash(btn, "[copied]"); },
+            function () { flash(btn, "[can't copy]"); });
+    }
+
+    linkBtn.hidden = false;
+    linkBtn.addEventListener("click", function () { copy(window.location.href, linkBtn); });
+
+    // Start
+
+    document.documentElement.classList.add("pl-js");
+    buildControls();
+    render();
+    showStatus();
+    setInterval(showStatus, 1000);
+    connect();
+})();

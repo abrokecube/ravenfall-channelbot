@@ -25,7 +25,9 @@ from ..prometheus import get_prometheus_instant, get_prometheus_series
 
 from ..ravenfallmanager import RFChannelManager
 from ..models import Village, GameSession, GameMultiplier, RFChannelEvent, parse_boost
-from .. import braille, eventinfo, playerlist
+from .. import braille, eventinfo, playerlist, sitepush
+from ..config import get_settings
+from ..playerfeed import fetch_exp_series, fetch_tower
 from ..ravenfall import Character, Skills
 
 from ..ravenfallchannel import RFChannel
@@ -33,6 +35,7 @@ from ..streamquests import format_quest_list
 from ..message_templates import RavenBotTemplates
 from ..middleman import send_to_server
 from ..models import Player
+import glob
 import re
 
 import ravenpy
@@ -606,15 +609,17 @@ class InfoCog(Cog):
     @parameter("group_by", aliases=['g'], converter=Choice(playerlist.GROUP_CHOICES))
     @parameter("columns", aliases=['cols', 'col', 'show'], converter=ChoiceList(playerlist.COLUMN_CHOICES))
     @parameter("channel", aliases=["c"], converter=RFChannelConverter)
-    @parameter("name_glob", aliases=['filter', 'f', "glob"],  converter=Glob)
+    @parameter("name_glob", aliases=['filter', 'f', "glob"])
     @parameter("invert_glob", aliases=['invert_filter', 'if', 'ig'])
+    @parameter("paste", aliases=['text'])
     @cooldown(1, 10, BucketType.CHANNEL)
-    async def player_list(self, ctx: CommandEvent, *, sort_by: str = "name", group_by: str = "none", columns: List[str] | None = None, name_glob: re.Pattern = "*", invert_glob: bool = False, channel: RFChannel = 'this'):
-        """Upload a table of the players in a channel with stats and EXP graphs.
+    async def player_list(self, ctx: CommandEvent, *, sort_by: str = "name", group_by: str = "none", columns: List[str] | None = None, name_glob: str = "*", invert_glob: bool = False, paste: bool = False, channel: RFChannel = 'this'):
+        """Link the live table of the players in a channel, with stats and EXP graphs.
 
         Shows where each player is (the tower floor too), what they train, their EXP rate
         over the last 10 minutes, and, on games that have them, DPS and clan. Pet and
-        title show when sorting by them or when picked with columns.
+        title show when sorting by them or when picked with columns. The page updates
+        every 15 seconds and can sort, filter, group, pick columns and pin players.
 
         Args:
             sort_by: Field to sort players by (dps, damage and kills are for the session).
@@ -624,15 +629,31 @@ class InfoCog(Cog):
                 columns=level,pet,graph. Only these show.
             name_glob: Wildcard pattern to filter player names.
             invert_glob: Exclude players matching the name filter instead.
+            paste: Upload a fixed-width text paste instead of linking the live page.
             channel: Ravenfall channel to check.
         """
+        settings = get_settings()
+        if not paste and sitepush.enabled() and settings.site_public_url:
+            url = f"{settings.site_link_base}/p/{channel.channel_name.lower()}"
+            query = playerlist.page_query(
+                sort_by=sort_by, group_by=group_by, columns=columns,
+                name_glob=name_glob, invert_glob=invert_glob,
+            )
+            await ctx.message.reply(f"Players in {channel.channel_name}: {url}{'?' + query if query else ''}")
+            return
+
+        try:
+            name_pattern = re.compile(glob.translate(name_glob))
+        except Exception:
+            await ctx.message.reply("Couldn't compile the name filter.")
+            return
         players: List[Player]
         multiplier: GameMultiplier
         village: Village
         players, multiplier, village = await asyncio.gather(
             channel.get_players(),
-            channel.get_query("select * from multiplier"),
-            channel.get_query("select * from village"),
+            channel.get_one_row("multiplier"),
+            channel.get_one_row("village"),
         )
         if any(x is None for x in (players, multiplier, village)):
             await ctx.message.reply("Ravenfall seems to be offline!")
@@ -640,34 +661,19 @@ class InfoCog(Cog):
 
         total_player_count = len(players)
         if not invert_glob:
-            players = [x for x in players if name_glob.match(x['name'])]
+            players = [x for x in players if name_pattern.match(x['name'])]
         else:
-            players = [x for x in players if not name_glob.match(x['name'])]
+            players = [x for x in players if not name_pattern.match(x['name'])]
         if not players:
             await ctx.message.reply("No players!")
             return
         characters = [Character(x) for x in players]
 
-        query = (
-            "sum by (player_id) (rate(rf_player_stat_experience_total"
-            "{player_id=~\"%s\",session=\"%s\",stat!=\"health\"}[30s]))"
-            % ("|".join(c.id for c in characters), channel.channel_name)
+        exp_series, tower = await asyncio.gather(
+            fetch_exp_series(characters, channel.channel_name), fetch_tower(channel, characters),
         )
 
-        async def get_tower():
-            # v0.9.8.3a added the tower table with the tower columns; older games
-            # answer with an error.
-            if not any(c.has_tower_columns for c in characters):
-                return None
-            return await channel.get_tower()
-
-        exprate_series, tower = await asyncio.gather(get_prometheus_series(query, 10*60), get_tower())
-        exp_series = {
-            s['metric']['player_id']: [[x, float(y)] for x, y in s['values']]
-            for s in exprate_series
-        }
-
-        paste = playerlist.render_player_list(
+        text = playerlist.render_player_list(
             channel.channel_name,
             characters,
             exp_series,
@@ -681,7 +687,7 @@ class InfoCog(Cog):
             columns=columns,
         )
         # A fixed-width table: wrapping would break its columns.
-        url = await utils.upload_to_bin(paste, wrap="off")
+        url = await utils.upload_to_bin(text, wrap="off")
         if len(characters) == total_player_count:
             player_count_text = f"{utils.pl2(total_player_count, 'player', 'players')} in {channel.channel_name}"
         else:

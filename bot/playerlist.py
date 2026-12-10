@@ -15,6 +15,7 @@ import re
 from collections import defaultdict
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Mapping, Sequence
+from urllib.parse import quote, urlencode
 
 import ravenpy
 from ravenpy import Islands, Skills
@@ -178,9 +179,12 @@ def pet_text(c: Character) -> str:
 def graph_text(series: ExpSeries | None) -> str:
     if not series:
         return " " * GRAPH_WIDTH
-    return braille.simple_line_graph(
-        series, max_gap=30, width=GRAPH_WIDTH, fill_type=1, hard_min_val=1, monospace=True
-    )
+    try:
+        return braille.simple_line_graph(
+            series, max_gap=30, width=GRAPH_WIDTH, fill_type=1, hard_min_val=1, monospace=True
+        )
+    except (ValueError, ZeroDivisionError):
+        return " " * GRAPH_WIDTH
 
 
 def notes_for(c: Character, series: ExpSeries | None) -> str:
@@ -227,8 +231,9 @@ def notes_for(c: Character, series: ExpSeries | None) -> str:
 
 # --- [ the list ] -----------------------------------------------------------
 
-def sort_players(players: Sequence[Character], sort_by: str,
-                 exp_series: Mapping[str, ExpSeries]) -> List[Character]:
+def sort_keys(exp_series: Mapping[str, ExpSeries]) -> Dict[str, Callable[[Character], Any]]:
+    """The key of each sort, by `SORT_CHOICES` name. Each sorts the natural way
+    first (most coins, highest level), with the name to break ties."""
     def name(c: Character) -> str:
         return c.user_name.lower()
 
@@ -247,7 +252,7 @@ def sort_players(players: Sequence[Character], sort_by: str,
             return (2, 0 if c.in_tower_town else 1, c.tower_floor)
         return (3, 0, 0)
 
-    keys: Dict[str, Callable[[Character], Any]] = {
+    return {
         'name': lambda c: name(c),
         'combatlevel': lambda c: (-c.combat_level, name(c)),
         'exprate': lambda c: (-exp_rate(exp_series.get(c.id)), name(c)),
@@ -262,43 +267,60 @@ def sort_players(players: Sequence[Character], sort_by: str,
         'clan': lambda c: (not c.clan, c.clan.lower(), name(c)),
         'pet': lambda c: (not (c.pet_species or c.pet_name), -c.pet_level, c.pet_species.lower(), name(c)),
     }
-    key = keys.get(sort_by)
+
+
+def sort_players(players: Sequence[Character], sort_by: str,
+                 exp_series: Mapping[str, ExpSeries]) -> List[Character]:
+    key = sort_keys(exp_series).get(sort_by)
     return sorted(players, key=key) if key else list(players)
+
+
+def training_group(c: Character) -> str:
+    return c.training.name if c.training else "Not training"
+
+
+def clan_group(c: Character) -> str:
+    return c.clan or "No clan"
+
+
+def training_group_order(g: str):
+    # Skills with no place in the list come after the others, before "Not training".
+    if g == "Not training":
+        return (len(TRAINING_GROUPS) + 1, g)
+    return (TRAINING_GROUPS.index(g) if g in TRAINING_GROUPS else len(TRAINING_GROUPS), g)
+
+
+def island_group_order(g: str):
+    if g in ISLAND_GROUPS:
+        return (0, ISLAND_GROUPS.index(g), 0)
+    if g.startswith("Tower floor "):
+        return (1, 0, int(g.rsplit(" ", 1)[1]))
+    tail = ["In the tower", "Unknown"]
+    return (2, tail.index(g) if g in tail else -1, 0)
+
+
+def clan_group_order(g: str):
+    return (g == "No clan", g.lower())
+
+
+# group_by name -> (a player's group, the groups' order)
+GROUPINGS: Dict[str, tuple[Callable[[Character], str], Callable[[str], Any]]] = {
+    'training': (training_group, training_group_order),
+    'island': (island_group, island_group_order),
+    'clan': (clan_group, clan_group_order),
+}
 
 
 def group_players(players: Sequence[Character], group_by: str) -> Dict[str, List[Character]]:
     """Players by group name, in the order the groups are shown. Empty groups are left out."""
+    grouping = GROUPINGS.get(group_by)
+    if grouping is None:
+        return {"": list(players)} if players else {}
+    group_of, order = grouping
     groups: Dict[str, List[Character]] = defaultdict(list)
-    match group_by:
-        case "training":
-            for p in players:
-                groups[p.training.name if p.training else "Not training"].append(p)
-            # Skills with no place in the list come after the others, before "Not training".
-            def training_order(g: str):
-                if g == "Not training":
-                    return (len(TRAINING_GROUPS) + 1, g)
-                return (TRAINING_GROUPS.index(g) if g in TRAINING_GROUPS else len(TRAINING_GROUPS), g)
-
-            return _ordered(groups, training_order)
-        case "island":
-            for p in players:
-                groups[island_group(p)].append(p)
-
-            def island_order(g: str):
-                if g in ISLAND_GROUPS:
-                    return (0, ISLAND_GROUPS.index(g), 0)
-                if g.startswith("Tower floor "):
-                    return (1, 0, int(g.rsplit(" ", 1)[1]))
-                tail = ["In the tower", "Unknown"]
-                return (2, tail.index(g) if g in tail else -1, 0)
-
-            return _ordered(groups, island_order)
-        case "clan":
-            for p in players:
-                groups[p.clan or "No clan"].append(p)
-            return _ordered(groups, lambda g: (g == "No clan", g.lower()))
-        case _:
-            return {"": list(players)} if players else {}
+    for p in players:
+        groups[group_of(p)].append(p)
+    return _ordered(groups, order)
 
 
 def _ordered(groups: Dict[str, List[Character]], key: Callable[[str], Any]) -> Dict[str, List[Character]]:
@@ -532,3 +554,269 @@ def render_player_list(
     else:
         out.append(f"{len(players)}/{total_count} {utils.pl2(len(players), 'player', 'players', False)} total")
     return "\n".join(out) + "\n"
+
+
+# --- [ the site's live page ] -------------------------------------------------
+
+PAYLOAD_VERSION = 1
+
+# The page's columns after USER NAME: the paste's, then the ones only the page has.
+# (header, right aligned, cell)
+_PAGE_ONLY_COLUMNS: Dict[str, tuple[str, bool, Callable[[Character], str]]] = {
+    'damage': ("DAMAGE", True, lambda c: f"{c.total_damage:,}" if c.total_damage else ""),
+    'kills': ("KILLS", True, lambda c: f"{c.kills:,}" if c.kills else ""),
+    'hps': ("HPS", True, lambda c: f"{c.hps:,.0f}" if c.hps > 0 else ""),
+}
+
+# The sort (`sort_keys`) of each column that has one of its own.
+COLUMN_SORTS: Dict[str, str] = {
+    'name': 'name',
+    'level': 'combatlevel',
+    'status': 'status',
+    'island': 'island',
+    'rest': 'resttime',
+    'coins': 'coins',
+    'dps': 'dps',
+    'damage': 'damage',
+    'kills': 'kills',
+    'clan': 'clan',
+    'pet': 'pet',
+    'exprate': 'exprate',
+    'graph': 'exprate',
+    'dpsgraph': 'dps',
+    'training': 'training',
+}
+
+# The page's columns in order (the paste's order, with HPS after DPS and the
+# DPS and HPS graphs after the EXP one).
+PAGE_COLUMN_ORDER = [
+    'name', 'level', 'status', 'island', 'rest', 'coins', 'dps', 'hps', 'clan', 'pet', 'title',
+    'exprate', 'graph', 'dpsgraph', 'hpsgraph', 'training', 'damage', 'kills', 'notes',
+]
+# Each column's full name, shown when hovering its header on the page.
+COLUMN_TITLES: Dict[str, str] = {
+    'name': "User name",
+    'level': "Combat level",
+    'status': "Status (raid, dungeon, arena, duel, tower...)",
+    'island': "Island",
+    'rest': "Rested time left",
+    'coins': "Coins",
+    'dps': "Damage per second",
+    'hps': "Healing per second",
+    'clan': "Clan",
+    'pet': "Pet",
+    'title': "Title",
+    'exprate': "Experience per hour",
+    'graph': "Experience per hour over time",
+    'dpsgraph': "Damage per second over time",
+    'hpsgraph': "Healing per second over time",
+    'training': "Training skill",
+    'damage': "Total damage",
+    'kills': "Kills",
+    'notes': "Required actions",
+}
+# The points of a graph the page draws: [seconds before the payload's time, value].
+GRAPH_SECONDS = 10 * 60
+
+# A `!playerlist` sort as the page's column id.
+SORT_TO_COLUMN: Dict[str, str] = {
+    sort: col for col, sort in COLUMN_SORTS.items() if col not in ('graph', 'dpsgraph', 'hpsgraph')
+}
+
+
+def status_group(c: Character) -> str:
+    """`status_text` without the tower's floor, for the page's status filter."""
+    text = status_text(c)
+    return "tower" if text.startswith("tower") else (text or "none")
+
+
+def _json_key(value: Any) -> Any:
+    """A sort key as JSON the page compares the same way: tuples as arrays, bools as 0 and 1."""
+    if isinstance(value, tuple):
+        return [_json_key(v) for v in value]
+    if isinstance(value, bool):
+        return int(value)
+    return value
+
+
+def graph_points(
+    series: ExpSeries | None, now_ts: float, scale: float = 1.0, seconds: int = GRAPH_SECONDS, slack: float = 30,
+) -> List[List[float]]:
+    """The last `seconds` of `series` for the page's SVG graph: [seconds before now (<= 0), value * scale]."""
+    points: List[List[float]] = []
+    for t, v in series or ():
+        offset = float(t) - now_ts
+        if -seconds - slack <= offset <= slack:
+            points.append([round(min(offset, 0.0)), round(float(v) * scale, 1)])
+    return points
+
+
+# The graph ranges the page offers, in seconds. Every payload has the first;
+# the others come as history (`build_history_payload`), only while someone
+# watches that range.
+GRAPH_RANGES = (10 * 60, 30 * 60, 3600, 3 * 3600, 6 * 3600, 12 * 3600, 24 * 3600)
+HISTORY_POINTS = 150
+
+
+def history_step(range_s: int) -> int:
+    """Seconds between a history graph's points: about `HISTORY_POINTS` points, never under 20 s."""
+    return max(20, round(range_s / HISTORY_POINTS))
+
+
+def history_refresh(range_s: int) -> float:
+    """How often a history range is fetched again: each step, between 1 and 5 minutes."""
+    return float(min(300, max(60, history_step(range_s))))
+
+
+def build_history_payload(
+    players: Sequence[Character],
+    exp_series: Mapping[str, ExpSeries],
+    dps_series: Mapping[str, ExpSeries],
+    hps_series: Mapping[str, ExpSeries] | None = None,
+    *,
+    range_s: int,
+    step: int,
+    now: datetime | None = None,
+) -> Dict[str, Any]:
+    """A town's longer graphs for the page: each player's EXP/hour, DPS and HPS over `range_s`, by name.
+
+    Players with no series are left out. Like the player payload, no ids.
+    """
+    now = now or datetime.now(timezone.utc)
+    now_ts = now.timestamp()
+    hps_series = hps_series or {}
+    slack = max(30, step)
+    rows: Dict[str, Dict[str, List[List[float]]]] = {}
+    for c in players:
+        exp = graph_points(exp_series.get(c.id), now_ts, 3600.0, range_s, slack)
+        dps = graph_points(dps_series.get(c.id), now_ts, 1.0, range_s, slack)
+        hps = graph_points(hps_series.get(c.id), now_ts, 1.0, range_s, slack)
+        if exp or dps or hps:
+            rows[c.user_name] = {"exp": exp, "dps": dps, "hps": hps}
+    return {"v": PAYLOAD_VERSION, "range": range_s, "step": step, "at": now.isoformat(), "rows": rows}
+
+
+def build_player_payload(
+    channel_name: str,
+    players: Sequence[Character],
+    exp_series: Mapping[str, ExpSeries],
+    *,
+    multiplier: Mapping[str, Any],
+    village: Mapping[str, Any],
+    event_text: str,
+    tower: Mapping[str, Any] | None = None,
+    dps_series: Mapping[str, ExpSeries] | None = None,
+    hps_series: Mapping[str, ExpSeries] | None = None,
+    now: datetime | None = None,
+) -> Dict[str, Any]:
+    """The town's players for the site's live page (`/p/<town>`), as JSON.
+
+    Every cell is the paste's own text, and each sortable column has the key of
+    `sort_keys`, so the page shows and sorts exactly like `!playerlist`. Rows
+    come sorted by name. Nothing beyond what the paste shows goes in: no
+    character ids or raw query rows. `dps_series` and `hps_series` are each
+    character's DPS and HPS over the last 10 minutes, by id; each row's
+    `series` has the graphs as points the page draws.
+
+    Unlike the paste, whose DPS column shows healing when it's higher, the
+    page has DPS (damage only) and HPS columns, each shown when anyone has it.
+    Clan and the DPS and HPS graphs are off by default on the page.
+    """
+    now = now or datetime.now(timezone.utc)
+    now_ts = now.timestamp()
+    dps_series = dps_series or {}
+    hps_series = hps_series or {}
+    has_dps = any(c.dps > 0 for c in players)
+    has_hps = any(c.hps > 0 for c in players)
+    paste_columns = _all_columns(exp_series)
+    keys = sort_keys(exp_series)
+    shown = set(default_columns(players)) - {"clan"}  # The page hides clan by default
+
+    columns: List[Dict[str, Any]] = [{"id": "name", "label": "USER NAME", "right": False, "default": True}]
+    cells: Dict[str, Callable[[Character], str]] = {"name": lambda c: c.user_name}
+    for col_id, (label, right, _, cell) in paste_columns.items():
+        columns.append({"id": col_id, "label": label, "right": right, "default": col_id in shown})
+        cells[col_id] = cell
+    for col_id, (label, right, cell) in _PAGE_ONLY_COLUMNS.items():
+        columns.append({"id": col_id, "label": label, "right": right, "default": False})
+        cells[col_id] = cell
+    cells["dps"] = lambda c: f"{c.dps:,.0f}" if c.dps > 0 else ""
+    columns.append({"id": "dpsgraph", "label": "DPS GRAPH (10min)", "right": False, "default": False})
+    cells["dpsgraph"] = lambda c: graph_text(dps_series.get(c.id))
+    columns.append({"id": "hpsgraph", "label": "HPS GRAPH (10min)", "right": False, "default": False})
+    cells["hpsgraph"] = lambda c: graph_text(hps_series.get(c.id))
+    columns.append({"id": "notes", "label": "NOTES", "right": False, "default": False})
+    columns.sort(key=lambda col: PAGE_COLUMN_ORDER.index(col["id"]))
+    for col in columns:
+        col["title"] = COLUMN_TITLES.get(col["id"], col["label"])
+        if col["id"] == "graph":
+            col["label"] = "XP RATE GRAPH (10min)"  # The paste's is just "GRAPH"
+        elif col["id"] == "dps":
+            col["default"] = has_dps
+        elif col["id"] == "hps":
+            col["default"] = has_hps
+
+    rows: List[Dict[str, Any]] = []
+    for c in sort_players(players, "name", exp_series):
+        notes = notes_for(c, exp_series.get(c.id))
+        row_keys = {col: _json_key(keys[sort](c)) for col, sort in COLUMN_SORTS.items()}
+        row_keys["title"] = [not c.title, c.title.lower(), c.user_name.lower()]
+        row_keys["dps"] = row_keys["dpsgraph"] = [-c.dps, c.user_name.lower()]
+        row_keys["hps"] = row_keys["hpsgraph"] = [-c.hps, c.user_name.lower()]
+        row_keys["notes"] = [not notes, notes.lower(), c.user_name.lower()]
+        groups = {name: group_of(c) for name, (group_of, _) in GROUPINGS.items()}
+        rows.append({
+            "name": c.user_name,
+            "cells": {**{col: cell(c) for col, cell in cells.items()}, "notes": notes},
+            "keys": {k: _json_key(v) for k, v in row_keys.items()},
+            "groups": groups,
+            "group_keys": {name: _json_key(GROUPINGS[name][1](g)) for name, g in groups.items()},
+            "filters": {
+                "island": groups["island"],
+                "training": groups["training"],
+                "status": status_group(c),
+                "clan": groups["clan"],
+            },
+            "level": c.combat_level,
+            "series": {
+                "exp": graph_points(exp_series.get(c.id), now_ts, 3600.0),
+                "dps": graph_points(dps_series.get(c.id), now_ts),
+                "hps": graph_points(hps_series.get(c.id), now_ts),
+            },
+            "action": action_symbol(notes).strip(),
+            "notes": notes,
+        })
+
+    return {
+        "v": PAYLOAD_VERSION,
+        "status": "ok",
+        "town": channel_name,
+        "at": now.isoformat(),
+        "header": {
+            "multiplier": multiplier_text(multiplier),
+            "boosts": str(village.get('boost') or 'none'),
+            "event": event_text,
+            "tower": tower_summary(tower),
+        },
+        "count": len(rows),
+        "columns": columns,
+        "rows": rows,
+    }
+
+
+def page_query(*, sort_by: str = "name", group_by: str = "none", columns: Sequence[str] | None = None,
+               name_glob: str = "*", invert_glob: bool = False) -> str:
+    """The `/p/<town>` query string that opens the page in the command's view, or ""."""
+    params: List[tuple[str, str]] = []
+    sort_col = SORT_TO_COLUMN.get(sort_by)
+    if sort_col and sort_col != "name":
+        params.append(("sort", sort_col))
+    if group_by in GROUPINGS:
+        params.append(("group", group_by))
+    if columns is not None:
+        params.append(("cols", ",".join(columns)))
+    if name_glob and name_glob != "*":
+        params.append(("q", name_glob))
+        if invert_glob:
+            params.append(("not", "1"))
+    return urlencode(params, safe=",*?", quote_via=quote)

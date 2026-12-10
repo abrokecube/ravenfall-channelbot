@@ -1,0 +1,400 @@
+/* The live player list (/p/<town>). Cells stay on one line like the old
+   fixed-width paste; the table scrolls sideways inside its own box. */
+
+.pl-main {
+    width: calc(100% - 32px);
+    max-width: 1800px;
+    margin: 0 auto;
+    padding: calc(1.5rem + 12px) 0 6rem;
+}
+
+.pl-main h1 {
+    margin: 0 0 0.4rem;
+    font-size: 1.2em;
+}
+
+.pl-main h2 {
+    margin: 1.5rem 0 0.4rem;
+    font-size: 1em;
+}
+
+.pl-head {
+    line-height: 1.5;
+}
+
+.pl-head > div,
+.live-status {
+    overflow-wrap: anywhere;
+}
+
+#pl-status {
+    margin: 0.35rem 0 0.75rem;
+}
+
+/* No pulsing live dot here: the page is always live while it's open. */
+.players-page .live-status::before,
+.players-page .live-badge::before {
+    content: none !important;
+}
+
+.live-status[data-state="offline"],
+.live-status[data-state="disconnected"],
+.live-status[data-state="stale"],
+.live-badge[data-state="disconnected"],
+.live-badge[data-state="stale"] {
+    color: var(--error);
+}
+
+.live-badge[data-state="paused"] {
+    color: var(--muted);
+}
+
+.pl-pending {
+    margin-left: 0.5em;
+    color: var(--focus);
+}
+
+/* Controls */
+
+.pl-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 14px;
+    margin: 0 0 0.75rem;
+    padding: 6px 8px;
+    border: 1px solid var(--line);
+    background: var(--field-bg);
+}
+
+.pl-controls label {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    white-space: nowrap;
+}
+
+.pl-controls input[type="text"],
+.pl-controls input[type="number"],
+.pl-controls select {
+    min-width: 0;
+    padding: 2px 4px;
+    border: 1px solid var(--line);
+    border-radius: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: inherit;
+}
+
+.pl-controls input[type="text"] {
+    width: 12em;
+}
+
+.pl-controls input[type="number"] {
+    width: 4.5em;
+}
+
+.pl-controls select {
+    max-width: 11em;
+}
+
+/* The name box and its "exclude" switch, close together and boxed as one. */
+.pl-name-filter {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 2px 8px 2px 0;
+    border-right: 1px solid var(--line);
+}
+
+.pl-controls .pl-sep {
+    flex-basis: 100%;
+    height: 0;
+}
+
+.pl-cols {
+    position: relative;
+}
+
+.pl-cols-panel {
+    position: absolute;
+    z-index: 50;
+    top: calc(100% + 4px);
+    left: 0;
+    min-width: 15em;
+    max-height: 70vh;
+    overflow-y: auto;
+    padding: 6px 8px;
+    border: 1px solid var(--line);
+    background: var(--bg);
+    box-shadow: 0 4px 14px rgb(0 0 0 / 0.25);
+}
+
+.pl-cols-panel ul {
+    margin: 0 0 6px;
+    padding: 0;
+    list-style: none;
+}
+
+.pl-cols-panel li {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 1px 0;
+}
+
+.pl-cols-panel li label {
+    flex: 1 1 auto;
+}
+
+.pl-cols-panel .button {
+    color: var(--muted);
+}
+
+.pl-cols-panel .button:hover {
+    color: var(--text);
+}
+
+/* The table */
+
+.pl-table-wrap {
+    max-width: 100%;
+    overflow-x: auto;
+    border: 1px solid var(--line);
+    background: var(--bg);
+}
+
+.pl-table {
+    width: max-content;
+    min-width: 100%;
+    /* Not collapse: sticky cells in a collapsed table shake while scrolling. */
+    border-collapse: separate;
+    border-spacing: 0;
+    font-variant-numeric: tabular-nums;
+}
+
+.pl-table th,
+.pl-table td {
+    padding: 1px 10px 1px 0;
+    white-space: pre;
+    text-align: left;
+    vertical-align: baseline;
+}
+
+.pl-table th:last-child,
+.pl-table td:last-child {
+    padding-right: 8px;
+}
+
+/* Not sticky to the top: the table's box scrolls only sideways, and sticky
+   headers moved on their own layer ahead of the rows. */
+.pl-table th {
+    border-bottom: 1px solid var(--line);
+    background: var(--bg);
+    font-weight: 600;
+}
+
+.pl-table th .button {
+    font-weight: 600;
+}
+
+.pl-table .pl-r {
+    text-align: right;
+}
+
+.pl-table .pl-a,
+.pl-table .pl-pin {
+    width: 1.5em;
+    padding: 1px 4px;
+    text-align: center;
+}
+
+/* Centred in the row, not on the text baseline, which put the icon above the text. */
+.pl-table td.pl-pin {
+    vertical-align: middle;
+}
+
+.pl-table .pl-pin .button {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    margin: 0 auto;
+    padding: 1px;
+    opacity: 0.25;
+}
+
+.pl-pin-icon {
+    display: block;
+    width: 0.95em;
+    height: 0.95em;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+
+.pl-pin .button[aria-pressed="true"] .pl-pin-head {
+    fill: currentColor;
+}
+
+.pl-table tr:hover .pl-pin .button,
+.pl-table .pl-pin .button:focus-visible {
+    opacity: 0.7;
+}
+
+.pl-table .pl-pin .button[aria-pressed="true"] {
+    opacity: 1;
+}
+
+/* With JavaScript the A, pin and USER NAME columns are a table of their own
+   (.pl-fixed) beside the one that scrolls (.pl-scroll), so they don't move. */
+.pl-table-wrap.pl-split {
+    display: flex;
+    align-items: flex-start;
+    overflow: visible;
+}
+
+.pl-fixed {
+    position: relative;
+    z-index: 1;
+    flex: none;
+    border-right: 1px solid var(--line);
+    background: var(--bg);
+}
+
+/* A solid background and will-change let the browser scroll this box on the
+   GPU without repainting it each frame (it won't for a see-through box on
+   screens that aren't high-DPI). */
+.pl-scroll {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow-x: auto;
+    background: var(--bg);
+    will-change: scroll-position;
+}
+
+.pl-fixed-table {
+    min-width: 0;
+}
+
+.pl-table.pl-fixed-table td:last-child,
+.pl-table.pl-fixed-table th:last-child {
+    padding-right: 10px;
+}
+
+/* A group's name runs from the fixed side across the scrolling one. */
+.pl-group-label {
+    width: 0;
+    overflow: visible;
+    white-space: pre;
+}
+
+/* Without JavaScript, one table with a sticky name column. */
+.pl-table-wrap:not(.pl-split) .pl-name {
+    position: sticky;
+    left: 0;
+    z-index: 1;
+    background: var(--bg);
+}
+
+.pl-table-wrap:not(.pl-split) tbody tr:hover td,
+.pl-table tbody tr.pl-hover td {
+    background-color: var(--hover);
+}
+
+.pl-table-wrap:not(.pl-split) tbody tr:hover td.pl-name {
+    background: color-mix(in srgb, var(--text) 10%, var(--bg));
+}
+
+.pl-table tr.pl-group td {
+    padding-top: 0.6em;
+    border-bottom: 1px solid var(--line);
+    color: var(--muted);
+    font-weight: 600;
+}
+
+.pl-table tr.pl-group:hover td {
+    background: transparent;
+}
+
+.pl-table tr.pl-pinned td {
+    background: var(--field-bg);
+}
+
+.pl-table-wrap:not(.pl-split) tr.pl-pinned td.pl-name {
+    background: color-mix(in srgb, var(--text) 4%, var(--bg));
+}
+
+.pl-table tr.pl-gone td {
+    color: var(--muted);
+}
+
+.pl-table tbody.pl-pins tr:last-child td {
+    border-bottom: 1px solid var(--line);
+}
+
+/* The EXP and DPS graphs */
+
+.players-page {
+    --graph-exp: light-dark(#1f6fb8, #7fb4ec);
+    --graph-dps: light-dark(#b4451f, #ec9a7f);
+    --graph-hps: light-dark(#2b7a3d, #7fd08f);
+}
+
+.pl-table td.pl-graph {
+    vertical-align: middle;
+}
+
+.pl-spark {
+    display: block;
+    width: 13em;
+    height: 1.15em;
+    overflow: visible;
+}
+
+.pl-spark-exp {
+    color: var(--graph-exp);
+}
+
+.pl-spark-dps {
+    color: var(--graph-dps);
+}
+
+.pl-spark-hps {
+    color: var(--graph-hps);
+}
+
+.pl-spark-base {
+    stroke: var(--line);
+    stroke-width: 1;
+    vector-effect: non-scaling-stroke;
+}
+
+.pl-spark-area {
+    fill: currentColor;
+    opacity: 0.18;
+}
+
+.pl-spark-line {
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.5;
+    stroke-linejoin: round;
+    stroke-linecap: round;
+    vector-effect: non-scaling-stroke;
+}
+
+#pl-count {
+    margin-top: 0.75rem;
+}
+
+@media (max-width: 600px) {
+    .pl-main {
+        width: calc(100% - 32px);
+    }
+
+    .pl-controls input[type="text"] {
+        width: 9em;
+    }
+}
