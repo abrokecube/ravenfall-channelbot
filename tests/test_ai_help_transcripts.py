@@ -24,10 +24,13 @@ from bot.ai_help.sandbox import SourceSandbox
 from bot.ai_help.session_store import SessionHistoryStore
 from bot.ai_help.subagents import SubagentManager, make_subagent_tools
 from bot.ai_help.transcript import (
+    AGENT_NOTE_MAX_CHARS,
     AI_HELP_LOG_FORMAT,
+    CURRENT_TOOL_CALL,
     CURRENT_TRANSCRIPT,
     SessionIdFilter,
     SessionLogHandler,
+    ToolCallScope,
     Transcript,
     drain_writes,
     install_session_logging,
@@ -126,6 +129,62 @@ class LiveTranscriptTests(AsyncTestCase):
         md = transcript.md_path.read_text(encoding="utf-8")
         self.assertNotIn("llm_usage", md)
         self.assertIn("`echo`", md)
+
+    async def test_agent_note_recorded_before_tool_calls_and_capped(self) -> None:
+        async def echo(x: int) -> dict:
+            return {"x": x}
+
+        long_note = "Checking " + ("x" * (AGENT_NOTE_MAX_CHARS + 50))
+        transcript = Transcript(self.logs, "data")
+        __ = await run_agent_loop(
+            ScriptedClient([
+                calls(("echo", {"x": 1}), content="  Checking player count in town1.  "),
+                calls(("echo", {"x": 2}), content="   \n  "),
+                calls(("echo", {"x": 3}), content=long_note),
+                text("Final answer, not a note."),
+            ]),
+            model="m",
+            messages=[{"role": "user", "content": "q"}],
+            tools=[Tool("echo", "Echo", {"type": "object", "properties": {"x": {"type": "integer"}}}, echo)],
+            max_steps=4,
+            transcript=transcript,
+            agent="data",
+        )
+        await transcript.close("Final answer, not a note.")
+
+        records = [r for r in read_jsonl(transcript.jsonl_path) if r["kind"] in ("agent_note", "tool_call")]
+        self.assertEqual(
+            [r["kind"] for r in records],
+            ["agent_note", "tool_call", "tool_call", "agent_note", "tool_call"],
+        )
+        self.assertEqual(records[0]["agent"], "data")
+        self.assertEqual(records[0]["text"], "Checking player count in town1.")
+        self.assertEqual(len(records[3]["text"]), AGENT_NOTE_MAX_CHARS)
+        self.assertTrue(records[3]["text"].endswith("…"))
+        md = transcript.md_path.read_text(encoding="utf-8")
+        self.assertIn("Checking player count in town1.", md)
+        self.assertIn(records[3]["text"], md, "markdown timeline keeps full capped note")
+
+    async def test_agent_note_is_never_folded_into_a_tool_call(self) -> None:
+        transcript = Transcript(self.logs, "data")
+        scope = ToolCallScope(transcript)
+        token = CURRENT_TOOL_CALL.set(scope)
+        try:
+            transcript.event("agent_note", agent="data", text="Checking live town state.")
+        finally:
+            CURRENT_TOOL_CALL.reset(token)
+        await transcript.close("done")
+
+        self.assertEqual(scope.effects, [])
+        records = [r for r in read_jsonl(transcript.jsonl_path) if r["kind"] == "agent_note"]
+        self.assertEqual([r["text"] for r in records], ["Checking live town state."])
+
+    def test_subagent_prompts_ask_for_progress_notes(self) -> None:
+        from bot.ai_help import data_agent, researcher
+
+        for prompt in (data_agent.SYSTEM_PROMPT, researcher.SYSTEM_PROMPT):
+            self.assertIn("before each batch of tool calls", prompt.lower())
+            self.assertIn("never put answers", prompt.lower())
 
     async def test_event_after_close_is_appended_and_marked_late(self) -> None:
         transcript = Transcript(self.logs, "ask")

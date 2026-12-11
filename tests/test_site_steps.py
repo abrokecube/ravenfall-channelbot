@@ -8,7 +8,7 @@ import unittest
 from datetime import timedelta
 from pathlib import Path
 
-from bot.ai_help.chat_transcript import build_conversations, parse_session_file
+from bot.ai_help.chat_transcript import build_conversations, parse_session_file, render_single
 from tests.test_site import ASK, START, SiteCase, Transcripts, footer, iso, sent
 from web.convo_render import file_key, redact, step_detail_html
 from web.index import TranscriptIndex
@@ -23,8 +23,9 @@ def at(t: float) -> str:
 
 
 def write_thread(t: Transcripts) -> dict[str, Path]:
-    """An `!ask` that delegated a data lookup, which started an audit of its own."""
+    """An `!ask` (with a note) that delegated a data lookup (with notes), which started an audit (no notes)."""
     ask = t.write("ask", ASK, START, {"question": "how many players?", "thread_id": ASK}, [
+        {"t": 0.5, "kind": "agent_note", "agent": "orchestrator", "text": "Looking for notes, then counting."},
         {"t": 1.0, "kind": "tool_call", "agent": "orchestrator", "tool": "kb_search", "at": at(1.0),
          "arguments": {"query": "players"}, "duration_s": 0.4, "result": "nothing"},
         {"t": 2.0, "kind": "tool_call", "agent": "orchestrator", "tool": "delegate_task", "at": at(2.0),
@@ -39,9 +40,13 @@ def write_thread(t: Transcripts) -> dict[str, Path]:
         "question": f"count them (session {SECRET})", "parent_session_id": ASK, "task_id": "t1",
         "title": "header title",
     }, [
+        {"t": 0.0, "kind": "agent_note", "agent": "data",
+         "text": f"Checking the <live> roster for {SECRET}."},
         {"t": 0.5, "kind": "tool_call", "agent": "data", "tool": "game_query", "at": at(3.0),
          "arguments": {"query": "players", "note": f"for {SECRET}"}, "duration_s": 0.5,
          "result": '{"rows": 42, "session": "' + SECRET + '"}'},
+        {"t": 1.9, "kind": "agent_note", "agent": "data",
+         "text": "Double-checking the count logic and running a quick calculation."},
         {"t": 5.0, "kind": "tool_call", "agent": "data", "tool": "audit_code", "at": at(7.5),
          "arguments": {"question": "is the count right?"}, "duration_s": 3.0, "error": "audit failed"},
         {"t": 6.0, "kind": "tool_start", "agent": "data", "tool": "compute", "at": at(8.0),
@@ -67,15 +72,28 @@ class Parsing(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_subagent_steps_only_with_steps(self):
-        self.assertEqual(parse_session_file(self.paths["data"]).calls, [])
+        plain_data = parse_session_file(self.paths["data"])
+        self.assertEqual(plain_data.calls, [])
+        self.assertEqual(plain_data.notes, [])
         data = parse_session_file(self.paths["data"], steps=True)
         self.assertEqual([c.tool for c in data.calls], ["game_query", "audit_code", "compute"])
-        self.assertEqual([c.line for c in data.calls], [1, 2, 3])
+        self.assertEqual([c.line for c in data.calls], [2, 4, 5])
+        self.assertEqual(
+            [(n.line, n.text) for n in data.notes],
+            [
+                (1, f"Checking the <live> roster for {SECRET}."),
+                (3, "Double-checking the count logic and running a quick calculation."),
+            ],
+        )
+        self.assertAlmostEqual(data.notes[0].at, (START + timedelta(seconds=2.5)).timestamp())
+        self.assertAlmostEqual(data.notes[1].at, (START + timedelta(seconds=4.4)).timestamp())
         self.assertTrue(all(c.origin == DATA for c in data.calls))
         self.assertTrue(data.calls[1].failed)
         self.assertTrue(data.calls[2].running)
         self.assertEqual(data.task_id, "t1")
         ask = parse_session_file(self.paths["ask"], steps=True)
+        self.assertEqual([(n.line, n.text) for n in ask.notes], [(1, "Looking for notes, then counting.")])
+        self.assertEqual(parse_session_file(self.paths["ask"]).notes, [], "only with steps")
         self.assertEqual(ask.calls[1].task_id, "t1")
         self.assertEqual(ask.calls[1].duration, 0.1)
 
@@ -91,6 +109,11 @@ class Parsing(unittest.TestCase):
         self.assertEqual({f.session_id for f in convs[0].children}, {DATA, AUDIT2})
         tools = [line for line in convs[0].lines if line.role == "tools"]
         self.assertEqual([c.tool for c in tools[0].calls], ["kb_search", "delegate_task", "task_done"])
+        # Main conversation lines and `!aisession` paste stay unchanged (no notes).
+        _title, paste = render_single(convs[0], START.timestamp() + 60, live_links=False)
+        self.assertNotIn("Checking the", paste)
+        self.assertNotIn("Double-checking", paste)
+        self.assertNotIn("Looking for notes", paste)
 
     def test_redact(self):
         self.assertEqual(redact(f"a {SECRET} b x{SECRET} {SECRET}0"), f"a … b x{SECRET} {SECRET}0")
@@ -117,6 +140,8 @@ class Page(SiteCase):
         self.assertIn('<code class="tool-name">kb_search</code>', page)
         data_key = "a-" + file_key(str(self.paths["data"]))
         audit_key = "a-" + file_key(str(self.paths["audit"]))
+        data_fkey = file_key(str(self.paths["data"]))
+        audit_fkey = file_key(str(self.paths["audit"]))
         # A tab for each subagent, in the order they started, nested ones marked.
         strip = page.split('id="agent-tabs"')[1].split("</nav>")[0]
         self.assertNotIn("hidden", strip.split(">")[0])
@@ -130,20 +155,46 @@ class Page(SiteCase):
         self.assertGreater(main.index(f'href="#{data_key}"'), main.index('<code class="tool-name">delegate_task</code>'))
         self.assertIn('<span class="child-kind">Live-data lookup</span> "count players"', main)
         self.assertNotIn("audit_code", main)
+        # The orchestrator's note is a line of its own before its run.
+        self.assertEqual(main.count('class="msg msg-note"'), 1)
+        self.assertLess(main.index("Looking for notes, then counting."), main.index('<details class="run"'))
+        ask_fkey = file_key(str(self.paths["ask"]))
+        self.assertIn(f'data-k="r-{ask_fkey}-1"', main)
+        # Subagent links sit under the run's summary, outside the collapse.
+        self.assertGreater(main.index(f'href="#{data_key}"'), main.index("</details>", main.index('<details class="run"')))
         self.assertNotIn('<details class="child"', page)
-        # The data lookup's panel: its prompt, steps, a link to the audit, its answer.
+        # The data lookup's panel: prompt, note 1 + 1-step group, note 2 + 2-step group (with audit link), answer.
         data = page.split(f'id="{data_key}">')[1].split("</section>")[0]
         self.assertIn('href="#a-main">← Conversation', data)
         self.assertIn("count them", data)
+        self.assertEqual(data.count('class="msg msg-note"'), 2)
+        self.assertEqual(data.count('<details class="run"'), 2)
+        self.assertIn(f'data-k="r-{data_fkey}-1"', data)
+        self.assertIn(f'data-k="r-{data_fkey}-3"', data)
+        self.assertIn("Checking the &lt;live&gt; roster for ….", data)
+        self.assertIn("Double-checking the count logic and running a quick calculation.", data)
+        self.assertIn("· 1 step</span>", data)
+        self.assertIn("· 2 steps, 1 subagent</span>", data)
+        self.assertLess(data.index("Checking the &lt;live&gt; roster"), data.index('<code class="tool-name">game_query</code>'))
+        self.assertLess(data.index('<code class="tool-name">game_query</code>'), data.index("Double-checking"))
+        self.assertLess(data.index("Double-checking"), data.index('<code class="tool-name">audit_code</code>'))
         self.assertLess(data.index('<code class="tool-name">audit_code</code>'), data.index(f'href="#{audit_key}"'))
+        audit_run = data.split("· 2 steps, 1 subagent")[1]
+        self.assertGreater(audit_run.index(f'href="#{audit_key}"'), audit_run.index("</ol></details>"),
+                           "the audit's link is outside the collapsed run")
         self.assertIn("There are 42 players", data)
-        self.assertIn("msg-step step-failed", data)
-        self.assertIn("msg-step step-running", data)
+        self.assertIn('<li class="step step-failed">', data)
+        self.assertIn('<li class="step step-running">', data)
         self.assertNotIn("read_file", data)
+        # Old/note-less subagent folds its steps into a single run too.
         audit = page.split(f'id="{audit_key}">')[1].split("</section>")[0]
         self.assertIn(f'href="#{data_key}">← Live-data lookup', audit)
+        self.assertEqual(audit.count('<details class="run"'), 1)
+        self.assertIn(f'data-k="r-{audit_fkey}-1"', audit)
+        self.assertIn("· 1 step</span>", audit)
         self.assertIn('<code class="tool-name">read_file</code>', audit)
         self.assertIn("looks right", audit)
+        self.assertNotIn("msg-note", audit)
         self.assertIn("tabs.js", page)
         # No session id but the thread's own, and no step's arguments or result in the page itself.
         self.assertNotIn(SECRET, page)
@@ -153,32 +204,34 @@ class Page(SiteCase):
         self.assertNotIn("style=", page)
         srcs = re.findall(r'data-src="([^"]+)"', page)
         self.assertEqual(len(srcs), len(set(srcs)))
-        self.assertIn(f"/s/{ASK}/step/{file_key(str(self.paths['audit']))}/1", srcs)
+        self.assertIn(f"/s/{ASK}/step/{audit_fkey}/1", srcs)
 
     async def test_step_endpoint(self):
         key = file_key(str(self.paths["data"]))
-        resp = await self.client.get(f"/s/{ASK}/step/{key}/1")
+        resp = await self.client.get(f"/s/{ASK}/step/{key}/2")
         self.assertEqual(resp.status, 200)
         text = await resp.text()
         self.assertIn('"rows": 42', text)
         self.assertIn("arguments", text)
         self.assertNotIn(SECRET, text)
         self.assertIn("max-age", resp.headers["Cache-Control"])
-        failed = await (await self.client.get(f"/s/{ASK}/step/{key}/2")).text()
+        failed = await (await self.client.get(f"/s/{ASK}/step/{key}/4")).text()
         self.assertIn("audit failed", failed)
-        running = await self.client.get(f"/s/{ASK}/step/{key}/3")
+        running = await self.client.get(f"/s/{ASK}/step/{key}/5")
         self.assertIn("Still running", await running.text())
         self.assertEqual(running.headers["Cache-Control"], "no-store")
-        done = await (await self.client.get(f"/s/{ASK}/step/{file_key(str(self.paths['ask']))}/3")).text()
+        done = await (await self.client.get(f"/s/{ASK}/step/{file_key(str(self.paths['ask']))}/4")).text()
         self.assertIn("42 players", done)
         for path in (f"/s/{ASK}/step/{key}/0",          # the header
-                     f"/s/{ASK}/step/{key}/4",          # the footer
+                     f"/s/{ASK}/step/{key}/1",          # agent_note, not a step
+                     f"/s/{ASK}/step/{key}/3",          # agent_note, not a step
+                     f"/s/{ASK}/step/{key}/6",          # the footer
                      f"/s/{ASK}/step/{key}/99",
                      f"/s/{ASK}/step/{key}/-1",
                      f"/s/{ASK}/step/{key}/1.0",
-                     f"/s/{ASK}/step/0000000000/1",
-                     f"/s/{ASK}/step/{key.upper()}/1",
-                     f"/s/ffffffffffff/step/{key}/1"):
+                     f"/s/{ASK}/step/0000000000/2",
+                     f"/s/{ASK}/step/{key.upper()}/2",
+                     f"/s/ffffffffffff/step/{key}/2"):
             self.assertEqual((await self.client.get(path)).status, 404, path)
 
     async def test_other_threads_files_are_out_of_reach(self):
@@ -247,3 +300,48 @@ class Page(SiteCase):
         self.assertIn("Code check", event["tab"])
         self.assertTrue(any("read_file" in h for h in event["html"]))
         self.assertNotIn("abababababab", str(got))
+
+    async def test_growing_run_keeps_line_index_and_data_k(self):
+        import json
+        from web.conversations import _agent_events
+        from web.convo_render import Linker, Steps, agent_tabs
+
+        res_start = START + timedelta(seconds=10)
+        path = self.t.write("research", "abababababab", res_start, {
+            "question": "check the code", "parent_session_id": ASK,
+        }, [
+            {"t": 0.1, "kind": "agent_note", "agent": "researcher", "text": "Looking up the formula."},
+            {"t": 0.5, "kind": "tool_start", "agent": "researcher", "tool": "compute", "arguments": {"script": "1+1"}},
+        ])
+        fkey = file_key(str(path))
+
+        def render_tab():
+            files = [parse_session_file(p, steps=True) for p in [*self.paths.values(), path]]
+            conv = build_conversations(files)[0]
+            steps = Steps(conv, f"/s/{ASK}", agent_base="")
+            return next(a for a in agent_tabs(steps, Linker()) if a.key == f"a-{fkey}")
+
+        before = render_tab()
+        self.assertEqual(len(before.lines), 3, "prompt, note, running 1-step group")
+        self.assertIn(f'data-k="r-{fkey}-1"', before.lines[2])
+        self.assertIn("· 1 step</span>", before.lines[2])
+
+        # The slow tool finishes and a second tool runs under the same note.
+        with path.open("a", encoding="utf-8") as f:
+            __ = f.write(json.dumps({
+                "t": 1.0, "kind": "tool_call", "agent": "researcher", "tool": "compute",
+                "arguments": {"script": "1+1"}, "duration_s": 0.5, "result": "2",
+            }) + "\n")
+            __ = f.write(json.dumps({
+                "t": 1.5, "kind": "tool_call", "agent": "researcher", "tool": "read_file",
+                "arguments": {"path": "x.py"}, "duration_s": 0.3, "result": "ok",
+            }) + "\n")
+
+        after = render_tab()
+        self.assertEqual(len(after.lines), 3, "growing group stays the same <li>")
+        self.assertIn(f'data-k="r-{fkey}-1"', after.lines[2])
+        self.assertIn("· 2 steps</span>", after.lines[2])
+        events = _agent_events([before], [after])
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0][1]["from"], 2)
+        self.assertEqual(len(events[0][1]["html"]), 1)

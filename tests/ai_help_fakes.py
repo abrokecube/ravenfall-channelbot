@@ -44,18 +44,18 @@ def text(content: str) -> Completion:
     return Completion(content, (), {"role": "assistant", "content": content}, Usage(10, 5, 2), "stop")
 
 
-def calls(*specs: tuple[str, dict[str, Any]]) -> Completion:
-    """A turn that calls tools: `calls(("kb_read", {"paths": [...]}))`."""
+def calls(*specs: tuple[str, dict[str, Any]], content: str = "") -> Completion:
+    """A turn that calls tools: `calls(("kb_read", {"paths": [...]}))`, with optional narration text."""
     tool_calls = tuple(ToolCall(f"call_{i}", name, args, json.dumps(args)) for i, (name, args) in enumerate(specs))
     message = {
         "role": "assistant",
-        "content": None,
+        "content": content or None,
         "tool_calls": [
             {"id": c.id, "type": "function", "function": {"name": c.name, "arguments": c.raw_arguments}}
             for c in tool_calls
         ],
     }
-    return Completion("", tool_calls, message, Usage(10, 5, 0), "tool_calls")
+    return Completion(content, tool_calls, message, Usage(10, 5, 0), "tool_calls")
 
 
 class ScriptedClient:

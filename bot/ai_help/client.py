@@ -51,7 +51,7 @@ from bot.ai_help.compaction import (
     estimate_tokens,
 )
 from bot.ai_help.errors import AiClientError, AiUnavailableError, ProviderError, QuotaExceededError
-from bot.ai_help.transcript import CURRENT_TOOL_CALL, ToolCallScope, Transcript
+from bot.ai_help.transcript import AGENT_NOTE_MAX_CHARS, CURRENT_TOOL_CALL, ToolCallScope, Transcript
 from bot.ai_help.types import Completion, Tool, ToolCall, Usage
 from bot.clients.session import get_session
 
@@ -1647,6 +1647,18 @@ def _note_context(transcript: Transcript | None, agent: str, tracker: ContextTra
         transcript.note_context(agent, usage.prompt_tokens + usage.completion_tokens, tracker.limit)
 
 
+def _record_agent_note(transcript: Transcript | None, agent: str, content: str | None) -> None:
+    """Records a short narration note accompanying a batch of tool calls, capped at `AGENT_NOTE_MAX_CHARS`."""
+    if transcript is None:
+        return
+    note = (content or "").strip()
+    if not note:
+        return
+    if len(note) > AGENT_NOTE_MAX_CHARS:
+        note = note[: AGENT_NOTE_MAX_CHARS - 1].rstrip() + "…"
+    transcript.event("agent_note", agent=agent, text=note)
+
+
 def _append_refused_tool_calls(messages: list[dict[str, Any]], tool_calls: tuple[ToolCall, ...]) -> None:
     """Append synthetic error results for every refused tool call so `messages` stays valid."""
     payload = json.dumps({"error": NO_TOOLS_ERROR})
@@ -1852,6 +1864,7 @@ async def _agent_loop(
                 if _inject_steers():
                     continue
                 return completion.content
+            _record_agent_note(transcript, agent, completion.content)
             results = await asyncio.gather(*(
                 _run_tool(tool_map, call, transcript, agent) for call in completion.tool_calls
             ))
@@ -1963,6 +1976,7 @@ async def format_overflow_document(
     if not completion.tool_calls:
         return None
 
+    _record_agent_note(transcript, agent, completion.content)
     tool_map = {doc_tool.name: doc_tool}
     for call in completion.tool_calls:
         if call.name == doc_tool.name:

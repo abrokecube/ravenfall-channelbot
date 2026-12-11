@@ -97,6 +97,7 @@ Verify one research topic in source code, save the general mechanics to the KB s
   - Read whole methods/classes in coherent chunks (~150-200 lines around a match, up to """ + str(MAX_READ_LINES) + """ lines per `src_read`; two parallel calls for more) instead of small nibbles; never re-read lines you already have.
   - For large KB notes, `kb_search` first then `kb_read` only the needed `start_line`/`end_line`.
 - Use `compute` for all math, formula porting/verification, and random picks (read JSON tool results by name, e.g. `r3['matches']`, instead of copying by hand).
+- Before each batch of tool calls, write one short sentence about what you're checking and why (shown to people viewing the conversation on the site, not to the chatter); never put answers, findings, or numbers in it.
 
 ## Version History & Formula Comparisons (game repos only; commits ahead of release HEAD are blocked)
 - Use `src_refs` (tags/dates), `src_log` (`path`/`since_ref`/`ref`/`since`/`until`/`grep`/`search`), `src_diff` (`stat_only=true` first, then a specific `path`), and `ref=...` on `src_read`/`src_glob`/`src_grep`.

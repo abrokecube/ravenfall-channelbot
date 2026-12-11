@@ -346,12 +346,26 @@ class ToolCall:
     agent: str = ""
 
 
+@dataclass(frozen=True)
+class AgentNote:
+    """One short narration line a subagent wrote before a batch of tool calls.
+
+    `at` is its UTC epoch timestamp, `text` the note text, and `line` its 0-based
+    line number in the transcript JSONL (-1 when not loaded from a file).
+    """
+
+    at: float
+    text: str
+    line: int = -1
+
+
 @dataclass
 class SessionFile:
     """What one `ask`, `research`, `audit` or `data` transcript says about the chat side of it.
 
     `calls` holds the orchestrator's tool calls, plus, when parsed with
-    `steps=True`, every call a subagent made in its own transcript.
+    `steps=True`, every call a subagent made in its own transcript; `notes`
+    holds the agent's narration lines (the orchestrator's, or a subagent's; with `steps=True` only).
     """
 
     path: str
@@ -380,6 +394,7 @@ class SessionFile:
     updates: list[ChatLine] = field(default_factory=list)
     posted: list[float] = field(default_factory=list)
     calls: list[ToolCall] = field(default_factory=list)
+    notes: list[AgentNote] = field(default_factory=list)
     task_titles: dict[str, str] = field(default_factory=dict)
 
     @property
@@ -542,6 +557,12 @@ def parse_session_file(path: Path, *, steps: bool = False) -> SessionFile | None
                     if title:
                         out.task_titles[call.task_id] = title
             out.calls.append(call)
+        elif kind == "agent_note":
+            if steps and kept(record):
+                text = str(record.get("text") or "").strip()
+                if text:
+                    at = _epoch(record.get("at")) or at_of(record)
+                    out.notes.append(AgentNote(at=at, text=text, line=numbers.get(id(record), -1)))
         elif kind == "posted":
             out.posted.append(at_of(record))
         elif kind == "footer":

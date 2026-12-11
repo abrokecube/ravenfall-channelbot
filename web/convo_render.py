@@ -18,13 +18,15 @@ import hashlib
 import html
 import json
 import re
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Callable, Iterable
+from typing import Any
 
 from bot.ai_help.chat_transcript import (
     SKIPPED_TOOLS,
+    AgentNote,
     THREAD_ID_RE,
     ChatLine,
     Conversation,
@@ -241,15 +243,15 @@ def _seconds(value: float) -> str:
     return f"{value:.1f}s" if value < 10 else span_text(value)
 
 
-def _step_body(call: ToolCall, steps: Steps, linker: Linker, *, stamp: bool) -> tuple[str, str]:
+def _step_body(call: ToolCall, steps: Steps, linker: Linker) -> tuple[str, str]:
     """A tool call's classes and its summary (opening to its arguments and result, when it can load them)."""
     f = steps.files.get(call.origin)
     titles = f.task_titles if f is not None else {}
-    desc = linker.text(describe_run([call], titles, steps.starts))
+    desc = linker.text(redact(describe_run([call], titles, steps.starts)))
     meta = [f'<code class="tool-name">{html.escape(call.tool)}</code>']
     if call.duration is not None and not call.running:
         meta.append(_seconds(call.duration))
-    summary = (f'{time_html(call.start) + " " if stamp else ""}<span class="step-text">{desc}</span> '
+    summary = (f'{time_html(call.start)} <span class="step-text">{desc}</span> '
                f'<span class="step-meta">{" · ".join(meta)}</span>')
     cls = "step" + (" step-failed" if call.failed else "") + (" step-running" if call.running else "")
     src = steps.src(call)
@@ -271,10 +273,13 @@ def _kids_html(call: ToolCall, steps: Steps, linker: Linker, depth: int) -> str:
     return "".join(agent_link_html(kid, steps, linker) for kid in steps.children_of(call))
 
 
-def step_html(call: ToolCall, steps: Steps, linker: Linker, depth: int = 0) -> str:
-    """One tool call: its description, and (when it can load them) its arguments and result on opening."""
-    cls, body = _step_body(call, steps, linker, stamp=True)
-    return f'<li class="{cls}">{body}{_kids_html(call, steps, linker, depth)}</li>'
+def step_html(call: ToolCall, steps: Steps, linker: Linker, depth: int = 0, *, kids: bool = True) -> str:
+    """One tool call: its description, and (when it can load them) its arguments and result on opening.
+
+    With `kids=False` the subagents it started are left out (its run shows their links instead).
+    """
+    cls, body = _step_body(call, steps, linker)
+    return f'<li class="{cls}">{body}{_kids_html(call, steps, linker, depth) if kids else ""}</li>'
 
 
 def agent_key(f: SessionFile) -> str:
@@ -341,8 +346,104 @@ def _agent_tree(steps: Steps) -> list[tuple[SessionFile, SessionFile | None, int
     return sorted(out, key=lambda item: item[0].started)
 
 
+def _calls_run_html(
+    calls: Sequence[ToolCall],
+    desc: str,
+    key: str,
+    steps: Steps,
+    linker: Linker,
+    *,
+    depth: int = 0,
+) -> str:
+    """A collapsible run of tool calls: its summary and count, opening to every step.
+
+    The subagents its calls started show as links under the summary, outside the collapse,
+    when they have tabs (inline transcripts stay inside, under their step).
+    """
+    icon = '<span class="tools-icon" aria-hidden="true">⚙</span> '
+    text = linker.text(_plain(desc))
+    if not calls:
+        return f'{icon}{text}'
+    n = len(calls)
+    kids = sum(len(steps.children_of(c)) for c in calls) if depth < MAX_DEPTH else 0
+    count = f"{n} step{'s' if n != 1 else ''}" + (f", {kids} subagent{'s' if kids != 1 else ''}" if kids else "")
+    inline = steps.agent_base is None
+    items = "".join(step_html(c, steps, linker, depth, kids=inline) for c in calls)
+    links = "" if inline else "".join(_kids_html(c, steps, linker, depth) for c in calls)
+    return (f'<details class="run" data-k="{key}"><summary>{icon}{text} <span class="step-meta">· {count}</span>'
+            f'</summary><ol class="steps">{items}</ol></details>{links}')
+
+
+def _note_buckets(calls: Sequence[ToolCall], notes: Sequence[tuple[str, AgentNote]]) -> list[list[ToolCall]]:
+    """The calls before the first note, then the calls after each note.
+
+    Args:
+        calls: Tool calls, in order.
+        notes: `(session id, note)` pairs, in order. A note comes before a call of its own
+            session by transcript line, and before another session's by time.
+    """
+    buckets: list[list[ToolCall]] = [[] for _ in range(len(notes) + 1)]
+    for call in calls:
+        idx = 0
+        for origin, note in notes:
+            if origin == call.origin and note.line >= 0 and call.line >= 0:
+                precedes = note.line < call.line
+            else:
+                precedes = note.at <= call.start
+            if not precedes:
+                break
+            idx += 1
+        buckets[idx].append(call)
+    return buckets
+
+
+def note_html(note: AgentNote, linker: Linker) -> str:
+    """An agent's note: one line of what it's checking, between its tool runs."""
+    text = linker.line(redact(note.text))
+    if not text:
+        return ""
+    return (f'<li class="msg msg-note"><span class="msg-time">{time_html(note.at)}</span>'
+            f'<span class="msg-body"><span class="msg-text">{text}</span></span></li>')
+
+
+def _noted_run_lines(calls: Sequence[ToolCall], notes: Sequence[tuple[str, AgentNote]], steps: Steps,
+                     linker: Linker, depth: int = 0) -> list[str]:
+    """Notes as lines of their own, with the tool calls between them folded into collapsible runs.
+
+    A run after a note is keyed by the note's line (`r-<file key>-<line>`), which never changes as
+    the run grows, so an open run stays open across live redraws. A run before any note is keyed
+    by its first call, as a run without notes always was.
+    """
+    lines: list[str] = []
+    buckets = _note_buckets(calls, notes)
+    for i, group in enumerate(buckets):
+        if i > 0:
+            note = note_html(notes[i - 1][1], linker)
+            if note:
+                lines.append(note)
+        if not group:
+            continue
+        first = group[0]
+        f = steps.files.get(first.origin)
+        if i > 0:
+            owner = steps.files.get(notes[i - 1][0])
+            key = f"r-{file_key(owner.path) if owner is not None else 'x'}-{notes[i - 1][1].line}"
+        else:
+            key = f"r-{file_key(f.path) if f is not None else 'x'}-{first.line}"
+        desc = redact(describe_run(group, f.task_titles if f is not None else {}, steps.starts))
+        lines.append(f'<li class="msg msg-tools"><span class="msg-time">{time_html(first.start)}</span>'
+                     f'<span class="msg-body">{_calls_run_html(group, desc, key, steps, linker, depth=depth)}'
+                     f'</span></li>')
+    return lines
+
+
+def _agent_step_lines(f: SessionFile, steps: Steps, linker: Linker, depth: int) -> list[str]:
+    """A subagent's notes, with the tool calls between them folded into collapsible runs."""
+    return _noted_run_lines(steps.calls_of(f), [(f.session_id, n) for n in f.notes], steps, linker, depth)
+
+
 def agent_tabs(steps: Steps, linker: Linker) -> list[AgentTab]:
-    """Each subagent's tab, in the order they started: what it was asked, its steps, and its answer."""
+    """Each subagent's tab, in the order they started: what it was asked, its notes and step runs, and its answer."""
     tabs: list[AgentTab] = []
     for f, parent, depth in _agent_tree(steps):
         key = agent_key(f)
@@ -369,12 +470,7 @@ def agent_tabs(steps: Steps, linker: Linker) -> list[AgentTab]:
                           f'<div class="child-text">{linker.text(question)}</div></details>')
             lines.append(f'<li class="msg msg-ask"><span class="msg-time">{time_html(f.started)}</span>'
                          f'<span class="msg-body"><span class="msg-who">prompt</span> {prompt}</span></li>')
-        for call in steps.calls_of(f):
-            cls, body = _step_body(call, steps, linker, stamp=False)
-            # `msg-step step-failed …`: the step's own classes, on the line.
-            lines.append(f'<li class="msg msg-tools msg-{cls}">'
-                         f'<span class="msg-time">{time_html(call.start)}</span>'
-                         f'<span class="msg-body">{body}{_kids_html(call, steps, linker, depth)}</span></li>')
+        lines.extend(_agent_step_lines(f, steps, linker, depth))
         if f.final_reply:
             when = time_html(f.finished) if f.finished is not None else ""
             lines.append(f'<li class="msg msg-bot"><span class="msg-time">{when}</span>'
@@ -407,19 +503,12 @@ def child_html(f: SessionFile, steps: Steps, linker: Linker, depth: int) -> str:
 
 def run_html(line: ChatLine, steps: Steps, linker: Linker) -> str:
     """A run of tool calls: its one-sentence description, opening to every call."""
-    icon = '<span class="tools-icon" aria-hidden="true">⚙</span> '
-    text = linker.text(_plain(line.text))
     if not line.calls:
-        return f'{icon}{text}'
+        return f'<span class="tools-icon" aria-hidden="true">⚙</span> {linker.text(_plain(line.text))}'
     first = line.calls[0]
     f = steps.files.get(first.origin)
     key = f"r-{file_key(f.path) if f is not None else 'x'}-{first.line}"
-    n = len(line.calls)
-    kids = sum(len(steps.children_of(c)) for c in line.calls)
-    count = f"{n} step{'s' if n != 1 else ''}" + (f", {kids} subagent{'s' if kids != 1 else ''}" if kids else "")
-    items = "".join(step_html(c, steps, linker) for c in line.calls)
-    return (f'<details class="run" data-k="{key}"><summary>{icon}{text} <span class="step-meta">· {count}</span>'
-            f'</summary><ol class="steps">{items}</ol></details>')
+    return _calls_run_html(line.calls, line.text, key, steps, linker)
 
 
 STEP_KINDS = frozenset({"tool_call", "tool_start", "subagent_complete"})
@@ -510,9 +599,41 @@ def line_html(conv: Conversation, line: ChatLine, linker: Linker, steps: Steps |
             f'<span class="msg-text">{linker.line(line.text)}</span></span></li>')
 
 
+def _run_notes(line: ChatLine, steps: Steps, upto: dict[str, int]) -> list[tuple[str, AgentNote]]:
+    """The orchestrator's notes for a run of tool calls: those after its previous run, up to the run's last call.
+
+    Args:
+        line: The run.
+        steps: The conversation's sessions.
+        upto: Each session's last call line in the runs so far; updated.
+    """
+    last: dict[str, int] = {}
+    for call in line.calls:
+        if call.line >= 0:
+            last[call.origin] = max(last.get(call.origin, -1), call.line)
+    out: list[tuple[str, AgentNote]] = []
+    for origin, end in last.items():
+        f = steps.files.get(origin)
+        low = upto.get(origin, -1)
+        upto[origin] = end
+        if f is not None:
+            out.extend((origin, n) for n in f.notes if low < n.line < end)
+    return sorted(out, key=lambda pair: pair[1].at)
+
+
 def lines_html(conv: Conversation, linker: Linker, steps: Steps | None = None) -> list[str]:
+    """Each line of a conversation as an `<li>`. A run of tool calls with the orchestrator's notes
+    becomes the notes, each a line of its own, with the calls between them folded into runs."""
     steps = steps or Steps(conv, page_link(conv))
-    return [line_html(conv, line, linker, steps) for line in conv.lines]
+    out: list[str] = []
+    upto: dict[str, int] = {}
+    for line in conv.lines:
+        notes = _run_notes(line, steps, upto) if line.role == "tools" and line.calls else []
+        if notes:
+            out.extend(_noted_run_lines(line.calls, notes, steps, linker))
+        else:
+            out.append(line_html(conv, line, linker, steps))
+    return out
 
 
 def page_link(conv: Conversation, base: str = "") -> str | None:

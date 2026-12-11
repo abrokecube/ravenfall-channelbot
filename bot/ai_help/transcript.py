@@ -57,6 +57,7 @@ from bot.ai_help.types import Usage
 logger = logging.getLogger(__name__)
 
 RESULT_PREVIEW_CHARS = 600
+AGENT_NOTE_MAX_CHARS = 500
 
 
 def new_session_id() -> str:
@@ -201,7 +202,7 @@ class ToolCallScope:
 CURRENT_TOOL_CALL: ContextVar[ToolCallScope | None] = ContextVar("ai_help_current_tool_call", default=None)
 
 # Kinds that are always lines of their own, even inside a tool call.
-UNFOLDED_KINDS = frozenset({"tool_call", "tool_start", "session_digest", "chat_sent", "llm_usage"})
+UNFOLDED_KINDS = frozenset({"tool_call", "tool_start", "session_digest", "chat_sent", "llm_usage", "agent_note"})
 # Kinds written to the JSONL only: one line per completion would double the
 # Markdown timeline, and its footer already has the totals.
 JSONL_ONLY_KINDS = frozenset({"llm_usage"})
@@ -386,6 +387,8 @@ class Transcript:
                 label = effect.get("what") or effect["kind"]
                 line += f"\n  - `{effect['t']:>8.2f}s` **{label}** {_preview(extra, 300)}"
             return line
+        if kind == "agent_note":
+            return f"- `{e['t']:>8.2f}s` [{e.get('agent', '')}] note: {_preview(e.get('text', ''), AGENT_NOTE_MAX_CHARS)}"
         if kind == "side_effect":
             extra = {k: v for k, v in e.items() if k not in ("t", "kind", "what", "late")}
             return f"- `{e['t']:>8.2f}s` **{e['what']}** {_preview(extra, 300)}"

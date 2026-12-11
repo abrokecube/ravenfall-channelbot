@@ -449,14 +449,22 @@ details.child {
     cursor: pointer;
 }
 
-.msg-step.step-failed > .msg-body > details > summary .step-text,
-.msg-step.step-failed > .msg-body > .step-summary .step-text {
-    color: var(--error);
+.msg-note {
+    color: var(--text);
 }
 
-.msg-step.step-running > .msg-body > details > summary .step-text,
-.msg-step.step-running > .msg-body > .step-summary .step-text {
-    color: var(--success);
+.msg-note .msg-body {
+    font-style: italic;
+}
+
+.hide-tools .msg-note {
+    display: none;
+}
+
+/* A run's subagent links, under its summary rather than inside the collapse. */
+.run + .agent-link,
+.agent-link + .agent-link {
+    margin-top: 0.25em;
 }
 
 .chat > .msg.fresh,
