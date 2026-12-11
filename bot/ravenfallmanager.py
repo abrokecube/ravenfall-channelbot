@@ -43,6 +43,7 @@ class RFChannelManager:
 
         self.rf_message_processor: MessageProcessor | None = None
         self.global_restart_lock = asyncio.Lock()
+        self.ravenbot_start_lock = asyncio.Lock()  # RFChannel.start_ravenbot_if_down, for towns sharing a box
         self.middleman_enabled = False
         self.middleman_power_saving = False
         self.middleman_connected = False

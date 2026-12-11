@@ -68,6 +68,7 @@ differently. `pausemon` and `resumemon` stop and start the whole `RFChannel`, wh
 | `MEMORY_USE` | `RAMUsageAlertMonitor` |
 | `GAME_UPDATE` | `RFGameUpdater` |
 | `SHUTDOWN` | `RFTownShutdown` |
+| `NOT_RUNNING` | `auto_restart_routine`, on the first failed session query when the town's Sandboxie box has no `Ravenfall.exe` (`list_box_processes` in `utils/runshell.py`; a listing that fails counts as unknown and leaves the 2-minute wait). This is how towns come back after a reboot, within one check of the bot starting |
 
 ### Task lifecycle
 
@@ -81,6 +82,11 @@ boss fight with players in it (v0.9.8.3a, `RFChannel.tower_boss_attempt`), and w
 game server or updater is down. `peers` holds the
 other towns' tasks during an update, so one town's event holds them all. `force`
 skips all of these checks. Resuming makes sure at least 60 seconds remain.
+
+A `NOT_RUNNING` task skips the pre-restart step, the event and `peer_busy` checks and
+the 60 seconds: a game that isn't running has no players and its events are left over
+from before it stopped. It waits for RavenNest and the update check for at most
+`NOT_RUNNING_MAX_WAIT` (60 s), long enough for the network to come up after a reboot.
 
 When the countdown ends, `before_stop` runs, then `_execute` calls `_stop_ravenfall`
 for a shutdown or `_restart_ravenfall` otherwise. `postpone`, `pause`, `unpause` and
@@ -97,6 +103,13 @@ stopping and starting the game, retrying until `_launch_ravenfall` succeeds.
 sent (see `bot/clients/townquery.py`), so that poll is all a starting game gets. Its
 `before_start` hook runs after the stop, while the game is down, and holds the channel
 lock but not the global one. The updater uses it to install files.
+
+Towns still start one at a time under `global_restart_lock`, after a reboot too.
+`_launch_ravenfall` doesn't stop a game its box isn't running. Once the game has
+logged in it calls `start_ravenbot_if_down`, which starts RavenBot if the box isn't
+running it (one check at a time, under `manager.ravenbot_start_lock`, since towns can
+share a box). `auto_restart_routine` also calls it once, on the first answer after the
+bot starts.
 
 `_ravenfall_post_restart` waits for players, sends `?undorandleave`, and calls
 `restore_auto_raids` if the middleman is connected and `auto_restore_raids` is on.

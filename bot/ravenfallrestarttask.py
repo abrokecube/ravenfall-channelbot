@@ -23,7 +23,14 @@ class RestartReason(Enum):
     MEMORY_USE = "memory_use"
     GAME_UPDATE = "game_update"
     SHUTDOWN = "shutdown"
-    
+    NOT_RUNNING = "not_running"  # The game's process isn't running, as after a reboot or a crash
+
+
+# How long a restart of a game that isn't running waits for RavenNest and the
+# update check. After a reboot the network can still be coming up, but the town
+# is down until it starts.
+NOT_RUNNING_MAX_WAIT = 60
+
 
 class PreRestartEvent(Enum):
     WARNING = "warning"
@@ -75,6 +82,8 @@ class RFRestartTask:
         self.force: bool = force
         # Stops the game without starting it again
         self.shutting_down: bool = reason == RestartReason.SHUTDOWN
+        # Starts a game that isn't running: there are no events to wait for
+        self.not_running: bool = reason == RestartReason.NOT_RUNNING
         self.pre_restart_done = False
         # Runs when the countdown is over, and can hold back the restart
         self.before_stop: Callable[[], Awaitable[None]] | None = None
@@ -129,7 +138,8 @@ class RFRestartTask:
             if new_warning_idx != warning_idx:
                 if new_warning_idx >= 0 and new_warning_idx > warning_idx:
                     for i in range(warning_idx + 1, new_warning_idx + 1):
-                        if WARNING_MSG_TIMES[i][1] == PreRestartEvent.PRE_RESTART:
+                        # A game that isn't running has nobody to make leave
+                        if WARNING_MSG_TIMES[i][1] == PreRestartEvent.PRE_RESTART and not self.not_running:
                             self.pre_restart_done = True
                             try:
                                 await self.channel._ravenfall_pre_restart()
@@ -200,26 +210,29 @@ class RFRestartTask:
 
                 time_left = self.get_time_left()
                 try:
-                    if self.channel.sub_event == RFChannelSubEvent.DUNGEON_PREPARE:
-                        event_type = "dungeon_prep"
-                    # The event routine sets dungeon and raid to None when a query fails,
-                    # before it updates event, so read them as they are now
-                    dungeon, raid = self.channel.dungeon, self.channel.raid
-                    if self.channel.event == RFChannelEvent.DUNGEON and dungeon and dungeon['players'] > 0:
-                        event_type = "dungeon"
-                    elif self.channel.event == RFChannelEvent.RAID and raid and raid["players"] > 0:
-                        event_type = "raid"
-                    elif self.channel.tower_boss_attempt():
-                        event_type = "tower"
+                    # The events of a game that isn't running are left over from before it stopped
+                    if not self.not_running:
+                        if self.channel.sub_event == RFChannelSubEvent.DUNGEON_PREPARE:
+                            event_type = "dungeon_prep"
+                        # The event routine sets dungeon and raid to None when a query fails,
+                        # before it updates event, so read them as they are now
+                        dungeon, raid = self.channel.dungeon, self.channel.raid
+                        if self.channel.event == RFChannelEvent.DUNGEON and dungeon and dungeon['players'] > 0:
+                            event_type = "dungeon"
+                        elif self.channel.event == RFChannelEvent.RAID and raid and raid["players"] > 0:
+                            event_type = "raid"
+                        elif self.channel.tower_boss_attempt():
+                            event_type = "tower"
                     # These only matter to a game that has to log back in
-                    if not self.shutting_down:
+                    waited_long_enough = self.not_running and time.time() - self.start_t >= NOT_RUNNING_MAX_WAIT
+                    if not self.shutting_down and not waited_long_enough:
                         if not self.manager.ravennest_is_online:
                             event_type = "server_down"
                         if time_left < 35 and not await self.manager.check_update_endpoint():
                             event_type = "updater_down"
 
                     self.own_event = event_type
-                    if not event_type and any(peer.own_event for peer in self.peers):
+                    if not event_type and not self.not_running and any(peer.own_event for peer in self.peers):
                         event_type = "peer_busy"
 
                     if event_type:
@@ -237,7 +250,8 @@ class RFRestartTask:
                     if self._paused:
                         self.unpause()
                         time_left = self.get_time_left()
-                        if time_left < 60:
+                        # Time for chat to hear about it, which a game that isn't running doesn't need
+                        if time_left < 60 and not self.not_running:
                             self.time_to_restart += 60 - time_left
                             time_left = self.get_time_left()
                         await self.channel.send_announcement(

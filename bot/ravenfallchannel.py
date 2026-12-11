@@ -76,7 +76,7 @@ if TYPE_CHECKING:
 from utils.routines import routine
 from utils.format_time import format_seconds, TimeSize
 from utils.backup_file_with_date import backup_file_with_date_async
-from utils.runshell import restart_process, start_process, stop_process, runshell, runshell_detached
+from utils.runshell import list_box_processes, restart_process, start_process, stop_process, runshell, runshell_detached
 from utils.strutils import split_by_utf16_bytes
 from utils import utils
 
@@ -93,6 +93,8 @@ logger = logging.getLogger(__name__)
 MAX_RETRIES = 3  # Maximum number of restart attempts before giving up
 RETRY_WINDOW = 3 * 60  # Number of seconds to wait before resetting attempt counter
 GAME_SILENCE_RESTART_SECONDS = 2 * 60  # Restart a town whose session query has failed for this long
+GAME_PROCESS = "Ravenfall.exe"
+RAVENBOT_PROCESS = "RavenBot.exe"
 MAX_DUNGEON_LENGTH = 15 * 60
 # Seconds the last answered event is kept while the game doesn't answer the
 # event queries. It freezes for a few seconds whenever it fills a gate's wave,
@@ -279,6 +281,7 @@ class RFChannel:
         self.current_monitor = None  # Current monitor info if monitoring
         self.ravenbot_restart_attempts = {'count': 0, 'last_attempt': 0}  # Track restart attempts
         self.last_game_answer = time.time()  # Last successful session query, or the end of a restart
+        self.checked_ravenbot = False  # whether start_ravenbot_if_down ran since the bot started
         self.ravenfall_restart_attempts = 0
         self.restart_future = None  # Current restart future if any
 
@@ -2013,6 +2016,13 @@ class RFChannel:
                 self.last_game_answer = time.time()
                 return
         game_session: GameSession = await self.get_query("select * from session", essential=True)
+        if not game_session and await self.game_not_running():
+            # Nothing to wait for, as after a reboot: start it now
+            if not self.channel_restart_lock.locked():
+                task = self.queue_restart(2, label="Ravenfall isn't running", reason=RestartReason.NOT_RUNNING)
+                if task:
+                    logger.warning(f"Ravenfall isn't running for {self.channel_name}, starting it")
+            return
         if not game_session:
             # Since v0.9.8.3a queries wait for the game's main thread (5 s at
             # most), so a few seconds' hitch fails one: ask again before
@@ -2025,6 +2035,10 @@ class RFChannel:
         if game_session:
             self.last_game_answer = time.time()
             uptime = game_session['secondssincestart']
+            if not self.checked_ravenbot:
+                # Once after the bot starts: RavenBot may be down while the game is up
+                self.checked_ravenbot = True
+                await self.start_ravenbot_if_down()
             self.manager.game_updater.note_version(self, game_session.get('gameversion'))
         if uptime is None:
             # The query server can fail on its own while the game is fine, so
@@ -2123,6 +2137,8 @@ class RFChannel:
                 msg += f" Reason: {restart_task.label}"
             await self.send_chat_message(msg)
         startup_command = f"cd {get_settings().ravenfall_folder} & {self.ravenfall_start_script}"
+        if not already_stopped and await self.game_not_running():
+            already_stopped = True  # nothing to stop
         if already_stopped:
             code, text = await start_process(self.sandboxie_box, startup_command)
         else:
@@ -2154,7 +2170,29 @@ class RFChannel:
 
         await self._reconnect_middleman()
         logger.info(f"Restarted Ravenfall for {self.channel_name}")
+        await self.start_ravenbot_if_down()
         return True
+
+    async def game_not_running(self) -> bool:
+        """Whether the box is known to have no game running. False if its processes couldn't be listed."""
+        processes = await list_box_processes(self.sandboxie_box)
+        return processes is not None and GAME_PROCESS.lower() not in processes
+
+    async def start_ravenbot_if_down(self) -> None:
+        """Starts RavenBot if its box is known not to be running it, as after a reboot."""
+        # Towns can share a box, and so its RavenBot: one check and start at a time
+        async with self.manager.ravenbot_start_lock:
+            processes = await list_box_processes(self.sandboxie_box)
+            if processes is None or RAVENBOT_PROCESS.lower() in processes:
+                return
+            logger.warning(f"RavenBot isn't running for {self.channel_name}, starting it")
+            try:
+                code, text = await self.start_ravenbot()
+            except Exception as e:
+                logger.error(f"Failed to start RavenBot for {self.channel_name}: {e}", exc_info=True)
+                return
+            if code != 0:
+                logger.error(f"Failed to start RavenBot for {self.channel_name}: code {code}, text {text}")
 
     async def _reconnect_middleman(self, attempts: int = 3, retry_delay: float = 5):
         """Points the middleman at the new game process after a restart.

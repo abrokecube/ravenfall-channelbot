@@ -279,10 +279,16 @@ class FetchReleaseTests(AsyncTestCase):
                         await updater.fetch_latest_release()
 
 
+async def unknown_processes(_box):
+    """A box whose processes can't be listed, so towns keep to their fake game."""
+    return None
+
+
 class FakeManager:
     def __init__(self):
         self.channels = []
         self.global_restart_lock = asyncio.Lock()
+        self.ravenbot_start_lock = asyncio.Lock()
         self.ravennest_is_online = True
         self.middleman_power_saving = False
         self.middleman_connected = False
@@ -310,6 +316,7 @@ def make_town(manager: FakeManager, name: str, version: str, log: list, auth_fai
     town.sub_event = RFChannelSubEvent.NONE
     town.event = RFChannelEvent.NONE
     town.events_known = True
+    town.checked_ravenbot = True
     town.scroll_queue_hold_until = 0.0
     town.dungeon = {"players": 0}
     town.raid = {"players": 0}
@@ -411,6 +418,7 @@ class UpdateFlowTests(AsyncTestCase):
             ("bot.ravenfallchannel.stop_process", stop_process),
             ("bot.ravenfallchannel.start_process", start_process),
             ("bot.ravenfallchannel.restart_process", restart_process),
+            ("bot.ravenfallchannel.list_box_processes", unknown_processes),
             ("bot.ravenfallupdater.download_asset", download),
             ("bot.ravenfallupdater.extract_archive", extract),
             ("bot.ravenfallupdater.install_files", install),

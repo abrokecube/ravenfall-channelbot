@@ -2,6 +2,8 @@ import asyncio
 import subprocess
 import logging
 
+import psutil
+
 from bot.config import get_settings
 
 # Configure logger for this module
@@ -46,6 +48,35 @@ async def start_process(box_name, startup_command: str):
         f"cmd /c \"{startup_command.replace("\"", "\\\"")}\""
     )
     return await runshell(shellcmd)
+
+async def list_box_processes(box_name) -> set[str] | None:
+    """The lowercase names of the processes running in a Sandboxie box.
+
+    None if they couldn't be listed, so a caller can't mistake a failed
+    listing for an empty box.
+    """
+    start_path = get_settings().sandboxie_start_path
+    if not start_path or not box_name:
+        return None
+    try:
+        code, output = await runshell(f"\"{start_path}\" /box:{box_name} /silent /listpids")
+    except Exception as e:
+        logger.warning(f"Failed to list the processes in box {box_name}: {e}")
+        return None
+    if code != 0:
+        logger.warning(f"Failed to list the processes in box {box_name}: exit code {code}")
+        return None
+    names = set()
+    # Sandboxie may print the number of processes before the ids. Taken as an
+    # id, it can only add a process that isn't the box's.
+    for word in (output or "").split():
+        if not word.isdigit():
+            continue
+        try:
+            names.add(psutil.Process(int(word)).name().lower())
+        except psutil.Error:
+            pass
+    return names
 
 async def restart_process(box_name, process_name, startup_command: str):
     await stop_process(box_name, process_name)

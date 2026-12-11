@@ -60,8 +60,11 @@ def make_town() -> RFChannel:
             note_version=lambda *_args: None,
         ),
         town_shutdown=SimpleNamespace(held=set()),
+        ravenbot_start_lock=asyncio.Lock(),
     )
     town.channel_name = "town"
+    town.sandboxie_box = "box"
+    town.checked_ravenbot = True
     town.channel_id = "1"
     town.middleman_connection_id = "rf_town"
     town.monitoring_paused = False

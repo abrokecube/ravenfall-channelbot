@@ -12,7 +12,7 @@ from bot.cogs.game import GameCog
 from bot.models import RFChannelEvent
 from bot.ravenfallrestarttask import PreRestartEvent, RestartReason
 from tests.fastclock import speed_up_time
-from tests.test_ravenfall_updater import FakeManager, make_town
+from tests.test_ravenfall_updater import FakeManager, make_town, unknown_processes
 from tests.async_case import AsyncTestCase
 
 
@@ -44,6 +44,7 @@ class TownTestCase(AsyncTestCase):
             ("bot.ravenfallchannel.stop_process", stop_process),
             ("bot.ravenfallchannel.start_process", start_process),
             ("bot.ravenfallchannel.restart_process", restart_process),
+            ("bot.ravenfallchannel.list_box_processes", unknown_processes),
         ):
             patcher = mock.patch(target, replacement)
             patcher.start()
