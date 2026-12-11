@@ -348,13 +348,15 @@ details.child {
     margin-right: 0.2em;
 }
 
+/* The tabs wrap onto more rows rather than scroll sideways, so every one of
+   many subagents stays in sight. */
 .agent-tabs {
     display: flex;
+    flex-wrap: wrap;
     gap: 0.25em;
     margin: 0.6em 0 0.5em;
+    padding-bottom: 0.4em;
     border-bottom: 1px solid var(--line);
-    overflow-x: auto;
-    scrollbar-width: thin;
 }
 
 .agent-tabs[hidden] {
@@ -362,16 +364,16 @@ details.child {
 }
 
 .agent-tab {
-    flex: none;
-    max-width: 20em;
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 14em;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-    padding: 0.2em 0.6em;
+    padding: 0.1em 0.45em;
     border: 1px solid var(--line);
-    border-bottom: none;
     color: var(--muted);
-    font-size: 0.9em;
+    font-size: 0.85em;
     text-decoration: none !important;
 }
 

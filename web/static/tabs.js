@@ -27,15 +27,6 @@
         return panel(key) ? key : MAIN;
     }
 
-    // Scrolls the strip sideways (never the page) so the tab shows.
-    function reveal(t) {
-        if (t.offsetLeft < strip.scrollLeft) {
-            strip.scrollLeft = t.offsetLeft;
-        } else if (t.offsetLeft + t.offsetWidth > strip.scrollLeft + strip.clientWidth) {
-            strip.scrollLeft = t.offsetLeft + t.offsetWidth - strip.clientWidth;
-        }
-    }
-
     function show(key) {
         if (!panel(key)) {
             key = MAIN;
@@ -52,7 +43,6 @@
             if (on) {
                 tabs[i].setAttribute("aria-current", "page");
                 tabs[i].classList.remove("unseen");
-                reveal(tabs[i]);
             } else {
                 tabs[i].removeAttribute("aria-current");
             }
