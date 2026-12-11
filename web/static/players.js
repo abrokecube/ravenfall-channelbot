@@ -56,7 +56,53 @@
     } catch (e) {
         init = {};
     }
-    var payload = init.payload || null;
+    // The skill columns: the bot sends only each row's levels (`skills`, in
+    // the order of the payload's `skills`, each [level, level with bonus,
+    // experience into the level]), and these make the columns, before NOTES,
+    // and their cells and sort keys (highest first, then by experience).
+    function withSkills(p) {
+        var names = p && Array.isArray(p.skills) ? p.skills : [];
+        if (!names.length || p.skillsDone) {
+            return p;
+        }
+        var made = [];
+        names.forEach(function (name) {
+            var id = String(name).toLowerCase();
+            made.push({ id: id, label: String(name).toUpperCase(), right: true, "default": false,
+                title: name + " level (without bonus)" });
+            made.push({ id: id + "_b", label: String(name).toUpperCase() + "+", right: true, "default": false,
+                title: name + " level with bonus (enchantments)" });
+        });
+        var cols = p.columns || [];
+        var at = cols.length;
+        for (var k = 0; k < cols.length; k++) {
+            if (cols[k].id === "notes") {
+                at = k;
+                break;
+            }
+        }
+        p.columns = cols.slice(0, at).concat(made, cols.slice(at));
+        (p.rows || []).forEach(function (row) {
+            var levels = Array.isArray(row.skills) ? row.skills : [];
+            row.cells = row.cells || {};
+            row.keys = row.keys || {};
+            names.forEach(function (name, i) {
+                var s = levels[i];
+                if (!Array.isArray(s)) {
+                    return;
+                }
+                var id = String(name).toLowerCase();
+                row.cells[id] = String(s[0]);
+                row.cells[id + "_b"] = String(s[1]);
+                row.keys[id] = [-s[0], -s[2]];
+                row.keys[id + "_b"] = [-s[1], -s[0], -s[2]];
+            });
+        });
+        p.skillsDone = true;
+        return p;
+    }
+
+    var payload = withSkills(init.payload || null);
     var receivedAt = Date.now() - (init.age || 0) * 1000;
     var state = init.state || { state: "waiting", reason: "" };
     var pending = null;
@@ -1386,7 +1432,7 @@
     }
 
     function apply(p, at) {
-        payload = p;
+        payload = withSkills(p);
         receivedAt = at;
         render();
         showStatus();

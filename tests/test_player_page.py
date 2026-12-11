@@ -198,6 +198,19 @@ class PayloadTest(unittest.TestCase):
         defaults = {c["id"]: c["default"] for c in _payload(nobody_heals)["columns"]}
         self.assertFalse(defaults["hps"] or defaults["hpsgraph"])
 
+    def test_skill_levels(self):
+        rows = _rows()
+        rows[0]["stats"]["mining"] = {"level": 80, "currentvalue": 80, "maxlevel": 95, "experience": 10.4}
+        payload = _payload(rows)
+        # The page makes the skill columns, cells and keys from the levels.
+        self.assertEqual(payload["skills"], [s.name for s in playerlist.SKILL_COLUMNS])
+        self.assertEqual(len(payload["skills"]), 18)
+        self.assertNotIn("mining", [c["id"] for c in payload["columns"]])
+        zed = {r["name"]: r for r in payload["rows"]}["zed"]
+        self.assertNotIn("mining", zed["cells"])
+        self.assertEqual(zed["skills"][payload["skills"].index("Mining")], [80, 95, 10])
+        self.assertEqual(zed["skills"][payload["skills"].index("Attack")], [50, 50, 0])
+
     def test_parse_history_key(self):
         self.assertEqual(parse_history_key("Town1@86400"), ("town1", 86400))
         for bad in ("town1@600", "town1@5", "town1", "@3600", "town1@-3600"):

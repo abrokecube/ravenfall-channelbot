@@ -578,6 +578,26 @@ _PAGE_ONLY_COLUMNS: Dict[str, tuple[str, bool, Callable[[Character], str]]] = {
     'hps': ("HPS", True, lambda c: f"{c.hps:,.0f}" if c.hps > 0 else ""),
 }
 
+# The skills whose levels each row carries (`skills`), in this order: combat
+# skills first, as in the game. The page makes two columns of each, the level
+# and the level with its bonus (`<skill>` and `<skill>_b`), and their cells and
+# sort keys, so the payload has only the numbers.
+SKILL_COLUMNS: List[Skills] = [
+    Skills.Attack, Skills.Defense, Skills.Strength, Skills.Health, Skills.Magic, Skills.Ranged,
+    Skills.Healing, Skills.Woodcutting, Skills.Fishing, Skills.Mining, Skills.Crafting, Skills.Cooking,
+    Skills.Farming, Skills.Slayer, Skills.Sailing, Skills.Gathering, Skills.Alchemy, Skills.Taming,
+]
+
+
+def skill_levels(c: Character) -> List[List[int]]:
+    """[level, level with bonus, experience into the level] of each of `SKILL_COLUMNS`."""
+    out = []
+    for skill in SKILL_COLUMNS:
+        stat = c.get_skill(skill)
+        out.append([stat.level, stat.max_level, round(stat.level_exp)])
+    return out
+
+
 # The sort (`sort_keys`) of each column that has one of its own.
 COLUMN_SORTS: Dict[str, str] = {
     'name': 'name',
@@ -744,6 +764,9 @@ def build_player_payload(
     Unlike the paste, whose DPS column shows healing when it's higher, the
     page has DPS (damage only) and HPS columns, each shown when anyone has it.
     Clan and the DPS and HPS graphs are off by default on the page.
+
+    Each row's `skills` has the levels of the skills the payload's `skills`
+    names (see `SKILL_COLUMNS`); the page makes their columns.
     """
     now = now or datetime.now(timezone.utc)
     now_ts = now.timestamp()
@@ -808,6 +831,7 @@ def build_player_payload(
             },
             "action": action_symbol(notes).strip(),
             "notes": notes,
+            "skills": skill_levels(c),
         })
 
     return {
@@ -823,6 +847,7 @@ def build_player_payload(
         },
         "count": len(rows),
         "columns": columns,
+        "skills": [skill.name for skill in SKILL_COLUMNS],
         "rows": rows,
     }
 

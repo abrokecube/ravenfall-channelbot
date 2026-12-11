@@ -16,6 +16,8 @@ class CharacterStat:
         self.level = data['level']
         self.level_exp = data['experience']
         self.total_exp_for_level = ravenpy.experience_for_level(self.level+1)
+        # The level with its bonus (enchantments): floor(Level + Bonus) in the game.
+        self.max_level = data['maxlevel']
         self.enchant_percent = data['maxlevel']/data['level']
         self.enchant_levels = data['maxlevel'] - data['level']
 
