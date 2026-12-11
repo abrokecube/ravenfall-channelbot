@@ -177,9 +177,7 @@ class AutoJoinRefundCog(Cog):
             await ctx.message.reply("Couldn't get multichat's characters. Use -a to count every character.")
             return
         total = await autojoinrefund.total_balance(exclude_char_ids=char_ids)
-        await ctx.message.reply(
-            autojoinrefund.total_balance_text(total) + " Multichat characters aren't counted (-a counts them)."
-        )
+        await ctx.message.reply(autojoinrefund.total_balance_text(total))
 
     @on_twitch_redeem(lambda e: e.redeem_name == REDEEM_NAME)
     async def claim_redeem(self, ctx: TwitchRedemptionEvent, result=None):
