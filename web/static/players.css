@@ -149,6 +149,21 @@
     user-select: none;
 }
 
+/* Touch drags only from here (players.js dragSort); elsewhere it scrolls. */
+.pl-drag-handle {
+    flex: 0 0 auto;
+    color: var(--muted);
+    cursor: grab;
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+}
+
+.pl-drag-handle.pl-drag-off {
+    visibility: hidden;
+}
+
 /* Dragging columns (players.js dragSort) */
 
 .pl-drop-before {
@@ -451,5 +466,46 @@ body.pl-col-dragging * {
 
     .pl-controls input[type="text"] {
         width: 9em;
+    }
+
+    /* The columns list as a sheet along the bottom, with finger-sized rows. */
+    .pl-cols-panel {
+        position: fixed;
+        top: auto;
+        left: 16px;
+        right: 16px;
+        bottom: 16px;
+        min-width: 0;
+        max-height: 70vh;
+        overflow-x: hidden;
+        overscroll-behavior: contain;
+    }
+
+    .pl-cols-panel li {
+        min-height: 40px;
+        padding: 0;
+    }
+
+    /* Long names wrap rather than pushing the arrows out of the sheet. */
+    .pl-cols-panel li label {
+        min-width: 0;
+        overflow-wrap: anywhere;
+    }
+
+    .pl-cols-panel li .button,
+    .pl-drag-handle {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 40px;
+        min-height: 40px;
+    }
+
+    .pl-drag-handle {
+        font-size: 1.25em;
+    }
+
+    .pl-cols-panel > .button {
+        min-height: 40px;
     }
 }

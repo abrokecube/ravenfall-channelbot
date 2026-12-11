@@ -1659,6 +1659,8 @@
     }
 
     function buildColsPanel() {
+        // Emptying the panel can clamp its scroll to the top; keep the place.
+        var scrollTop = colsPanel.scrollTop;
         colsPanel.textContent = "";
         var shown = shownColIds();
         var order = colsPanelOrder(shown);
@@ -1678,6 +1680,9 @@
         aLabel.title = "x: not earning EXP, *: should sail, -: skill maxed (always first)";
         aLabel.appendChild(aBox);
         aLabel.appendChild(document.createTextNode(" A"));
+        var aHandle = el("span", "pl-drag-handle pl-drag-off", "≡");
+        aHandle.setAttribute("aria-hidden", "true");
+        aItem.appendChild(aHandle);
         aItem.appendChild(aLabel);
         ["↑", "↓"].forEach(function (t) {
             var b = el("button", "button", t);
@@ -1702,6 +1707,11 @@
                 changed();
                 buildColsPanel();
             });
+            // Touch drags only from the handle, so the rest of the list scrolls.
+            var handle = el("span", "pl-drag-handle", "≡");
+            handle.title = "Drag to move";
+            handle.setAttribute("aria-hidden", "true");
+            li.appendChild(handle);
             var label = el("label");
             label.appendChild(box);
             label.appendChild(document.createTextNode(" " + col.label));
@@ -1749,6 +1759,7 @@
             buildColsPanel();
         });
         colsPanel.appendChild(reset);
+        colsPanel.scrollTop = scrollTop;
     }
 
     // Moves a column next to another, in the panel's order: shown columns
@@ -1866,16 +1877,32 @@
         }
 
         container.addEventListener("pointerdown", function (e) {
-            // Touch scrolls the page; the list's arrows move columns there.
-            if (colDrag || e.button !== 0 || e.pointerType === "touch") {
+            // Touch scrolls, so it drags only from a list row's handle
+            // (touch-action: none), and starts at once.
+            if (colDrag || e.button !== 0 || !e.target.closest) {
                 return;
             }
-            var item = e.target.closest ? e.target.closest(selector) : null;
+            var handle = e.target.closest(".pl-drag-handle");
+            var touch = e.pointerType === "touch";
+            if (touch && !handle) {
+                return;
+            }
+            var item = e.target.closest(selector);
             if (!item || !container.contains(item) || e.target.closest("input")) {
                 return;
             }
             colDrag = { id: item.getAttribute("data-col"), x: e.clientX, y: e.clientY,
-                active: false, target: null, after: false };
+                active: touch, target: null, after: false };
+            if (touch) {
+                e.preventDefault();
+                document.body.classList.add("pl-col-dragging");
+                item.classList.add("pl-drag-src");
+                try {
+                    handle.setPointerCapture(e.pointerId);
+                } catch (err) {
+                    // Capture is only a nicety; document listeners still hear it.
+                }
+            }
             document.addEventListener("pointermove", onMove);
             document.addEventListener("pointerup", onUp);
             document.addEventListener("pointercancel", onCancel);
