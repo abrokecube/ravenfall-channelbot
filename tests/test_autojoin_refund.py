@@ -278,6 +278,7 @@ class TownWiring(Tracking):
         town.auto_end_ravebridge = False
         town.ravenfall_loc_strings_path = None
         town.scroll_uses = deque()
+        town.autojoin_done_at = {}
         town.record_character = mock.AsyncMock()
         town.process_auto_raid_sessionless = mock.AsyncMock()
         town.get_player = mock.AsyncMock(return_value=None)

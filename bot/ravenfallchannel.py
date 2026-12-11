@@ -135,6 +135,26 @@ EVENTS_POLL_SECONDS = 2
 MULTIPLIER_POLL_SECONDS = 10
 LOGIN_POLL_SECONDS = 2  # between session queries while a restarted game logs in
 
+# The game opens a raid or dungeon with only its scroll user in it, then charges
+# the auto joiners in one RavenNest call and only then adds them and announces it
+# (RaidManager.AutoJoinPlayers), so an "available" notification waits for that
+# announcement before it counts players. With no auto joiners none comes.
+AUTOJOIN_ANNOUNCE_WAIT = 8.0
+# An announcement this long before the event was seen still belongs to it
+AUTOJOIN_ANNOUNCE_WINDOW = 15.0
+# Messages that end the game's auto join step for a raid or a dungeon
+AUTOJOIN_DONE_KEYS = {
+    **autojoinrefund.NAMES_KEYS,
+    **autojoinrefund.COUNT_KEYS,
+    **autojoinrefund.ONE_PLAYER_KEYS,
+    "raid_auto_join_failed": autojoinrefund.RAID,
+    "autojoin_raid_failed_names": autojoinrefund.RAID,
+    "autojoin_raid_failed_count": autojoinrefund.RAID,
+    "dungeon_auto_join_failed": autojoinrefund.DUNGEON,
+    "dungeon_auto_join_failed_players": autojoinrefund.DUNGEON,
+    "autojoin_dungeon_failed_count": autojoinrefund.DUNGEON,
+}
+
 _PLAYER_BY_NAME = re.compile(r"select \* from players where name = '([^']*)'", re.IGNORECASE)
 
 # Command timeout values in seconds for monitored commands
@@ -312,6 +332,9 @@ class RFChannel:
         # Each kind of event notification's last dungeon or raid `count`, so an
         # event is announced once however often its state flickers.
         self.notified_counts: dict[str, int] = {}
+        # time.monotonic() of the last message that ended the game's auto join
+        # step, by kind (autojoinrefund.RAID, DUNGEON)
+        self.autojoin_done_at: dict[str, float] = {}
         self.next_stream_quest_check: float = time.time() + STREAM_QUEST_CHECK_SECONDS
         self.scroll_uses: deque[float] = deque(maxlen=200)
         self.saved_stream_quest_offers: list[StreamQuestOffer] = []
@@ -674,6 +697,8 @@ class RFChannel:
             self._record_loot(message, match, key)
         if match is not None and key in autojoinrefund.TRACKED_KEYS:
             self._track_autojoin(message, match, key)
+        if match is not None and key in AUTOJOIN_DONE_KEYS:
+            self.autojoin_done_at[AUTOJOIN_DONE_KEYS[key]] = time.monotonic()
         message_args = message['Args']
         additional_args = {}
         translation_key = None
@@ -1409,14 +1434,37 @@ class RFChannel:
         self.notified_counts[kind] = count
         return True
 
+    async def joined_event_row(self, table: str, kind: str, seen_at: float, fallback: Mapping[str, Any]) -> Mapping[str, Any]:
+        """The `raid` or `dungeon` row once the game's auto joiners are in it.
+
+        Waits for the game's auto join announcement (up to
+        `AUTOJOIN_ANNOUNCE_WAIT` after `seen_at`, when the event was seen), then
+        asks again. `fallback` (the row that showed the event) if that fails or
+        the event is gone.
+        """
+        deadline = seen_at + AUTOJOIN_ANNOUNCE_WAIT
+        while (
+            self.autojoin_done_at.get(kind, float("-inf")) < seen_at - AUTOJOIN_ANNOUNCE_WINDOW
+            and time.monotonic() < deadline
+        ):
+            await asyncio.sleep(0.25)
+        row = await self.get_one_row(table, fresh=True, suppress_timeout_error=True)
+        if not row or not row.get("players") or row.get("count") != fallback.get("count"):
+            return fallback
+        if kind == autojoinrefund.RAID and not row.get("started"):
+            return fallback
+        return row
+
     async def game_event_notification(self, sub_event: RFChannelSubEvent, old_sub_event: RFChannelSubEvent):
         if self.event_notifications:
             if old_sub_event != RFChannelSubEvent.RAID and sub_event == RFChannelSubEvent.RAID:
+                seen_at = time.monotonic()
                 await asyncio.sleep(2)
                 if not self.raid or not self.first_notification("raid_start", self.raid):
                     return
                 if self.event_info.is_break(self.raid):
-                    msg = eventinfo.break_start_notification(self.event_info.brk, self.raid)
+                    raid = await self.joined_event_row("raid", autojoinrefund.RAID, seen_at, self.raid)
+                    msg = eventinfo.break_start_notification(self.event_info.brk, raid)
                 else:
                     msg = (
                         f"RAID – "
@@ -1440,14 +1488,16 @@ class RFChannel:
 
     async def game_event_muted_ravenbot_notification(self, sub_event: RFChannelSubEvent, old_sub_event: RFChannelSubEvent):
         if old_sub_event != RFChannelSubEvent.DUNGEON_READY and sub_event == RFChannelSubEvent.DUNGEON_READY:
+            seen_at = time.monotonic()
             await asyncio.sleep(2)
             if not self.dungeon or not self.first_notification("dungeon_ready", self.dungeon):
                 return
-            if self.event_info.is_gate(self.dungeon):
-                await self.send_chat_message(eventinfo.gate_available_message(self.event_info.gate, self.dungeon))
+            dungeon = await self.joined_event_row("dungeon", autojoinrefund.DUNGEON, seen_at, self.dungeon)
+            if self.event_info.is_gate(dungeon):
+                await self.send_chat_message(eventinfo.gate_available_message(self.event_info.gate, dungeon))
                 return
-            players = self.dungeon['players']
-            dungeon_name = self.dungeon['name']
+            players = dungeon['players']
+            dungeon_name = dungeon['name']
             if not dungeon_name:
                 dungeon_name = "A dungeon"
             if players == 0:
@@ -1455,25 +1505,28 @@ class RFChannel:
             else:
                 await self.send_chat_message(f"{dungeon_name} is available! {utils.pl2(players, 'player has', 'players have')} joined.")
         elif old_sub_event != RFChannelSubEvent.RAID and sub_event == RFChannelSubEvent.RAID:
+            seen_at = time.monotonic()
             await asyncio.sleep(2)
             if not self.raid or not self.first_notification("raid_ready", self.raid):
                 return
-            players = self.raid['players']
             is_break = self.event_info.is_break(self.raid)
+            if self.event_notifications and is_break:
+                return  # the break's notification already says who joined
+            raid = await self.joined_event_row("raid", autojoinrefund.RAID, seen_at, self.raid)
+            players = raid['players']
             if self.event_notifications:
-                # A break's notification already says who joined.
-                if players > 0 and not is_break:
+                if players > 0:
                     await self.send_chat_message(f"{utils.pl2(players, 'player has', 'players have')} joined the raid.")
             else:
                 if not is_break:
                     if players == 0:
-                        await self.send_chat_message(f"A level {self.raid['boss']['combatlevel']} raid is available!")
+                        await self.send_chat_message(f"A level {raid['boss']['combatlevel']} raid is available!")
                     else:
-                        await self.send_chat_message(f"A level {self.raid['boss']['combatlevel']} raid is available! {utils.pl2(players, 'player has', 'players have')} joined.")
+                        await self.send_chat_message(f"A level {raid['boss']['combatlevel']} raid is available! {utils.pl2(players, 'player has', 'players have')} joined.")
                 else:
                     # A v0.9.8 break: the game's own break announce is blocked
                     # like the classic one, so the bot says it instead.
-                    await self.send_chat_message(eventinfo.break_available_message(self.event_info.brk, self.raid))
+                    await self.send_chat_message(eventinfo.break_available_message(self.event_info.brk, raid))
 
     async def game_event_wake_ravenbot(self, sub_event: RFChannelSubEvent):
         if self.manager.middleman_power_saving and self.manager.middleman_connected:

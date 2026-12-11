@@ -1,6 +1,7 @@
 """v0.9.8 gates and breaks: what the bot learns from the game's announcements
 and the event text and notifications it builds from them."""
 import asyncio
+import time
 import unittest
 from collections import deque
 from unittest import mock
@@ -418,6 +419,8 @@ def make_town(dungeon=None, raid=None, tower=None) -> RFChannel:
     town.event_notifications = True
     town.events_answered_at = 0.0
     town.notified_counts = {}
+    # The auto join step as just over, so notifications don't wait for it
+    town.autojoin_done_at = {"raid": time.monotonic(), "dungeon": time.monotonic()}
     town.send_chat_message = mock.AsyncMock()
     town.rows = {"dungeon": dungeon, "raid": raid, "tower": tower, "ravebridge": None}
     town.get_query = mock.AsyncMock(side_effect=lambda q, *a, **k: town.rows[q.rsplit(" ", 1)[1]])
@@ -623,6 +626,40 @@ class Channel(AsyncTestCase):
             await notify(RFChannelSubEvent.DUNGEON_STARTED, RFChannelSubEvent.NONE)
             await notify(RFChannelSubEvent.DUNGEON_STARTED, RFChannelSubEvent.NONE)
             self.assertEqual(town.send_chat_message.await_count, 4)
+
+    async def notify_break_after_auto_join(self, town, old_raid, joined_raid):
+        """The break notification, with the game's auto join announced while it waits."""
+        town.raid = town.rows["raid"] = old_raid
+        town.autojoin_done_at = {}
+        real_sleep = asyncio.sleep
+
+        async def no_wait(_seconds):
+            await real_sleep(0)
+
+        with mock.patch("asyncio.sleep", no_wait):
+            task = asyncio.create_task(RFChannel.game_event_notification(
+                town, RFChannelSubEvent.RAID, RFChannelSubEvent.NONE))
+            for _ in range(20):
+                await real_sleep(0)
+            town.send_chat_message.assert_not_awaited()  # still waiting for the auto joiners
+            town.rows["raid"] = joined_raid
+            await town.process_ravenfall_message(
+                system_message("{playerCount} players have automatically joined the raid!", "73"), None)
+            await asyncio.wait_for(task, 1)
+
+    async def test_break_notification_counts_the_auto_joiners(self):
+        # The game opens a break with its scroll user alone, and adds the auto
+        # joiners after a RavenNest call.
+        town = make_town()
+        await self.notify_break_after_auto_join(town, break_columns(players=1), break_columns(players=74))
+        town.send_chat_message.assert_awaited_once()
+        self.assertTrue(town.send_chat_message.await_args.args[0].endswith("– 74 players have joined"))
+
+    async def test_break_notification_ignores_a_later_event_row(self):
+        town = make_town()
+        await self.notify_break_after_auto_join(
+            town, break_columns(players=1), break_columns(players=74, count=2))
+        self.assertTrue(town.send_chat_message.await_args.args[0].endswith("– 1 player has joined"))
 
 
 if __name__ == "__main__":
