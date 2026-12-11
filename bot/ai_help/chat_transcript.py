@@ -66,7 +66,7 @@ PASTE_CHAR_CAP = 250_000
 MAX_RUN_CHARS = 400
 DETAIL_CHARS = 50
 PASTE_CACHE_SIZE = 200
-CHAT_TRIGGERS = frozenset({"ask", "research", "audit"})
+CHAT_TRIGGERS = frozenset({"ask", "research", "audit", "data"})
 # Tool calls the paste leaves out: `send_chat_update` is already its chat line.
 SKIPPED_TOOLS = frozenset({"send_chat_update"})
 # Events whose `text` went to chat as an update. Older builds logged the first
@@ -313,7 +313,8 @@ class ChatLine:
     `role` is `question` (the line that opened the conversation or a turn),
     `follow_up`, `bot` or `tools` (a described run of tool calls). `channel` is
     the channel it was posted in (a conversation can move between channels),
-    empty for tool runs and when unknown.
+    empty for tool runs and when unknown. A `tools` line keeps its run's calls
+    in `calls` (the site lists them; the paste shows only `text`).
     """
 
     at: float
@@ -321,11 +322,17 @@ class ChatLine:
     who: str
     text: str
     channel: str = ""
+    calls: tuple[ToolCall, ...] = ()
 
 
 @dataclass
 class ToolCall:
-    """One orchestrator tool call, as the paste needs it."""
+    """One tool call, as the paste needs it.
+
+    `origin` is the session it was made in, `line` its record's line in that
+    transcript (the site loads its arguments and result from there), `agent` the
+    agent that made it, and `duration` how long it took (None while running).
+    """
 
     tool: str
     arguments: dict[str, Any]
@@ -333,11 +340,19 @@ class ToolCall:
     failed: bool = False
     running: bool = False
     task_id: str | None = None
+    duration: float | None = None
+    line: int = -1
+    origin: str = ""
+    agent: str = ""
 
 
 @dataclass
 class SessionFile:
-    """What one `ask`, `research` or `audit` transcript says about the chat side of it."""
+    """What one `ask`, `research`, `audit` or `data` transcript says about the chat side of it.
+
+    `calls` holds the orchestrator's tool calls, plus, when parsed with
+    `steps=True`, every call a subagent made in its own transcript.
+    """
 
     path: str
     session_id: str
@@ -351,6 +366,9 @@ class SessionFile:
     thread_id: str | None = None
     turn: int | None = None
     parent_session_id: str | None = None
+    # A subagent's task in its parent's turn (`t1`), and the title its header gives, if any.
+    task_id: str | None = None
+    title: str = ""
     queue_wait_s: float = 0.0
     finished: float | None = None
     duration_s: float | None = None
@@ -392,8 +410,13 @@ def _failed(record: dict[str, Any]) -> bool:
     return isinstance(result, str) and result.lstrip().startswith('{"error"')
 
 
-def parse_session_file(path: Path) -> SessionFile | None:
-    """Parses one transcript, or None if it isn't an `ask`, `research` or `audit` transcript."""
+def parse_session_file(path: Path, *, steps: bool = False) -> SessionFile | None:
+    """Parses one transcript, or None if it isn't one of `CHAT_TRIGGERS`.
+
+    Args:
+        path: The `.jsonl` file.
+        steps: Also keep a subagent's own tool calls (the site shows them; the paste doesn't).
+    """
     parts = path.stem.split("_", 2)
     if len(parts) != 3 or parts[1] not in CHAT_TRIGGERS:
         return None
@@ -402,12 +425,14 @@ def parse_session_file(path: Path) -> SessionFile | None:
     except OSError:
         return None
     records: list[dict[str, Any]] = []
-    for raw in raw_lines:
+    numbers: dict[int, int] = {}
+    for number, raw in enumerate(raw_lines):
         try:
             record = json.loads(raw)
         except (json.JSONDecodeError, ValueError):
             continue
         if isinstance(record, dict):
+            numbers[id(record)] = number
             records.append(record)
     if not records or records[0].get("kind") != "header":
         return None
@@ -429,9 +454,15 @@ def parse_session_file(path: Path) -> SessionFile | None:
         thread_id=str(header["thread_id"]) if header.get("thread_id") else None,
         turn=header.get("turn") if isinstance(header.get("turn"), int) else None,
         parent_session_id=str(header["parent_session_id"]) if header.get("parent_session_id") else None,
+        task_id=str(header["task_id"]) if header.get("task_id") else None,
+        title=str(header.get("title") or "").strip(),
         queue_wait_s=float(header.get("queue_wait_s") or 0.0),
     )
-    open_starts: list[tuple[str, str, float]] = []
+    open_starts: list[tuple[str, str, float, int, str]] = []
+    subagent = steps and out.trigger != "ask"
+
+    def kept(record: dict[str, Any]) -> bool:
+        return record.get("agent") == "orchestrator" or subagent
 
     def at_of(record: dict[str, Any]) -> float:
         return started + float(record.get("t") or 0.0)
@@ -465,6 +496,8 @@ def parse_session_file(path: Path) -> SessionFile | None:
                 arguments={"agent": str(record.get("agent") or ""), "task_id": task_id},
                 start=at_of(record),
                 failed=state == "failed",
+                line=numbers.get(id(record), -1),
+                origin=out.session_id,
             ))
         elif kind == "steer":
             text = str(record.get("text") or "")
@@ -473,27 +506,33 @@ def parse_session_file(path: Path) -> SessionFile | None:
         elif kind in UPDATE_KINDS:
             take_update(record)
         elif kind == "tool_start":
-            if record.get("agent") == "orchestrator":
+            if kept(record):
                 key = json.dumps(record.get("arguments"), sort_keys=True, default=str)
-                open_starts.append((str(record.get("tool") or ""), key, at_of(record)))
+                open_starts.append((str(record.get("tool") or ""), key, at_of(record),
+                                    numbers.get(id(record), -1), str(record.get("agent") or "")))
         elif kind == "tool_call":
             for effect in record.get("effects") or ():
                 if isinstance(effect, dict) and effect.get("kind") in UPDATE_KINDS:
                     take_update(effect)
-            if record.get("agent") != "orchestrator":
+            if not kept(record):
                 continue
             tool = str(record.get("tool") or "")
             arguments = _args_dict(record.get("arguments"))
             key = json.dumps(record.get("arguments"), sort_keys=True, default=str)
-            for i, (name, args_key, _start) in enumerate(open_starts):
+            for i, (name, args_key, *_rest) in enumerate(open_starts):
                 if name == tool and args_key == key:
                     del open_starts[i]
                     break
+            duration = float(record.get("duration_s") or 0.0)
             call = ToolCall(
                 tool=tool,
                 arguments=arguments,
-                start=at_of(record) - float(record.get("duration_s") or 0.0),
+                start=at_of(record) - duration,
                 failed=_failed(record),
+                duration=duration,
+                line=numbers.get(id(record), -1),
+                origin=out.session_id,
+                agent=str(record.get("agent") or ""),
             )
             if tool == "delegate_task":
                 m = _TASK_ID_RE.search(str(record.get("result") or ""))
@@ -512,12 +551,13 @@ def parse_session_file(path: Path) -> SessionFile | None:
             out.finished = _epoch(record.get("finished_at")) or started + (out.duration_s or 0.0)
             out.outcome = str(record["outcome"]) if record.get("outcome") else None
             out.final_reply = str(record["final_reply"]) if record.get("final_reply") else None
-    for name, args_key, start in open_starts:
+    for name, args_key, start, number, agent in open_starts:
         try:
             arguments = _args_dict(json.loads(args_key))
         except ValueError:
             arguments = {}
-        out.calls.append(ToolCall(tool=name, arguments=arguments, start=start, running=True))
+        out.calls.append(ToolCall(tool=name, arguments=arguments, start=start, running=True,
+                                  line=number, origin=out.session_id, agent=agent))
     for call in out.calls:
         # Task ids restart at `t1` every turn, so each call keeps its own turn's title.
         task_id = str(call.arguments.get("task_id") or "")
@@ -742,6 +782,8 @@ def build_conversations(files: Iterable[SessionFile], live: LiveState | None = N
                     own_lines.append(line)
         if parent_conv is not None:
             parent_conv.children.append(f)
+            # A subagent's own subagents belong to the same conversation (parents start first).
+            by_session.setdefault(f.session_id, parent_conv)
             continue
         if f.parent_session_id:
             # Its `!ask` is outside the window.
@@ -751,6 +793,7 @@ def build_conversations(files: Iterable[SessionFile], live: LiveState | None = N
             owner=f.caller, owner_id=f.caller_user_id, start=f.started - f.queue_wait_s,
         )
         conv.children.append(f)
+        by_session.setdefault(f.session_id, conv)
         command = "!aiaudit " if f.trigger == "audit" else ""
         conv.lines.append(ChatLine(conv.start, "question", f.caller, command + f.question, f.channel_name))
         conv.lines.extend(own_lines)
@@ -810,15 +853,20 @@ def _ask_lines(conv: Conversation) -> None:
 
 
 def _add_tool_runs(conv: Conversation, starts: dict[str, float]) -> None:
-    """Puts one `tools` line before each chat line that follows orchestrator tool calls."""
+    """Puts one `tools` line before each chat line that follows tool calls.
+
+    The calls are the orchestrator's, or for a standalone audit its own (kept when
+    parsed with `steps=True`).
+    """
+    sources = conv.sessions or conv.children[:1]
     calls = sorted(
-        (c for f in conv.sessions for c in f.calls if c.tool not in SKIPPED_TOOLS),
+        (c for f in sources for c in f.calls if c.tool not in SKIPPED_TOOLS),
         key=lambda c: c.start,
     )
     if not calls:
         return
     titles: dict[str, str] = {}
-    for f in conv.sessions:
+    for f in sources:
         titles.update(f.task_titles)
     out: list[ChatLine] = []
     run: list[ToolCall] = []
@@ -828,12 +876,12 @@ def _add_tool_runs(conv: Conversation, starts: dict[str, float]) -> None:
             run.append(calls[i])
             i += 1
         if run:
-            out.append(ChatLine(run[0].start, "tools", "", describe_run(run, titles, starts)))
+            out.append(ChatLine(run[0].start, "tools", "", describe_run(run, titles, starts), calls=tuple(run)))
             run = []
         out.append(line)
     run = calls[i:]
     if run:
-        out.append(ChatLine(run[0].start, "tools", "", describe_run(run, titles, starts)))
+        out.append(ChatLine(run[0].start, "tools", "", describe_run(run, titles, starts), calls=tuple(run)))
     conv.lines = out
 
 
@@ -1251,11 +1299,14 @@ def conversation_heading(conv: Conversation, now: float) -> str:
 
 
 def render_conversation(conv: Conversation, now: float, *, live_links: bool = True) -> str:
-    """One conversation in Markdown. A running one gets a `Live:` link to the site (unless `live_links` is off)."""
+    """One conversation in Markdown, with a link to its page on the site (unless `live_links` is off).
+
+    A running conversation's link says `Live:`, a finished one's `Page:`.
+    """
     lines = [conversation_heading(conv, now), ""]
-    url = live_url(conv.key) if live_links and conv.running else None
+    url = live_url(conv.key) if live_links else None
     if url:
-        lines += [f"Live: <{url}>", ""]
+        lines += [f"{'Live' if conv.running else 'Page'}: <{url}>", ""]
     for line in conv.lines:
         stamp = f"`{clock(line.at, seconds=True)}`"
         # A conversation that moved between channels labels each chat line with its channel.
@@ -1338,9 +1389,14 @@ def render_paste(
     return title, "\n".join(head) + "\n" + "".join(body)
 
 
+def single_title(conv: Conversation) -> str:
+    """`!ask conversation: Dec 6 14:32 (UTC), alice`."""
+    return f"!ask conversation: {day_label(conv.start)} {clock(conv.start)} (UTC), {conv.owner}"
+
+
 def render_single(conv: Conversation, now: float, *, live_links: bool = True) -> tuple[str, str]:
-    """The `!aisession` paste. The site renders it too, without the link to itself."""
-    title = f"!ask conversation: {day_label(conv.start)} {clock(conv.start)} (UTC), {conv.owner}"
+    """The `!aisession` paste. The site shows the same conversation, without the link to itself."""
+    title = single_title(conv)
     return title, f"# {md_escape(title)}\n\n{render_conversation(conv, now, live_links=live_links)}"
 
 

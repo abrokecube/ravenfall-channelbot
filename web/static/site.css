@@ -72,18 +72,278 @@
     background: var(--hover);
 }
 
-/* The conversation */
+/* Conversations: /s/<thread_id> and the cards of /h/<id> */
 
-.conversation #conv-lines {
-    padding-left: 1.4em;
+.conv-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.2em 0.6em;
+    font-size: 1em;
+    font-weight: normal;
 }
 
-.conversation #conv-lines > li {
-    margin: 0.15em 0;
+.conv-when {
+    font-weight: 600;
 }
 
-.conversation #conv-lines > li.fresh {
+.conv-link {
+    text-decoration: none !important;
+}
+
+.conv-link:hover {
+    background: var(--hover);
+}
+
+.conv-who {
+    font-weight: 600;
+}
+
+.conv-meta {
+    color: var(--muted);
+}
+
+.chip {
+    padding: 0 0.35em;
+    border: 1px solid var(--line);
+    color: var(--muted);
+    font-size: 0.9em;
+    white-space: nowrap;
+}
+
+.chip-small {
+    font-size: 0.8em;
+}
+
+.outcome {
+    font-size: 0.9em;
+}
+
+.outcome::before {
+    content: "[";
+}
+
+.outcome::after {
+    content: "]";
+}
+
+.outcome-ok {
+    color: var(--success);
+}
+
+.outcome-bad {
+    color: var(--error);
+}
+
+.outcome-live {
+    color: var(--success);
+    font-weight: 600;
+}
+
+.outcome-muted {
+    color: var(--muted);
+}
+
+ol.chat {
+    margin: 0.4em 0 0;
+    padding: 0;
+    list-style: none;
+}
+
+.chat > .msg {
+    display: grid;
+    grid-template-columns: 5.2em minmax(0, 1fr);
+    gap: 0 0.6em;
+    padding: 0.2em 0.35em;
+    border-left: 2px solid transparent;
+}
+
+.msg-time {
+    color: var(--muted);
+    font-size: 0.85em;
+    padding-top: 0.12em;
+    white-space: nowrap;
+}
+
+.msg-who {
+    font-weight: 600;
+}
+
+.msg-who::after {
+    content: ":";
+}
+
+.msg-ask {
+    border-left-color: var(--focus) !important;
+}
+
+.msg-follow {
+    border-left-color: var(--line) !important;
+}
+
+.msg-bot {
+    background: var(--field-bg);
+}
+
+.msg-bot .msg-who {
+    color: var(--success);
+}
+
+.msg-tools {
+    color: var(--muted);
+    font-size: 0.88em;
+}
+
+.hide-tools .msg-tools {
+    display: none;
+}
+
+/* Tool runs, their steps, and subagents, all collapsible */
+
+.msg-tools details > summary {
+    cursor: pointer;
+    list-style: none;
+}
+
+.msg-tools details > summary::-webkit-details-marker {
+    display: none;
+}
+
+.msg-tools details > summary::before {
+    content: "▸";
+    display: inline-block;
+    width: 1em;
+    color: var(--muted);
+    transition: transform 0.12s;
+}
+
+.msg-tools details[open] > summary::before {
+    transform: rotate(90deg);
+}
+
+.msg-tools details > summary:hover {
+    color: var(--text);
+}
+
+.step-meta {
+    opacity: 0.8;
+    font-size: 0.92em;
+}
+
+ol.steps {
+    margin: 0.25em 0 0.35em 0.45em;
+    padding: 0 0 0 0.75em;
+    list-style: none;
+    border-left: 1px solid var(--line);
+}
+
+ol.steps > .step {
+    margin: 0.1em 0;
+}
+
+.step-summary {
+    padding-left: 1em;
+}
+
+.step time {
+    font-size: 0.92em;
+}
+
+.tool-name {
+    font-size: 0.9em;
+    padding: 0 0.25em;
+    border: 1px solid var(--line);
+    background: var(--field-bg);
+}
+
+.step-failed > details > summary .step-text,
+.step-failed > .step-summary .step-text {
+    color: var(--error);
+}
+
+.step-running > details > summary .step-text,
+.step-running > .step-summary .step-text {
+    color: var(--success);
+}
+
+.step-body {
+    margin: 0.3em 0 0.5em 1em;
+}
+
+.step-body pre {
+    margin: 0.15em 0 0.4em;
+    padding: 0.45em 0.6em;
+    max-height: 22em;
+    overflow: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+    font-size: 0.92em;
+    background: var(--field-bg);
+    border: 1px solid var(--line);
+}
+
+.step-label {
+    font-weight: 600;
+    font-size: 0.9em;
+}
+
+.step-error pre {
+    color: var(--error);
+}
+
+details.child {
+    margin: 0.3em 0 0.4em 1em;
+    padding: 0.2em 0.45em;
+    border: 1px solid var(--line);
+    border-left: 2px solid var(--focus);
+}
+
+.child-kind {
+    font-weight: 600;
+}
+
+.child-body {
+    margin-top: 0.25em;
+}
+
+.child-task,
+.child-answer {
+    margin: 0.2em 0 0.3em;
+}
+
+.child-text {
+    white-space: pre-wrap;
+    overflow-wrap: break-word;
+}
+
+.child-answer {
+    color: var(--text);
+}
+
+.chat > .msg.fresh,
+.h-item.fresh {
     animation: fresh 2.5s ease-out;
+}
+
+mark {
+    background: light-dark(#fff2a8, #4a4215);
+    color: inherit;
+}
+
+.doc-link {
+    display: inline-block;
+    padding: 0 0.35em;
+    border: 1px solid var(--line);
+    text-decoration: none !important;
+}
+
+.doc-link:hover {
+    background: var(--hover);
+}
+
+.doc-icon {
+    margin-right: 0.35em;
+    color: var(--muted);
 }
 
 @keyframes fresh {
@@ -94,6 +354,135 @@
     to {
         background: transparent;
     }
+}
+
+/* /h/<id>: the !aisessions page */
+
+.h-summary {
+    margin: -0.25em 0 0.4em;
+    color: var(--muted);
+}
+
+.filters {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4em 1.2em;
+    margin: 0.6em 0 0.4em;
+    padding: 0.4em 0;
+    border-top: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
+    color: var(--muted);
+}
+
+.filters label {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 0.4em;
+}
+
+.filters select,
+.filters input[type="search"] {
+    border: 1px solid var(--line);
+    background: var(--field-bg);
+    color: var(--text);
+    padding: 0.1em 0.3em;
+}
+
+.filters input[type="search"] {
+    width: 10em;
+}
+
+.history h2.day {
+    margin: 1.4em 0 0.4em;
+    font-size: 1em;
+    color: var(--muted);
+    font-weight: normal;
+    border-bottom: 0;
+}
+
+.conv-card {
+    margin: 0 0 0.9em;
+    padding: 0.5em 0.6em;
+    border: 1px solid var(--line);
+}
+
+.conv-card[data-state="live"] {
+    border-color: var(--success);
+}
+
+.conv-card .conv-head {
+    margin: 0;
+    padding: 0 0 0.3em;
+}
+
+/* /m/<id>: the memories page */
+
+.mem-section h2 {
+    margin-top: 1.4em;
+}
+
+.mem-section h3 {
+    border-bottom: 0;
+    font-size: 1em;
+}
+
+/* The same columns in every table on the page. */
+.mem-table {
+    width: 100%;
+    table-layout: fixed;
+    border-collapse: collapse;
+    margin-bottom: 1em;
+}
+
+.mem-table th {
+    text-align: left;
+    color: var(--muted);
+    font-weight: normal;
+    font-size: 0.9em;
+    border-bottom: 1px solid var(--line);
+    padding: 0.2em 0.5em;
+}
+
+.mem-table td {
+    vertical-align: top;
+    padding: 0.4em 0.5em;
+    border-bottom: 1px solid var(--line);
+}
+
+.mem-table .col-id {
+    width: 3.2em;
+}
+
+.mem-table .col-expires {
+    width: 8em;
+}
+
+.mem-table .col-updated {
+    width: 13.5em;
+}
+
+.mem-table tr:target td {
+    background: var(--success-bg);
+}
+
+.mem-id a {
+    text-decoration: none;
+    color: var(--muted);
+}
+
+.mem-topic {
+    font-weight: 600;
+}
+
+.mem-expires,
+.mem-updated {
+    white-space: nowrap;
+    font-size: 0.88em;
+}
+
+.mem-label {
+    display: none;
+    color: var(--muted);
 }
 
 /* The live status line: the same muted text as the bar's info, with a dot
@@ -136,7 +525,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .conversation #conv-lines > li.fresh,
+    .chat > .msg.fresh,
+    .h-item.fresh,
     .live-status[data-state="live"]::before,
     .live-badge[data-state="live"]::before {
         animation: none;
@@ -146,5 +536,32 @@
 @media (max-width: 560px) {
     .markdown-content {
         width: calc(100% - 12px);
+    }
+
+    .chat > .msg {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .mem-table thead {
+        display: none;
+    }
+
+    .mem-table tr,
+    .mem-table td {
+        display: block;
+    }
+
+    .mem-table tr {
+        padding: 0.4em 0;
+        border-bottom: 1px solid var(--line);
+    }
+
+    .mem-table td {
+        border: 0;
+        padding: 0.1em 0;
+    }
+
+    .mem-label {
+        display: inline;
     }
 }

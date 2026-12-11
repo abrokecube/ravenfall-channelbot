@@ -1,8 +1,8 @@
-"""One conversation's page, built the same way as the `!aisessions` paste, and its live updates.
+"""One conversation's page, built from the same `Conversation` as the `!aisession` paste, and its live updates.
 
-The page is `render_single()` (the `!aisession` paste) turned into HTML, so it
-never shows more than the paste: same lines, same redaction, same tool
-descriptions. Live updates come from one `ConversationWatcher` per conversation
+The page is drawn by `web/convo_render.py` from the conversation `render_single()`
+(the `!aisession` paste) is made from, so it never shows more than the paste:
+same lines, same redaction, same tool descriptions. Live updates come from one `ConversationWatcher` per conversation
 that someone is watching, however many viewers it has. It checks the
 conversation's files every second (a `stat` each), re-parses only files that
 changed, and sends each viewer what changed: the heading, the lines from the
@@ -33,10 +33,11 @@ from bot.ai_help.chat_transcript import (
     build_conversations,
     job_status,
     parse_session_file,
-    render_single,
+    single_title,
     span_text,
 )
-from web import mdlite
+from web import convo_render
+from web.convo_render import Linker
 from web.index import TranscriptIndex
 from web.push import PushStore
 
@@ -75,7 +76,7 @@ class ParseCache:
             if hit is not None and hit[0] == stamp:
                 self._items.move_to_end(path)
                 return hit[1]
-        parsed = parse_session_file(Path(path))
+        parsed = parse_session_file(Path(path), steps=True)
         with self._lock:
             self._items[path] = (stamp, parsed)
             while len(self._items) > self._size:
@@ -161,8 +162,9 @@ class View:
         return self.live or self.waiting
 
     def body_html(self) -> str:
-        items = "\n".join(f"<li>{line}</li>" for line in self.lines)
-        return f'<h3 id="conv-heading">{self.heading}</h3>\n<ul id="conv-lines">\n{items}\n</ul>'
+        items = "\n".join(self.lines)
+        return (f'<h3 class="conv-head" id="conv-heading">{self.heading}</h3>\n'
+                f'<ol class="chat" id="conv-lines">\n{items}\n</ol>')
 
 
 def _status_text(conv: Conversation | None, info: LiveInfo, now: float, *, waiting: bool = False) -> str:
@@ -179,9 +181,10 @@ def _status_text(conv: Conversation | None, info: LiveInfo, now: float, *, waiti
 
 
 def build_view(thread_id: str, index: TranscriptIndex, cache: ParseCache, store: PushStore,
-               *, now: float | None = None) -> View:
+               *, now: float | None = None, linker: Linker | None = None) -> View:
     """Reads and renders one conversation (blocking: run it off the event loop)."""
     now = time.time() if now is None else now
+    linker = linker or Linker()
     paths = index.files_for(thread_id)
     files = [f for f in (cache.get(p) for p in paths) if f is not None]
     info = live_info(store, thread_id, index)
@@ -191,14 +194,13 @@ def build_view(thread_id: str, index: TranscriptIndex, cache: ParseCache, store:
         if info.known and info.jobs:
             # Queued, with no transcript yet (`!aiaudit` waiting in line).
             return View(
-                title="!ask conversation (queued)", heading=mdlite.inline("Waiting in line"), lines=[],
+                title="!ask conversation (queued)", heading="Waiting in line", lines=[],
                 status=_status_text(None, info, now), live=True, known=True, found=True,
             )
         return View(title="", heading="", lines=[], status="", live=False, known=info.known, found=False)
-    title, markdown = render_single(conv, now, live_links=False)
-    blocks = mdlite.blocks(markdown)
-    heading = next((b.html for b in blocks if b.tag == "h3"), "")
-    lines = [b.html for b in blocks if b.tag == "li"]
+    title = single_title(conv)
+    heading = convo_render.heading_html(conv, now)
+    lines = convo_render.lines_html(conv, linker)
     unfinished = any(f.finished is None for f in files)
     # An open turn the bot names counts even before its file is indexed (a follow-up just started).
     live = conv.running or bool(info.ask_session_ids) or bool(info.jobs) or (not info.known and unfinished)
@@ -312,6 +314,7 @@ class ConversationWatcher:
     async def _rebuild(self) -> None:
         new = await asyncio.to_thread(
             build_view, self.thread_id, self.hub.index, self.hub.parse_cache, self.hub.store,
+            linker=self.hub.linker,
         )
         old, self.view = self.view, new
         if old is not None:
@@ -375,6 +378,7 @@ class WatcherHub:
         self.index = index
         self.store = store
         self.parse_cache = parse_cache or ParseCache()
+        self.linker = Linker()
         self.watchers: dict[str, ConversationWatcher] = {}
         self._unsubscribe: Callable[[], None] | None = None
 

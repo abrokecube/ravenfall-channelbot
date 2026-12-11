@@ -1,7 +1,7 @@
 // Live updates for a conversation page. The page works without this script;
 // it only follows the conversation while it runs, or while a follow-up can
 // still continue it (a follow-up's turn shows up on the same page). The server sends HTML it has
-// already escaped (the same Markdown subset as the !aisessions paste).
+// already escaped: the heading, and each line's whole <li>.
 (function () {
     var main = document.getElementById("conversation");
     if (!main || main.getAttribute("data-live") !== "1" || !window.EventSource) {
@@ -14,6 +14,9 @@
     var status = document.getElementById("live-status");
     var badge = document.getElementById("live-badge");
     var finished = false;
+    // Each line's HTML as the server last sent it (conv.js changes the times in the
+    // page's copy). Unknown until the first state, which redraws the lines quietly.
+    var sources = null;
     // The tab title gets a mark when a run this page watched finishes, so a
     // background tab shows it. It clears once the tab is looked at.
     var baseTitle = document.title;
@@ -94,19 +97,33 @@
         showTitle();
     }
 
+    function refresh() {
+        if (window.rfConv) {
+            window.rfConv.refresh(main);
+        }
+    }
+
     function replaceLines(from, items, mark) {
         var follow = nearBottom();
         while (lines.children.length > from) {
             lines.removeChild(lines.lastElementChild);
         }
+        sources = sources || [];
+        sources.length = Math.min(sources.length, from);
+        var holder = document.createElement("ol");
         for (var i = 0; i < items.length; i++) {
-            var li = document.createElement("li");
-            li.innerHTML = items[i];
+            holder.innerHTML = items[i];
+            var li = holder.firstElementChild;
+            if (!li) {
+                continue;
+            }
             if (mark) {
-                li.className = "fresh";
+                li.classList.add("fresh");
             }
             lines.appendChild(li);
+            sources.push(items[i]);
         }
+        refresh();
         if (follow && mark && items.length) {
             window.scrollTo(0, document.documentElement.scrollHeight);
         }
@@ -123,18 +140,20 @@
     on("state", function (d) {
         setTitle(d.title);
         heading.innerHTML = d.heading;
+        refresh();
         // A reconnect: only the lines that differ are redrawn.
+        var first = sources === null;
         var from = 0;
-        while (from < lines.children.length && from < d.lines.length &&
-            lines.children[from].innerHTML === d.lines[from]) {
+        while (!first && from < sources.length && from < d.lines.length && sources[from] === d.lines[from]) {
             from++;
         }
-        replaceLines(from, d.lines.slice(from), from < d.lines.length);
+        replaceLines(from, d.lines.slice(from), !first && from < d.lines.length);
         setStatus(d);
     });
     on("heading", function (d) {
         setTitle(d.title);
         heading.innerHTML = d.heading;
+        refresh();
     });
     on("lines", function (d) {
         replaceLines(d.from, d.html, true);

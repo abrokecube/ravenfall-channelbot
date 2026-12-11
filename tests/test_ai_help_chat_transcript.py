@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
+import re
 import tempfile
 import unittest
 from contextlib import asynccontextmanager
@@ -58,6 +60,7 @@ from bot.config import Settings
 from bot.ai_help.service import AiHelpService
 from ai_help_fakes import ScriptedClient
 from bot.ai_help.memory import MemoryStore
+from bot.ai_help.history_pages import HistoryStore
 from database.models import Base
 from tests.test_channel_bugfixes import set_env
 
@@ -502,11 +505,14 @@ class CommandTests(AsyncTestCase):
         self.assertIn("how does sailing exp work?", md)
         self.assertNotIn("hello bob", md)
 
-    async def test_non_mods_cant_see_others(self) -> None:
-        for text in ("!aisessions --all", "!aisessions @bob", "!aisession 14:32 @bob"):
-            replies = await self.dispatch(text, user="bob", user_id="200")
-            self.assertEqual(replies, ["Only mods can see other people's !ask conversations."], text)
-        self.assertEqual(self.uploads, [])
+    async def test_anyone_can_see_others(self) -> None:
+        replies = await self.dispatch("!aisessions --all", user="bob", user_id="200")
+        self.assertEqual(replies, ["All !ask conversations, last day (UTC): https://bin/1"])
+        self.assertIn("how does sailing exp work?", self.uploads[0][1])
+        replies = await self.dispatch("!aisessions @alice", user="bob", user_id="200")
+        self.assertEqual(replies, ["alice's !ask conversations, last day (UTC): https://bin/2"])
+        replies = await self.dispatch("!aisession 14:32:05 @alice", user="bob", user_id="200")
+        self.assertTrue(replies[0].startswith("Dec 6 14:32 UTC · alice"), replies[0])
 
     async def test_mod_all_and_since(self) -> None:
         replies = await self.dispatch("!aisessions --all --since=30d", user="mod1", user_id="1",
@@ -598,7 +604,7 @@ class LiveLinkTests(AsyncTestCase):
                 self.assertTrue(part.endswith(link), part)
         self.assertIsNone(running_line(items, 20))
 
-    async def test_paste_links_running_conversations_only(self) -> None:
+    async def test_paste_links_every_conversation(self) -> None:
         set_env(self, SITE_PUBLIC_URL="https://rf.example")
         with tempfile.TemporaryDirectory() as tmp:
             d = TranscriptDir(Path(tmp))
@@ -613,7 +619,7 @@ class LiveLinkTests(AsyncTestCase):
                                   label="All")
         self.assertEqual(md.count("Live: <https://rf.example/s/"), 1)
         self.assertIn("Live: <https://rf.example/s/a1b2c3d4e5f6>", md)
-        self.assertNotIn("0a0b0c0d0e0f", md)
+        self.assertIn("Page: <https://rf.example/s/0a0b0c0d0e0f>", md, "finished ones link their page too")
         running = next(c for c in convs if c.running)
         self.assertNotIn("Live:", render_single(running, NOW.timestamp(), live_links=False)[1])
 
@@ -624,6 +630,8 @@ class LiveLinkCommandTests(AsyncTestCase):
     async def asyncSetUp(self) -> None:
         await CommandTests.asyncSetUp(self)
         set_env(self, SITE_PUBLIC_URL="https://rf.example")
+        self.service.history_pages = HistoryStore(Path(self.tmp.name) / "history", now=lambda: NOW.timestamp())
+        self.service.settings = dataclasses.replace(self.service.settings, site_public_url="https://rf.example")
         started = NOW - timedelta(minutes=1)
         TranscriptDir(self.logs).write(
             "ask", LIVE_THREAD, started,
@@ -641,7 +649,7 @@ class LiveLinkCommandTests(AsyncTestCase):
     asyncTearDown = CommandTests.asyncTearDown
     dispatch = CommandTests.dispatch
 
-    async def test_aisessions_links_running_and_queued(self) -> None:
+    async def test_aisessions_links_running_and_queued_and_its_page(self) -> None:
         replies = await self.dispatch("!aisessions")
         self.assertEqual(len(replies), 1)
         reply = replies[0]
@@ -649,17 +657,23 @@ class LiveLinkCommandTests(AsyncTestCase):
         self.assertIn("rf.example/s/cccccccccccc", reply)
         self.assertNotIn("https://rf.example", reply, "chat links have no scheme")
         self.assertLessEqual(utf16_len(reply), TWITCH_MAX_MESSAGE)
-        md = self.uploads[0][1]
-        self.assertEqual(md.count("Live: <https://rf.example/s/"), 1, "finished conversations get no link")
-        self.assertIn("Checking the code.", md)
-        self.assertNotIn("Checking the code. • Live", md)
+        self.assertEqual(self.uploads, [], "the site has the list, no paste")
+        m = re.search(r"your !ask conversations, last day \(UTC\): rf\.example/h/([0-9a-f]{16})$", reply)
+        self.assertIsNotNone(m, reply)
+        query = self.service.history_pages.load(m.group(1))
+        self.assertEqual((query.user_id, query.login, query.search), ("100", "alice", ""))
+        self.assertAlmostEqual(query.start, NOW.timestamp() - DEFAULT_SINCE_S)
+        again = await self.dispatch("!aisessions")
+        self.assertTrue(again[0].endswith(m.group(0)), "the same filter gets the same link")
 
-    async def test_aisession_links_a_running_conversation(self) -> None:
+    async def test_aisession_links_the_conversations_page(self) -> None:
         replies = await self.dispatch("!aisession last")
-        self.assertTrue(replies[0].endswith(" · https://bin/1 · Live: rf.example/s/a1b2c3d4e5f6"), replies[0])
-        self.assertIn("Live: <https://rf.example/s/a1b2c3d4e5f6>", self.uploads[0][1])
+        self.assertTrue(replies[0].endswith(" · Live: rf.example/s/a1b2c3d4e5f6"), replies[0])
         replies = await self.dispatch("!aisession 14:32:05")
-        self.assertNotIn("Live:", replies[0], "a finished conversation gets no link")
+        self.assertTrue(replies[0].endswith(" · https://bin/1"), replies[0])
+        self.assertNotIn("Live:", replies[0])
+        self.assertEqual(self.uploads[-1][0], "!ask conversation: Dec 6 14:32 (UTC), alice",
+                         "a conversation without a thread id (older transcripts) still gets a paste")
 
 
 class LiveHintTests(AsyncTestCase):

@@ -89,6 +89,17 @@ BANLIST_INLINE_CHARS = 350
 SESSIONS_LINE_BUDGET = TWITCH_MAX_MESSAGE
 
 
+def _cut_items(items: list[str], room: int) -> str:
+    """As many whole `items` as fit in `room` characters, joined with "; " (at least the first, cut)."""
+    out = ""
+    for item in items:
+        nxt = f"{out}; {item}" if out else item
+        if len(nxt) > room:
+            break
+        out = nxt
+    return out or items[0][: max(10, room)]
+
+
 def _highest_role(roles: set[UserRole]) -> UserRole:
     return max(roles or {UserRole.USER}, key=lambda r: r.level())
 
@@ -239,7 +250,7 @@ class AiHelpCog(Cog):
         - **Source-code checks:** If a mechanic isn't known yet or looks outdated, it checks the game/bot source code in the background and pings you when the verified answer is ready. You can also ask it to double-check something (or use `!aiaudit` if trusted).
         - **Follow-ups & long answers:** Remembers your recent `!ask` conversations — send another `!ask`, or reply to one of its answers on Twitch, to follow up or adjust an in-progress question. Follow-ups work in any of the bot's channels: a conversation started in one channel carries on in another, and the answer comes where you asked. Long tables or guides are shared via a paste link.
         - **Stream memories:** Mods and trusted regulars (`!aitrust`) can ask the bot to remember channel-specific or global stream notes, and inspect or remove them with `!aimemories` and `!aiforget`.
-        - **Your past conversations:** `!aisessions` shows what's still running (with how long a code check usually takes) and a paste of your `!ask` conversations from the last day, in every channel: every line chat saw, with UTC times and channels, and what the bot did in between. Go back up to 7 days with `--since=3d`, or narrow it with `--since=2h` or `--search=sailing`. `!aisession` reads your last conversation, and `!aisession 14:32` one by its UTC start time. Mods can add `@user` or `--all` to see other people's.
+        - **Your past conversations:** `!aisessions` shows what's still running (with how long a code check usually takes) and links a page of your `!ask` conversations from the last day, in every channel: every line chat saw, with times and channels, and what the bot did in between. The page keeps adding new conversations for a day. Go back up to 7 days with `--since=3d`, or narrow it with `--since=2h` or `--search=sailing`. `!aisession` links your last conversation's page, and `!aisession 14:32` one by its UTC start time. Add `@user` or `--all` to see other people's. `!aimemories` links the page of what the bot remembers for the channel.
 
         **Limits & Controls**
 
@@ -925,6 +936,18 @@ class AiHelpCog(Cog):
                 detail_lines.append(f"- **#{e.id} {e.topic}**{suffix}: {e.content}{by}")
             detail_lines.append("")
         inline = "; ".join(summary_items)
+        page_scope = GLOBAL_SCOPE if scope_norm in ("global", "g") else str(msg.room_id)
+        try:
+            url = await self.service.memory_page_link(page_scope, msg.room_name)
+        except Exception:
+            logger.exception("Couldn't write the AI help memories page")
+            url = None
+        if url is not None:
+            # The page has them all, kept current; chat gets the start of the list.
+            room = BANLIST_INLINE_CHARS - len(url)
+            shown = inline if len(inline) <= room else _cut_items(summary_items, room) + "…"
+            await msg.reply(f"Memories ({len(entries)}): {shown} {url}")
+            return
         if len(inline) <= BANLIST_INLINE_CHARS:
             await msg.reply(f"Memories ({len(entries)}): {inline}")
             return
@@ -1025,15 +1048,11 @@ class AiHelpCog(Cog):
             return False
         return True
 
-    async def _history_scope(self, msg: MessageEvent, user: str | None, all_: bool) -> Scope | None:
-        """Whose conversations to show, in every channel: the caller's own, or (mods only) one user's or everyone's.
+    async def _history_scope(self, msg: MessageEvent, user: str | None, all_: bool) -> Scope:
+        """Whose conversations to show, in every channel: the caller's own, one user's or everyone's.
 
-        Replies and returns None when a non-mod asks for someone else's.
+        Conversations are public (they happened in chat), so anyone can look at anyone's.
         """
-        is_mod = _highest_role(msg.author_roles).level() >= UserRole.MODERATOR.level()
-        if (user or all_) and not is_mod:
-            await msg.reply("Only mods can see other people's !ask conversations.")
-            return None
         if user:
             login = user.lstrip("@").lower()
             if login == msg.author_login.lower():
@@ -1042,6 +1061,16 @@ class AiHelpCog(Cog):
         if all_:
             return Scope()
         return Scope(user_id=str(msg.author_id) if msg.author_id else None, login=msg.author_login)
+
+    def _history_link(self, scope: Scope, start: float, search: str | None) -> str | None:
+        """The `!aisessions` page on the site for this filter, or None without the site (or on an error)."""
+        try:
+            return self.service.history_link(
+                user_id=scope.user_id, login=scope.login, start=start, search=search or "",
+            )
+        except Exception:
+            logger.exception("Couldn't save an !aisessions page")
+            return None
 
     async def _paste_url(self, title: str, markdown: str) -> str | None:
         try:
@@ -1090,8 +1119,8 @@ class AiHelpCog(Cog):
         to read one conversation.
 
         Args:
-            user: Mods only: someone else's conversations.
-            all_: Mods only: everyone's conversations.
+            user: Someone else's conversations.
+            all_: Everyone's conversations.
             since: How far back to go, 1 day by default and at most 7 days: `--since=12h`, `--since=3d`, `--since=2d12h`. A bare number is days.
             search: Only conversations with a line that has this text, e.g. `--search=sailing`.
         """
@@ -1099,8 +1128,6 @@ class AiHelpCog(Cog):
         if not await self._history_checks(msg):
             return
         scope = await self._history_scope(msg, user, all_)
-        if scope is None:
-            return
         since_r = parse_since(since)
         if since_r.error:
             await msg.reply(since_r.error)
@@ -1129,11 +1156,13 @@ class AiHelpCog(Cog):
             # A standalone `!aiaudit` waiting in line: its own session id is its conversation.
             items.append(RunningItem("", job.label, job_status(job, now, estimate), live_link(job.session_id)))
         if chosen:
-            title, markdown = render_paste(
-                chosen, since=since_r, now=now,
-                label=scope_label(scope, msg.author_login), search=search,
-            )
-            url = await self._paste_url(title, markdown) or "couldn't upload the transcript"
+            url = self._history_link(scope, now - since_r.seconds, search)
+            if url is None:
+                title, markdown = render_paste(
+                    chosen, since=since_r, now=now,
+                    label=scope_label(scope, msg.author_login), search=search,
+                )
+                url = await self._paste_url(title, markdown) or "couldn't upload the transcript"
             capped = ", 7 days max" if since_r.clamped else ""
             tail = f"{whose}, {range_label} (UTC{capped}): {url}"
         else:
@@ -1143,7 +1172,8 @@ class AiHelpCog(Cog):
         if running:
             await msg.reply(f"{running} · {tail}")
         else:
-            await msg.reply(tail[:1].upper() + tail[1:])
+            # "Your ..." and "All ...", but a login keeps its case.
+            await msg.reply(tail[:1].upper() + tail[1:] if own or scope.everyone else tail)
 
     @command(name="aisession", aliases=["airead"])
     @parameter("when", greedy=True)
@@ -1153,8 +1183,8 @@ class AiHelpCog(Cog):
         """Read one of your !ask conversations, found by its start time (UTC), with a paste of all of it.
 
         Args:
-            when: `14:32`, `14:32:05`, `Dec 6 22:41`, `12-06 22:41`, or `last` (the default). Mods can add `@user`.
-            all_: Mods only: look through everyone's conversations.
+            when: `14:32`, `14:32:05`, `Dec 6 22:41`, `12-06 22:41`, or `last` (the default). Add `@user` for someone else's.
+            all_: Look through everyone's conversations.
         """
         msg = ctx.message
         if not await self._history_checks(msg):
@@ -1166,8 +1196,6 @@ class AiHelpCog(Cog):
             await msg.reply("Give a start time (UTC) like !aisession 14:32 or !aisession Dec 6 22:41, or nothing for your last one.")
             return
         scope = await self._history_scope(msg, users[0] if users else None, all_)
-        if scope is None:
-            return
         files = await self.service.chat_transcripts.load()
         now = time.time()
         convs = select(build_conversations(files, self.service.live_state()), scope, since_s=MAX_LOOKBACK_S, now=now)
@@ -1187,11 +1215,13 @@ class AiHelpCog(Cog):
             await msg.reply(f"{len(hits)} conversations started at that time: {listed}. {more}.")
             return
         conv = hits[0]
-        title, markdown = render_single(conv, now)
-        url = await self._paste_url(title, markdown) or "couldn't upload the transcript"
+        # The conversation's own page on the site, which follows it while it runs; a paste without the site.
+        url = live_link(conv.key)
+        if url is None:
+            title, markdown = render_single(conv, now)
+            url = await self._paste_url(title, markdown) or "couldn't upload the transcript"
         head = f"{day_label(conv.start)} {clock(conv.start)} UTC · {conv.owner}"
-        link = live_link(conv.key) if conv.running else None
-        suffix = f" · {url}" + (f" · Live: {link}" if link else "")
+        suffix = f" · {'Live: ' if conv.running else ''}{url}"
         if conv.running:
             body = f"{head} · {conversation_status(conv, now, research_estimate(files, now))}"
         else:

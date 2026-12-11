@@ -268,8 +268,15 @@ lock (`ravenfall-site`) and writes its pid to `site.pid` for the watchdog.
 - **Transcripts.** The site reads the `!ask` transcripts (`AI_HELP_TRANSCRIPTS_DIR`)
   from disk. `web/index.py` maps thread id → files across every day folder, re-listing
   only folders whose time changed, every 2 s. `GET /s/<thread_id>` renders the same
-  Markdown as the `!aisession` paste (`render_single`) as HTML (`web/mdlite.py`), so it
-  never shows more than the paste. Only ids matching `^[0-9a-f]{12}$` that are in the
+  lines as the `!aisession` paste (`build_conversations`) as HTML (`web/convo_render.py`).
+  Each run of tool calls opens to its steps, and each subagent (`research`, `audit`,
+  `data`, and their own subagents, which `web/index.py` puts in the same thread) to
+  what it was asked, its steps and its answer, under the `delegate_task` call that
+  started it. A step's arguments and result load when it's opened, from
+  `GET /s/<thread_id>/step/<file_key>/<line>`: `file_key` is a hash of the transcript's
+  file name and `line` the record's line in it; only `tool_call`, `tool_start` and
+  `subagent_complete` records of that thread's own files are served. Anything shaped
+  like a session id is redacted from steps and subagent text. Only ids matching `^[0-9a-f]{12}$` that are in the
   index (or queued in `ai.jobs`) get a page; anything else is a 404 that says
   conversations are kept `AI_HELP_TRANSCRIPT_RETENTION_DAYS` days.
 - **Live updates.** `GET /s/<thread_id>/events` is a server-sent event stream. One
@@ -283,9 +290,28 @@ lock (`ravenfall-site`) and writes its pid to `site.pid` for the watchdog.
   cause bot work or game queries.
 - **Links.** With `SITE_PUBLIC_URL` set, the first message after a code check starts
   ends with ` • Live: rf.borkedcube.moe/s/<thread_id>` (`sessions_hint()`), and
-  `!aisessions` and `!aisession` link running conversations. Without it the old
-  "Follow it with !aisessions" hint is used. The random thread id is what keeps a link
-  private, so thread and session ids appear in public only inside these links.
+  `!aisessions` and `!aisession` link conversations, running or finished. Without it the
+  old "Follow it with !aisessions" hint and the BorkedBin pastes are used. The random
+  thread id is what keeps a link private, so thread and session ids appear in public
+  only inside these links.
+- **Conversation lists.** `!aisessions` saves its filter (user or everyone, start time,
+  search) under a random 16-hex id as `<docs>/history/<id>.json`
+  (`bot/ai_help/history_pages.py`; the same filter within an hour gets the same id) and
+  replies with `rf.borkedcube.moe/h/<id>`. `web/history.py` renders the matching
+  conversations as cards (`web/convo_render.py`, the same lines as `/s/`), grouped by
+  day, at most 300. For a day after the command, `GET /h/<id>/events` streams changes:
+  one `HistoryWatcher` per filter sends the cards that changed and the order of all of
+  them, so new conversations appear at the top. Filters are deleted after 7 days.
+  `static/conv.js` shows times in the viewer's time zone, regroups the days by them, and
+  adds the user, channel and text filters and the "hide bot steps" toggle.
+- **Memories.** `MemoryPages` (`bot/ai_help/memory_pages.py`) writes each scope's
+  memories (a channel's, or the global ones) as `<docs>/memories/<id>.json` whenever
+  `MemoryStore` changes them (`on_change`, debounced). The id map, `ids.json`, is never
+  served. `!aimemories` replies with `rf.borkedcube.moe/m/<id>`; `web/memories.py` reads
+  the file on each request, so the page is current on reload and stays up while the bot
+  is down. Expired memories are left out.
+- **Static files** are cached for an hour, so `web/pages.py` adds each file's
+  modification time to its link (`?v=`) and a deploy takes effect on the next load.
 - **Command list.** With `SITE_PUBLIC_URL` set, `!help` links `rf.borkedcube.moe/help`
   (`/help/all` with `-a`) instead of uploading a paste, and `!help <command>` ends with
   that command's anchor (`/help#stock`) when the reply has room. `HelpCog.publish_site_help()`

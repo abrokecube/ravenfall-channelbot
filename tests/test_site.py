@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import html
 import json
 import tempfile
 import time
@@ -18,7 +19,6 @@ from async_case import AsyncTestCase
 from bot.ai_help.chat_transcript import build_conversations, parse_session_file, render_single
 from bot.sitepush import SitePublisher
 from tests.test_channel_bugfixes import set_env
-from web import mdlite
 from web.app import Limits, Site, SiteConfig
 from web.index import TranscriptIndex
 from web import push as web_push
@@ -71,21 +71,6 @@ def footer(started: datetime, seconds: float) -> dict:
             "final_reply": "done"}
 
 
-class MdLite(unittest.TestCase):
-    def test_subset(self):
-        md = "# T\\_x\n\n### 14:32 · al\\*ice\n\n- `14:32:05` **bob:** see <https://a.b/c?d=1&e=2> <script>\n"
-        out = mdlite.to_html(md)
-        self.assertIn("<h1>T_x</h1>", out)
-        self.assertIn("<h3>14:32 · al*ice</h3>", out)
-        self.assertIn("<code>14:32:05</code> <strong>bob:</strong>", out)
-        self.assertIn('<a href="https://a.b/c?d=1&amp;e=2"', out)
-        self.assertIn("&lt;script&gt;", out)
-        self.assertNotIn("<script>", out)
-
-    def test_only_http_links(self):
-        self.assertNotIn("<a", mdlite.inline("<javascript:alert(1)>"))
-
-
 class Index(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -103,7 +88,7 @@ class Index(unittest.TestCase):
         self.t.write("data", "dddddddddddd", START, {"question": "d", "parent_session_id": ASK2}, [])
         index = TranscriptIndex(self.tmp.name)
         self.assertTrue(index.refresh())
-        self.assertEqual(len(index.files_for(ASK)), 3)
+        self.assertEqual(len(index.files_for(ASK)), 4)
         self.assertEqual(len(index.files_for(AUDIT)), 1)
         self.assertFalse(index.known(ASK2), "a later turn's session id isn't a link")
         self.assertFalse(index.refresh(), "nothing changed")
@@ -204,10 +189,18 @@ class Pages(SiteCase):
         resp = await self.client.get("/s/" + ASK)
         page = await resp.text()
         conv = build_conversations([parse_session_file(path)])[0]
-        _title, markdown = render_single(conv, time.time())
-        for block in mdlite.blocks(markdown):
-            if block.tag in ("h1", "li"):
-                self.assertIn(block.html, page)
+        title, _markdown = render_single(conv, time.time())
+        self.assertIn(html.escape(title), page)
+        # The same lines as the paste, in order, and nothing else.
+        body = page.split('id="conv-lines">')[1].split("\n</ol>")[0]
+        self.assertEqual(body.count('<li class="msg'), len(conv.lines))
+        pos = 0
+        for line in conv.lines:
+            text = html.escape(line.text.split(" https://")[0], quote=False)
+            found = body.find(text, pos)
+            self.assertGreaterEqual(found, 0, text)
+            pos = found
+        self.assertIn('<a href="https://example.com/x"', page)
         self.assertNotIn("hidden-value", page)
         self.assertNotIn("private-result", page)
         self.assertNotIn("<b>", page.split("<body>")[1])

@@ -13,6 +13,10 @@ and are rendered by `web/doc_render.py`. Their widgets are served at
 `/d/<doc_id>/w/<widget_id>` with a CSP `sandbox` and are framed with
 `sandbox="allow-scripts"`, so a widget's script never runs with the site's origin.
 
+`!aisessions` pages (saved filters, kept live for a day) are at `/h/<id>`
+(`web/history.py`), and `!aimemories` pages at `/m/<id>` (`web/memories.py`),
+both from files the bot writes in the documents folder.
+
 The bot's command list (`!help`) is at `/help` and `/help/all`, from the
 `help.json` the bot saves (`bot/helppage.py`) and `web/help_render.py`.
 
@@ -36,6 +40,8 @@ from typing import Any, Callable
 from aiohttp import web
 
 from bot.ai_help.doc_store import DOC_ID_RE, WIDGET_ID_RE, DocumentStore, PublishedDocument
+from bot.ai_help.history_pages import HistoryStore
+from bot.ai_help.memory_pages import MemoryPages
 from bot.helppage import help_stamp, load_help
 from web.conversations import (
     KEEPALIVE_S,
@@ -52,10 +58,15 @@ from web.doc_render import (
     render_document,
     render_widget,
 )
+from web.convo_render import FILE_KEY_RE, Linker, file_key, read_step, step_detail_html
+from web.history import build_history, history_not_found_page, history_page, history_watcher
+from web.history import state_event as history_state_event
+from web.memories import memories_not_found_page, memories_page
 from web.help_render import HELP_RENDER_VERSION, help_missing_page, help_page
 from web.index import THREAD_ID_RE, TranscriptIndex
 from web.players import DEFAULT_RANGE, HISTORY_RANGES, PlayerHub, players_not_found_page, players_page
 from web.push import PushStore
+from web.pages import page as _page
 
 logger = logging.getLogger(__name__)
 
@@ -222,38 +233,6 @@ class Limits:
 # Pages
 
 
-def _page(title: str, body: str, *, top_left: str, top_right: str = "", script: bool = False) -> str:
-    t = html.escape(title)
-    js = '\n    <script src="/static/live.js" defer></script>' if script else ""
-    return f"""<!DOCTYPE html>
-<html lang="en">
-
-<head>
-    <meta charset="UTF-8">
-    <meta name="robots" content="noindex,noarchive,nofollow">
-    <meta name="referrer" content="no-referrer">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <meta name="color-scheme" content="dark light">
-    <title>{t}</title>
-    <link rel="icon" href="/favicon.ico">
-    <link rel="stylesheet" href="/static/theme.css">
-    <link rel="stylesheet" href="/static/site.css">{js}
-</head>
-
-<body>
-    <div class="top-bar-hover">
-        <div class="top-bar single-line">
-            <div class="left item-title-wrap">{top_left}</div>
-            <div class="right">{top_right}</div>
-        </div>
-    </div>
-{body}
-</body>
-
-</html>
-"""
-
-
 def not_found_page(retention_days: int) -> str:
     body = f"""    <main class="simple-page">
         <h1>¯\\_(ツ)_/¯</h1>
@@ -290,11 +269,12 @@ def conversation_page(thread_id: str, view: View) -> str:
         <h1 id="conv-title">{html.escape(view.title)}</h1>
         <p class="live-status" id="live-status" data-state="{state}"{'' if status else ' hidden'}>{status}</p>
         {view.body_html()}
-        <p class="muted page-note">Times are UTC.</p>
+        <p class="muted page-note" id="time-note">Times are UTC.</p>
     </main>"""
     top_left = f'<span class="item-title" id="bar-title" title="{html.escape(view.title)}">{html.escape(view.title)}</span>'
     top_right = f'<span class="info live-badge" id="live-badge" data-state="{state}">{label}</span>'
-    return _page(view.title, body, top_left=top_left, top_right=top_right, script=view.following)
+    return _page(view.title, body, top_left=top_left, top_right=top_right,
+                 scripts=("conv.js", "live.js") if view.following else ("conv.js",))
 
 
 # The app
@@ -312,6 +292,11 @@ class Site:
         self.players = PlayerHub(store, set_demand)
         self.renders = RenderCache()
         self.docs = DocumentStore(config.docs_dir) if config.docs_dir else None
+        self.history = HistoryStore(Path(config.docs_dir) / "history") if config.docs_dir else None
+        self.memory_pages = MemoryPages(Path(config.docs_dir) / "memories") if config.docs_dir else None
+        self.site_host = config.public_url.split("://", 1)[-1].strip("/").lower() if config.public_url else ""
+        self._doc_titles: OrderedDict[str, tuple[tuple[int, int], str | None]] = OrderedDict()
+        self.hub.linker = self.linker()
         self.doc_renders = DocRenderCache()
         # show_all -> (file stamp, page, etag): the help file changes only when the bot's commands do.
         self._help_renders: dict[bool, tuple[tuple[int, int], str, str]] = {}
@@ -325,9 +310,13 @@ class Site:
         app.router.add_get("/", self.home)
         app.router.add_get("/s/{thread_id}", self.conversation)
         app.router.add_get("/s/{thread_id}/events", self.events)
+        app.router.add_get("/s/{thread_id}/step/{file_key}/{line}", self.step)
         app.router.add_get("/d/{doc_id}", self.document)
         app.router.add_get("/d/{doc_id}/raw", self.document_raw)
         app.router.add_get("/d/{doc_id}/w/{widget_id}", self.widget)
+        app.router.add_get("/h/{page_id}", self.history_page)
+        app.router.add_get("/h/{page_id}/events", self.history_events)
+        app.router.add_get("/m/{page_id}", self.memories)
         app.router.add_get("/help", self.help)
         app.router.add_get("/help/all", self.help_all)
         app.router.add_get("/p/{town}", self.player_list)
@@ -462,6 +451,94 @@ class Site:
         return web.Response(text=render_widget(widget, static_origin=origin), content_type="text/html",
                             headers=headers)
 
+    # Conversation lists and memories
+
+    def doc_title(self, doc_id: str) -> str | None:
+        """A published document's title, for links to it in chat lines (thread-safe enough: a cache miss reloads)."""
+        store = self.docs
+        if store is None:
+            return None
+        stamp = store.stamp(doc_id)
+        if stamp is None:
+            return None
+        hit = self._doc_titles.get(doc_id)
+        if hit is not None and hit[0] == stamp:
+            return hit[1]
+        doc = store.load(doc_id)
+        title = doc.title if doc is not None and doc.title else None
+        self._doc_titles[doc_id] = (stamp, title)
+        while len(self._doc_titles) > DOC_CACHE_SIZE:
+            self._doc_titles.popitem(last=False)
+        return title
+
+    def linker(self, highlight: str = "") -> Linker:
+        return Linker(self.site_host, self.doc_title, highlight)
+
+    def _history_query(self, request: web.Request):
+        store = self.history
+        return store.load(request.match_info.get("page_id", "")) if store is not None else None
+
+    async def history_page(self, request: web.Request) -> web.Response:
+        """`/h/<id>`: an `!aisessions` page."""
+        query = await asyncio.to_thread(self._history_query, request)
+        if query is None:
+            return web.Response(status=404, text=history_not_found_page(), content_type="text/html")
+        view = await asyncio.to_thread(
+            build_history, query, self.index, self.hub.parse_cache, self.store, linker=self.linker(query.search),
+        )
+        return web.Response(text=history_page(query.id, view), content_type="text/html")
+
+    async def history_events(self, request: web.Request) -> web.StreamResponse:
+        """`/h/<id>/events`: SSE while the page follows new conversations."""
+        query = await asyncio.to_thread(self._history_query, request)
+        if query is None:
+            return web.Response(status=404, text="Not found")
+        ip = client_ip(request)
+        if not self.limits.open_sse(ip):
+            return web.Response(status=429, text="Too many live connections", headers={"Retry-After": "30"})
+        resp = web.StreamResponse(headers={
+            "Content-Type": "text/event-stream",
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",
+        })
+        watcher = history_watcher(self.hub, query, self.linker(query.search))
+        q = None
+        try:
+            await resp.prepare(request)
+            await resp.write(f"retry: {SSE_RETRY_MS}\n\n".encode())
+            q, view = await watcher.subscribe()
+            if view is None:
+                await _send(resp, "gone", {})
+                return resp
+            await _send(resp, *history_state_event(view))
+            if not view.following:
+                await _send(resp, "done", {})
+                return resp
+            while True:
+                try:
+                    event = await asyncio.wait_for(q.get(), self.keepalive_s)
+                except asyncio.TimeoutError:
+                    await resp.write(b": keepalive\n\n")
+                    continue
+                if event is None:
+                    return resp
+                await _send(resp, *event)
+        except (ConnectionError, asyncio.CancelledError):
+            return resp
+        finally:
+            if q is not None:
+                watcher.unsubscribe(q)
+            self.limits.close_sse(ip)
+
+    async def memories(self, request: web.Request) -> web.Response:
+        """`/m/<id>`: a channel's (or the global) bot memories, current as of the request."""
+        pages = self.memory_pages
+        page_id = request.match_info.get("page_id", "")
+        page = await asyncio.to_thread(pages.load, page_id) if pages is not None else None
+        if page is None:
+            return web.Response(status=404, text=memories_not_found_page(), content_type="text/html")
+        return web.Response(text=memories_page(page), content_type="text/html")
+
     # The command list
 
     async def help_render(self, show_all: bool) -> tuple[str, str] | None:
@@ -591,7 +668,8 @@ class Site:
         cached = self.renders.get(thread_id, self.index, self.hub.parse_cache)
         if cached is not None:
             return cached
-        view = await asyncio.to_thread(build_view, thread_id, self.index, self.hub.parse_cache, self.store)
+        view = await asyncio.to_thread(build_view, thread_id, self.index, self.hub.parse_cache, self.store,
+                                       linker=self.hub.linker)
         if not view.found:
             return None
         self.renders.put(thread_id, view)
@@ -603,6 +681,22 @@ class Site:
         if view is None:
             return self._not_found()
         return web.Response(text=conversation_page(thread_id, view), content_type="text/html")
+
+    async def step(self, request: web.Request) -> web.Response:
+        """One tool call's arguments and result, loaded when a viewer opens the step."""
+        thread_id = self._thread_id(request)
+        key = request.match_info.get("file_key", "")
+        number = request.match_info.get("line", "")
+        if thread_id is None or not FILE_KEY_RE.match(key) or not number.isdigit() or len(number) > 7:
+            return web.Response(status=404, text="Not found")
+        path = next((p for p in self.index.files_for(thread_id) if file_key(p) == key), None)
+        record = await asyncio.to_thread(read_step, path, int(number)) if path else None
+        if record is None:
+            return web.Response(status=404, text="Not found")
+        # A finished call never changes; a running one does.
+        cache = "no-store" if record.get("kind") == "tool_start" else "private, max-age=3600"
+        return web.Response(text=step_detail_html(record), content_type="text/html",
+                            headers={"Cache-Control": cache})
 
     async def events(self, request: web.Request) -> web.StreamResponse:
         thread_id = self._thread_id(request)

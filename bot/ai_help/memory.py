@@ -269,6 +269,15 @@ class MemoryStore:
     ):
         self._session_factory = session_factory or get_async_session
         self._clock = clock or (lambda: datetime.now(UTC))
+        # Called after a memory is saved, updated, deleted or pruned (the site's memory pages).
+        self.on_change: Callable[[], None] | None = None
+
+    def _changed(self) -> None:
+        if self.on_change is not None:
+            try:
+                self.on_change()
+            except Exception:
+                logger.warning("Memory change listener failed", exc_info=True)
 
     def _now(self) -> datetime:
         now = self._clock()
@@ -285,7 +294,10 @@ class MemoryStore:
         """Delete all expired memories from the database."""
         now_naive = _to_naive_utc(self._now())
         async with self._session_factory() as session:
-            return await prune_expired_ai_help_memories(session, now_naive)
+            removed = await prune_expired_ai_help_memories(session, now_naive)
+        if removed:
+            self._changed()
+        return removed
 
     async def list_for_channel(
         self,
@@ -417,7 +429,9 @@ class MemoryStore:
                 now_utc=now_naive,
                 expires_at=exp_naive,
             )
-            return MemoryEntry.from_row(row)
+            entry = MemoryEntry.from_row(row)
+        self._changed()
+        return entry
 
     async def update(
         self,
@@ -480,7 +494,9 @@ class MemoryStore:
             row.updated_by = actor
             row.updated_at = now_naive
             await session.flush()
-            return MemoryEntry.from_row(row)
+            entry = MemoryEntry.from_row(row)
+        self._changed()
+        return entry
 
     async def delete(self, memory_id: int, *, allowed_scopes: set[str] | None = None) -> bool:
         """Delete a memory by id. Returns False if not found."""
@@ -496,7 +512,10 @@ class MemoryStore:
                 return False
             if allowed_scopes is not None and row.scope not in allowed_scopes:
                 raise MemoryError(f"You cannot delete memory #{mid} from here")
-            return await delete_ai_help_memory(session, mid)
+            deleted = await delete_ai_help_memory(session, mid)
+        if deleted:
+            self._changed()
+        return deleted
 
 
 def make_memory_read_tools(store: MemoryStore, channel_id: str) -> list[Tool]:

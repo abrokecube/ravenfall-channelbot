@@ -67,6 +67,7 @@ class TranscriptIndex:
         self._unread: dict[str, set[str]] = {}
         self._threads: dict[str, tuple[str, ...]] = {}
         self._session_thread: dict[str, str] = {}
+        self._day_threads: dict[str, frozenset[str]] = {}
         self.generation = 0
 
     def files_for(self, thread_id: str) -> tuple[str, ...]:
@@ -76,6 +77,11 @@ class TranscriptIndex:
     def thread_of_session(self, session_id: str) -> str | None:
         with self._lock:
             return self._session_thread.get(session_id)
+
+    def threads_since(self, day: str) -> set[str]:
+        """Every conversation with a file in a day folder from `day` (`YYYY-MM-DD`) on."""
+        with self._lock:
+            return {t for d, threads in self._day_threads.items() if d >= day for t in threads}
 
     def known(self, thread_id: str) -> bool:
         with self._lock:
@@ -154,6 +160,7 @@ class TranscriptIndex:
 
     def _rebuild(self) -> None:
         infos = [info for files in self._day_files.values() for info in files.values()]
+        day_of = {info.path: day for day, files in self._day_files.items() for info in files.values()}
         session_thread: dict[str, str] = {}
         for info in infos:
             if info.trigger == "ask":
@@ -161,17 +168,31 @@ class TranscriptIndex:
         threads: dict[str, list[str]] = {}
         for info in infos:
             if info.trigger == "ask":
-                thread = session_thread[info.session_id]
-            elif info.parent_session_id:
-                thread = session_thread.get(info.parent_session_id)
-                if thread is None:
-                    continue  # Its `!ask` is gone
+                threads.setdefault(session_thread[info.session_id], []).append(info.path)
+        # Subagents join their parent's thread; a subagent's own subagents (an audit a code
+        # check started) wait until their parent has one. Standalone ones are their own thread.
+        pending = sorted((info for info in infos if info.trigger != "ask"), key=lambda info: info.path)
+        while pending:
+            rest = []
+            for info in pending:
+                if info.parent_session_id:
+                    thread = session_thread.get(info.parent_session_id)
+                    if thread is None:
+                        rest.append(info)
+                        continue
+                else:
+                    thread = info.session_id
                 session_thread[info.session_id] = thread
-            else:
-                thread = info.session_id
-                session_thread[info.session_id] = thread
-            threads.setdefault(thread, []).append(info.path)
+                threads.setdefault(thread, []).append(info.path)
+            if len(rest) == len(pending):
+                break  # The rest's `!ask` is gone
+            pending = rest
+        day_threads: dict[str, set[str]] = {}
+        for thread, paths in threads.items():
+            for path in paths:
+                day_threads.setdefault(day_of[path], set()).add(thread)
         with self._lock:
+            self._day_threads = {d: frozenset(t) for d, t in day_threads.items()}
             self._threads = {k: tuple(sorted(v)) for k, v in threads.items()}
             self._session_thread = session_thread
             self.generation += 1

@@ -1,0 +1,437 @@
+"""Conversations as HTML, for `/s/<thread_id>` and the `!aisessions` pages at `/h/<id>`.
+
+Both pages show a conversation the same way, built straight from the
+`Conversation` the `!aisession` paste is made from, so they never show more than
+the paste: the same lines, the same redaction, the same tool descriptions
+(`render_single`). The bot's `[AI] ` prefix is left off, since its lines are
+labelled.
+
+Each line keeps its UTC time in a `<time datetime>`; `conv.js` shows it in the
+viewer's time zone. All text is HTML-escaped. Only http(s) URLs, and the site's
+own bare chat links (`rf.borkedcube.moe/d/…`, Twitch links bare domains), become
+links. A link to a published document shows its title when `doc_title` knows it.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import html
+import json
+import re
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Callable, Iterable
+
+from bot.ai_help.chat_transcript import (
+    SKIPPED_TOOLS,
+    THREAD_ID_RE,
+    ChatLine,
+    Conversation,
+    SessionFile,
+    ToolCall,
+    _plain,
+    channel_tag,
+    describe_run,
+    span_text,
+)
+
+DocTitle = Callable[[str], "str | None"]
+
+_SESSION_ID_RE = re.compile(r"(?<![0-9A-Za-z])[0-9a-f]{12}(?![0-9A-Za-z])")
+FILE_KEY_RE = re.compile(r"^[0-9a-f]{10}$")
+# Subagents inside subagents, at most this deep.
+MAX_DEPTH = 4
+MAX_DETAIL_CHARS = 20_000
+
+_URL_RE = re.compile(r"https?://\S+")
+_DOC_PATH_RE = re.compile(r"/d/([0-9a-f]{16})/?$")
+_TRAILING = ").,;:!?'\""
+OUTCOME_CLASSES = {
+    "answered": "ok", "running": "live", "parked": "ok", "stopped": "bad", "no reply": "bad",
+    "error": "bad", "failed": "bad", "cancelled": "bad",
+}
+
+
+def _iso(ts: float) -> str:
+    return datetime.fromtimestamp(ts, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def time_html(ts: float, *, fmt: str = "time") -> str:
+    """A `<time>` with its UTC text; `conv.js` rewrites it in local time.
+
+    Args:
+        ts: Epoch seconds.
+        fmt: `time` (`14:32:05`), `short` (`14:32`), `day` (`Dec 6 14:32`) or `date` (`Sunday, Dec 6`).
+    """
+    dt = datetime.fromtimestamp(ts, UTC)
+    if fmt == "time":
+        text = dt.strftime("%H:%M:%S")
+    elif fmt == "short":
+        text = dt.strftime("%H:%M")
+    elif fmt == "day":
+        text = f"{dt.strftime('%b')} {dt.day} {dt.strftime('%H:%M')}"
+    else:
+        text = f"{dt.strftime('%A, %b')} {dt.day}"
+    return (f'<time datetime="{_iso(ts)}" data-fmt="{fmt}" title="{_iso(ts).replace("T", " ")[:-1]} UTC">'
+            f"{text}</time>")
+
+
+class Linker:
+    """Turns a chat line's text into escaped HTML with links, and marks search matches.
+
+    Args:
+        site_host: The site's host (`rf.borkedcube.moe`), whose bare links become links; empty for none.
+        doc_title: A published document's title by its id, or None.
+        highlight: Text to mark (case-insensitive); empty for none.
+    """
+
+    def __init__(self, site_host: str = "", doc_title: DocTitle | None = None, highlight: str = ""):
+        self.site_host = site_host.lower()
+        self.doc_title = doc_title
+        self.highlight = " ".join(highlight.split())
+        parts = [r"https?://\S+"]
+        if self.site_host:
+            parts.append(re.escape(self.site_host) + r"/[A-Za-z0-9_./?=&#%-]+")
+        self._link_re = re.compile("|".join(parts), re.IGNORECASE)
+        self._mark_re = re.compile(re.escape(self.highlight), re.IGNORECASE) if self.highlight else None
+
+    def text(self, raw: str) -> str:
+        """Escaped, with matches in `<mark>`."""
+        if self._mark_re is None:
+            return html.escape(raw, quote=False)
+        out: list[str] = []
+        pos = 0
+        for m in self._mark_re.finditer(raw):
+            out.append(html.escape(raw[pos:m.start()], quote=False))
+            out.append(f"<mark>{html.escape(m.group(0), quote=False)}</mark>")
+            pos = m.end()
+        out.append(html.escape(raw[pos:], quote=False))
+        return "".join(out)
+
+    def link(self, target: str) -> str:
+        href = target if target.lower().startswith(("http://", "https://")) else f"https://{target}"
+        attrs = 'rel="nofollow noopener noreferrer" target="_blank"'
+        m = _DOC_PATH_RE.search(href.split("?", 1)[0].split("#", 1)[0])
+        own = self.site_host and href.lower().split("://", 1)[1].startswith(self.site_host + "/")
+        if m is not None and own and self.doc_title is not None:
+            title = self.doc_title(m.group(1))
+            if title:
+                return (f'<a class="doc-link" href="{html.escape(href)}" {attrs}>'
+                        f'<span class="doc-icon" aria-hidden="true">▤</span>{html.escape(title, quote=False)}</a>')
+        return f'<a href="{html.escape(href)}" {attrs}>{html.escape(target, quote=False)}</a>'
+
+    def line(self, raw: str) -> str:
+        clean = _plain(raw)
+        out: list[str] = []
+        pos = 0
+        for m in self._link_re.finditer(clean):
+            target = m.group(0).rstrip(_TRAILING)
+            if not target:
+                continue
+            out.append(self.text(clean[pos:m.start()]))
+            out.append(self.link(target))
+            pos = m.start() + len(target)
+        out.append(self.text(clean[pos:]))
+        return "".join(out)
+
+
+def outcome_html(outcome: str) -> str:
+    cls = OUTCOME_CLASSES.get(outcome, "muted")
+    return f'<span class="outcome outcome-{cls}">{html.escape(outcome)}</span>'
+
+
+def heading_html(conv: Conversation, now: float, *, link: str | None = None) -> str:
+    """The conversation's header: start time (a link to its page when given), who, channels, length, outcome."""
+    span = (now - conv.start) if conv.running else (conv.last - conv.start)
+    when = time_html(conv.start, fmt="day")
+    if link:
+        when = f'<a class="conv-link" href="{html.escape(link)}">{when}</a>'
+    chips = "".join(
+        f'<span class="chip" data-channel="{html.escape(c.lstrip("#").lower())}">{html.escape(channel_tag(c))}</span>'
+        for c in conv.channels
+    )
+    who = html.escape(conv.owner or "someone")
+    return (
+        f'<span class="conv-when">{when}</span> <span class="conv-who">{who}</span>'
+        f'{" " + chips if chips else ""} <span class="conv-meta">{span_text(span)}</span> {outcome_html(conv.outcome)}'
+    )
+
+
+def redact(text: str) -> str:
+    """`text` without anything shaped like a session or thread id (12 hex digits)."""
+    return _SESSION_ID_RE.sub("…", text)
+
+
+def file_key(path: str) -> str:
+    """A transcript's key in step links: a hash of its file name, so no session id shows."""
+    return hashlib.sha1(Path(path).name.encode("utf-8")).hexdigest()[:10]
+
+
+class Steps:
+    """A conversation's sessions as a tree, for listing tool calls and the subagents they started.
+
+    A subagent hangs under the `delegate_task` call that started it (same session,
+    same `task_id`), or under the last call its parent made before it started.
+
+    Args:
+        conv: The conversation.
+        base: `/s/<thread_id>`, where a step's arguments and result load from; None for no loading.
+    """
+
+    def __init__(self, conv: Conversation, base: str | None):
+        self.conv = conv
+        self.base = base
+        files = [*conv.sessions, *conv.children]
+        self.files = {f.session_id: f for f in files}
+        self.starts = {f.session_id: f.started for f in files}
+        self._kids: dict[str, list[SessionFile]] = {}
+        for f in sorted(conv.children, key=lambda f: f.started):
+            if f.parent_session_id:
+                self._kids.setdefault(f.parent_session_id, []).append(f)
+        self._attached: dict[str, dict[int, list[SessionFile]]] = {}
+
+    def calls_of(self, f: SessionFile) -> list[ToolCall]:
+        return sorted((c for c in f.calls if c.tool not in SKIPPED_TOOLS), key=lambda c: c.start)
+
+    def children_of(self, call: ToolCall) -> list[SessionFile]:
+        attached = self._attached.get(call.origin)
+        if attached is None:
+            attached = self._attach(call.origin)
+            self._attached[call.origin] = attached
+        return attached.get(call.line, [])
+
+    def _attach(self, session_id: str) -> dict[int, list[SessionFile]]:
+        parent = self.files.get(session_id)
+        kids = self._kids.get(session_id, [])
+        out: dict[int, list[SessionFile]] = {}
+        if parent is None or not kids:
+            return out
+        calls = self.calls_of(parent)
+        for kid in kids:
+            call = next((c for c in calls if c.tool == "delegate_task" and kid.task_id and c.task_id == kid.task_id),
+                        None)
+            if call is None:
+                earlier = [c for c in calls if c.start <= kid.started]
+                call = earlier[-1] if earlier else (calls[0] if calls else None)
+            if call is not None:
+                out.setdefault(call.line, []).append(kid)
+        return out
+
+    def src(self, call: ToolCall) -> str | None:
+        f = self.files.get(call.origin)
+        if self.base is None or f is None or call.line < 0:
+            return None
+        return f"{self.base}/step/{file_key(f.path)}/{call.line}"
+
+    def title_of(self, f: SessionFile) -> str:
+        parent = self.files.get(f.parent_session_id or "")
+        if parent is not None and f.task_id and parent.task_titles.get(f.task_id):
+            return parent.task_titles[f.task_id]
+        return f.title
+
+
+AGENT_LABELS = {"research": "Code check", "audit": "Audit", "data": "Live-data lookup"}
+
+
+def _seconds(value: float) -> str:
+    return f"{value:.1f}s" if value < 10 else span_text(value)
+
+
+def step_html(call: ToolCall, steps: Steps, linker: Linker, depth: int = 0) -> str:
+    """One tool call: its description, and (when it can load them) its arguments and result on opening."""
+    f = steps.files.get(call.origin)
+    titles = f.task_titles if f is not None else {}
+    desc = linker.text(describe_run([call], titles, steps.starts))
+    meta = [f'<code class="tool-name">{html.escape(call.tool)}</code>']
+    if call.duration is not None and not call.running:
+        meta.append(_seconds(call.duration))
+    summary = (f'{time_html(call.start)} <span class="step-text">{desc}</span> '
+               f'<span class="step-meta">{" · ".join(meta)}</span>')
+    cls = "step" + (" step-failed" if call.failed else "") + (" step-running" if call.running else "")
+    src = steps.src(call)
+    if src is not None and f is not None:
+        key = f"s-{file_key(f.path)}-{call.line}"
+        body = (f'<details class="step-details" data-k="{key}" data-src="{html.escape(src)}"><summary>{summary}</summary>'
+                f'<div class="step-body"></div></details>')
+    else:
+        body = f'<div class="step-summary">{summary}</div>'
+    kids = "".join(child_html(kid, steps, linker, depth + 1) for kid in steps.children_of(call))
+    return f'<li class="{cls}">{body}{kids}</li>'
+
+
+def child_html(f: SessionFile, steps: Steps, linker: Linker, depth: int) -> str:
+    """A subagent's session: what it was asked, every step it took (and its own subagents), and its answer."""
+    label = AGENT_LABELS.get(f.trigger, "Subagent")
+    title = steps.title_of(f)
+    calls = steps.calls_of(f)
+    if f.finished is None:
+        state = "running" if steps.conv.running else "stopped"
+    else:
+        state = f.outcome or "done"
+    meta = [f"{len(calls)} step{'s' if len(calls) != 1 else ''}"]
+    if f.duration_s is not None:
+        meta.append(span_text(f.duration_s))
+    key = f"c-{file_key(f.path)}"
+    head = (f'<span class="child-kind">{html.escape(label)}</span>'
+            f'{" " + linker.text(chr(34) + _plain(title) + chr(34)) if title else ""} '
+            f'<span class="step-meta">{" · ".join(meta)}</span> {outcome_html(state)}')
+    task = ""
+    if f.question:
+        task = (f'<details class="child-task" data-k="t-{file_key(f.path)}"><summary>What it was asked</summary>'
+                f'<div class="child-text">{linker.text(redact(f.question))}</div></details>')
+    items = "".join(step_html(c, steps, linker, depth) for c in calls) if depth < MAX_DEPTH else ""
+    answer = ""
+    if f.final_reply:
+        answer = (f'<div class="child-answer"><span class="msg-who">answer</span> '
+                  f'<span class="child-text">{linker.line(redact(f.final_reply))}</span></div>')
+    return (f'<details class="child" data-k="{key}"><summary>{head}</summary><div class="child-body">'
+            f'{task}{f"<ol class={chr(34)}steps{chr(34)}>{items}</ol>" if items else ""}{answer}</div></details>')
+
+
+def run_html(line: ChatLine, steps: Steps, linker: Linker) -> str:
+    """A run of tool calls: its one-sentence description, opening to every call."""
+    icon = '<span class="tools-icon" aria-hidden="true">⚙</span> '
+    text = linker.text(_plain(line.text))
+    if not line.calls:
+        return f'{icon}{text}'
+    first = line.calls[0]
+    f = steps.files.get(first.origin)
+    key = f"r-{file_key(f.path) if f is not None else 'x'}-{first.line}"
+    n = len(line.calls)
+    kids = sum(len(steps.children_of(c)) for c in line.calls)
+    count = f"{n} step{'s' if n != 1 else ''}" + (f", {kids} subagent{'s' if kids != 1 else ''}" if kids else "")
+    items = "".join(step_html(c, steps, linker) for c in line.calls)
+    return (f'<details class="run" data-k="{key}"><summary>{icon}{text} <span class="step-meta">· {count}</span>'
+            f'</summary><ol class="steps">{items}</ol></details>')
+
+
+STEP_KINDS = frozenset({"tool_call", "tool_start", "subagent_complete"})
+MAX_STEP_LINE_BYTES = 4 * 1024 * 1024
+
+
+def read_step(path: str, number: int) -> dict[str, Any] | None:
+    """Record `number` (0-based line) of a transcript, if it's a tool call; None otherwise."""
+    try:
+        with open(path, "rb") as f:
+            for i, raw in enumerate(f):
+                if i == number:
+                    if len(raw) > MAX_STEP_LINE_BYTES or not raw.endswith(b"\n"):
+                        return None
+                    record = json.loads(raw)
+                    break
+            else:
+                return None
+    except (OSError, ValueError):
+        return None
+    return record if isinstance(record, dict) and record.get("kind") in STEP_KINDS else None
+
+
+def step_detail_html(record: dict[str, Any]) -> str:
+    """A step's arguments and result, from its transcript record (loaded when the step is opened)."""
+    parts: list[str] = []
+    if record.get("kind") == "subagent_complete":
+        state = str(record.get("state") or "")
+        summary = str(record.get("summary") or "")
+        parts.append(_block("state", state or "finished", "step-args"))
+        if summary:
+            parts.append(_block("summary", summary, "step-result"))
+        return "".join(parts)
+    args = record.get("arguments")
+    if args not in (None, {}, ""):
+        parts.append(_block("arguments", _pretty(args), "step-args"))
+    if record.get("kind") == "tool_start":
+        parts.append('<p class="muted">Still running.</p>')
+    else:
+        error = record.get("error")
+        if error:
+            parts.append(_block("error", _pretty(error), "step-error"))
+        result = record.get("result")
+        if result not in (None, ""):
+            parts.append(_block("result", _pretty(result), "step-result"))
+        if not error and result in (None, ""):
+            parts.append('<p class="muted">No result.</p>')
+    return "".join(parts)
+
+
+def _pretty(value: Any) -> str:
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return value
+    if isinstance(value, str):
+        return value
+    return json.dumps(value, ensure_ascii=False, indent=1, default=str)
+
+
+def _block(label: str, text: str, cls: str) -> str:
+    text = redact(text)
+    if len(text) > MAX_DETAIL_CHARS:
+        text = text[:MAX_DETAIL_CHARS] + f"\n… ({len(text) - MAX_DETAIL_CHARS:,} more characters)"
+    return f'<div class="{cls}"><span class="step-label">{label}</span><pre>{html.escape(text, quote=False)}</pre></div>'
+
+
+def line_html(conv: Conversation, line: ChatLine, linker: Linker, steps: Steps | None = None) -> str:
+    """One `<li>` of a conversation."""
+    stamp = time_html(line.at)
+    where = ""
+    if conv.spans_channels and line.role != "tools" and line.channel:
+        where = f' <span class="chip chip-small">{html.escape(channel_tag(line.channel))}</span>'
+    if line.role == "tools":
+        steps = steps or Steps(conv, page_link(conv))
+        return (f'<li class="msg msg-tools"><span class="msg-time">{stamp}</span>'
+                f'<span class="msg-body">{run_html(line, steps, linker)}</span></li>')
+    if line.role == "bot":
+        who, cls = "bot", "msg-bot"
+    elif line.role == "follow_up":
+        who, cls = line.who or "someone", "msg-follow"
+    else:
+        who, cls = line.who or "someone", "msg-ask"
+    tag = ' <span class="muted">(follow-up)</span>' if line.role == "follow_up" else ""
+    return (f'<li class="msg {cls}"><span class="msg-time">{stamp}</span>'
+            f'<span class="msg-body"><span class="msg-who">{html.escape(who)}</span>{tag}{where} '
+            f'<span class="msg-text">{linker.line(line.text)}</span></span></li>')
+
+
+def lines_html(conv: Conversation, linker: Linker) -> list[str]:
+    steps = Steps(conv, page_link(conv))
+    return [line_html(conv, line, linker, steps) for line in conv.lines]
+
+
+def page_link(conv: Conversation, base: str = "") -> str | None:
+    """`<base>/s/<thread_id>`, or None for a conversation without a real thread id."""
+    return f"{base}/s/{conv.key}" if THREAD_ID_RE.fullmatch(conv.key) else None
+
+
+def card_html(conv: Conversation, now: float, linker: Linker, *, base: str = "") -> str:
+    """A whole conversation as an `<article>`, for the `!aisessions` page."""
+    users = html.escape(conv.owner.lower() if conv.owner else "")
+    channels = html.escape(" ".join(c.lstrip("#").lower() for c in conv.channels))
+    state = "live" if conv.running else "done"
+    items = "\n".join(lines_html(conv, linker))
+    return (
+        f'<article class="conv-card" data-user="{users}" data-channels="{channels}" data-state="{state}">\n'
+        f'<h3 class="conv-head">{heading_html(conv, now, link=page_link(conv, base))}</h3>\n'
+        f'<ol class="chat">\n{items}\n</ol>\n</article>'
+    )
+
+
+def day_key(ts: float) -> str:
+    return datetime.fromtimestamp(ts, UTC).strftime("%Y-%m-%d")
+
+
+def day_html(ts: float) -> str:
+    return f'<h2 class="day">{time_html(ts, fmt="date")}</h2>'
+
+
+def grouped(convs: Iterable[Conversation], now: float, linker: Linker, *, base: str = "") -> list[tuple[str, str]]:
+    """`(key, html)` items, newest first: a day heading before each UTC day's conversations, then its cards."""
+    out: list[tuple[str, str]] = []
+    current = None
+    for conv in convs:
+        day = day_key(conv.start)
+        if day != current:
+            out.append((f"day-{day}", day_html(conv.start)))
+            current = day
+        out.append((f"c-{conv.key}", card_html(conv, now, linker, base=base)))
+    return out

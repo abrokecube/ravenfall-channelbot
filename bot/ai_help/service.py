@@ -58,9 +58,11 @@ from bot.ai_help.help_store import BotHelpStore
 from bot.ai_help.history import ChatHistory
 from bot.ai_help.invalidator import InvalidationResult, Invalidator
 from bot.ai_help.doc_store import DocumentStore
+from bot.ai_help.history_pages import HistoryStore
+from bot.ai_help.memory_pages import MemoryPages
 from bot.ai_help.document import DocumentPublication
 from bot.ai_help.kb import KBStore
-from bot.ai_help.memory import MemoryStore
+from bot.ai_help.memory import GLOBAL_SCOPE, MemoryStore
 from bot.ai_help.orchestrator import AskResult, Orchestrator
 from bot.ai_help.prometheus import PrometheusReader
 from bot.ai_help.researcher import CodeResearcher, ResearchQueue
@@ -418,6 +420,17 @@ class AiHelpService:
         # The channels `!ask` is on in, as `(login or "", room id)` pairs; set by the cog.
         self.ai_channels: Callable[[], list[tuple[str, str | None]]] | None = None
         self.memory = memory if memory is not None else MemoryStore()
+        # `!aisessions` and `!aimemories` pages on the site (`/h/<id>`, `/m/<id>`), when it's on.
+        site_on = bool(s.site_public_url)
+        self.history_pages: HistoryStore | None = (
+            HistoryStore(Path(s.site_docs_path) / "history") if site_on else None
+        )
+        self.memory_pages: MemoryPages | None = (
+            MemoryPages(Path(s.site_docs_path) / "memories") if site_on else None
+        )
+        self._memory_refresh_pending = False
+        if self.memory_pages is not None:
+            self.memory.on_change = self._memory_changed
         self.help_store = help_store or (
             BotHelpStore(event_manager, prefix=s.bot_command_prefix) if event_manager is not None else None
         )
@@ -629,6 +642,7 @@ class AiHelpService:
     async def _background(self) -> None:
         last_cleanup = 0.0
         last_doc_cleanup = 0.0
+        last_history_cleanup = 0.0
         last_chat_prune = 0.0
         while True:
             try:
@@ -647,6 +661,12 @@ class AiHelpService:
                             logger.info("Removed %d expired !ask documents", removed)
                     except Exception:
                         logger.warning("Couldn't remove expired !ask documents", exc_info=True)
+                if self.history_pages is not None and time.monotonic() - last_history_cleanup >= CLEANUP_INTERVAL_SECONDS:
+                    last_history_cleanup = time.monotonic()
+                    try:
+                        __ = await asyncio.to_thread(self.history_pages.cleanup)
+                    except Exception:
+                        logger.warning("Couldn't remove old !aisessions pages", exc_info=True)
                 if (
                     self.chat_log_store is not None
                     and self.chat_log is not None
@@ -754,6 +774,67 @@ class AiHelpService:
             url = await self.paste(pub.title, pub.markdown, True)
             return (url, None) if url else None
         return self.doc_url(saved.id), saved.id
+
+    # The `!aisessions` and `!aimemories` pages
+
+    def history_link(self, *, user_id: str | None, login: str | None, start: float, search: str = "") -> str | None:
+        """Saves an `!aisessions` filter and returns its page's chat link (`rf.borkedcube.moe/h/<id>`), or None."""
+        if self.history_pages is None:
+            return None
+        query = self.history_pages.save(user_id=user_id, login=login, start=start, search=search)
+        return f"{self.settings.site_link_base}/h/{query.id}"
+
+    async def memory_page_link(self, scope: str, channel_name: str) -> str | None:
+        """Writes a scope's `!aimemories` page and returns its chat link (`rf.borkedcube.moe/m/<id>`), or None.
+
+        Args:
+            scope: A channel id (its memories and the global ones) or `GLOBAL_SCOPE`.
+            channel_name: The channel's name, for the page's title.
+        """
+        pages = self.memory_pages
+        if pages is None:
+            return None
+        page_id = await self._write_memory_page(pages, scope, channel_name)
+        return f"{self.settings.site_link_base}/m/{page_id}"
+
+    async def _write_memory_page(self, pages: MemoryPages, scope: str, channel_name: str) -> str:
+        if scope == GLOBAL_SCOPE:
+            entries = await self.memory.list_global()
+        else:
+            entries = await self.memory.list_for_channel(scope)
+        return await asyncio.to_thread(pages.write, scope, channel_name, entries)
+
+    def _memory_changed(self) -> None:
+        """A memory changed: rewrites every memory page once, soon, on the main loop."""
+        loop = self.loop
+        if self.memory_pages is None or self._memory_refresh_pending or loop is None or loop.is_closed():
+            return
+        self._memory_refresh_pending = True
+
+        def start() -> None:
+            task = loop.create_task(self.refresh_memory_pages(), name="ai-help-memory-pages")
+            self._tasks.append(task)
+            task.add_done_callback(lambda t: self._tasks.remove(t) if t in self._tasks else None)
+
+        try:
+            loop.call_soon_threadsafe(start)
+        except RuntimeError:
+            self._memory_refresh_pending = False
+
+    async def refresh_memory_pages(self) -> int:
+        """Rewrites the page of every scope that has one. Returns how many were written."""
+        self._memory_refresh_pending = False
+        pages = self.memory_pages
+        if pages is None:
+            return 0
+        written = 0
+        for scope, name in (await asyncio.to_thread(pages.scopes)).items():
+            try:
+                __ = await self._write_memory_page(pages, scope, name)
+                written += 1
+            except Exception:
+                logger.warning("Couldn't update the memory page of %s", name or "global", exc_info=True)
+        return written
 
     async def site_paste(self, title: str, content: str, markdown: bool = True) -> str | None:
         """Publishes an overflowing answer as a new site document (BorkedBin if that fails).

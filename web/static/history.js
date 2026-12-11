@@ -1,0 +1,129 @@
+// Live updates for an !aisessions page (/h/<id>) while it follows new
+// conversations (a day after the command). The server sends whole items (day
+// headings and conversation cards) as HTML it has already escaped, only those
+// that changed, plus the order of all of them.
+(function () {
+    var main = document.getElementById("history");
+    if (!main || main.getAttribute("data-live") !== "1" || !window.EventSource) {
+        return;
+    }
+    var items = document.getElementById("h-items");
+    var summary = document.getElementById("h-summary");
+    var status = document.getElementById("live-status");
+    var badge = document.getElementById("live-badge");
+    var empty = document.getElementById("h-empty");
+    var finished = false;
+    // Each item's HTML as the server sent it (the page changes the times in it).
+    var sources = {};
+
+    var existing = items.querySelectorAll(":scope > .h-item");
+    for (var i = 0; i < existing.length; i++) {
+        sources[existing[i].getAttribute("data-key")] = existing[i].innerHTML;
+    }
+
+    function setBadge(state, text) {
+        badge.setAttribute("data-state", state);
+        badge.textContent = text;
+    }
+
+    function setStatus(d) {
+        if (d.summary !== undefined) {
+            summary.innerHTML = d.summary;
+        }
+        var state = !d.live ? "finished" : (d.known ? "live" : "unknown");
+        status.textContent = d.status || "";
+        status.hidden = !d.status;
+        status.setAttribute("data-state", state);
+        setBadge(state, state === "finished" ? "[snapshot]" : (state === "live" ? "[live]" : "[live?]"));
+    }
+
+    function apply(order, html, fresh) {
+        var byKey = {};
+        var nodes = items.querySelectorAll(":scope > .h-item");
+        for (var i = 0; i < nodes.length; i++) {
+            byKey[nodes[i].getAttribute("data-key")] = nodes[i];
+        }
+        var keep = {};
+        var prev = null;
+        for (i = 0; i < order.length; i++) {
+            var key = order[i];
+            keep[key] = true;
+            var node = byKey[key];
+            var src = html[key];
+            if (!node) {
+                node = document.createElement("div");
+                node.className = "h-item";
+                node.setAttribute("data-key", key);
+            }
+            if (src !== undefined && sources[key] !== src) {
+                sources[key] = src;
+                node.innerHTML = src;
+                if (fresh) {
+                    node.classList.remove("fresh");
+                    void node.offsetWidth;
+                    node.classList.add("fresh");
+                }
+            }
+            var want = prev ? prev.nextElementSibling : items.firstElementChild;
+            // Skip the day headings conv.js adds.
+            while (want && !want.classList.contains("h-item")) {
+                want = want.nextElementSibling;
+            }
+            if (want !== node) {
+                items.insertBefore(node, want);
+            }
+            prev = node;
+        }
+        for (var k in byKey) {
+            if (!keep[k]) {
+                items.removeChild(byKey[k]);
+                delete sources[k];
+            }
+        }
+        if (empty) {
+            empty.hidden = order.length > 0;
+        }
+        if (window.rfConv) {
+            window.rfConv.refresh(items);
+        }
+    }
+
+    var es = new EventSource(main.getAttribute("data-events"));
+
+    function on(name, fn) {
+        es.addEventListener(name, function (event) {
+            fn(JSON.parse(event.data));
+        });
+    }
+
+    on("state", function (d) {
+        apply(d.order, d.html, false);
+        setStatus(d);
+    });
+    on("items", function (d) {
+        apply(d.order, d.html, true);
+    });
+    on("status", setStatus);
+    on("done", function () {
+        finished = true;
+        es.close();
+        setStatus({ live: false, known: true, status: "" });
+    });
+    on("gone", function () {
+        finished = true;
+        es.close();
+        setBadge("offline", "[gone]");
+    });
+    es.onerror = function () {
+        if (finished) {
+            return;
+        }
+        if (es.readyState === EventSource.CLOSED) {
+            setBadge("offline", "[offline]");
+            status.textContent = "Live updates stopped. Reload the page to try again.";
+            status.hidden = false;
+        } else {
+            setBadge("unknown", "[reconnecting]");
+        }
+    };
+})();
