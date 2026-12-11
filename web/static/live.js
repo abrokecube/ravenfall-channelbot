@@ -111,11 +111,10 @@
         return window.rfTabs ? window.rfTabs.active() : MAIN;
     }
 
-    // Replaces a panel's lines from `from` on. Only lines the panel didn't have
-    // flash: a redrawn one (a running tool run that grew) would flash on every update.
+    // Replaces a panel's lines from `from` on. `mark`: they're news (not the
+    // first draw), so the page follows them down when it was at the bottom.
     function replaceLines(list, key, from, items, mark) {
         var follow = key === activeKey() && nearBottom();
-        var had = list.children.length;
         while (list.children.length > from) {
             list.removeChild(list.lastElementChild);
         }
@@ -127,10 +126,6 @@
             var li = holder.firstElementChild;
             if (!li) {
                 continue;
-            }
-            // A hidden panel's animation would wait and play when its tab opens.
-            if (mark && list.children.length >= had && key === activeKey()) {
-                li.classList.add("fresh");
             }
             list.appendChild(li);
             src.push(items[i]);

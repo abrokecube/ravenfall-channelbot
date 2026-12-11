@@ -37,7 +37,7 @@
         setBadge(state, state === "finished" ? "[snapshot]" : (state === "live" ? "[live]" : "[live?]"));
     }
 
-    function apply(order, html, fresh) {
+    function apply(order, html) {
         var byKey = {};
         var nodes = items.querySelectorAll(":scope > .h-item");
         for (var i = 0; i < nodes.length; i++) {
@@ -58,11 +58,6 @@
             if (src !== undefined && sources[key] !== src) {
                 sources[key] = src;
                 node.innerHTML = src;
-                if (fresh) {
-                    node.classList.remove("fresh");
-                    void node.offsetWidth;
-                    node.classList.add("fresh");
-                }
             }
             var want = prev ? prev.nextElementSibling : items.firstElementChild;
             // Skip the day headings conv.js adds.
@@ -91,11 +86,11 @@
     var handlers = {};
 
     handlers.state = function (d) {
-        apply(d.order, d.html, false);
+        apply(d.order, d.html);
         setStatus(d);
     };
     handlers.items = function (d) {
-        apply(d.order, d.html, true);
+        apply(d.order, d.html);
     };
     handlers.status = setStatus;
     handlers.done = function () {

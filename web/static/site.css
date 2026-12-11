@@ -467,11 +467,6 @@ details.child {
     margin-top: 0.25em;
 }
 
-.chat > .msg.fresh,
-.h-item.fresh {
-    animation: fresh 2.5s ease-out;
-}
-
 mark {
     background: light-dark(#fff2a8, #4a4215);
     color: inherit;
@@ -491,16 +486,6 @@ mark {
 .doc-icon {
     margin-right: 0.35em;
     color: var(--muted);
-}
-
-@keyframes fresh {
-    from {
-        background: var(--success-bg);
-    }
-
-    to {
-        background: transparent;
-    }
 }
 
 /* /h/<id>: the !aisessions page */
@@ -672,8 +657,6 @@ mark {
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .chat > .msg.fresh,
-    .h-item.fresh,
     .live-status[data-state="live"]::before,
     .live-badge[data-state="live"]::before,
     .agent-tab[data-state="live"]::before {
