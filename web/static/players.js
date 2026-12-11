@@ -693,7 +693,7 @@
     function graphData(row, graph, r) {
         var live = (row.series || {})[graph.series] || [];
         var at = payload ? serverTime(payload.at) : 0;
-        var out = { seconds: r.seconds, gap: r.gap };
+        var out = { seconds: r.seconds, gap: r.gap, end: at };
         if (r.seconds === DEFAULT_RANGE) {
             out.points = relativeTo(payload, live, at);
             return out;
@@ -702,8 +702,12 @@
         var old = base ? ((base.rows || {})[row.name] || {})[graph.series] || [] : [];
         if (!payload || !(payload.v >= 2) || (base && !(base.v >= 2))) {
             // Seconds before each one's own time: nothing to join.
-            out.points = r.loading || !base ? relativeTo(payload, live, at)
-                : relativeTo(base, old, serverTime(base.at));
+            if (r.loading || !base) {
+                out.points = relativeTo(payload, live, at);
+            } else {
+                out.end = serverTime(base.at);
+                out.points = relativeTo(base, old, out.end);
+            }
             return out;
         }
         var points;
@@ -718,6 +722,7 @@
                 : old;
         }
         var edge = Math.max(at, base ? serverTime(base.at) : -Infinity);
+        out.end = edge;
         var minT = -r.seconds - r.gap;
         out.points = [];
         points.forEach(function (p) {
@@ -864,20 +869,25 @@
 
     var VIEW_W = 600;
     var VIEW_H = 100;
+
+    // A value's height in a graph whose top is `scale`, in viewBox units.
+    function sparkY(v, scale) {
+        return VIEW_H - 2 - (Math.max(0, v) / scale) * (VIEW_H - 8);
+    }
     var numberFormat = window.Intl ? new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 }) : null;
 
     function formatNumber(v) {
         return numberFormat ? numberFormat.format(Math.round(v)) : String(Math.round(v));
     }
 
-    // An empty graph; `drawSpark` draws in it.
+    // An empty graph; `drawSpark` draws in it. No <title>: hovering shows the
+    // page's own tooltip (see the time line), and aria-label has the text.
     function sparkline(graph) {
         var svg = document.createElementNS(SVG_NS, "svg");
         svg.setAttribute("viewBox", "0 0 " + VIEW_W + " " + VIEW_H);
         svg.setAttribute("preserveAspectRatio", "none");
         svg.setAttribute("class", "pl-spark pl-spark-" + graph.kind);
         svg.setAttribute("role", "img");
-        svg.appendChild(document.createElementNS(SVG_NS, "title"));
         var base = document.createElementNS(SVG_NS, "line");
         base.setAttribute("class", "pl-spark-base");
         base.setAttribute("x1", "0");
@@ -895,6 +905,9 @@
         var seconds = data.seconds;
         var peak = 0;
         points.forEach(function (p) { peak = Math.max(peak, p[1]); });
+        // For the tooltip: what's drawn, in the graph's own time.
+        svg.plSpark = { points: points, seconds: seconds, gap: data.gap, end: data.end,
+            peak: peak, unit: graph.unit };
         var latest = points.length ? points[points.length - 1][1] : 0;
         var label = points.length
             ? "Now " + formatNumber(latest) + " " + graph.unit + ", peak " + formatNumber(peak)
@@ -906,9 +919,7 @@
             var x = function (p) {
                 return Math.max(0, Math.min(VIEW_W, (p[0] + seconds) / seconds * VIEW_W));
             };
-            var y = function (p) {
-                return VIEW_H - 2 - (Math.max(0, p[1]) / scale) * (VIEW_H - 8);
-            };
+            var y = function (p) { return sparkY(p[1], scale); };
             // Runs of points without gaps.
             var run = [];
             points.forEach(function (p, i) {
@@ -935,12 +946,11 @@
         }
         svg.plSig = sig;
         svg.setAttribute("aria-label", label);
-        svg.firstChild.textContent = label;
-        // After the title and the base line: an area and a line per run.
+        // After the base line: an area and a line per run.
         var kids = svg.childNodes;
         lines.forEach(function (line, i) {
-            var area = kids[2 + 2 * i];
-            var stroke = kids[3 + 2 * i];
+            var area = kids[1 + 2 * i];
+            var stroke = kids[2 + 2 * i];
             if (!area) {
                 area = document.createElementNS(SVG_NS, "polygon");
                 area.setAttribute("class", "pl-spark-area");
@@ -954,7 +964,7 @@
             area.setAttribute("points", first + "," + VIEW_H + " " + line.join(" ") + " " + last + "," + VIEW_H);
             stroke.setAttribute("points", line.join(" "));
         });
-        while (kids.length > 2 + 2 * lines.length) {
+        while (kids.length > 1 + 2 * lines.length) {
             svg.removeChild(svg.lastChild);
         }
     }
@@ -1088,7 +1098,9 @@
                     td = el("td", "pl-graph");
                     var svg = sparkline(graph);
                     drawSpark(svg, graphData(row, graph, r), graph);
-                    td.appendChild(svg);
+                    var box = el("span", "pl-spark-box");
+                    box.appendChild(svg);
+                    td.appendChild(box);
                     rec.graphs[col.id] = svg;
                 } else {
                     var text = cellsOf[col.id] || "";
@@ -1325,6 +1337,212 @@
         setHover(tr ? tr.getAttribute("data-i") : null, tr ? tr.getAttribute("data-name") : null);
     });
     wrapEl.addEventListener("mouseleave", function () { setHover(null); });
+
+    // The time line: hovering a graph (or tapping one) draws a faint line at
+    // that moment in every graph, and a tooltip with the hovered graph's value.
+    // Every graph spans the same range, so one fraction of the width is the same
+    // time in all of them: the --pl-cursor variable on the table, which each
+    // .pl-spark-box draws as its ::after. `cursor` names the graph by row and
+    // column, so a redraw or a rebuild finds it again.
+    var cursor = null;
+    var cursorFrame = 0;
+    var tipEl = el("div", "pl-spark-tip");
+    tipEl.hidden = true;
+    tipEl.setAttribute("aria-hidden", "true");
+    document.body.appendChild(tipEl);
+    var dotEl = el("span", "pl-spark-dot");
+    var clockFormat = window.Intl ? new Intl.DateTimeFormat(undefined,
+        { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : null;
+    var dayFormat = window.Intl ? new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" }) : null;
+
+    // The graph under an event: its row's name, its column, and where across it.
+    function cursorAt(e) {
+        var box = e.target.closest ? e.target.closest(".pl-spark-box") : null;
+        var td = box && box.closest("td[data-col]");
+        var tr = box && box.closest("tr[data-name]");
+        if (!td || !tr || !wrapEl.contains(box)) {
+            return null;
+        }
+        var rect = box.getBoundingClientRect();
+        if (!rect.width) {
+            return null;
+        }
+        return {
+            name: tr.getAttribute("data-name"),
+            col: td.getAttribute("data-col"),
+            frac: Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)),
+        };
+    }
+
+    // Sets the cursor and draws it on the next frame.
+    function setCursor(next, touch) {
+        cursor = next ? { name: next.name, col: next.col, frac: next.frac, touch: !!touch } : null;
+        if (!cursorFrame) {
+            cursorFrame = requestAnimationFrame(function () {
+                cursorFrame = 0;
+                showCursor();
+            });
+        }
+    }
+
+    function cursorBox() {
+        var rows = wrapEl.querySelectorAll("tr[data-name]");
+        for (var i = 0; i < rows.length; i++) {
+            if (rows[i].getAttribute("data-name") === cursor.name) {
+                var box = rows[i].querySelector('td[data-col="' + cursor.col + '"] .pl-spark-box');
+                if (box) {
+                    return box;
+                }
+            }
+        }
+        return null;
+    }
+
+    // The drawn point at time `t` (seconds before the right edge), or null in a gap.
+    function sparkPointAt(data, t) {
+        var pts = data.points;
+        var lo = 0;
+        var hi = pts.length;
+        while (lo < hi) {
+            var mid = (lo + hi) >> 1;
+            if (pts[mid][0] < t) {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        var prev = pts[lo - 1];
+        var next = pts[lo];
+        if (prev && next && next[0] - prev[0] <= data.gap) {
+            return t - prev[0] <= next[0] - t ? prev : next;
+        }
+        var near = null;
+        [prev, next].forEach(function (p) {
+            if (p && Math.abs(p[0] - t) <= data.gap / 2
+                    && (!near || Math.abs(p[0] - t) < Math.abs(near[0] - t))) {
+                near = p;
+            }
+        });
+        return near;
+    }
+
+    function formatClock(unix) {
+        var d = new Date(unix * 1000);
+        var clock = clockFormat ? clockFormat.format(d) : d.toLocaleTimeString();
+        if (d.toDateString() !== new Date().toDateString()) {
+            clock = (dayFormat ? dayFormat.format(d) : d.toDateString()) + " " + clock;
+        }
+        return clock;
+    }
+
+    function hideCursor() {
+        wrapEl.classList.remove("pl-cursor-on");
+        tipEl.hidden = true;
+        if (dotEl.parentNode) {
+            dotEl.parentNode.removeChild(dotEl);
+        }
+    }
+
+    // Draws the cursor where `cursor` says, or hides it.
+    function showCursor() {
+        if (!tipEl) {
+            return;  // A render before this part of the script has run.
+        }
+        var box = cursor && cursorBox();
+        var svg = box && box.querySelector(".pl-spark");
+        var data = svg && svg.plSpark;
+        if (!data) {
+            cursor = null;
+            hideCursor();
+            return;
+        }
+        wrapEl.style.setProperty("--pl-cursor", String(cursor.frac));
+        wrapEl.classList.add("pl-cursor-on");
+
+        var t = cursor.frac * data.seconds - data.seconds;
+        var p = sparkPointAt(data, t);
+        var when = data.end + t;
+        var ago = Math.max(0, Date.now() / 1000 - when);
+        tipEl.textContent = "";
+        tipEl.appendChild(el("span", "pl-tip-name", cursor.name));
+        tipEl.appendChild(el("span", p ? "pl-tip-value" : "pl-tip-value muted",
+            p ? formatNumber(p[1]) + " " + data.unit : "no data"));
+        tipEl.appendChild(el("span", "muted", formatClock(when) + " (" + formatAge(ago) + " ago)"));
+
+        if (p) {
+            var x = Math.max(0, Math.min(1, (p[0] + data.seconds) / data.seconds));
+            dotEl.style.setProperty("left", (x * 100).toFixed(2) + "%");
+            dotEl.style.setProperty("top", (sparkY(p[1], Math.max(data.peak, 1)) / VIEW_H * 100).toFixed(2) + "%");
+            if (dotEl.parentNode !== box) {
+                box.appendChild(dotEl);
+            }
+        } else if (dotEl.parentNode) {
+            dotEl.parentNode.removeChild(dotEl);
+        }
+
+        // Above the graph at the line, inside the window; below it if there's no room.
+        tipEl.hidden = false;
+        var rect = box.getBoundingClientRect();
+        var w = tipEl.offsetWidth;
+        var h = tipEl.offsetHeight;
+        var lineX = rect.left + cursor.frac * rect.width;
+        var left = Math.max(8, Math.min(window.innerWidth - w - 8, lineX - w / 2));
+        var bar = topBar ? topBar.getBoundingClientRect().bottom : 0;
+        var top = rect.top - h - 6;
+        if (top < bar + 4) {
+            top = rect.bottom + 6;
+        }
+        tipEl.style.setProperty("left", Math.round(left) + "px");
+        tipEl.style.setProperty("top", Math.round(top) + "px");
+    }
+
+    // Mouse and pen: hover. Touch: a tap on a graph, until a tap elsewhere.
+    wrapEl.addEventListener("pointermove", function (e) {
+        if (e.pointerType === "touch") {
+            return;
+        }
+        var at = cursorAt(e);
+        if (at) {
+            setCursor(at, false);
+        } else if (cursor && !cursor.touch) {
+            setCursor(null);
+        }
+    });
+    wrapEl.addEventListener("pointerleave", function (e) {
+        if (e.pointerType !== "touch" && cursor && !cursor.touch) {
+            setCursor(null);
+        }
+    });
+    var tap = null;
+    document.addEventListener("pointerdown", function (e) {
+        if (e.pointerType === "touch") {
+            tap = { x: e.clientX, y: e.clientY, id: e.pointerId };
+        }
+    }, true);
+    document.addEventListener("pointerup", function (e) {
+        if (e.pointerType !== "touch" || !tap || tap.id !== e.pointerId) {
+            return;
+        }
+        var moved = Math.abs(e.clientX - tap.x) + Math.abs(e.clientY - tap.y);
+        tap = null;
+        if (moved > 10) {
+            return;  // A scroll, not a tap.
+        }
+        var at = cursorAt(e);
+        if (at) {
+            setCursor(at, true);
+        } else if (cursor) {
+            setCursor(null);
+        }
+    }, true);
+    // Scrolling moves the graph under the fixed tooltip.
+    function followCursor() {
+        if (cursor) {
+            setCursor(cursor, cursor.touch);
+        }
+    }
+    window.addEventListener("scroll", followCursor, true);
+    window.addEventListener("resize", followCursor);
     if (document.fonts && document.fonts.ready) {
         document.fonts.ready.then(function () {
             if (dom) {
@@ -1406,6 +1624,7 @@
         var visible = lay.shown + visiblePins;
         countEl.textContent = visible === total ? plural(total, "player", "players") + " total"
             : visible + "/" + total + " players shown";
+        showCursor();
     }
 
     // The controls

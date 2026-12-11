@@ -456,6 +456,59 @@ body.pl-col-dragging * {
     vector-effect: non-scaling-stroke;
 }
 
+/* The time line and tooltip (players.js showCursor): --pl-cursor is how far
+   across the graphs the hovered moment is, the same in every graph. */
+.pl-spark-box {
+    position: relative;
+    display: block;
+    width: fit-content;
+}
+
+.pl-cursor-on .pl-spark-box::after {
+    content: "";
+    position: absolute;
+    top: -2px;
+    bottom: -2px;
+    left: calc(var(--pl-cursor, 0) * 100%);
+    width: 1px;
+    margin-left: -0.5px;
+    background: color-mix(in srgb, var(--text) 30%, transparent);
+    pointer-events: none;
+}
+
+.pl-spark-dot {
+    position: absolute;
+    width: 5px;
+    height: 5px;
+    margin: -2.5px 0 0 -2.5px;
+    border-radius: 50%;
+    background: var(--text);
+    pointer-events: none;
+}
+
+.pl-spark-tip {
+    position: fixed;
+    z-index: 60;
+    display: flex;
+    flex-direction: column;
+    padding: 3px 7px;
+    border: 1px solid var(--line);
+    background: var(--bg);
+    box-shadow: 0 2px 8px rgb(0 0 0 / 0.25);
+    font-size: 0.9em;
+    line-height: 1.35;
+    white-space: nowrap;
+    pointer-events: none;
+}
+
+.pl-spark-tip[hidden] {
+    display: none;
+}
+
+.pl-tip-value {
+    font-weight: bold;
+}
+
 #pl-count {
     margin-top: 0.75rem;
 }
