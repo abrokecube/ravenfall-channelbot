@@ -101,6 +101,7 @@
 /* The name box and its "exclude" switch, close together and boxed as one. */
 .pl-name-filter {
     display: inline-flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 8px;
     padding: 2px 8px 2px 0;
@@ -508,4 +509,10 @@ body.pl-col-dragging * {
     .pl-cols-panel > .button {
         min-height: 40px;
     }
+}
+
+/* A regex name filter that doesn't compile (players.js nameMatcher). */
+.pl-controls input.pl-bad {
+    border-color: var(--error);
+    outline-color: var(--error);
 }

@@ -262,6 +262,7 @@
             noA: params.has("a") ? params.get("a") === "0" : prefs.noA === true,
             q: params.get("q") || "",
             not: params.get("not") === "1",
+            re: params.get("re") === "1",
             lvmin: params.get("lvmin") || "",
             lvmax: params.get("lvmax") || "",
             act: params.get("act") === "1",
@@ -293,6 +294,9 @@
             params.set("q", view.q);
             if (view.not) {
                 params.set("not", "1");
+            }
+            if (view.re) {
+                params.set("re", "1");
             }
         }
         FILTERS.forEach(function (f) {
@@ -404,11 +408,35 @@
         return (name ? [name] : []).concat(shownColIds().map(column));
     }
 
+    // The name filter as a RegExp, or null for no filter. With regex on, a
+    // pattern that doesn't compile filters nothing, and the box says why.
     function nameMatcher() {
         var q = view.q.trim();
-        if (!q) {
-            return null;
+        var bad = "";
+        var re = null;
+        if (q && view.re) {
+            try {
+                re = new RegExp(q, "i");
+            } catch (e) {
+                bad = e.message || "Invalid regex";
+            }
+        } else if (q) {
+            re = globMatcher(q);
         }
+        if (inputs && inputs.q) {
+            inputs.q.classList.toggle("pl-bad", !!bad);
+            if (bad) {
+                inputs.q.setAttribute("aria-invalid", "true");
+                inputs.q.title = bad;
+            } else {
+                inputs.q.removeAttribute("aria-invalid");
+                inputs.q.removeAttribute("title");
+            }
+        }
+        return re;
+    }
+
+    function globMatcher(q) {
         var escaped = q.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".");
         try {
             return new RegExp(/[*?]/.test(q) ? "^" + escaped + "$" : escaped, "i");
@@ -1403,7 +1431,10 @@
     function buildControls() {
         var q = el("input");
         q.type = "text";
-        q.placeholder = "name (* and ? wildcards)";
+        var namePlaceholder = function () {
+            q.placeholder = view.re ? "name (regex)" : "name (* and ? wildcards)";
+        };
+        namePlaceholder();
         q.value = view.q;
         q.addEventListener("input", function () { view.q = q.value; changed(); });
         inputs.q = q;
@@ -1421,6 +1452,20 @@
         notLabel.appendChild(document.createTextNode(" exclude"));
         notLabel.title = "Hide players matching the name filter";
         nameGroup.appendChild(notLabel);
+
+        var reBox = el("input");
+        reBox.type = "checkbox";
+        reBox.checked = view.re;
+        reBox.addEventListener("change", function () {
+            view.re = reBox.checked;
+            namePlaceholder();
+            changed();
+        });
+        inputs.re = reBox;
+        var reLabel = control("", reBox);
+        reLabel.appendChild(document.createTextNode(" regex"));
+        reLabel.title = "Match names with a regular expression (any part of the name, ignoring case)";
+        nameGroup.appendChild(reLabel);
         controlsEl.appendChild(nameGroup);
 
         FILTERS.forEach(function (f) {
@@ -1517,12 +1562,15 @@
             view.noA = false;
             view.q = "";
             view.not = false;
+            view.re = false;
             view.lvmin = "";
             view.lvmax = "";
             view.act = false;
             FILTERS.forEach(function (f) { view[f] = ""; });
             q.value = "";
             not.checked = false;
+            reBox.checked = false;
+            namePlaceholder();
             act.checked = false;
             inputs.lvmin.value = "";
             inputs.lvmax.value = "";
