@@ -218,8 +218,6 @@ body.pl-col-dragging * {
     padding-right: 8px;
 }
 
-/* Not sticky to the top: the table's box scrolls only sideways, and sticky
-   headers moved on their own layer ahead of the rows. */
 .pl-table th {
     border-bottom: 1px solid var(--line);
     background: var(--bg);
@@ -282,9 +280,30 @@ body.pl-col-dragging * {
 /* With JavaScript the A, pin and USER NAME columns are a table of their own
    (.pl-fixed) beside the one that scrolls (.pl-scroll), so they don't move. */
 .pl-table-wrap.pl-split {
+    overflow: visible;
+}
+
+.pl-rows {
     display: flex;
     align-items: flex-start;
-    overflow: visible;
+}
+
+/* The header row, in tables of its own, sticks below the fixed top bar while
+   the table is on screen (players.js moves it here and scrolls it sideways
+   with the rows). --pl-bar is the top bar's height, set by players.js. */
+.pl-headbar {
+    position: sticky;
+    top: var(--pl-bar, 0px);
+    z-index: 3;
+    display: flex;
+    background: var(--bg);
+}
+
+.pl-scroll-head {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    background: var(--bg);
 }
 
 .pl-fixed {

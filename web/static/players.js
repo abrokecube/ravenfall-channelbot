@@ -787,9 +787,7 @@
     }
 
     // Both halves of each row the same height: read them all, then set them.
-    function syncHeights() {
-        var fixedTable = wrapEl.querySelector(".pl-fixed-table");
-        var table = document.getElementById("pl-table");
+    function syncHeights(fixedTable, table) {
         if (!fixedTable || !table) {
             return;
         }
@@ -809,6 +807,73 @@
             a[i].style.height = heights[i] + "px";
             b[i].style.height = heights[i] + "px";
         }
+    }
+
+    // The header row moves to a table of its own in a strip that sticks to the
+    // top of the window. (Sticky cells can't: the scrolling box would hold them.)
+    // Both tables keep the widths the columns had together.
+    function detachHead(table) {
+        var head = table.tHead;
+        var widths = Array.prototype.map.call(head.rows[0].cells, function (c) {
+            return c.getBoundingClientRect().width;
+        });
+        var total = widths.reduce(function (x, y) { return x + y; }, 0);
+        var headTable = el("table", table.className + " pl-head-table");
+        [headTable, table].forEach(function (t) {
+            var group = el("colgroup");
+            widths.forEach(function (w) {
+                var col = el("col");
+                col.style.width = w + "px";
+                group.appendChild(col);
+            });
+            t.insertBefore(group, t.firstChild);
+            t.style.tableLayout = "fixed";
+            t.style.width = total + "px";
+        });
+        headTable.appendChild(head);
+        return headTable;
+    }
+
+    var headScrollEl = null;
+
+    // The sticky header sits below the fixed top bar.
+    var topBar = document.querySelector(".top-bar");
+    function measureTopBar() {
+        if (topBar) {
+            document.documentElement.style.setProperty("--pl-bar", topBar.offsetHeight + "px");
+        }
+    }
+    measureTopBar();
+    window.addEventListener("resize", measureTopBar);
+
+    function layoutSplit(split) {
+        var fixedTable = split.fixed.firstChild;
+        var table = split.scroll.firstChild;
+        syncHeights(fixedTable, table);
+        var fixedHead = el("div", "pl-fixed");
+        fixedHead.appendChild(detachHead(fixedTable));
+        var scrollHead = el("div", "pl-scroll-head");
+        scrollHead.appendChild(detachHead(table));
+        var bar = el("div", "pl-headbar");
+        bar.appendChild(fixedHead);
+        bar.appendChild(scrollHead);
+        var rows = el("div", "pl-rows");
+        rows.appendChild(split.fixed);
+        rows.appendChild(split.scroll);
+        wrapEl.textContent = "";
+        wrapEl.appendChild(bar);
+        wrapEl.appendChild(rows);
+        syncHeights(fixedHead.firstChild, scrollHead.firstChild);
+        headScrollEl = scrollHead;
+        split.scroll.addEventListener("scroll", function () {
+            scrollHead.scrollLeft = split.scroll.scrollLeft;
+        }, { passive: true });
+        // The strip doesn't scroll by itself; sideways wheels on it scroll the table.
+        scrollHead.addEventListener("wheel", function (e) {
+            if (e.deltaX) {
+                split.scroll.scrollLeft += e.deltaX;
+            }
+        }, { passive: true });
     }
 
     function setHover(index) {
@@ -832,7 +897,11 @@
     });
     wrapEl.addEventListener("mouseleave", function () { setHover(null); });
     if (document.fonts && document.fonts.ready) {
-        document.fonts.ready.then(syncHeights);
+        document.fonts.ready.then(function () {
+            if (scrollEl) {
+                render();
+            }
+        });
     }
 
     function render() {
@@ -883,10 +952,11 @@
         wrapEl.classList.add("pl-split");
         wrapEl.appendChild(split.fixed);
         wrapEl.appendChild(split.scroll);
+        layoutSplit(split);
         scrollEl = split.scroll;
         scrollEl.scrollLeft = left;
+        headScrollEl.scrollLeft = scrollEl.scrollLeft;
         hoverIndex = null;
-        syncHeights();
 
         emptyEl.hidden = lay.shown > 0 || lay.all.length === 0;
         var total = lay.all.length;
