@@ -455,6 +455,16 @@ details.child {
     cursor: pointer;
 }
 
+/* Open, the whole prompt shows under the summary: drop its preview. */
+.agent-prompt[open] > summary > .msg-text {
+    display: none;
+}
+
+.agent-prompt[open] > summary::after {
+    content: "hide";
+    color: var(--muted);
+}
+
 .msg-note {
     color: var(--text);
 }
