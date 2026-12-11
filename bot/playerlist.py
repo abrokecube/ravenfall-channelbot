@@ -132,7 +132,13 @@ def island_group(c: Character) -> str:
 
 
 def exp_rate(series: ExpSeries | None) -> float:
-    return float(series[-1][1]) if series else 0.0
+    """The latest EXP/hour of an EXP/second series."""
+    return float(series[-1][1]) * 3600 if series else 0.0
+
+
+def exp_rate_text(series: ExpSeries | None) -> str:
+    """The latest EXP/hour in millions, like `27.2M exp/h`."""
+    return f"{exp_rate(series) / 1e6:,.1f}M exp/h"
 
 
 def training_text(c: Character) -> str:
@@ -432,7 +438,7 @@ def _all_columns(exp_series: Mapping[str, ExpSeries]) -> Dict[str, Column]:
         'clan': ("CLAN", False, 0, lambda c: c.clan),
         'pet': ("PET", False, 0, pet_text),
         'title': ("TITLE", False, 0, lambda c: c.title),
-        'exprate': ("XP RATE", True, 17, lambda c: f"{round(exp_rate(exp_series.get(c.id))):,} exp/h"),
+        'exprate': ("XP RATE", True, 13, lambda c: exp_rate_text(exp_series.get(c.id))),
         'graph': ("GRAPH (10min)", False, GRAPH_WIDTH, lambda c: graph_text(exp_series.get(c.id))),
         'training': ("TRAINING SKILL", False, 0, training_text),
     }
@@ -465,8 +471,10 @@ def _widths(players: Sequence[Character], columns: Sequence[Column]) -> List[int
         max([len(h), w] + [len(cell(c)) for c in players])
         for h, _, w, cell in columns
     ]
-    # The last column isn't padded: nothing follows it to line up with.
-    widths[-1] = 0
+    # A left-aligned last column isn't padded: nothing follows it to line up
+    # with. A right-aligned one is, so its cells end where its header does.
+    if not columns[-1][1]:
+        widths[-1] = 0
     return widths
 
 
