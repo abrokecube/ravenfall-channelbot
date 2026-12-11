@@ -430,7 +430,12 @@
         if (GRAPHS[col.id]) {
             full += ", last " + rangeOf(graphRange().seconds).label;
         }
-        btn.title = full + "\nClick to sort; shift-click to add a secondary sort";
+        full += "\nClick to sort; shift-click to add a secondary sort";
+        if (col.id !== "name") {
+            th.setAttribute("data-col", col.id);
+            full += "; drag to move";
+        }
+        btn.title = full;
         btn.addEventListener("click", function (e) { onSortClick(col.id, e.shiftKey); });
         th.appendChild(btn);
         return th;
@@ -1181,6 +1186,138 @@
         colsPanel.appendChild(reset);
     }
 
+    // Moves a column next to another, in the panel's order: shown columns
+    // move in the table, hidden ones only in the list.
+    function moveCol(id, target, after) {
+        var shown = shownColIds();
+        var order = colsPanelOrder(shown);
+        if (id === target || order.indexOf(id) < 0 || order.indexOf(target) < 0) {
+            return;
+        }
+        order.splice(order.indexOf(id), 1);
+        order.splice(order.indexOf(target) + (after ? 1 : 0), 0, id);
+        view.cols = order.filter(function (x) { return shown.indexOf(x) >= 0; });
+        changed();
+        if (!colsPanel.hidden) {
+            buildColsPanel();
+        }
+    }
+
+    // Dragging columns, in the header row and the columns list. Pointer events
+    // rather than HTML drag and drop, which doesn't start on a <button> in
+    // Firefox. The listeners sit on the containers, which outlive re-renders,
+    // and the drag keeps column ids, not elements.
+    var colDrag = null;
+
+    function dragSort(container, selector, axis, scroller) {
+        function itemAt(x, y) {
+            var hit = document.elementFromPoint(x, y);
+            var item = hit && hit.closest ? hit.closest(selector) : null;
+            return item && container.contains(item) ? item : null;
+        }
+
+        function clearMarks() {
+            Array.prototype.forEach.call(
+                container.querySelectorAll(".pl-drop-before, .pl-drop-after, .pl-drag-src"),
+                function (n) { n.classList.remove("pl-drop-before", "pl-drop-after", "pl-drag-src"); });
+        }
+
+        function finish(drop) {
+            var d = colDrag;
+            colDrag = null;
+            document.removeEventListener("pointermove", onMove);
+            document.removeEventListener("pointerup", onUp);
+            document.removeEventListener("pointercancel", onCancel);
+            document.removeEventListener("keydown", onKey);
+            document.body.classList.remove("pl-col-dragging");
+            clearMarks();
+            if (d && d.active) {
+                // The click that follows the drag isn't a sort or a checkbox toggle.
+                var swallow = function (e) { e.stopPropagation(); e.preventDefault(); };
+                window.addEventListener("click", swallow, true);
+                setTimeout(function () { window.removeEventListener("click", swallow, true); }, 0);
+                if (drop && d.target) {
+                    moveCol(d.id, d.target, d.after);
+                }
+            }
+            applyPending();
+        }
+
+        function onMove(e) {
+            var d = colDrag;
+            if (!d) {
+                return;
+            }
+            if (!d.active) {
+                if (Math.abs(e.clientX - d.x) + Math.abs(e.clientY - d.y) < 6) {
+                    return;
+                }
+                d.active = true;
+                document.body.classList.add("pl-col-dragging");
+                var sel = window.getSelection && window.getSelection();
+                if (sel) {
+                    sel.removeAllRanges();
+                }
+            }
+            e.preventDefault();
+            var sc = scroller();
+            if (sc) {
+                var r = sc.getBoundingClientRect();
+                var p = axis === "x" ? e.clientX : e.clientY;
+                var lo = axis === "x" ? r.left : r.top;
+                var hi = axis === "x" ? r.right : r.bottom;
+                var step = p < lo + 30 ? -12 : (p > hi - 30 ? 12 : 0);
+                if (axis === "x") {
+                    sc.scrollLeft += step;
+                } else {
+                    sc.scrollTop += step;
+                }
+            }
+            clearMarks();
+            var src = container.querySelector(selector.replace("[data-col]", '[data-col="' + d.id + '"]'));
+            if (src) {
+                src.classList.add("pl-drag-src");
+            }
+            var item = itemAt(e.clientX, e.clientY);
+            var id = item ? item.getAttribute("data-col") : null;
+            if (!item || id === d.id) {
+                d.target = null;
+                return;
+            }
+            var box = item.getBoundingClientRect();
+            d.after = axis === "x" ? e.clientX > box.left + box.width / 2
+                : e.clientY > box.top + box.height / 2;
+            d.target = id;
+            item.classList.add(d.after ? "pl-drop-after" : "pl-drop-before");
+        }
+
+        function onUp() { finish(true); }
+        function onCancel() { finish(false); }
+        function onKey(e) {
+            if (e.key === "Escape" && colDrag && colDrag.active) {
+                e.preventDefault();
+                finish(false);
+            }
+        }
+
+        container.addEventListener("pointerdown", function (e) {
+            // Touch scrolls the page; the list's arrows move columns there.
+            if (colDrag || e.button !== 0 || e.pointerType === "touch") {
+                return;
+            }
+            var item = e.target.closest ? e.target.closest(selector) : null;
+            if (!item || !container.contains(item) || e.target.closest("input")) {
+                return;
+            }
+            colDrag = { id: item.getAttribute("data-col"), x: e.clientX, y: e.clientY,
+                active: false, target: null, after: false };
+            document.addEventListener("pointermove", onMove);
+            document.addEventListener("pointerup", onUp);
+            document.addEventListener("pointercancel", onCancel);
+            document.addEventListener("keydown", onKey);
+        });
+    }
+
     // Live updates
 
     function formatAge(s) {
@@ -1245,7 +1382,7 @@
     }
 
     function busy() {
-        return pointerInTable || (colsPanel && !colsPanel.hidden);
+        return pointerInTable || colDrag !== null || (colsPanel && !colsPanel.hidden);
     }
 
     function apply(p, at) {
@@ -1453,6 +1590,8 @@
 
     document.documentElement.classList.add("pl-js");
     buildControls();
+    dragSort(wrapEl, "th[data-col]", "x", function () { return scrollEl; });
+    dragSort(colsPanel, "li[data-col]", "y", function () { return colsPanel; });
     render();
     showStatus();
     setInterval(showStatus, 1000);

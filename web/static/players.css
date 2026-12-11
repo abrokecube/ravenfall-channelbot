@@ -145,6 +145,36 @@
 
 .pl-cols-panel li label {
     flex: 1 1 auto;
+    cursor: grab;
+    user-select: none;
+}
+
+/* Dragging columns (players.js dragSort) */
+
+.pl-drop-before {
+    box-shadow: inset 2px 0 0 var(--focus);
+}
+
+.pl-drop-after {
+    box-shadow: inset -2px 0 0 var(--focus);
+}
+
+.pl-cols-panel li.pl-drop-before {
+    box-shadow: inset 0 2px 0 var(--focus);
+}
+
+.pl-cols-panel li.pl-drop-after {
+    box-shadow: inset 0 -2px 0 var(--focus);
+}
+
+.pl-drag-src {
+    opacity: 0.45;
+}
+
+body.pl-col-dragging,
+body.pl-col-dragging * {
+    cursor: grabbing !important;
+    user-select: none;
 }
 
 .pl-cols-panel .button {
