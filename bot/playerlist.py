@@ -137,8 +137,8 @@ def exp_rate(series: ExpSeries | None) -> float:
 
 
 def exp_rate_text(series: ExpSeries | None) -> str:
-    """The latest EXP/hour in millions, like `27.2M exp/h`."""
-    return f"{exp_rate(series) / 1e6:,.1f}M exp/h"
+    """The latest EXP/hour, like `27,172,800 exp/h`."""
+    return f"{round(exp_rate(series)):,} exp/h"
 
 
 def training_text(c: Character) -> str:
@@ -438,7 +438,7 @@ def _all_columns(exp_series: Mapping[str, ExpSeries]) -> Dict[str, Column]:
         'clan': ("CLAN", False, 0, lambda c: c.clan),
         'pet': ("PET", False, 0, pet_text),
         'title': ("TITLE", False, 0, lambda c: c.title),
-        'exprate': ("XP RATE", True, 13, lambda c: exp_rate_text(exp_series.get(c.id))),
+        'exprate': ("XP RATE", True, 17, lambda c: exp_rate_text(exp_series.get(c.id))),
         'graph': ("GRAPH (10min)", False, GRAPH_WIDTH, lambda c: graph_text(exp_series.get(c.id))),
         'training': ("TRAINING SKILL", False, 0, training_text),
     }

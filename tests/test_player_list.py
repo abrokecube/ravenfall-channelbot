@@ -147,11 +147,11 @@ class RenderTest(unittest.TestCase):
         for r in rows:
             self.assertEqual(r[end - len("exp/h"):end], "exp/h")
 
-    def test_exp_rate_is_per_hour_in_millions(self):
-        # The series is EXP/second: 7,548/s is 27.2M/h.
+    def test_exp_rate_is_per_hour(self):
+        # The series is EXP/second: 7,548/s is 27,172,800/h.
         paste = _render([_row(name="one", id="1")], {"1": [[0, 7548.0]]}, columns=["exprate"])
-        self.assertIn("27.2M exp/h", paste)
-        self.assertEqual(playerlist.exp_rate_text(None), "0.0M exp/h")
+        self.assertIn("27,172,800 exp/h", paste)
+        self.assertEqual(playerlist.exp_rate_text(None), "0 exp/h")
 
     def test_dots_are_spaced_and_line_up(self):
         paste = _render([_row(name="a"), _row(name="longer_name", id="2")])
