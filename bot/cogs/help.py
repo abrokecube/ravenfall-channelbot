@@ -182,7 +182,7 @@ class SiteHelp:
     """Where the command list goes on the public site.
 
     Attributes:
-        link_base: The site's URL without a scheme, for chat: `rf.borkedcube.moe`.
+        link_base: The site's URL for chat: `https://rf.borkedcube.moe`.
         path: The `help.json` the site reads.
     """
 
@@ -345,7 +345,7 @@ class HelpCog(Cog):
             return False
 
     def _site_command_link(self, cmd: CommandListener) -> str | None:
-        """`rf.borkedcube.moe/help#name` (`/help/all#name` if restricted), or None when the site has no list."""
+        """`https://rf.borkedcube.moe/help#name` (`/help/all#name` if restricted), or None when the site has no list."""
         entry = self._anchors.get(id(cmd))
         site = self.site_help() if entry is not None else None
         if site is None or entry is None:

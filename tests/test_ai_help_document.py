@@ -976,13 +976,13 @@ class SitePublishTests(AsyncTestCase):
             store = DocumentStore(tmp)
             paste = mock.AsyncMock(return_value="https://bin.example/fallback")
             fake = SimpleNamespace(doc_store=store, paste=paste,
-                                   settings=SimpleNamespace(site_link_base="rf.example"))
+                                   settings=SimpleNamespace(site_link_base="https://rf.example"))
             fake.doc_url = lambda doc_id: AiHelpService.doc_url(fake, doc_id)
             doc = DraftDocument()
             __ = doc.write("# Hi", title="Hi")
             __ = doc.write_widget("calc", "<p>x</p>")
             url, doc_id = await AiHelpService.publish_document(fake, doc.publication("Hi"))
-            self.assertEqual(url, f"rf.example/d/{doc_id}")
+            self.assertEqual(url, f"https://rf.example/d/{doc_id}")
             saved = store.load(doc_id)
             self.assertEqual(saved.markdown, "# Hi")
             self.assertEqual([w.id for w in saved.widgets], ["calc"])
@@ -993,7 +993,7 @@ class SitePublishTests(AsyncTestCase):
             self.assertEqual(store.load(doc_id).revision, 2)
 
             link = await AiHelpService.site_paste(fake, "Overflow", "long answer")
-            self.assertTrue(link.startswith("rf.example/d/"))
+            self.assertTrue(link.startswith("https://rf.example/d/"))
             paste.assert_not_awaited()
 
             with mock.patch.object(store, "save", side_effect=OSError("disk full")), self.assertLogs(level="ERROR"):

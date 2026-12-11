@@ -108,7 +108,7 @@ class PublishWithoutConnection(unittest.TestCase):
     def test_settings(self):
         s = Settings.from_env({"SITE_PUBLIC_URL": " rf.example/ ", "SITE_PORT": "8000", "SITE_PUSH_TOKEN": " x "})
         self.assertEqual(s.site_public_url, "https://rf.example")
-        self.assertEqual(s.site_link_base, "rf.example")
+        self.assertEqual(s.site_link_base, "https://rf.example")
         self.assertEqual((s.site_port, s.site_push_port, s.site_push_token), (8000, 7301, "x"))
         self.assertEqual(Settings.from_env({"SITE_PUBLIC_URL": "http://a.b"}).site_public_url, "http://a.b")
 

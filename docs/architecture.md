@@ -302,7 +302,7 @@ lock (`ravenfall-site`) and writes its pid to `site.pid` for the watchdog.
   (A question the router sends to a new session gets its own link.) Viewers never
   cause bot work or game queries.
 - **Links.** With `SITE_PUBLIC_URL` set, the first message after a code check starts
-  ends with ` • Live: rf.borkedcube.moe/s/<thread_id>` (`sessions_hint()`), and
+  ends with ` • Live: https://rf.borkedcube.moe/s/<thread_id>` (`sessions_hint()`), and
   `!aisessions` and `!aisession` link conversations, running or finished. Without it the
   old "Follow it with !aisessions" hint and the BorkedBin pastes are used. The random
   thread id is what keeps a link private, so thread and session ids appear in public
@@ -310,7 +310,7 @@ lock (`ravenfall-site`) and writes its pid to `site.pid` for the watchdog.
 - **Conversation lists.** `!aisessions` saves its filter (user or everyone, start time,
   search) under a random 16-hex id as `<docs>/history/<id>.json`
   (`bot/ai_help/history_pages.py`; the same filter within an hour gets the same id) and
-  replies with `rf.borkedcube.moe/h/<id>`. `web/history.py` renders the matching
+  replies with `https://rf.borkedcube.moe/h/<id>`. `web/history.py` renders the matching
   conversations as cards (`web/convo_render.py`, the same lines as `/s/`), grouped by
   day, at most 300. For a day after the command, `GET /h/<id>/events` (a WebSocket) streams changes:
   one `HistoryWatcher` per filter sends the cards that changed and the order of all of
@@ -320,12 +320,12 @@ lock (`ravenfall-site`) and writes its pid to `site.pid` for the watchdog.
 - **Memories.** `MemoryPages` (`bot/ai_help/memory_pages.py`) writes each scope's
   memories (a channel's, or the global ones) as `<docs>/memories/<id>.json` whenever
   `MemoryStore` changes them (`on_change`, debounced). The id map, `ids.json`, is never
-  served. `!aimemories` replies with `rf.borkedcube.moe/m/<id>`; `web/memories.py` reads
+  served. `!aimemories` replies with `https://rf.borkedcube.moe/m/<id>`; `web/memories.py` reads
   the file on each request, so the page is current on reload and stays up while the bot
   is down. Expired memories are left out.
 - **Static files** are cached for an hour, so `web/pages.py` adds each file's
   modification time to its link (`?v=`) and a deploy takes effect on the next load.
-- **Command list.** With `SITE_PUBLIC_URL` set, `!help` links `rf.borkedcube.moe/help`
+- **Command list.** With `SITE_PUBLIC_URL` set, `!help` links `https://rf.borkedcube.moe/help`
   (`/help/all` with `-a`) instead of uploading a paste, and `!help <command>` ends with
   that command's anchor (`/help#stock`) when the reply has room. `HelpCog.publish_site_help()`
   builds the list from every registered command, once after the cogs load and again on
@@ -338,7 +338,7 @@ lock (`ravenfall-site`) and writes its pid to `site.pid` for the watchdog.
   and a card per command. `static/help.js` adds the sidebar's filter box and marks the
   command in view. Until the bot first saves the list, `/help`
   answers 503. Without the site, or when saving fails, `!help` uploads the paste as before.
-- **Player lists.** With the site on, `!playerlist` links `rf.borkedcube.moe/p/<town>`,
+- **Player lists.** With the site on, `!playerlist` links `https://rf.borkedcube.moe/p/<town>`,
   with its sort, grouping, columns and name filter in the query string, instead of
   querying the game and uploading a paste (`--paste` still uploads one). The bot
   publishes its towns on `players.towns`. `web/players.py`'s `PlayerHub` counts each

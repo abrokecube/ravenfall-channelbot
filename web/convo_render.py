@@ -8,7 +8,7 @@ labelled.
 
 Each line keeps its UTC time in a `<time datetime>`; `conv.js` shows it in the
 viewer's time zone. All text is HTML-escaped. Only http(s) URLs, and the site's
-own bare chat links (`rf.borkedcube.moe/d/…`, Twitch links bare domains), become
+own bare chat links (`rf.borkedcube.moe/d/…`, which older transcripts have), become
 links. A link to a published document shows its title when `doc_title` knows it.
 """
 

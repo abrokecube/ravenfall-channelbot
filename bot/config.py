@@ -247,8 +247,8 @@ class Settings:
 
     @property
     def site_link_base(self) -> str:
-        """The public URL without its scheme, for chat (Twitch links a bare domain): `rf.borkedcube.moe`."""
-        return self.site_public_url.split("://", 1)[-1]
+        """The public URL for chat links, scheme included: `https://rf.borkedcube.moe`."""
+        return self.site_public_url
 
     @property
     def site_docs_path(self) -> str:

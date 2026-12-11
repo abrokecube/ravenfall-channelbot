@@ -99,7 +99,7 @@ def _site_settings() -> tuple[str, str]:
 
 
 def live_link(thread_id: str | None) -> str | None:
-    """`rf.borkedcube.moe/s/<thread_id>` for chat (no scheme, Twitch links it), or None when the site is off.
+    """`https://rf.borkedcube.moe/s/<thread_id>` for chat, or None when the site is off.
 
     The thread id is the link's only secret, so it appears in public only inside these links.
     """

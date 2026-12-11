@@ -568,7 +568,7 @@ class LiveLinkTests(AsyncTestCase):
         set_env(self, SITE_PUBLIC_URL="")
         self.assertEqual(sessions_hint(LIVE_THREAD), SESSIONS_HINT)
         set_env(self, SITE_PUBLIC_URL="https://rf.example/")
-        self.assertEqual(sessions_hint(LIVE_THREAD), " • Live: rf.example/s/a1b2c3d4e5f6")
+        self.assertEqual(sessions_hint(LIVE_THREAD), " • Live: https://rf.example/s/a1b2c3d4e5f6")
         self.assertEqual(sessions_hint("ask1"), SESSIONS_HINT, "only real thread ids make links")
         self.assertIsNone(live_link("A1B2C3D4E5F6"))
 
@@ -576,14 +576,14 @@ class LiveLinkTests(AsyncTestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = TranscriptDir(Path(tmp)).write(
                 "ask", LIVE_THREAD, T0, {"caller": "alice", "question": "q", "thread_id": LIVE_THREAD},
-                [sent(1.0, "[AI] Checking the code. • Live: rf.example/s/a1b2c3d4e5f6", T0),
+                [sent(1.0, "[AI] Checking the code. • Live: https://rf.example/s/a1b2c3d4e5f6", T0),
                  sent(2.0, "[AI] Checking more. • Live: https://rf.other/s/a1b2c3d4e5f6", T0)],
             )
             parsed = parse_session_file(path)
         self.assertEqual([line.text for line, _ in parsed.sent], ["Checking the code.", "Checking more."])
 
     def test_running_line_never_cuts_a_link(self) -> None:
-        link = "rf.example/s/a1b2c3d4e5f6"
+        link = "https://rf.example/s/a1b2c3d4e5f6"
         items = [
             RunningItem(f"14:3{i} ", "a fairly long question about sailing experience " * 2, "running 1m", link)
             for i in range(4)
@@ -637,7 +637,7 @@ class LiveLinkCommandTests(AsyncTestCase):
             "ask", LIVE_THREAD, started,
             {"caller": "alice", "caller_user_id": "100", "question": "how do pets level " * 6,
              "thread_id": LIVE_THREAD},
-            [sent(1.0, "[AI] Checking the code. • Live: rf.example/s/a1b2c3d4e5f6", started)],
+            [sent(1.0, "[AI] Checking the code. • Live: https://rf.example/s/a1b2c3d4e5f6", started)],
         )
         now = NOW.timestamp()
         req = LiveRequester("chan1", "town1", "100", "alice", None)
@@ -653,12 +653,12 @@ class LiveLinkCommandTests(AsyncTestCase):
         replies = await self.dispatch("!aisessions")
         self.assertEqual(len(replies), 1)
         reply = replies[0]
-        self.assertIn("rf.example/s/a1b2c3d4e5f6", reply)
-        self.assertIn("rf.example/s/cccccccccccc", reply)
-        self.assertNotIn("https://rf.example", reply, "chat links have no scheme")
+        self.assertIn("https://rf.example/s/a1b2c3d4e5f6", reply)
+        self.assertIn("https://rf.example/s/cccccccccccc", reply)
+        self.assertIn("https://rf.example/h/", reply, "chat links have the scheme")
         self.assertLessEqual(utf16_len(reply), TWITCH_MAX_MESSAGE)
         self.assertEqual(self.uploads, [], "the site has the list, no paste")
-        m = re.search(r"your !ask conversations, last day \(UTC\): rf\.example/h/([0-9a-f]{16})$", reply)
+        m = re.search(r"your !ask conversations, last day \(UTC\): https://rf\.example/h/([0-9a-f]{16})$", reply)
         self.assertIsNotNone(m, reply)
         query = self.service.history_pages.load(m.group(1))
         self.assertEqual((query.user_id, query.login, query.search), ("100", "alice", ""))
@@ -668,7 +668,7 @@ class LiveLinkCommandTests(AsyncTestCase):
 
     async def test_aisession_links_the_conversations_page(self) -> None:
         replies = await self.dispatch("!aisession last")
-        self.assertTrue(replies[0].endswith(" · Live: rf.example/s/a1b2c3d4e5f6"), replies[0])
+        self.assertTrue(replies[0].endswith(" · Live: https://rf.example/s/a1b2c3d4e5f6"), replies[0])
         replies = await self.dispatch("!aisession 14:32:05")
         self.assertTrue(replies[0].endswith(" · https://bin/1"), replies[0])
         self.assertNotIn("Live:", replies[0])
@@ -691,7 +691,7 @@ class LiveHintTests(AsyncTestCase):
             research_live=lambda: True, session=session,
         )
         await updates.post("x" * 600, "park")
-        self.assertTrue(posted[0].endswith(" • Live: rf.example/s/a1b2c3d4e5f6"), "the thread's link, not the turn's")
+        self.assertTrue(posted[0].endswith(" • Live: https://rf.example/s/a1b2c3d4e5f6"), "the thread's link, not the turn's")
         self.assertEqual(utf16_len(posted[0]), TWITCH_MAX_MESSAGE)
 
 

@@ -744,7 +744,7 @@ class AiHelpService:
         return await upload_to_bin(content, markdown=markdown, title=title)
 
     def doc_url(self, doc_id: str) -> str:
-        """A published document's link for chat: `rf.borkedcube.moe/d/<doc_id>` (Twitch links a bare domain)."""
+        """A published document's link for chat: `https://rf.borkedcube.moe/d/<doc_id>`."""
         return f"{self.settings.site_link_base}/d/{doc_id}"
 
     async def publish_document(self, pub: DocumentPublication) -> tuple[str, str | None] | None:
@@ -778,14 +778,14 @@ class AiHelpService:
     # The `!aisessions` and `!aimemories` pages
 
     def history_link(self, *, user_id: str | None, login: str | None, start: float, search: str = "") -> str | None:
-        """Saves an `!aisessions` filter and returns its page's chat link (`rf.borkedcube.moe/h/<id>`), or None."""
+        """Saves an `!aisessions` filter and returns its page's chat link (`https://rf.borkedcube.moe/h/<id>`), or None."""
         if self.history_pages is None:
             return None
         query = self.history_pages.save(user_id=user_id, login=login, start=start, search=search)
         return f"{self.settings.site_link_base}/h/{query.id}"
 
     async def memory_page_link(self, scope: str, channel_name: str) -> str | None:
-        """Writes a scope's `!aimemories` page and returns its chat link (`rf.borkedcube.moe/m/<id>`), or None.
+        """Writes a scope's `!aimemories` page and returns its chat link (`https://rf.borkedcube.moe/m/<id>`), or None.
 
         Args:
             scope: A channel id (its memories and the global ones) or `GLOBAL_SCOPE`.
