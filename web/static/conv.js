@@ -2,7 +2,8 @@
 // Without it they still work, in UTC. With it:
 // - every <time> shows the viewer's own time zone (UTC on hover),
 // - the !aisessions page groups conversations by the viewer's own days,
-//   and gets its filters (user, channel, text, hide bot steps).
+//   and gets its filters (user, channel, text, hide bot steps),
+// - a conversation page links back to the last !aisessions page opened.
 // The live scripts call window.rfConv.refresh() after they change the page.
 (function () {
     var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -180,6 +181,21 @@
 
     function setTools(hide) {
         document.body.classList.toggle("hide-tools", hide);
+    }
+
+    // Back to the conversation list: an !aisessions page remembers itself, and a
+    // conversation page links back to the last one this browser opened. Kept in
+    // the browser, never in a link, so a shared conversation link names no list.
+    var LIST_KEY = "rf.lastList";
+    var back = document.getElementById("back-list");
+    if (items && /^\/h\/[0-9a-f]{16}$/.test(window.location.pathname)) {
+        save(LIST_KEY, window.location.pathname);
+    } else if (back) {
+        var list = load(LIST_KEY);
+        if (list && /^\/h\/[0-9a-f]{16}$/.test(list)) {
+            back.href = list;
+            back.hidden = false;
+        }
     }
 
     if (fTools) {
