@@ -233,7 +233,8 @@ def history_page(page_id: str, view: HistoryView) -> str:
     title = html.escape(view.title)
     top_left = f'<span class="item-title" id="bar-title" title="{title}">{title}</span>'
     top_right = f'<span class="info live-badge" id="live-badge" data-state="{state}">{badge}</span>'
-    return _page(view.title, body, top_left=top_left, top_right=top_right, scripts=("conv.js", "history.js"))
+    return _page(view.title, body, top_left=top_left, top_right=top_right,
+                 scripts=("conv.js", "socket.js", "history.js"))
 
 
 def history_not_found_page() -> str:

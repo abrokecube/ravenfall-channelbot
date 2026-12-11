@@ -4,7 +4,7 @@
 // that changed, plus the order of all of them.
 (function () {
     var main = document.getElementById("history");
-    if (!main || main.getAttribute("data-live") !== "1" || !window.EventSource) {
+    if (!main || main.getAttribute("data-live") !== "1" || !window.WebSocket || !window.rfSocket) {
         return;
     }
     var items = document.getElementById("h-items");
@@ -88,42 +88,51 @@
         }
     }
 
-    var es = new EventSource(main.getAttribute("data-events"));
+    var handlers = {};
 
-    function on(name, fn) {
-        es.addEventListener(name, function (event) {
-            fn(JSON.parse(event.data));
-        });
-    }
-
-    on("state", function (d) {
+    handlers.state = function (d) {
         apply(d.order, d.html, false);
         setStatus(d);
-    });
-    on("items", function (d) {
-        apply(d.order, d.html, true);
-    });
-    on("status", setStatus);
-    on("done", function () {
-        finished = true;
-        es.close();
-        setStatus({ live: false, known: true, status: "" });
-    });
-    on("gone", function () {
-        finished = true;
-        es.close();
-        setBadge("offline", "[gone]");
-    });
-    es.onerror = function () {
-        if (finished) {
-            return;
-        }
-        if (es.readyState === EventSource.CLOSED) {
-            setBadge("offline", "[offline]");
-            status.textContent = "Live updates stopped. Reload the page to try again.";
-            status.hidden = false;
-        } else {
-            setBadge("unknown", "[reconnecting]");
-        }
     };
+    handlers.items = function (d) {
+        apply(d.order, d.html, true);
+    };
+    handlers.status = setStatus;
+    handlers.done = function () {
+        finished = true;
+        setStatus({ live: false, known: true, status: "" });
+    };
+    handlers.gone = function () {
+        finished = true;
+        setBadge("offline", "[gone]");
+    };
+
+    function fail(info) {
+        setBadge("offline", "[offline]");
+        status.textContent = info.code === 4429
+            ? "Too many live pages open from your address. Close some and reload this one."
+            : "Live updates stopped. Reload the page to try again.";
+        status.hidden = false;
+    }
+
+    var sock = window.rfSocket({
+        url: function () { return main.getAttribute("data-events"); },
+        onMessage: function (type, d) {
+            var fn = handlers[type];
+            if (fn) {
+                fn(d);
+            }
+        },
+        onState: function (state, info) {
+            if (finished) {
+                return;
+            }
+            if (state === "reconnecting") {
+                setBadge("unknown", "[reconnecting]");
+            } else if (state === "failed") {
+                fail(info);
+            }
+        },
+    });
+    sock.start();
 })();

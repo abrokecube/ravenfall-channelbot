@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import os
 import tempfile
 import time
@@ -11,9 +10,11 @@ import unittest
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import aiohttp
 from aiohttp.test_utils import TestClient, TestServer
 
 from async_case import AsyncTestCase
+from live_socket import closed, until, ws_messages
 
 from bot.ai_help.history_pages import KEEP_S, LIVE_S, REUSE_S, HistoryStore, _write_json
 from bot.ai_help.memory import GLOBAL_SCOPE, MemoryEntry
@@ -192,22 +193,8 @@ class PagesCase(AsyncTestCase):
         await self.client.close()
         self.tmp.cleanup()
 
-    async def events(self, resp, until: str, timeout: float = 5.0) -> list[tuple[str, dict]]:
-        out: list[tuple[str, dict]] = []
-        name = None
-        deadline = time.monotonic() + timeout
-        while True:
-            line = await asyncio.wait_for(resp.content.readline(), max(0.01, deadline - time.monotonic()))
-            if not line:
-                return out
-            text = line.decode().rstrip("\n")
-            if text.startswith("event: "):
-                name = text[7:]
-            elif text.startswith("data: ") and name:
-                out.append((name, json.loads(text[6:])))
-                if name == until:
-                    return out
-                name = None
+    async def events(self, ws, until: str, timeout: float = 5.0) -> list[tuple[str, dict]]:
+        return await ws_messages(ws, until=until, timeout=timeout)
 
 
 class HistoryPages(PagesCase):
@@ -244,7 +231,7 @@ class HistoryPages(PagesCase):
 
     async def test_new_conversations_stream_in(self):
         q = self.history.save(user_id=None, login=None, start=START.timestamp() - 60)
-        resp = await self.client.get(f"/h/{q.id}/events")
+        resp = await self.client.ws_connect(f"/h/{q.id}/events")
         first = await self.events(resp, "state")
         self.assertEqual(first[-1][0], "state")
         self.assertEqual(len([k for k in first[-1][1]["order"] if k.startswith("c-")]), 2)
@@ -258,7 +245,10 @@ class HistoryPages(PagesCase):
         self.assertIn("c-c0c0c0c0c0c0", data["order"])
         self.assertIn("c-c0c0c0c0c0c0", data["html"])
         self.assertNotIn(f"c-{ALICE}", data["html"], "only changed cards are sent")
-        resp.close()
+        self.assertEqual(self.site.limits.live, {"127.0.0.1": 1})
+        await resp.close()
+        await until(lambda: not self.site.limits.live)
+        self.assertEqual(self.site.hub.watchers[f"h:{q.id}"].subscribers, set())
 
     async def test_after_a_day_it_is_a_snapshot(self):
         q = self.history.save(user_id=None, login=None, start=START.timestamp() - 60)
@@ -268,9 +258,33 @@ class HistoryPages(PagesCase):
         page = await (await self.client.get(f"/h/{q.id}")).text()
         self.assertIn('data-live="0"', page)
         self.assertIn("[snapshot]", page)
-        resp = await self.client.get(f"/h/{q.id}/events")
+        resp = await self.client.ws_connect(f"/h/{q.id}/events")
         names = [n for n, _ in await self.events(resp, "done")]
         self.assertEqual(names, ["state", "done"])
+        self.assertEqual(await closed(resp), 1000)
+        await until(lambda: not self.site.limits.live)
+
+    async def test_live_socket_refusals(self):
+        q = self.history.save(user_id=None, login=None, start=START.timestamp() - 60)
+        self.assertEqual((await self.client.get(f"/h/{q.id}/events")).status, 426)
+        ws = await self.client.ws_connect("/h/ffffffffffffffff/events")
+        self.assertEqual(await closed(ws), 4404)
+        with self.assertRaises(aiohttp.WSServerHandshakeError) as cm:
+            await self.client.ws_connect(f"/h/{q.id}/events", origin="https://evil.example")
+        self.assertEqual(cm.exception.status, 403)
+        self.assertEqual(self.site.limits.live, {})
+
+    async def test_a_silent_viewer_is_closed(self):
+        self.site.keepalive_s = 0.1
+        self.site.pong_timeout_s = 0.4
+        self.site.close_timeout_s = 0.1
+        q = self.history.save(user_id=None, login=None, start=START.timestamp() - 60)
+        ws = await self.client.ws_connect(f"/h/{q.id}/events")
+        await self.events(ws, "state")
+        watcher = self.site.hub.watchers[f"h:{q.id}"]
+        self.assertEqual(len(watcher.subscribers), 1)
+        await until(lambda: not self.site.limits.live, timeout=3)
+        self.assertEqual(watcher.subscribers, set())
 
 
 class MemoryPagesRoute(PagesCase):

@@ -12,14 +12,17 @@ import unittest.mock
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+import aiohttp
 from aiohttp.test_utils import TestClient, TestServer
 
 from async_case import AsyncTestCase
+from live_socket import closed, until, ws_messages
 
 from bot.ai_help.chat_transcript import build_conversations, parse_session_file, render_single
 from bot.sitepush import SitePublisher
 from tests.test_channel_bugfixes import set_env
 from web.app import Limits, Site, SiteConfig
+from web.livesocket import RESYNC, TIMED_OUT
 from web.index import TranscriptIndex
 from web import push as web_push
 from web.push import PushListener, PushStore
@@ -140,22 +143,8 @@ class SiteCase(AsyncTestCase):
     async def refreshed(self):
         await asyncio.to_thread(self.site.index.refresh)
 
-    async def events(self, resp, until: str, timeout: float = 5.0) -> list[tuple[str, dict]]:
-        out: list[tuple[str, dict]] = []
-        name = None
-        deadline = time.monotonic() + timeout
-        while True:
-            line = await asyncio.wait_for(resp.content.readline(), max(0.01, deadline - time.monotonic()))
-            if not line:
-                return out
-            text = line.decode().rstrip("\n")
-            if text.startswith("event: "):
-                name = text[7:]
-            elif text.startswith("data: ") and name:
-                out.append((name, json.loads(text[6:])))
-                if name == until:
-                    return out
-                name = None
+    async def events(self, ws, until: str, timeout: float = 5.0) -> list[tuple[str, dict]]:
+        return await ws_messages(ws, until=until, timeout=timeout)
 
 
 class Pages(SiteCase):
@@ -241,9 +230,7 @@ class Live(SiteCase):
         self.assertIn("live.js", page)
         self.assertNotIn("Live:", page, "the page doesn't link to itself")
         self.assertIn("[live]", page)
-        resp = await self.client.get(f"/s/{ASK}/events")
-        self.assertEqual(resp.headers["Content-Type"], "text/event-stream")
-        self.assertEqual(resp.headers["Cache-Control"], "no-cache")
+        resp = await self.client.ws_connect(f"/s/{ASK}/events")
         state = await self.events(resp, "state")
         self.assertEqual(state[-1][1]["lines"].__len__(), 1)
         self.assertTrue(state[-1][1]["live"])
@@ -254,7 +241,7 @@ class Live(SiteCase):
         self.assertEqual(got[-1][1]["from"], 1)
 
         # A second viewer shares the watcher.
-        resp2 = await self.client.get(f"/s/{ASK}/events")
+        resp2 = await self.client.ws_connect(f"/s/{ASK}/events")
         await self.events(resp2, "state")
         self.assertEqual(len(self.site.hub.watchers), 1)
 
@@ -263,7 +250,9 @@ class Live(SiteCase):
         got = await self.events(resp, "done")
         self.assertEqual(got[-1][0], "done")
         await self.events(resp2, "done")
-        self.assertEqual((await resp.content.read()).strip(), b"", "the stream closes")
+        self.assertEqual(await closed(resp), 1000, "the socket closes")
+        self.assertEqual(await closed(resp2), 1000)
+        await until(lambda: not self.limits.live)
 
     async def test_queue_position_and_keepalive(self):
         self.t.write("ask", ASK, START, {"question": "how?", "thread_id": ASK}, [], footer(START, 2))
@@ -271,12 +260,12 @@ class Live(SiteCase):
                "position": 2, "enqueued_at": time.time() - 5, "started_at": None}
         self.live(jobs=[job])
         await self.refreshed()
-        resp = await self.client.get(f"/s/{ASK}/events")
+        resp = await self.client.ws_connect(f"/s/{ASK}/events")
         state = await self.events(resp, "state")
         self.assertIn("code check queued, 2nd", state[-1][1]["status"])
-        line = b""
-        while not line.startswith(b": keepalive"):
-            line = await asyncio.wait_for(resp.content.readline(), 3)
+        got = await ws_messages(resp, until="ping", pings=True, timeout=3)
+        self.assertEqual(got[-1], ("ping", {}))
+        await resp.send_json({"type": "pong"})
         self.live(jobs=[{**job, "position": 1}])
         got = await self.events(resp, "status")
         self.assertIn("1st", got[-1][1]["status"])
@@ -294,7 +283,7 @@ class Live(SiteCase):
         self.assertIn("live.js", page, "a resumable conversation keeps listening")
         self.assertIn("[finished]", page)
         self.assertIn("follow-ups will appear here for another 2", page)
-        resp = await self.client.get(f"/s/{ASK}/events")
+        resp = await self.client.ws_connect(f"/s/{ASK}/events")
         state = await self.events(resp, "state")
         self.assertTrue(state[-1][1]["waiting"])
         self.assertFalse(state[-1][1]["live"])
@@ -320,39 +309,132 @@ class Live(SiteCase):
         # The window closes: the stream ends.
         self.live()
         await self.events(resp, "done")
+        self.assertEqual(await closed(resp), 1000)
         self.assertIsNotNone(self.site.renders.get(ASK, self.site.index, self.site.hub.parse_cache))
 
     async def test_finished_conversation_closes_at_once(self):
         self.t.write("ask", ASK, START, {"question": "q", "thread_id": ASK}, [], footer(START, 2))
         self.live()
         await self.refreshed()
-        resp = await self.client.get(f"/s/{ASK}/events")
+        resp = await self.client.ws_connect(f"/s/{ASK}/events")
         got = await self.events(resp, "done")
         self.assertEqual([n for n, _ in got], ["state", "done"])
+        self.assertEqual(await closed(resp), 1000)
+        # Now it's cached: the next viewer gets it without a connection slot.
+        self.limits.live_per_ip = 0
+        resp = await self.client.ws_connect(f"/s/{ASK}/events")
+        self.assertEqual([n for n, _ in await self.events(resp, "done")], ["state", "done"])
+        self.assertEqual(await closed(resp), 1000)
 
 
 class Limited(SiteCase):
-    async def test_sse_caps(self):
-        self.limits.sse_per_ip = 2
+    async def following(self):
         self.t.write("ask", ASK, START, {"question": "q", "thread_id": ASK}, [])
         self.live(asks=[{"session_id": ASK, "thread_id": ASK}])
         await self.refreshed()
-        headers = {"CF-Connecting-IP": "1.2.3.4"}
-        a = await self.client.get(f"/s/{ASK}/events", headers=headers)
-        b = await self.client.get(f"/s/{ASK}/events", headers=headers)
-        c = await self.client.get(f"/s/{ASK}/events", headers=headers)
-        self.assertEqual((a.status, b.status, c.status), (200, 200, 429))
-        other = await self.client.get(f"/s/{ASK}/events", headers={"CF-Connecting-IP": "5.6.7.8"})
-        self.assertEqual(other.status, 200)
-        self.limits.sse_total = 3
-        d = await self.client.get(f"/s/{ASK}/events", headers={"CF-Connecting-IP": "9.9.9.9"})
-        self.assertEqual(d.status, 429)
-        a.close()
-        await asyncio.sleep(0.2)
-        e = await self.client.get(f"/s/{ASK}/events", headers=headers)
-        self.assertEqual(e.status, 200, "a closed stream frees its slot")
-        for r in (b, other, e):
-            r.close()
+
+    async def open(self, ip: str):
+        ws = await self.client.ws_connect(f"/s/{ASK}/events", headers={"CF-Connecting-IP": ip})
+        got = await ws_messages(ws, count=1)
+        return ws, got
+
+    async def test_connection_caps(self):
+        self.assertEqual(Limits().live_per_ip, 12)
+        self.limits.live_per_ip = 2
+        await self.following()
+        a, got_a = await self.open("1.2.3.4")
+        b, got_b = await self.open("1.2.3.4")
+        self.assertEqual((got_a[0][0], got_b[0][0]), ("state", "state"))
+        c, got_c = await self.open("1.2.3.4")
+        self.assertEqual(got_c, [], "the third is refused")
+        self.assertEqual(c.close_code, 4429, "with a code the page reads as for good")
+        other, got = await self.open("5.6.7.8")
+        self.assertEqual(got[0][0], "state")
+        self.limits.live_total = 3
+        d, got_d = await self.open("9.9.9.9")
+        self.assertEqual((got_d, d.close_code), ([], 4429))
+        await a.close()
+        await until(lambda: self.limits.live.get("1.2.3.4") == 1)
+        e, got = await self.open("1.2.3.4")
+        self.assertEqual(got[0][0], "state", "a closed socket frees its slot")
+        for ws in (b, other, e):
+            await ws.close()
+        await until(lambda: not self.limits.live)
+
+    async def test_plain_requests_are_refused(self):
+        self.limits.live_per_ip = 1
+        await self.following()
+        resp = await self.client.get(f"/s/{ASK}/events")
+        self.assertEqual(resp.status, 426)
+        self.assertEqual((await self.client.get("/s/ffffffffffff/events")).status, 404)
+        self.assertEqual(self.limits.live, {}, "no slot taken")
+        a, _ = await self.open("127.0.0.1")
+        resp = await self.client.get(f"/s/{ASK}/events")
+        self.assertEqual(resp.status, 426)
+        await a.close()
+
+    async def test_unknown_thread_closes_for_good(self):
+        ws = await self.client.ws_connect("/s/ffffffffffff/events")
+        self.assertEqual(await closed(ws), 4404)
+        self.assertEqual(self.limits.live, {})
+
+    async def test_origin(self):
+        await self.following()
+        own = f"http://{self.client.host}:{self.client.port}"
+        ws = await self.client.ws_connect(f"/s/{ASK}/events", origin=own)
+        self.assertEqual((await ws_messages(ws, count=1))[0][0], "state")
+        await ws.close()
+        self.site.site_host = "rf.example"
+        ws = await self.client.ws_connect(f"/s/{ASK}/events", origin="https://rf.example")
+        self.assertEqual((await ws_messages(ws, count=1))[0][0], "state")
+        await ws.close()
+        for origin in ("https://evil.example", "null", "https://rf.example.evil.example"):
+            with self.assertRaises(aiohttp.WSServerHandshakeError) as cm:
+                await self.client.ws_connect(f"/s/{ASK}/events", origin=origin)
+            self.assertEqual(cm.exception.status, 403, origin)
+        await until(lambda: not self.limits.live)
+
+    async def test_big_messages_close_the_socket(self):
+        await self.following()
+        ws, _ = await self.open("1.1.1.1")
+        await ws.send_str(json.dumps({"type": "x", "pad": "a" * 2000}))
+        self.assertEqual(await closed(ws), 1009)
+        await until(lambda: not self.limits.live)
+        self.assertEqual(self.site.hub.watchers[ASK].subscribers, set())
+
+    async def test_a_silent_viewer_is_closed(self):
+        self.site.keepalive_s = 0.1
+        self.site.pong_timeout_s = 0.5
+        self.site.close_timeout_s = 0.1
+        await self.following()
+        quiet, _ = await self.open("1.1.1.1")
+        talking, _ = await self.open("2.2.2.2")
+        watcher = self.site.hub.watchers[ASK]
+        self.assertEqual(len(watcher.subscribers), 2)
+        # The quiet one never reads, so never answers the pings; the other does.
+        answering = asyncio.create_task(ws_messages(talking, timeout=30))
+        try:
+            await until(lambda: self.limits.live == {"2.2.2.2": 1}, timeout=3)
+            self.assertEqual(len(watcher.subscribers), 1, "the quiet viewer is unsubscribed")
+            await asyncio.sleep(0.8)
+            self.assertEqual(self.limits.live, {"2.2.2.2": 1}, "a viewer that answers stays")
+        finally:
+            answering.cancel()
+        msg = await quiet.receive(timeout=1)
+        # The pings it never read, then the close.
+        while msg.type == aiohttp.WSMsgType.TEXT:
+            msg = await quiet.receive(timeout=1)
+        self.assertEqual((msg.type, msg.data), (aiohttp.WSMsgType.CLOSE, TIMED_OUT))
+        await talking.close()
+
+    async def test_a_viewer_that_falls_behind_reconnects(self):
+        await self.following()
+        ws, _ = await self.open("1.1.1.1")
+        watcher = self.site.hub.watchers[ASK]
+        q = next(iter(watcher.subscribers))
+        watcher._broadcast([("status", {"status": str(i)}) for i in range(q.maxsize + 1)])
+        self.assertEqual(await closed(ws), RESYNC)
+        await until(lambda: not self.limits.live)
 
     async def test_request_rate(self):
         self.limits.per_minute = 3

@@ -44,7 +44,6 @@ from web.push import PushStore
 logger = logging.getLogger(__name__)
 
 POLL_INTERVAL_S = 1.0
-KEEPALIVE_S = 30.0
 PARSE_CACHE_SIZE = 512
 RENDER_CACHE_SIZE = 256
 # A watcher with no viewers left stops after this long.

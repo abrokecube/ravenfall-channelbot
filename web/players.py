@@ -4,11 +4,12 @@ The bot publishes each watched town's players on the `players` push topic
 (`bot/playerfeed.py`) and the towns it runs on `players.towns`. `PlayerHub`
 keeps the viewers of each town, tells the bot through the push listener which
 towns are watched (`demand`), and sends each new payload to the viewers over
-SSE. The bot polls a town at most every 15 s however many viewers it has, so
+a WebSocket (`web/livesocket.py`). The bot polls a town at most every 15 s however many viewers it has, so
 viewers can't add game queries.
 
 Each payload has the last 10 minutes of each player's graphs. A viewer who
-picks a longer graph range (`?range=<seconds>` on the events) is counted
+picks a longer graph range (`?range=<seconds>` when it connects, or a
+`{"type": "range"}` message on the open socket) is counted
 under `<town>@<seconds>` on the `players.history` topic; the bot fetches
 each demanded range from Prometheus every minute or few
 (`playerlist.history_refresh`) and the hub sends it as a `history` event.
@@ -59,7 +60,7 @@ def _static_version(*names: str) -> str:
     return digest.hexdigest()[:12]
 
 
-STATIC_VERSION = _static_version("players.js", "players.css")
+STATIC_VERSION = _static_version("socket.js", "players.js", "players.css")
 
 Event = tuple[str, dict[str, Any]]
 
@@ -229,6 +230,30 @@ class PlayerHub:
         self._history_demand_changed()
         return q
 
+    def set_range(self, town: str, q: asyncio.Queue[Event | None], range_s: int) -> Event | None:
+        """Moves a viewer to another graph range, over its open connection.
+
+        Args:
+            town: The viewer's town.
+            q: The viewer's queue, from `subscribe`.
+            range_s: `DEFAULT_RANGE` (the payload's own graphs) or one of `HISTORY_RANGES`.
+
+        Returns:
+            The range's whole history to send the viewer now, or None when
+            it's the default range or the bot hasn't sent that range yet (it
+            comes as a `history` event once it does).
+        """
+        if q not in self.viewers.get(town, ()):
+            return None
+        if range_s in HISTORY_RANGES:
+            # Take in what the bot sent before moving the viewer: it gets it whole below.
+            self._advance_history(f"{town}@{range_s}")
+            self.ranges[q] = range_s
+        else:
+            __ = self.ranges.pop(q, None)
+        self._history_demand_changed()
+        return self.history_event(town, range_s) if range_s in HISTORY_RANGES else None
+
     def unsubscribe(self, town: str, q: asyncio.Queue[Event | None]) -> None:
         queues = self.viewers.get(town)
         if queues is None:
@@ -321,6 +346,7 @@ def _head(title: str) -> str:
     <link rel="stylesheet" href="/static/theme.css">
     <link rel="stylesheet" href="/static/site.css">
     <link rel="stylesheet" href="/static/players.css?v={STATIC_VERSION}">
+    <script src="/static/socket.js?v={STATIC_VERSION}" defer></script>
     <script src="/static/players.js?v={STATIC_VERSION}" defer></script>
 </head>
 """

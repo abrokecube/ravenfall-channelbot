@@ -22,6 +22,10 @@ The bot's command list (`!help`) is at `/help` and `/help/all`, from the
 
 Each town's live player list (`!playerlist`) is at `/p/<town>`, from the
 `players` snapshots the bot pushes while someone watches (`web/players.py`).
+
+The live pages (`/s/`, `/h/` and `/p/`) get their updates over a WebSocket at
+`<page>/events` (`web/livesocket.py`), with a ping the page must answer so a
+viewer that's gone is closed even when `cloudflared` doesn't pass the close on.
 """
 
 from __future__ import annotations
@@ -29,7 +33,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import html
-import json
 import logging
 import time
 from collections import OrderedDict, deque
@@ -44,7 +47,6 @@ from bot.ai_help.history_pages import HistoryStore
 from bot.ai_help.memory_pages import MemoryPages
 from bot.helppage import help_stamp, load_help
 from web.conversations import (
-    KEEPALIVE_S,
     RenderCache,
     View,
     WatcherHub,
@@ -65,6 +67,17 @@ from web.memories import memories_not_found_page, memories_page
 from web.help_render import HELP_RENDER_VERSION, help_missing_page, help_page
 from web.index import THREAD_ID_RE, TranscriptIndex
 from web.players import DEFAULT_RANGE, HISTORY_RANGES, PlayerHub, players_not_found_page, players_page
+from web.livesocket import (
+    CLOSE_TIMEOUT_S,
+    PING_INTERVAL_S,
+    PONG_TIMEOUT_S,
+    RESYNC,
+    LiveSocket,
+    new_socket,
+    origin_allowed,
+    refuse,
+    wants_websocket,
+)
 from web.push import PushStore
 from web.pages import page as _page
 
@@ -72,11 +85,12 @@ logger = logging.getLogger(__name__)
 
 STATIC_DIR = Path(__file__).parent / "static"
 INDEX_REFRESH_S = 2.0
-MAX_SSE_TOTAL = 200
-MAX_SSE_PER_IP = 4
+MAX_LIVE_TOTAL = 200
+# Four towns' player lists and a few conversations; a gone viewer's slot is freed
+# within PONG_TIMEOUT_S.
+MAX_LIVE_PER_IP = 12
 REQUESTS_PER_MINUTE = 120
 MAX_REQUEST_BYTES = 1024
-SSE_RETRY_MS = 3000
 
 CSP = (
     "default-src 'none'; script-src 'self'; connect-src 'self'; img-src 'self'; "
@@ -194,13 +208,14 @@ def client_ip(request: web.Request) -> str:
 class Limits:
     """Per-IP request rate and live-update connection caps."""
 
-    def __init__(self, *, per_minute: int = REQUESTS_PER_MINUTE, sse_total: int = MAX_SSE_TOTAL,
-                 sse_per_ip: int = MAX_SSE_PER_IP):
+    def __init__(self, *, per_minute: int = REQUESTS_PER_MINUTE, live_total: int = MAX_LIVE_TOTAL,
+                 live_per_ip: int = MAX_LIVE_PER_IP):
         self.per_minute = per_minute
-        self.sse_total = sse_total
-        self.sse_per_ip = sse_per_ip
+        self.live_total = live_total
+        self.live_per_ip = live_per_ip
         self._hits: dict[str, deque[float]] = {}
-        self.sse: dict[str, int] = {}
+        # ip -> its open live connections
+        self.live: dict[str, int] = {}
         self._last_prune = time.monotonic()
 
     def allow_request(self, ip: str) -> bool:
@@ -216,18 +231,20 @@ class Limits:
         hits.append(now)
         return True
 
-    def open_sse(self, ip: str) -> bool:
-        if sum(self.sse.values()) >= self.sse_total or self.sse.get(ip, 0) >= self.sse_per_ip:
+    def open_live(self, ip: str) -> bool:
+        """Takes a live connection slot for `ip`, or returns False when it or the site is at its cap."""
+        if sum(self.live.values()) >= self.live_total or self.live.get(ip, 0) >= self.live_per_ip:
             return False
-        self.sse[ip] = self.sse.get(ip, 0) + 1
+        self.live[ip] = self.live.get(ip, 0) + 1
         return True
 
-    def close_sse(self, ip: str) -> None:
-        n = self.sse.get(ip, 0) - 1
+    def close_live(self, ip: str) -> None:
+        """Frees a slot `open_live` took."""
+        n = self.live.get(ip, 0) - 1
         if n > 0:
-            self.sse[ip] = n
+            self.live[ip] = n
         else:
-            self.sse.pop(ip, None)
+            __ = self.live.pop(ip, None)
 
 
 # Pages
@@ -274,7 +291,7 @@ def conversation_page(thread_id: str, view: View) -> str:
     top_left = f'<span class="item-title" id="bar-title" title="{html.escape(view.title)}">{html.escape(view.title)}</span>'
     top_right = f'<span class="info live-badge" id="live-badge" data-state="{state}">{label}</span>'
     return _page(view.title, body, top_left=top_left, top_right=top_right,
-                 scripts=("conv.js", "live.js") if view.following else ("conv.js",))
+                 scripts=("conv.js", "socket.js", "live.js") if view.following else ("conv.js",))
 
 
 # The app
@@ -282,7 +299,8 @@ def conversation_page(thread_id: str, view: View) -> str:
 
 class Site:
     def __init__(self, config: SiteConfig, store: PushStore, *, limits: Limits | None = None,
-                 index: TranscriptIndex | None = None, keepalive_s: float = KEEPALIVE_S,
+                 index: TranscriptIndex | None = None, keepalive_s: float = PING_INTERVAL_S,
+                 pong_timeout_s: float = PONG_TIMEOUT_S, close_timeout_s: float = CLOSE_TIMEOUT_S,
                  index_refresh_s: float = INDEX_REFRESH_S,
                  set_demand: Callable[[str, set[str]], None] | None = None):
         self.config = config
@@ -301,7 +319,11 @@ class Site:
         # show_all -> (file stamp, page, etag): the help file changes only when the bot's commands do.
         self._help_renders: dict[bool, tuple[tuple[int, int], str, str]] = {}
         self.limits = limits or Limits()
+        # How often live viewers are pinged, how long one may stay silent, and
+        # how long closing waits for its close frame.
         self.keepalive_s = keepalive_s
+        self.pong_timeout_s = pong_timeout_s
+        self.close_timeout_s = close_timeout_s
         self.index_refresh_s = index_refresh_s
         self._refresher: asyncio.Task[None] | None = None
 
@@ -364,6 +386,9 @@ class Site:
             response = self._not_found()
         except web.HTTPMethodNotAllowed:
             response = web.Response(status=405, text="Method not allowed")
+        if response.prepared:
+            # A live socket: its headers went out with the upgrade.
+            return response
         response.headers.setdefault("Content-Security-Policy", CSP)
         response.headers.setdefault("Referrer-Policy", "no-referrer")
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
@@ -489,46 +514,39 @@ class Site:
         return web.Response(text=history_page(query.id, view), content_type="text/html")
 
     async def history_events(self, request: web.Request) -> web.StreamResponse:
-        """`/h/<id>/events`: SSE while the page follows new conversations."""
+        """`/h/<id>/events`: a WebSocket while the page follows new conversations."""
         query = await asyncio.to_thread(self._history_query, request)
-        if query is None:
-            return web.Response(status=404, text="Not found")
+        refused = await self._check_live(request, query is not None)
+        if refused is not None:
+            return refused
+        assert query is not None
         ip = client_ip(request)
-        if not self.limits.open_sse(ip):
-            return web.Response(status=429, text="Too many live connections", headers={"Retry-After": "30"})
-        resp = web.StreamResponse(headers={
-            "Content-Type": "text/event-stream",
-            "Cache-Control": "no-cache",
-            "X-Accel-Buffering": "no",
-        })
+        if not self.limits.open_live(ip):
+            return await self._too_many(request)
         watcher = history_watcher(self.hub, query, self.linker(query.search))
         q = None
+        sock: LiveSocket | None = None
         try:
-            await resp.prepare(request)
-            await resp.write(f"retry: {SSE_RETRY_MS}\n\n".encode())
+            sock = await self._open_socket(request)
             q, view = await watcher.subscribe()
             if view is None:
-                await _send(resp, "gone", {})
-                return resp
-            await _send(resp, *history_state_event(view))
-            if not view.following:
-                await _send(resp, "done", {})
-                return resp
-            while True:
-                try:
-                    event = await asyncio.wait_for(q.get(), self.keepalive_s)
-                except asyncio.TimeoutError:
-                    await resp.write(b": keepalive\n\n")
-                    continue
-                if event is None:
-                    return resp
-                await _send(resp, *event)
-        except (ConnectionError, asyncio.CancelledError):
-            return resp
+                await sock.send("gone", {})
+                await sock.close(1000, "Gone")
+            elif not view.following:
+                await sock.send(*history_state_event(view))
+                await sock.send("done", {})
+                await sock.close(1000, "Done")
+            else:
+                await sock.send(*history_state_event(view))
+                if await sock.pump(q):
+                    await sock.close(*self._ended(watcher))
+        except ConnectionError:
+            pass
         finally:
             if q is not None:
                 watcher.unsubscribe(q)
-            self.limits.close_sse(ip)
+            self.limits.close_live(ip)
+        return sock.ws if sock is not None else web.Response(status=400)
 
     async def memories(self, request: web.Request) -> web.Response:
         """`/m/<id>`: a channel's (or the global) bot memories, current as of the request."""
@@ -599,50 +617,55 @@ class Site:
         return web.Response(text=page, content_type="text/html")
 
     async def player_events(self, request: web.Request) -> web.StreamResponse:
-        """`/p/<town>/events`: SSE with each new payload (`snapshot`) and the town's `status`."""
+        """`/p/<town>/events`: a WebSocket with each new payload (`snapshot`, then
+        `delta`s), the town's `status`, and the chosen graph range's history.
+
+        The page picks its range with `?range=<seconds>` when it connects and then
+        with `{"type": "range", "range": <seconds>}` messages, which don't send the
+        payload again.
+        """
         town = self._town(request)
-        if town is None:
-            return web.Response(status=404, text="Not found")
+        refused = await self._check_live(request, town is not None)
+        if refused is not None:
+            return refused
+        assert town is not None
         ip = client_ip(request)
-        if not self.limits.open_sse(ip):
-            return web.Response(status=429, text="Too many live connections", headers={"Retry-After": "30"})
-        try:
-            range_s = int(request.query.get("range", DEFAULT_RANGE))
-        except ValueError:
-            range_s = DEFAULT_RANGE
-        if range_s not in HISTORY_RANGES:
-            range_s = DEFAULT_RANGE
+        if not self.limits.open_live(ip):
+            return await self._too_many(request)
+        range_s = _graph_range(request.query.get("range")) or DEFAULT_RANGE
         q = self.players.subscribe(town, range_s)
-        resp = web.StreamResponse(headers={
-            "Content-Type": "text/event-stream",
-            "Cache-Control": "no-cache",
-            "X-Accel-Buffering": "no",
-        })
+        sock: LiveSocket | None = None
         try:
-            await resp.prepare(request)
-            await resp.write(f"retry: {SSE_RETRY_MS}\n\n".encode())
-            await _send(resp, "status", self.players.state(town))
+            sock = await self._open_socket(request)
+            await sock.send("status", self.players.state(town))
             first = self.players.snapshot_event(town)
             if first is not None:
-                await _send(resp, *first)
+                await sock.send(*first)
             if range_s != DEFAULT_RANGE:
                 history = self.players.history_event(town, range_s)
                 if history is not None:
-                    await _send(resp, *history)
-            while True:
-                try:
-                    event = await asyncio.wait_for(q.get(), self.keepalive_s)
-                except asyncio.TimeoutError:
-                    await resp.write(b": keepalive\n\n")
-                    continue
-                if event is None:
-                    return resp
-                await _send(resp, *event)
-        except (ConnectionError, asyncio.CancelledError):
-            return resp
+                    await sock.send(*history)
+            live = sock
+
+            async def on_message(message: dict[str, Any]) -> None:
+                if message.get("type") != "range":
+                    return
+                new = _graph_range(message.get("range"))
+                if new is None:
+                    return
+                event = self.players.set_range(town, q, new)
+                if event is not None:
+                    await live.send(*event)
+
+            if await sock.pump(q, on_message):
+                # The site is stopping: the page reconnects to the next one.
+                await sock.close(1001, "Going away")
+        except ConnectionError:
+            pass
         finally:
             self.players.unsubscribe(town, q)
-            self.limits.close_sse(ip)
+            self.limits.close_live(ip)
+        return sock.ws if sock is not None else web.Response(status=400)
 
     async def favicon(self, _request: web.Request) -> web.StreamResponse:
         return web.FileResponse(STATIC_DIR / "favicon.ico")
@@ -699,65 +722,107 @@ class Site:
                             headers={"Cache-Control": cache})
 
     async def events(self, request: web.Request) -> web.StreamResponse:
+        """`/s/<thread_id>/events`: a WebSocket while the conversation is followed.
+
+        A finished conversation (in the render cache) gets its state and `done`
+        without taking a connection slot.
+        """
         thread_id = self._thread_id(request)
-        if thread_id is None or (not self.index.known(thread_id) and not self._queued_only(thread_id)):
-            return web.Response(status=404, text="Not found")
+        found = thread_id is not None and (self.index.known(thread_id) or self._queued_only(thread_id))
+        refused = await self._check_live(request, found)
+        if refused is not None:
+            return refused
+        assert thread_id is not None
         cached = self.renders.get(thread_id, self.index, self.hub.parse_cache)
         ip = client_ip(request)
-        if cached is None and not self.limits.open_sse(ip):
-            return web.Response(status=429, text="Too many live connections", headers={"Retry-After": "30"})
+        if cached is None and not self.limits.open_live(ip):
+            return await self._too_many(request)
+        sock: LiveSocket | None = None
         try:
-            resp = web.StreamResponse(headers={
-                "Content-Type": "text/event-stream",
-                "Cache-Control": "no-cache",
-                "X-Accel-Buffering": "no",
-            })
-            await resp.prepare(request)
-            await resp.write(f"retry: {SSE_RETRY_MS}\n\n".encode())
+            sock = await self._open_socket(request)
             if cached is not None:
-                await _send(resp, *state_event(cached))
-                await _send(resp, "done", {})
-                return resp
-            await self._follow(resp, thread_id)
-            return resp
-        except (ConnectionError, asyncio.CancelledError):
-            return resp
+                await sock.send(*state_event(cached))
+                await sock.send("done", {})
+                await sock.close(1000, "Done")
+            else:
+                await self._follow(sock, thread_id)
+        except ConnectionError:
+            pass
         finally:
             if cached is None:
-                self.limits.close_sse(ip)
+                self.limits.close_live(ip)
+        return sock.ws if sock is not None else web.Response(status=400)
 
-    async def _follow(self, resp: web.StreamResponse, thread_id: str) -> None:
+    async def _follow(self, sock: LiveSocket, thread_id: str) -> None:
         watcher = self.hub.watcher(thread_id)
         q, view = await watcher.subscribe()
         try:
             if view is None or not view.found:
-                await _send(resp, "gone", {})
+                await sock.send("gone", {})
+                await sock.close(1000, "Gone")
                 return
-            await _send(resp, *state_event(view))
+            await sock.send(*state_event(view))
             if not view.following:
                 self.renders.put(thread_id, view)
-                await _send(resp, "done", {})
+                await sock.send("done", {})
+                await sock.close(1000, "Done")
                 return
-            while True:
-                try:
-                    event = await asyncio.wait_for(q.get(), self.keepalive_s)
-                except asyncio.TimeoutError:
-                    await resp.write(b": keepalive\n\n")
-                    continue
-                if event is None:
-                    # Finished, or this viewer fell behind and reconnects for a fresh state.
-                    final = watcher.view
-                    if watcher.done and final is not None and not final.following:
-                        self.renders.put(thread_id, final)
-                    return
-                await _send(resp, *event)
+            if not await sock.pump(q):
+                return
+            # Finished, or this viewer fell behind and reconnects for a fresh state.
+            final = watcher.view
+            if watcher.done and final is not None and not final.following:
+                self.renders.put(thread_id, final)
+            await sock.close(*self._ended(watcher))
         finally:
             watcher.unsubscribe(q)
 
+    # Live sockets
 
-async def _send(resp: web.StreamResponse, event: str, data: dict[str, Any]) -> None:
-    payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
-    await resp.write(f"event: {event}\ndata: {payload}\n\n".encode("utf-8"))
+    async def _check_live(self, request: web.Request, found: bool) -> web.StreamResponse | None:
+        """Turns away a live request from another site's page, for something that
+        isn't there, or that isn't a WebSocket upgrade.
+
+        Args:
+            request: The request.
+            found: Whether the page it's for exists.
+
+        Returns:
+            The response that turns it away, or None to go on.
+        """
+        upgrade = wants_websocket(request)
+        if upgrade and not origin_allowed(request, self.site_host):
+            logger.info("Refused a live connection from origin %r", request.headers.get("Origin"))
+            return web.Response(status=403, text="Forbidden")
+        if not found:
+            return await refuse(request, 404, "Not found")
+        if not upgrade:
+            return web.Response(status=426, text="This is a WebSocket", headers={"Upgrade": "websocket"})
+        return None
+
+    async def _too_many(self, request: web.Request) -> web.StreamResponse:
+        return await refuse(request, 429, "Too many live connections", {"Retry-After": "30"})
+
+    async def _open_socket(self, request: web.Request) -> LiveSocket:
+        ws = new_socket(self.close_timeout_s)
+        __ = await ws.prepare(request)
+        return LiveSocket(ws, ping_s=self.keepalive_s, timeout_s=self.pong_timeout_s)
+
+    @staticmethod
+    def _ended(watcher: Any) -> tuple[int, str]:
+        """How to close a viewer whose queue ended: done, or reconnect for a fresh state
+        (it fell behind, or the watcher failed)."""
+        return (1000, "Done") if watcher.done and watcher.view is not None and not watcher.view.following \
+            else (RESYNC, "Reconnect")
+
+
+def _graph_range(value: Any) -> int | None:
+    """A graph range a viewer asked for, if it's one of the page's."""
+    try:
+        range_s = int(value)
+    except (TypeError, ValueError):
+        return None
+    return range_s if range_s == DEFAULT_RANGE or range_s in HISTORY_RANGES else None
 
 
 def _doc_headers(etag: str, csp: str, cache: str = "no-cache") -> dict[str, str]:

@@ -69,7 +69,11 @@
     var latest = payload;
     var lastSeq = null;
     var lastHistorySeq = null;
-    var es = null;
+    var sock = null;
+    // The socket's state: "connecting", "open", "reconnecting" or "failed"
+    // (refused for good: connInfo has the close code and reason).
+    var conn = "connecting";
+    var connInfo = {};
     var paused = false;
     var hiddenTimer = null;
     var pointerInTable = false;
@@ -942,9 +946,12 @@
             history = null;
             historyPending = false;
             changed();
-            // The stream asks the site for this range's graphs.
-            disconnect();
-            connect();
+            // Ask the site for this range's graphs on the open socket; the
+            // payload isn't sent again. A reconnect asks with ?range= instead.
+            lastHistorySeq = null;
+            if (sock) {
+                sock.send({ type: "range", range: view.range });
+            }
         });
         var rangeLabel = control("Graphs", range);
         rangeLabel.title = "How far back the EXP and DPS graphs go";
@@ -1197,6 +1204,18 @@
             s = "paused";
             badge = "[paused]";
             text = "Paused. " + since;
+        } else if (conn === "failed") {
+            s = "offline";
+            badge = "[offline]";
+            text = connInfo.code === 4429
+                ? "Too many live pages open from your address. Close some and reload this one."
+                : connInfo.code === 4404
+                    ? "This town's list isn't available any more. Reload the page to check."
+                    : "Live updates stopped. Reload the page to try again.";
+        } else if (conn === "reconnecting") {
+            s = "unknown";
+            badge = "[reconnecting]";
+            text = "Lost the connection, reconnecting…" + (since ? " " + since : "");
         } else if (s === "live") {
             if (age !== null && age > STALE_S) {
                 s = "stale";
@@ -1278,34 +1297,16 @@
         apply(p, at);
     }
 
-    function connect() {
-        if (es || paused || !window.EventSource) {
-            return;
-        }
-        var url = main.getAttribute("data-events");
-        if (view.range !== DEFAULT_RANGE) {
-            url += "?range=" + view.range;
-        }
-        // The first events of a connection are whole; deltas follow from them.
-        lastSeq = null;
-        lastHistorySeq = null;
-        es = new EventSource(url);
-        es.addEventListener("history", function (e) {
-            try {
-                var d = JSON.parse(e.data);
-                lastHistorySeq = typeof d.seq === "number" ? d.seq : null;
-                receiveHistory(d.payload);
-            } catch (err) {
-                // Ignore a bad event
-            }
-        });
-        es.addEventListener("history_delta", function (e) {
-            var d;
-            try {
-                d = JSON.parse(e.data);
-            } catch (err) {
-                return;
-            }
+    function parseSeq(d) {
+        return typeof d.seq === "number" ? d.seq : null;
+    }
+
+    var handlers = {
+        history: function (d) {
+            lastHistorySeq = parseSeq(d);
+            receiveHistory(d.payload);
+        },
+        history_delta: function (d) {
             if (!d.payload || d.payload.range !== view.range) {
                 return;
             }
@@ -1318,23 +1319,12 @@
             }
             lastHistorySeq = d.seq;
             receiveHistory(mergeHistory(history, d.payload));
-        });
-        es.addEventListener("snapshot", function (e) {
-            try {
-                var d = JSON.parse(e.data);
-                lastSeq = typeof d.seq === "number" ? d.seq : null;
-                receive(d.payload, d.age);
-            } catch (err) {
-                // Ignore a bad event
-            }
-        });
-        es.addEventListener("delta", function (e) {
-            var d;
-            try {
-                d = JSON.parse(e.data);
-            } catch (err) {
-                return;
-            }
+        },
+        snapshot: function (d) {
+            lastSeq = parseSeq(d);
+            receive(d.payload, d.age);
+        },
+        delta: function (d) {
             if (lastSeq !== null && d.seq <= lastSeq) {
                 return; // Already in the whole payload we got
             }
@@ -1344,28 +1334,63 @@
             }
             lastSeq = d.seq;
             receive(mergePayload(latest, d.payload), d.age);
-        });
-        es.addEventListener("status", function (e) {
-            try {
-                state = JSON.parse(e.data);
-            } catch (err) {
-                return;
-            }
+        },
+        status: function (d) {
+            state = d;
             showStatus();
-        });
+        },
+    };
+
+    function connect() {
+        if (paused || !window.WebSocket || !window.rfSocket) {
+            return;
+        }
+        if (!sock) {
+            sock = window.rfSocket({
+                url: function () {
+                    var url = main.getAttribute("data-events");
+                    return view.range !== DEFAULT_RANGE ? url + "?range=" + view.range : url;
+                },
+                onMessage: function (type, d) {
+                    var fn = handlers[type];
+                    if (!fn) {
+                        return;
+                    }
+                    try {
+                        fn(d);
+                    } catch (err) {
+                        // Ignore a bad message
+                    }
+                },
+                onState: function (s, info) {
+                    if (s === "open") {
+                        // The first messages of a connection are whole; deltas follow from them.
+                        lastSeq = null;
+                        lastHistorySeq = null;
+                    }
+                    conn = s;
+                    connInfo = info;
+                    showStatus();
+                },
+            });
+        }
+        if (!sock.isRunning()) {
+            conn = "connecting";
+            sock.start();
+        }
     }
 
     function disconnect() {
-        if (es) {
-            es.close();
-            es = null;
+        if (sock) {
+            sock.stop();
         }
     }
 
     // We missed an update: a new connection starts with the whole payload and history.
     function resync() {
-        disconnect();
-        connect();
+        if (sock && sock.isRunning()) {
+            sock.restart();
+        }
     }
 
     document.addEventListener("visibilitychange", function () {
@@ -1375,7 +1400,10 @@
         } else {
             clearTimeout(hiddenTimer);
             hiddenTimer = null;
-            connect();
+            // A refused page stays stopped until it's reloaded or resumed.
+            if (conn !== "failed") {
+                connect();
+            }
         }
     });
 

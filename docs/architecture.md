@@ -279,13 +279,26 @@ lock (`ravenfall-site`) and writes its pid to `site.pid` for the watchdog.
   like a session id is redacted from steps and subagent text. Only ids matching `^[0-9a-f]{12}$` that are in the
   index (or queued in `ai.jobs`) get a page; anything else is a 404 that says
   conversations are kept `AI_HELP_TRANSCRIPT_RETENTION_DAYS` days.
-- **Live updates.** `GET /s/<thread_id>/events` is a server-sent event stream. One
+- **Live updates.** `GET /s/<thread_id>/events` is a WebSocket (`web/livesocket.py`,
+  `static/socket.js`), as are the `/h/` and `/p/` pages' `events`. One
   watcher per followed conversation, however many viewers, stats its files every
-  second and sends the changed lines, the heading and the queue status; a keepalive
-  goes out every 30 s. A finished conversation stays followed while the bot can still
+  second and sends the changed lines, the heading and the queue status. Each message
+  is a JSON text frame, `{"type": ..., "data": ...}`. The site sends `{"type": "ping"}`
+  every 25 s and the page answers `pong`; a viewer silent for 60 s is closed. Behind
+  `cloudflared` a closed tab often never closes its connection to the site, and with
+  one-way SSE those dead streams piled up until the per-IP cap (then 4) refused every
+  new page; now they're reaped within a minute, and the cap is 12 per IP. The pings are
+  messages rather than protocol pings so they cross the tunnel end to end and keep
+  Cloudflare's idle timeout from closing a quiet page, and the site sends them because
+  a background tab's timers are throttled. A refused upgrade (unknown page, too many
+  connections) is accepted and closed with 4000 plus the status (4404, 4429) so the page
+  can say why and stop; 4000 itself asks the page to reconnect at once for a fresh
+  state (it fell behind). An upgrade whose `Origin` isn't the site's is a 403, and a
+  plain `GET` a 426. Pages reconnect with exponential backoff and jitter, up to 30 s,
+  until `done`, `gone` or a refusal. A finished conversation stays followed while the bot can still
   resume it (`AI_HELP_FOLLOWUP_WINDOW_SECONDS` after its latest reply): a follow-up's
   turn is a new file of the same thread, so it streams into the same page and the
-  same link. The stream closes once that window is over and no job for it is queued.
+  same link. The socket closes once that window is over and no job for it is queued.
   (A question the router sends to a new session gets its own link.) Viewers never
   cause bot work or game queries.
 - **Links.** With `SITE_PUBLIC_URL` set, the first message after a code check starts
@@ -299,7 +312,7 @@ lock (`ravenfall-site`) and writes its pid to `site.pid` for the watchdog.
   (`bot/ai_help/history_pages.py`; the same filter within an hour gets the same id) and
   replies with `rf.borkedcube.moe/h/<id>`. `web/history.py` renders the matching
   conversations as cards (`web/convo_render.py`, the same lines as `/s/`), grouped by
-  day, at most 300. For a day after the command, `GET /h/<id>/events` streams changes:
+  day, at most 300. For a day after the command, `GET /h/<id>/events` (a WebSocket) streams changes:
   one `HistoryWatcher` per filter sends the cards that changed and the order of all of
   them, so new conversations appear at the top. Filters are deleted after 7 days.
   `static/conv.js` shows times in the viewer's time zone, regroups the days by them, and
@@ -329,7 +342,7 @@ lock (`ravenfall-site`) and writes its pid to `site.pid` for the watchdog.
   with its sort, grouping, columns and name filter in the query string, instead of
   querying the game and uploading a paste (`--paste` still uploads one). The bot
   publishes its towns on `players.towns`. `web/players.py`'s `PlayerHub` counts each
-  town's viewers (`GET /p/<town>/events`, server-sent events) and sends the watched
+  town's viewers (`GET /p/<town>/events`, a WebSocket) and sends the watched
   towns as `players` demand. `bot/playerfeed.py`'s `PlayerFeed` polls each demanded
   town every 15 s, stopping 30 s after its last viewer leaves, never two polls of a
   town at once. Each poll runs `!playerlist`'s queries through `TownQuery`, builds
@@ -345,8 +358,10 @@ lock (`ravenfall-site`) and writes its pid to `site.pid` for the watchdog.
   (damage only) and HPS columns, each shown by default when anyone has it. Clan and
   the DPS and HPS graphs are hidden by default, though the paste shows clan; the cells
   keep the paste's braille for the no-JavaScript page. The page's
-  Graphs setting picks a longer range (30 minutes to 24 hours, `?range=`): its events
-  stream then carries `?range=<seconds>`, the hub demands `<town>@<seconds>` on
+  Graphs setting picks a longer range (30 minutes to 24 hours, `?range=`): the page
+  sends `{"type": "range", "range": <seconds>}` on its open socket (and connects with
+  `?range=<seconds>`), `PlayerHub.set_range` moves the viewer and sends that range's
+  whole history at once if it has it, without the payload again, the hub demands `<town>@<seconds>` on
   `players.history`, and `PlayerFeed` fetches that range from Prometheus only (with the
   characters of the town's last poll, about 150 points per player, each the average
   over its step) every `playerlist.history_refresh` (1 to 5 minutes) while it's
@@ -372,7 +387,7 @@ lock (`ravenfall-site`) and writes its pid to `site.pid` for the watchdog.
   by name). `static/players.js` adds sorting (shift-click for more keys), filters,
   grouping, a column menu, a graph range, and pins, which live only in the
   viewer's `localStorage`. It holds updates while the mouse is over the table, and
-  closes the stream after a tab has been hidden for 60 s. Cells never wrap: the table
+  closes the socket after a tab has been hidden for 60 s. Cells never wrap: the table
   scrolls sideways in its own box. Unknown towns are a 404 once the bot has said which
   towns it runs.
 

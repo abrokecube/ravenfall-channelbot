@@ -16,9 +16,11 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from urllib.parse import parse_qs
 
+import aiohttp
 from aiohttp.test_utils import TestClient, TestServer
 
 from async_case import AsyncTestCase
+from live_socket import closed, ws_messages
 
 from bot import playerlist
 from bot.playerfeed import HISTORY_TOPIC, TOPIC, TOWNS_TOPIC, PlayerFeed, parse_history_key
@@ -490,21 +492,11 @@ class PageCase(AsyncTestCase):
             self.store.put(TOPIC, town, payload)
         self.store.synced()
 
-    async def events(self, resp, count: int, timeout: float = 5.0) -> list[tuple[str, dict]]:
-        out: list[tuple[str, dict]] = []
-        name = None
-        deadline = time.monotonic() + timeout
-        while len(out) < count:
-            line = await asyncio.wait_for(resp.content.readline(), max(0.01, deadline - time.monotonic()))
-            if not line:
-                break
-            text = line.decode().rstrip("\n")
-            if text.startswith("event: "):
-                name = text[7:]
-            elif text.startswith("data: ") and name:
-                out.append((name, json.loads(text[6:])))
-                name = None
-        return out
+    async def events(self, ws, count: int, timeout: float = 5.0) -> list[tuple[str, dict]]:
+        return await ws_messages(ws, count=count, timeout=timeout)
+
+    async def socket(self, path: str, **kwargs):
+        return await self.client.ws_connect(path, **kwargs)
 
 
 def _fresh_payload(**over):
@@ -523,7 +515,10 @@ class PageTest(PageCase):
         self.assertEqual(resp.status, 404)
         resp = await self.client.get("/p/nobody/events")
         self.assertEqual(resp.status, 404)
+        self.assertEqual(await closed(await self.socket("/p/nobody/events")), 4404)
+        self.assertEqual((await self.client.get("/p/town1/events")).status, 426)
         self.assertEqual(self.demand, [])
+        self.assertEqual(self.site.limits.live, {})
 
     async def test_page_without_js_has_the_default_table(self):
         self.connect(town1=_fresh_payload())
@@ -553,8 +548,7 @@ class PageTest(PageCase):
 
     async def test_events_send_demand_and_updates(self):
         self.connect(town1=_fresh_payload())
-        resp = await self.client.get("/p/town1/events")
-        self.assertEqual(resp.status, 200)
+        resp = await self.socket("/p/town1/events")
         first = await self.events(resp, 2)
         self.assertEqual([e[0] for e in first], ["status", "snapshot"])
         self.assertEqual(first[0][1]["state"], "live")
@@ -578,33 +572,34 @@ class PageTest(PageCase):
         more = await self.events(resp, 1)
         self.assertEqual(more[0][1]["state"], "disconnected")
 
-        resp.close()
+        await resp.close()
         await _until(lambda: self.demand[-1] == ("players", set()))
+        await _until(lambda: not self.site.limits.live)
 
     async def test_two_viewers_one_demand(self):
         self.connect(town1=_fresh_payload())
-        a = await self.client.get("/p/town1/events")
+        a = await self.socket("/p/town1/events")
         await self.events(a, 2)
-        b = await self.client.get("/p/town1/events")
+        b = await self.socket("/p/town1/events")
         await self.events(b, 2)
         self.assertEqual(self.demand, [("players", {"town1"})])
-        a.close()
+        await a.close()
         await asyncio.sleep(0.1)
         self.assertEqual(self.demand, [("players", {"town1"})])
-        b.close()
+        await b.close()
         await _until(lambda: self.demand[-1] == ("players", set()))
 
     async def test_a_longer_range_demands_history(self):
         self.connect(town1=_fresh_payload())
         self.store.put(HISTORY_TOPIC, "town1@3600", {"range": 3600, "rows": {}})
-        a = await self.client.get("/p/town1/events?range=3600")
+        a = await self.socket("/p/town1/events?range=3600")
         first = await self.events(a, 3)
         self.assertEqual([e[0] for e in first], ["status", "snapshot", "history"])
         self.assertEqual(first[2][1]["payload"]["range"], 3600)
         self.assertIn(("players.history", {"town1@3600"}), self.demand)
 
         # An unknown range is the payload's 10 minutes.
-        b = await self.client.get("/p/town1/events?range=999")
+        b = await self.socket("/p/town1/events?range=999")
         self.assertEqual([e[0] for e in await self.events(b, 2)], ["status", "snapshot"])
         self.assertEqual([d for d in self.demand if d[0] == "players.history"], [("players.history", {"town1@3600"})])
 
@@ -613,9 +608,9 @@ class PageTest(PageCase):
         self.assertEqual(more[0][0], "history")
         self.assertEqual(more[0][1]["payload"]["rows"], {"amy": {}})
 
-        a.close()
+        await a.close()
         await _until(lambda: self.demand[-1] == ("players.history", set()))
-        b.close()
+        await b.close()
         await _until(lambda: self.demand[-1] == ("players", set()))
 
     async def test_graph_deltas(self):
@@ -630,7 +625,7 @@ class PageTest(PageCase):
         hist = {"v": 2, "range": 3600, "step": 24, "at": datetime.now(timezone.utc).isoformat(),
                 "rows": {"amy": {"exp": [[T, 1]], "dps": [], "hps": []}}}
         self.store.put(HISTORY_TOPIC, "town1@3600", hist)
-        a = await self.client.get("/p/town1/events?range=3600")
+        a = await self.socket("/p/town1/events?range=3600")
         first = await self.events(a, 3)
         self.assertEqual([e[0] for e in first], ["status", "snapshot", "history"])
         name = first[1][1]["payload"]["rows"][0]["name"]
@@ -646,7 +641,88 @@ class PageTest(PageCase):
         self.assertEqual(kind, "history_delta")
         self.assertEqual(data["base"], first[2][1]["seq"])
         self.assertEqual(data["payload"]["rows"], {"amy": {"exp": [T + 24, [[T + 24, 2]]]}})
-        a.close()
+        await a.close()
+
+    async def test_range_changes_in_band(self):
+        self.connect(town1=_fresh_payload())
+        self.store.put(HISTORY_TOPIC, "town1@3600", {"range": 3600, "rows": {"amy": {}}})
+        ws = await self.socket("/p/town1/events")
+        self.assertEqual([n for n, _ in await self.events(ws, 2)], ["status", "snapshot"])
+        self.assertEqual([d for d in self.demand if d[0] == "players.history"], [])
+
+        # A range the bot already sent: its whole history at once, and no new snapshot.
+        await ws.send_json({"type": "range", "range": 3600})
+        (kind, data), = await self.events(ws, 1)
+        self.assertEqual(kind, "history")
+        self.assertEqual(data["payload"]["rows"], {"amy": {}})
+        self.assertEqual(self.demand[-1], ("players.history", {"town1@3600"}))
+        self.assertEqual(self.site.players.ranges[next(iter(self.site.players.viewers["town1"]))], 3600)
+
+        # One it hasn't: demanded now, sent whole when it comes.
+        await ws.send_json({"type": "range", "range": 86400})
+        await _until(lambda: self.demand[-1] == ("players.history", {"town1@86400"}))
+        self.store.put(HISTORY_TOPIC, "town1@86400", {"range": 86400, "rows": {"bo": {}}})
+        (kind, data), = await self.events(ws, 1)
+        self.assertEqual((kind, data["payload"]["range"]), ("history", 86400))
+        # Only the new range's updates follow.
+        self.store.put(HISTORY_TOPIC, "town1@3600", {"range": 3600, "rows": {"cy": {}}})
+        self.store.put(HISTORY_TOPIC, "town1@86400", {"range": 86400, "rows": {"bo": {}, "cy": {}}})
+        (kind, update), = await self.events(ws, 1)
+        self.assertIn(kind, ("history", "history_delta"))
+        self.assertEqual(update["payload"]["range"], 86400, "the old range's history isn't sent")
+        self.assertGreater(update["seq"], data["seq"])
+
+        # Back to the payload's own graphs, and nonsense ignored.
+        await ws.send_json({"type": "range", "range": 600})
+        await _until(lambda: self.demand[-1] == ("players.history", set()))
+        await ws.send_json({"type": "range", "range": 999})
+        await ws.send_json({"type": "range", "range": "x"})
+        await ws.send_json({"type": "what"})
+        await ws.send_str("not json")
+        self.store.put(TOPIC, "town1", _fresh_payload(count=5))
+        self.assertEqual([n for n, _ in await self.events(ws, 1)], ["delta"])
+        self.assertEqual(self.demand[-1], ("players.history", set()))
+        self.assertEqual(self.site.players.ranges, {})
+        await ws.close()
+        await _until(lambda: self.demand[-1] == ("players", set()))
+
+    async def test_a_silent_viewer_releases_its_demand(self):
+        self.site.keepalive_s = 0.1
+        self.site.pong_timeout_s = 0.4
+        self.site.close_timeout_s = 0.1
+        self.connect(town1=_fresh_payload())
+        self.store.put(HISTORY_TOPIC, "town1@3600", {"range": 3600, "rows": {}})
+        ws = await self.socket("/p/town1/events?range=3600")
+        await self.events(ws, 3)
+        self.assertEqual(self.site.limits.live, {"127.0.0.1": 1})
+        # It reads nothing more, so never answers a ping: the site closes it.
+        await _until(lambda: not self.site.limits.live, timeout=3)
+        self.assertEqual(self.demand[-2:], [("players", set()), ("players.history", set())])
+        self.assertEqual(self.site.players.viewers, {})
+
+    async def test_too_many_connections(self):
+        self.connect(town1=_fresh_payload())
+        self.site.limits.live_per_ip = 1
+        a = await self.socket("/p/town1/events")
+        await self.events(a, 2)
+        b = await self.socket("/p/town1/events")
+        self.assertEqual(await closed(b), 4429)
+        self.assertEqual(len(self.site.players.viewers["town1"]), 1, "a refused viewer adds no demand")
+        await a.close()
+        await _until(lambda: not self.site.limits.live)
+        c = await self.socket("/p/town1/events")
+        self.assertEqual([n for n, _ in await self.events(c, 2)], ["status", "snapshot"])
+        await c.close()
+
+    async def test_origin_is_checked(self):
+        self.connect(town1=_fresh_payload())
+        with self.assertRaises(aiohttp.WSServerHandshakeError) as cm:
+            await self.socket("/p/town1/events", origin="https://evil.example")
+        self.assertEqual(cm.exception.status, 403)
+        self.assertEqual(self.demand, [])
+        ws = await self.socket("/p/town1/events", origin=f"http://{self.client.host}:{self.client.port}")
+        self.assertEqual([n for n, _ in await self.events(ws, 2)], ["status", "snapshot"])
+        await ws.close()
 
 
 class HubTest(unittest.TestCase):
