@@ -65,6 +65,12 @@ MONTH_NAMES = (
 INSPECT_URL_BASE = "https://www.ravenfall.stream/inspect/"
 MARKETPLACE_CACHE_TTL = 20.0
 REDEEMABLES_CACHE_TTL = 300.0
+# RavenNest's /api/vendor lists the whole stock (about 200 KB), so one answer is reused for a while.
+VENDOR_CACHE_TTL = 60.0
+PATREON_CACHE_TTL = 600.0
+DEFAULT_VENDOR_ROWS = 25
+MAX_VENDOR_ROWS = 60
+MAX_PATRONS = 200
 DESYNC_STALE_SECONDS = 300.0
 MAX_USED_IN = 40
 MAX_LIST_ITEMS = 60
@@ -909,6 +915,8 @@ class DataAgent:
         self._item_values: dict[str, int] | None = None
         self._marketplace_cache: tuple[float, tuple[Any, ...]] | None = None
         self._redeemables_cache: tuple[float, tuple[Any, ...]] | None = None
+        self._vendor_cache: tuple[float, tuple[Any, ...]] | None = None
+        self._patreon_cache: tuple[float, tuple[Any, ...]] | None = None
         self.players_cache_ttl = max(0.0, float(players_cache_ttl))
         # id(town) -> (town, fetched at, players); the town is kept to rule out a reused id.
         self._players_cache: dict[int, tuple[Any, float, list[dict[str, Any]]]] = {}
@@ -991,6 +999,28 @@ class DataAgent:
             return ()
         self._redeemables_cache = (now_m, offers)
         return offers
+
+    async def _get_ravennest_cached(self, attr: str, method: str, ttl: float) -> tuple[Any, ...]:
+        """Call a RavenNest list endpoint, reusing its answer for `ttl` seconds.
+
+        Args:
+            attr: The instance attribute holding this endpoint's cache.
+            method: The `ravenpy.RavenNest` method to call.
+            ttl: Seconds an answer is reused.
+
+        Returns:
+            The endpoint's rows.
+        """
+        rf = self._require_ravennest()
+        if not hasattr(rf, method):
+            raise ToolError(f"This RavenNest client has no {method}.")
+        cached = getattr(self, attr)
+        now_m = time.monotonic()
+        if cached is not None and now_m - cached[0] < ttl:
+            return cached[1]
+        rows = tuple(await getattr(rf, method)())
+        setattr(self, attr, (now_m, rows))
+        return rows
 
     async def _fetch_desync_map(self) -> dict[str, float]:
         """Return `{channel_id: desync_s}` from MultiChat if fresh (<= 5 min), else `{}`."""
@@ -2195,6 +2225,135 @@ class DataAgent:
                     logger.debug("Couldn't fetch marketplace valuation for %s", primary_item.name, exc_info=True)
         return result
 
+    async def lookup_vendor(
+        self,
+        item_query: str | None = None,
+        category: str | None = None,
+        in_stock_only: bool = True,
+        sort: str | None = None,
+        limit: int = DEFAULT_VENDOR_ROWS,
+    ) -> dict[str, Any]:
+        """Live RavenNest vendor stock: what the vendor has, its buy and sell prices, and the recent market price.
+
+        Args:
+            item_query: Fuzzy item name; without it, browse the whole stock.
+            category: Only this item category (like Weapon, Armor, Resource).
+            in_stock_only: Leave out rows the vendor has none of.
+            sort: name, stock, cheapest or expensive (by the vendor's buy price).
+            limit: Rows to return, at most `MAX_VENDOR_ROWS`.
+
+        Returns:
+            The matching rows and how many there were.
+        """
+        stock = await self._get_ravennest_cached("_vendor_cache", "get_vendor_stock", VENDOR_CACHE_TTL)
+        rows = list(stock)
+        out: dict[str, Any] = {}
+        if item_query and str(item_query).strip():
+            query_str = str(item_query).strip()
+            matches = await asyncio.to_thread(self._match_items, query_str, 5)
+            if not matches:
+                return {"query": query_str, "matched_items": [], "total_rows": 0, "rows": []}
+            top_item, top_score = matches[0]
+            targets = [top_item] if top_score >= 80 else [m[0] for m in matches]
+            ids = {i.id for i in targets}
+            names_l = {i.name.lower() for i in targets}
+            rows = [r for r in rows if r.item_id in ids or r.name.lower() in names_l]
+            out["matched_items"] = [i.name for i in targets]
+            if not rows:
+                out["note"] = "The vendor doesn't list the matched item(s)."
+        if category and str(category).strip():
+            want = _normalize_token(str(category))
+            rows = [r for r in rows if _normalize_token(r.category) == want]
+        if in_stock_only:
+            rows = [r for r in rows if r.stock > 0]
+
+        effective_sort = (sort or "name").strip().lower()
+        if effective_sort == "name":
+            # The plain copies first, then each enchantment.
+            rows.sort(key=lambda r: (r.name.lower(), r.enchantment is not None, r.enchantment or ""))
+        elif effective_sort == "stock":
+            rows.sort(key=lambda r: (-r.stock, r.name.lower()))
+        elif effective_sort == "cheapest":
+            rows.sort(key=lambda r: (r.buy_price, r.name.lower()))
+        elif effective_sort == "expensive":
+            rows.sort(key=lambda r: (-r.buy_price, r.name.lower()))
+        else:
+            raise ToolError("sort must be one of: name, stock, cheapest, expensive")
+
+        cap = max(1, min(int(limit), MAX_VENDOR_ROWS))
+        out.update({
+            "sort": effective_sort,
+            "total_rows": len(rows),
+            "truncated": len(rows) > cap,
+            "rows": [
+                {
+                    "item": r.name,
+                    "category": r.category,
+                    "type": r.type,
+                    **({"enchantment": r.enchantment} if r.enchantment else {}),
+                    "stock": r.stock,
+                    "vendor_buy_price": r.buy_price,
+                    "vendor_sell_price": r.sell_price,
+                    "market_price": r.market_price,
+                    "market_sales": r.market_sales,
+                }
+                for r in rows[:cap]
+            ],
+            "price_notes": (
+                "vendor_buy_price: what a player pays the vendor for one. vendor_sell_price: what the vendor "
+                "pays a player for one. market_price: median recent player-to-player price (null when too few "
+                "sales), from market_sales sales."
+            ),
+        })
+        return out
+
+    async def get_patreon_thanks(
+        self,
+        active_only: bool = False,
+        min_tier: int = 0,
+        name: str | None = None,
+    ) -> dict[str, Any]:
+        """The game's patron thank-you list: Twitch names, tier, the year they began, and whether still active.
+
+        Args:
+            active_only: Only current patrons.
+            min_tier: Only patrons at this tier or higher (1 Mithril to 5 Phantom).
+            name: Only names containing this text.
+
+        Returns:
+            The matching patrons, highest tier first, and counts.
+        """
+        patrons = list(await self._get_ravennest_cached("_patreon_cache", "get_patreon_thanks", PATREON_CACHE_TTL))
+        if active_only:
+            patrons = [p for p in patrons if p.active]
+        if min_tier:
+            patrons = [p for p in patrons if p.tier >= int(min_tier)]
+        if name and str(name).strip():
+            needle = str(name).strip().lstrip("@").lower()
+            patrons = [p for p in patrons if needle in p.name.lower()]
+        tiers: dict[str, int] = {}
+        for p in patrons:
+            key = p.tier_name or "Unknown"
+            tiers[key] = tiers.get(key, 0) + 1
+        return {
+            "total": len(patrons),
+            "active": sum(1 for p in patrons if p.active),
+            "by_tier": tiers,
+            "truncated": len(patrons) > MAX_PATRONS,
+            "patrons": [
+                {
+                    "name": p.name,
+                    "tier": p.tier,
+                    "tier_name": p.tier_name or None,
+                    "since": p.since or None,
+                    "active": p.active,
+                }
+                for p in patrons[:MAX_PATRONS]
+            ],
+            "notes": "Tiers: 1 Mithril, 2 Rune, 3 Dragon, 4 Abraxas, 5 Phantom (highest tier seen). "
+                     "No amounts are published.",
+        }
+
     async def get_global_multiplier(self) -> dict[str, Any]:
         """Current RavenNest global experience multiplier event."""
         rf = self._require_ravennest()
@@ -2496,6 +2655,27 @@ class DataAgent:
                      "per_page": {"type": "integer"},
                  }},
                  self.get_highscore),
+            Tool("lookup_vendor",
+                 "Live RavenNest vendor (NPC shop) stock: what it has, how many, what it charges (vendor_buy_price) "
+                 "and pays (vendor_sell_price), and the median recent market price. Search an item or browse "
+                 "by category. An item can have one row per enchantment.",
+                 {"type": "object", "properties": {
+                     "item_query": string,
+                     "category": string,
+                     "in_stock_only": {"type": "boolean"},
+                     "sort": {"type": "string", "enum": ["name", "stock", "cheapest", "expensive"]},
+                     "limit": {"type": "integer"},
+                 }},
+                 self.lookup_vendor),
+            Tool("get_patreon_thanks",
+                 "Ravenfall's patron thank-you list (Patreon supporters of the game): Twitch name, tier "
+                 "(1 Mithril to 5 Phantom), the year support began, and whether still active. No amounts.",
+                 {"type": "object", "properties": {
+                     "active_only": {"type": "boolean"},
+                     "min_tier": {"type": "integer"},
+                     "name": string,
+                 }},
+                 self.get_patreon_thanks),
         ]
         tools.extend(make_loot_tools(self._town_names))
         if self.prometheus is not None:

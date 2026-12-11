@@ -420,6 +420,54 @@ class Phase2DataAgentTests(AsyncTestCase):
         with self.assertRaises(ToolError):
             __ = await agent.get_highscore(skill="NotASkill")
 
+    async def test_lookup_vendor_and_patreon_thanks(self):
+        agent = self.agent()
+        sword = ravenpy.get_item("Rune Sword")
+        logs = ravenpy.get_item("Bristle Logs")
+        assert sword is not None and logs is not None
+
+        def row(item, stock, buy, enchantment=None, market=None):
+            return ravenpy.VendorStockItem(
+                item_id=item.id, name=item.name, type="OneHandedSword", category=item.category.name,
+                enchantment=enchantment, stock=stock, buy_price=buy, sell_price=buy // 2,
+                market_price=market, market_sales=3 if market else 0, item=item,
+            )
+
+        self.rf.get_vendor_stock = mock.AsyncMock(return_value=[
+            row(sword, 2, 9000, enchantment="Power"),
+            row(sword, 5, 8000, market=7500),
+            row(logs, 0, 10),
+        ])
+        found = await agent.lookup_vendor("Rune Sword")
+        self.assertEqual(found["matched_items"], ["Rune Sword"])
+        self.assertEqual([r.get("enchantment") for r in found["rows"]], [None, "Power"])
+        self.assertEqual(found["rows"][0]["vendor_buy_price"], 8000)
+        self.assertEqual(found["rows"][0]["market_price"], 7500)
+
+        # Out-of-stock rows are left out unless asked for; the stock is fetched once and reused.
+        browse = await agent.lookup_vendor(sort="cheapest")
+        self.assertEqual([r["item"] for r in browse["rows"]], ["Rune Sword", "Rune Sword"])
+        everything = await agent.lookup_vendor(in_stock_only=False, sort="cheapest")
+        self.assertEqual(everything["rows"][0]["item"], "Bristle Logs")
+        self.assertEqual(self.rf.get_vendor_stock.await_count, 1)
+        with self.assertRaises(ToolError):
+            __ = await agent.lookup_vendor(sort="random")
+
+        self.rf.get_patreon_thanks = mock.AsyncMock(return_value=[
+            ravenpy.PatreonThanks(user_id="u1", name="BigFan", tier=5, tier_name="Phantom", since=2021, active=True),
+            ravenpy.PatreonThanks(user_id="u2", name="OldFan", tier=2, tier_name="Rune", since=2019, active=False),
+            ravenpy.PatreonThanks(user_id="u3", name="Mystery", tier=0, tier_name="", since=0, active=True),
+        ])
+        thanks = await agent.get_patreon_thanks()
+        self.assertEqual(thanks["total"], 3)
+        self.assertEqual(thanks["active"], 2)
+        self.assertEqual(thanks["by_tier"], {"Phantom": 1, "Rune": 1, "Unknown": 1})
+        self.assertIsNone(thanks["patrons"][2]["since"])
+        active = await agent.get_patreon_thanks(active_only=True, min_tier=1)
+        self.assertEqual([p["name"] for p in active["patrons"]], ["BigFan"])
+        named = await agent.get_patreon_thanks(name="@oldfan")
+        self.assertEqual([p["name"] for p in named["patrons"]], ["OldFan"])
+
     async def test_get_town_bot_state_healthy_no_helpers_and_readonly_credits(self):
         agent = self.agent()
         sword = ravenpy.get_item("Rune Sword")
@@ -510,7 +558,7 @@ class Phase2DataAgentTests(AsyncTestCase):
         first = [t.schema() for t in agent.tools(CTX)]
         second = [t.schema() for t in agent.tools(CTX)]
         self.assertEqual(first, second)
-        self.assertLessEqual(len(first), 17)  # 16, plus search_loot
+        self.assertLessEqual(len(first), 19)  # 16, plus search_loot, lookup_vendor and get_patreon_thanks
         names = {t["function"]["name"] for t in first}
         self.assertTrue({"get_town_bot_state", "get_global_info", "get_highscore"}.issubset(names))
         self.assertNotIn("get_global_multiplier", names)

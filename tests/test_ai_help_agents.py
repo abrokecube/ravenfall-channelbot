@@ -2785,7 +2785,8 @@ class CodeResearcherTests(AsyncTestCase):
         live_tools = ["list_towns", "get_town_state", "get_stream_quests", "get_town_players",
                       "get_player_in_town", "get_town_bot_state", "get_character_profile",
                       "get_user_characters", "check_character_items", "lookup_item", "list_items",
-                      "lookup_marketplace", "get_global_info", "get_highscore", "search_loot"]
+                      "lookup_marketplace", "get_global_info", "get_highscore", "lookup_vendor",
+                      "get_patreon_thanks", "search_loot"]
         self.assertEqual(first["tools"], base_tools + live_tools)
         self.assertEqual(len(first["tools"]), len(set(first["tools"])), "no tool may be registered twice")
 
@@ -3449,7 +3450,8 @@ class DataAgentTests(AsyncTestCase):
             "list_towns", "get_town_state", "get_stream_quests", "get_town_players",
             "get_player_in_town", "get_town_bot_state", "get_character_profile",
             "get_user_characters", "check_character_items", "lookup_item", "list_items",
-            "lookup_marketplace", "get_global_info", "get_highscore", "search_loot",
+            "lookup_marketplace", "get_global_info", "get_highscore", "lookup_vendor",
+            "get_patreon_thanks", "search_loot",
         ]
         agent = self.agent()
         live = agent.live_data_tools(CTX)

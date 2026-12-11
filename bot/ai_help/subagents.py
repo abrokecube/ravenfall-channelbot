@@ -1620,7 +1620,7 @@ def make_subagent_tools(manager: SubagentManager) -> list[Tool]:
         Tool(
             "delegate_task",
             "Start a specialist subagent with a self-contained brief (it never sees this chat). "
-            "agent='data': fast live lookups (towns, players, characters, items, marketplace, highscores, "
+            "agent='data': fast live lookups (towns, players, characters, items, marketplace, vendor stock, patrons, highscores, "
             "credits, history, loot; can edit the shared document). "
             "agent='researcher': background code verification on KB miss, stale note, or 'check the code' "
             "(also has live-data tools for hybrid live+unverified-mechanic questions). "
