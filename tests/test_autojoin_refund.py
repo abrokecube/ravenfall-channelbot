@@ -517,6 +517,12 @@ class Claims(DBCase):
             "Total unclaimed auto-join refunds: 6,250 coins for 3 raids and 2 dungeons across 3 users.",
         )
 
+        # Excluded characters (multichat's) are left out
+        self.assertEqual(
+            await total_balance(exclude_char_ids={"c1", "unknown_char"}),
+            TotalBalance(3_000, 2, 2, 0, 2),
+        )
+
     async def test_purge_keeps_unclaimed(self):
         await self.add_refund(1, ago=timedelta(days=31), claim_id=1)
         await self.add_refund(2, ago=timedelta(days=31))
@@ -706,6 +712,9 @@ class Cog(DBCase):
         self.send_coins.assert_not_awaited()
 
 
+EXCLUDED_NOTE = " Multichat characters aren't counted (-a counts them)."
+
+
 class TotalCommand(DBCase):
     """`!autorefund total` and its aliases: mod/admin-only combined balance command."""
 
@@ -721,6 +730,10 @@ class TotalCommand(DBCase):
 
         with mock.patch.object(AutoJoinRefundCog, "setup", noop_setup):
             await self.event_manager.add_cog(AutoJoinRefundCog)
+        self.char_info = {"status": 200, "data": []}
+        patcher = mock.patch.object(cog_module, "get_char_info", mock.AsyncMock(side_effect=lambda: self.char_info))
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     async def dispatch(self, text: str, *, roles: set[UserRole], author_id: str = "1"):
         msg = MessageEvent(
@@ -759,6 +772,7 @@ class TotalCommand(DBCase):
             self.assertIsNone(result.error)
             reply_mock.assert_awaited_once_with(
                 "Total unclaimed auto-join refunds: 4,000 coins for 1 raid and 1 dungeon across 2 users."
+                + EXCLUDED_NOTE
             )
 
     async def test_aliases_dispatch_to_total(self) -> None:
@@ -777,8 +791,30 @@ class TotalCommand(DBCase):
             )
             self.assertIsNone(result.error, msg=f"Failed for {text}")
             reply_mock.assert_awaited_once_with(
-                "Total unclaimed auto-join refunds: 1,200 coins for 1 raid across 1 user."
+                "Total unclaimed auto-join refunds: 1,200 coins for 1 raid across 1 user." + EXCLUDED_NOTE
             )
+
+    async def test_multichat_characters_are_left_out_unless_all(self) -> None:
+        await self.add_refund(1_500, twitch_id="1", char_id="c1", kind=RAID)
+        await self.add_refund(2_500, twitch_id="2", char_id="mc1", kind=DUNGEON)
+        self.char_info = {"status": 200, "data": [{"id": "mc1", "user_name": "streamer", "index": 1}]}
+        __, reply_mock = await self.dispatch("!autorefund total", roles={UserRole.MODERATOR}, author_id="300")
+        reply_mock.assert_awaited_once_with(
+            "Total unclaimed auto-join refunds: 1,500 coins for 1 raid across 1 user." + EXCLUDED_NOTE
+        )
+        for idx, flag in enumerate(("-a", "--all"), start=1):
+            __, reply_mock = await self.dispatch(
+                f"!autorefund total {flag}", roles={UserRole.MODERATOR}, author_id=str(300 + idx)
+            )
+            reply_mock.assert_awaited_once_with(
+                "Total unclaimed auto-join refunds: 4,000 coins for 1 raid and 1 dungeon across 2 users."
+            )
+
+    async def test_multichat_down_asks_for_all(self) -> None:
+        await self.add_refund(1_500, twitch_id="1", char_id="c1", kind=RAID)
+        self.char_info = {"status": 500, "error": "Failed to fetch"}
+        __, reply_mock = await self.dispatch("!autorefund total", roles={UserRole.MODERATOR}, author_id="400")
+        reply_mock.assert_awaited_once_with("Couldn't get multichat's characters. Use -a to count every character.")
 
 
 if __name__ == "__main__":

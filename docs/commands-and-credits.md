@@ -298,7 +298,8 @@ from `Character.twitch_id`, or only the character ID until a claim resolves it.
 *Claim auto join refund* reward claims in the town the player is in; refunds from
 every town pool. `!autorefund balance` shows the unclaimed total and what a claim
 now would pay. `!autorefund total` (moderators and admins only) shows the combined
-unclaimed balance across all users. `autojoinrefund.claim`, under the user's `credit_locks` lock:
+unclaimed balance across all users, leaving out the characters multichat controls
+(`get_char_info`); `-a` counts every character. `autojoinrefund.claim`, under the user's `credit_locks` lock:
 
 - A player gets at most 50,000,000 coins in any 12 hours (`autojoin_refund_claims`,
   `AutoJoinRefundClaim`). The oldest unclaimed refunds that fit are paid, stopping at

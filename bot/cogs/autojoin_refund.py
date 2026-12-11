@@ -16,7 +16,7 @@ from .. import autojoinrefund
 from ..autojoinrefund import CLAIM_LIMIT, LimitReached, NothingToClaim, TownLimitReached
 from ..commands.checks import MinPermissionLevel, TwitchOnly
 from ..commands.cog import Cog
-from ..commands.decorators import checks, command, cooldown, on_twitch_redeem
+from ..commands.decorators import checks, command, cooldown, on_twitch_redeem, parameter
 from ..commands.enums import BucketType, UserRole
 from ..commands.events import CommandEvent, TwitchRedemptionEvent
 from ..config import get_settings
@@ -30,11 +30,21 @@ from ..gameio import (
     RecipientNotFoundError,
 )
 from ..gifting import send_coins
+from ..multichat_command import get_char_info
 from .redeem_rf import credit_locks
 
 logger = logging.getLogger(__name__)
 
 REDEEM_NAME = "Claim auto join refund"
+
+
+async def multichat_char_ids() -> set[str] | None:
+    """IDs of the characters multichat controls, or None if multichat didn't answer."""
+    resp = await get_char_info()
+    if resp.get("status") != 200 or not isinstance(resp.get("data"), list):
+        logger.warning(f"Multichat get_char_info failed: {resp.get('error')!r}")
+        return None
+    return {str(c["id"]) for c in resp["data"] if isinstance(c, dict) and c.get("id")}
 
 
 class AutoJoinRefundCog(Cog):
@@ -152,10 +162,24 @@ class AutoJoinRefundCog(Cog):
     )
     @checks(MinPermissionLevel(UserRole.MODERATOR))
     @cooldown(1, 5, BucketType.USER)
-    async def autorefund_total(self, ctx: CommandEvent) -> None:
-        """Show the combined unclaimed auto-join refund balance across all users."""
-        total = await autojoinrefund.total_balance()
-        await ctx.message.reply(autojoinrefund.total_balance_text(total))
+    @parameter("all_", display_name="all", aliases=["a"])
+    async def autorefund_total(self, ctx: CommandEvent, all_: bool = False) -> None:
+        """Show the combined unclaimed auto-join refund balance across all users.
+
+        Characters multichat controls aren't counted; `-a` counts every character.
+        """
+        if all_:
+            total = await autojoinrefund.total_balance()
+            await ctx.message.reply(autojoinrefund.total_balance_text(total))
+            return
+        char_ids = await multichat_char_ids()
+        if char_ids is None:
+            await ctx.message.reply("Couldn't get multichat's characters. Use -a to count every character.")
+            return
+        total = await autojoinrefund.total_balance(exclude_char_ids=char_ids)
+        await ctx.message.reply(
+            autojoinrefund.total_balance_text(total) + " Multichat characters aren't counted (-a counts them)."
+        )
 
     @on_twitch_redeem(lambda e: e.redeem_name == REDEEM_NAME)
     async def claim_redeem(self, ctx: TwitchRedemptionEvent, result=None):
