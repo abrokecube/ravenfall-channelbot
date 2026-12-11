@@ -291,7 +291,7 @@ def conversation_page(thread_id: str, view: View) -> str:
     top_left = f'<span class="item-title" id="bar-title" title="{html.escape(view.title)}">{html.escape(view.title)}</span>'
     top_right = f'<span class="info live-badge" id="live-badge" data-state="{state}">{label}</span>'
     return _page(view.title, body, top_left=top_left, top_right=top_right,
-                 scripts=("conv.js", "socket.js", "live.js") if view.following else ("conv.js",))
+                 scripts=("conv.js", "tabs.js", "socket.js", "live.js") if view.following else ("conv.js", "tabs.js"))
 
 
 # The app

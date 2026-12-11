@@ -320,6 +320,145 @@ details.child {
     color: var(--text);
 }
 
+/* Subagents: a link to each one's tab, the tab strip, and the panels (/s/) */
+
+.agent-link {
+    display: block;
+    margin: 0.2em 0 0.3em 1em;
+    padding: 0.15em 0.45em;
+    border: 1px solid var(--line);
+    border-left: 2px solid var(--focus);
+    color: inherit;
+    text-decoration: none !important;
+}
+
+.agent-link:hover {
+    background: var(--hover);
+    color: var(--text);
+}
+
+.agent-arrow {
+    color: var(--focus);
+    margin-right: 0.2em;
+}
+
+.agent-tabs {
+    display: flex;
+    gap: 0.25em;
+    margin: 0.6em 0 0.5em;
+    border-bottom: 1px solid var(--line);
+    overflow-x: auto;
+    scrollbar-width: thin;
+}
+
+.agent-tabs[hidden] {
+    display: none;
+}
+
+.agent-tab {
+    flex: none;
+    max-width: 20em;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    padding: 0.2em 0.6em;
+    border: 1px solid var(--line);
+    border-bottom: none;
+    color: var(--muted);
+    font-size: 0.9em;
+    text-decoration: none !important;
+}
+
+.agent-tab:hover {
+    background: var(--hover);
+    color: var(--text);
+}
+
+.agent-tab.active {
+    color: var(--text);
+    background: var(--field-bg);
+    border-top: 2px solid var(--focus);
+}
+
+.tab-kind {
+    font-weight: 600;
+}
+
+.tab-nested {
+    color: var(--muted);
+}
+
+.agent-tab[data-state="live"]::before,
+.agent-tab[data-state="ok"]::before,
+.agent-tab[data-state="bad"]::before {
+    display: inline-block;
+    margin-right: 0.35em;
+}
+
+.agent-tab[data-state="live"]::before {
+    content: "";
+    width: 0.5em;
+    height: 0.5em;
+    vertical-align: 0.08em;
+    background: var(--success);
+    animation: pulse 1.6s ease-in-out infinite;
+}
+
+.agent-tab[data-state="ok"]::before {
+    content: "✓";
+    color: var(--success);
+}
+
+.agent-tab[data-state="bad"]::before {
+    content: "✕";
+    color: var(--error);
+}
+
+/* A tab that changed while another one showed. */
+.agent-tab.unseen::after {
+    content: "";
+    display: inline-block;
+    width: 0.4em;
+    height: 0.4em;
+    margin-left: 0.4em;
+    vertical-align: 0.25em;
+    border-radius: 50%;
+    background: var(--focus);
+}
+
+.agent-panel + .agent-panel {
+    margin-top: 1.5em;
+}
+
+.tabbed .agent-panel + .agent-panel {
+    margin-top: 0;
+}
+
+.agent-head {
+    margin: 0.3em 0 0.4em;
+    font-size: 1em;
+    font-weight: normal;
+}
+
+.agent-back {
+    margin-right: 0.4em;
+    font-size: 0.9em;
+}
+
+.agent-prompt > summary {
+    cursor: pointer;
+}
+
+.msg-step.step-failed > .msg-body > details > summary .step-text,
+.msg-step.step-failed > .msg-body > .step-summary .step-text {
+    color: var(--error);
+}
+
+.msg-step.step-running > .msg-body > details > summary .step-text,
+.msg-step.step-running > .msg-body > .step-summary .step-text {
+    color: var(--success);
+}
+
 .chat > .msg.fresh,
 .h-item.fresh {
     animation: fresh 2.5s ease-out;
@@ -528,7 +667,8 @@ mark {
     .chat > .msg.fresh,
     .h-item.fresh,
     .live-status[data-state="live"]::before,
-    .live-badge[data-state="live"]::before {
+    .live-badge[data-state="live"]::before,
+    .agent-tab[data-state="live"]::before {
         animation: none;
     }
 }

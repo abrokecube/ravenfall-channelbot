@@ -18,6 +18,7 @@ import hashlib
 import html
 import json
 import re
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Callable, Iterable
@@ -176,11 +177,14 @@ class Steps:
     Args:
         conv: The conversation.
         base: `/s/<thread_id>`, where a step's arguments and result load from; None for no loading.
+        agent_base: Where a subagent's tab is: `""` on its own page (links are `#a-<key>`), the
+            page's link elsewhere (`/s/<thread_id>#a-<key>`), or None to show subagents inline.
     """
 
-    def __init__(self, conv: Conversation, base: str | None):
+    def __init__(self, conv: Conversation, base: str | None, agent_base: str | None = None):
         self.conv = conv
         self.base = base
+        self.agent_base = agent_base
         files = [*conv.sessions, *conv.children]
         self.files = {f.session_id: f for f in files}
         self.starts = {f.session_id: f.started for f in files}
@@ -237,15 +241,15 @@ def _seconds(value: float) -> str:
     return f"{value:.1f}s" if value < 10 else span_text(value)
 
 
-def step_html(call: ToolCall, steps: Steps, linker: Linker, depth: int = 0) -> str:
-    """One tool call: its description, and (when it can load them) its arguments and result on opening."""
+def _step_body(call: ToolCall, steps: Steps, linker: Linker, *, stamp: bool) -> tuple[str, str]:
+    """A tool call's classes and its summary (opening to its arguments and result, when it can load them)."""
     f = steps.files.get(call.origin)
     titles = f.task_titles if f is not None else {}
     desc = linker.text(describe_run([call], titles, steps.starts))
     meta = [f'<code class="tool-name">{html.escape(call.tool)}</code>']
     if call.duration is not None and not call.running:
         meta.append(_seconds(call.duration))
-    summary = (f'{time_html(call.start)} <span class="step-text">{desc}</span> '
+    summary = (f'{time_html(call.start) + " " if stamp else ""}<span class="step-text">{desc}</span> '
                f'<span class="step-meta">{" · ".join(meta)}</span>')
     cls = "step" + (" step-failed" if call.failed else "") + (" step-running" if call.running else "")
     src = steps.src(call)
@@ -255,26 +259,139 @@ def step_html(call: ToolCall, steps: Steps, linker: Linker, depth: int = 0) -> s
                 f'<div class="step-body"></div></details>')
     else:
         body = f'<div class="step-summary">{summary}</div>'
-    kids = "".join(child_html(kid, steps, linker, depth + 1) for kid in steps.children_of(call))
-    return f'<li class="{cls}">{body}{kids}</li>'
+    return cls, body
 
 
-def child_html(f: SessionFile, steps: Steps, linker: Linker, depth: int) -> str:
-    """A subagent's session: what it was asked, every step it took (and its own subagents), and its answer."""
+def _kids_html(call: ToolCall, steps: Steps, linker: Linker, depth: int) -> str:
+    """The subagents a call started: links to their tabs, or (without tabs) their whole transcripts."""
+    if steps.agent_base is None:
+        return "".join(child_html(kid, steps, linker, depth + 1) for kid in steps.children_of(call))
+    if depth >= MAX_DEPTH:
+        return ""
+    return "".join(agent_link_html(kid, steps, linker) for kid in steps.children_of(call))
+
+
+def step_html(call: ToolCall, steps: Steps, linker: Linker, depth: int = 0) -> str:
+    """One tool call: its description, and (when it can load them) its arguments and result on opening."""
+    cls, body = _step_body(call, steps, linker, stamp=True)
+    return f'<li class="{cls}">{body}{_kids_html(call, steps, linker, depth)}</li>'
+
+
+def agent_key(f: SessionFile) -> str:
+    """A subagent's tab id: `a-<file key>`, so no session id shows."""
+    return f"a-{file_key(f.path)}"
+
+
+MAIN_KEY = "a-main"
+
+
+def _agent_state(f: SessionFile, steps: Steps) -> str:
+    if f.finished is None:
+        return "running" if steps.conv.running else "stopped"
+    return f.outcome or "done"
+
+
+def _agent_head(f: SessionFile, steps: Steps, linker: Linker) -> str:
+    """Kind, title, step count, duration and outcome: a link card's and a tab heading's text."""
     label = AGENT_LABELS.get(f.trigger, "Subagent")
     title = steps.title_of(f)
     calls = steps.calls_of(f)
-    if f.finished is None:
-        state = "running" if steps.conv.running else "stopped"
-    else:
-        state = f.outcome or "done"
     meta = [f"{len(calls)} step{'s' if len(calls) != 1 else ''}"]
     if f.duration_s is not None:
         meta.append(span_text(f.duration_s))
-    key = f"c-{file_key(f.path)}"
-    head = (f'<span class="child-kind">{html.escape(label)}</span>'
+    return (f'<span class="child-kind">{html.escape(label)}</span>'
             f'{" " + linker.text(chr(34) + _plain(title) + chr(34)) if title else ""} '
-            f'<span class="step-meta">{" · ".join(meta)}</span> {outcome_html(state)}')
+            f'<span class="step-meta">{" · ".join(meta)}</span> {outcome_html(_agent_state(f, steps))}')
+
+
+def agent_link_html(f: SessionFile, steps: Steps, linker: Linker) -> str:
+    """A subagent in its parent's steps: one line linking to its tab."""
+    href = f"{steps.agent_base or ''}#{agent_key(f)}"
+    return (f'<a class="agent-link" href="{html.escape(href)}" data-agent="{agent_key(f)}">'
+            f'<span class="agent-arrow" aria-hidden="true">→</span> {_agent_head(f, steps, linker)}</a>')
+
+
+@dataclass
+class AgentTab:
+    """A subagent's tab on `/s/<thread_id>`: the strip's link, the panel's heading and its lines."""
+
+    key: str
+    state: str  # An outcome class (`live`, `ok`, `bad`, `muted`), for the tab's mark
+    tab: str  # HTML inside the strip's link
+    head: str  # HTML of the panel's heading
+    lines: list[str] = field(default_factory=list)  # Each `<li>` of the panel
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"key": self.key, "state": self.state, "tab": self.tab, "head": self.head, "lines": self.lines}
+
+
+def _agent_tree(steps: Steps) -> list[tuple[SessionFile, SessionFile | None, int]]:
+    """Every subagent with a tab, with its parent subagent (None for the conversation's) and depth."""
+    out: list[tuple[SessionFile, SessionFile | None, int]] = []
+
+    def walk(f: SessionFile, depth: int) -> None:
+        for call in steps.calls_of(f):
+            for kid in steps.children_of(call):
+                out.append((kid, f if depth else None, depth + 1))
+                if depth + 1 < MAX_DEPTH:
+                    walk(kid, depth + 1)
+
+    for session in steps.conv.sessions:
+        walk(session, 0)
+    return sorted(out, key=lambda item: item[0].started)
+
+
+def agent_tabs(steps: Steps, linker: Linker) -> list[AgentTab]:
+    """Each subagent's tab, in the order they started: what it was asked, its steps, and its answer."""
+    tabs: list[AgentTab] = []
+    for f, parent, depth in _agent_tree(steps):
+        key = agent_key(f)
+        label = AGENT_LABELS.get(f.trigger, "Subagent")
+        title = _plain(steps.title_of(f))
+        state = OUTCOME_CLASSES.get(_agent_state(f, steps), "muted")
+        nested = '<span class="tab-nested" aria-hidden="true">↳</span> ' if depth > 1 else ""
+        tab = f'{nested}<span class="tab-kind">{html.escape(label)}</span>'
+        if title:
+            tab += f' <span class="tab-title">{linker.text(title)}</span>'
+        back_key = agent_key(parent) if parent is not None else MAIN_KEY
+        back_label = AGENT_LABELS.get(parent.trigger, "Subagent") if parent is not None else "Conversation"
+        head = (f'<a class="agent-back" href="#{back_key}">← {html.escape(back_label)}</a> '
+                f'{_agent_head(f, steps, linker)}')
+        lines: list[str] = []
+        if f.question:
+            question = redact(f.question)
+            if len(question) <= 280 and "\n" not in question.strip():
+                prompt = f'<span class="msg-text child-text">{linker.text(question)}</span>'
+            else:
+                preview = " ".join(question.split())[:160]
+                prompt = (f'<details class="agent-prompt" data-k="t-{file_key(f.path)}"><summary>'
+                          f'<span class="msg-text">{linker.text(preview)}…</span></summary>'
+                          f'<div class="child-text">{linker.text(question)}</div></details>')
+            lines.append(f'<li class="msg msg-ask"><span class="msg-time">{time_html(f.started)}</span>'
+                         f'<span class="msg-body"><span class="msg-who">prompt</span> {prompt}</span></li>')
+        for call in steps.calls_of(f):
+            cls, body = _step_body(call, steps, linker, stamp=False)
+            # `msg-step step-failed …`: the step's own classes, on the line.
+            lines.append(f'<li class="msg msg-tools msg-{cls}">'
+                         f'<span class="msg-time">{time_html(call.start)}</span>'
+                         f'<span class="msg-body">{body}{_kids_html(call, steps, linker, depth)}</span></li>')
+        if f.final_reply:
+            when = time_html(f.finished) if f.finished is not None else ""
+            lines.append(f'<li class="msg msg-bot"><span class="msg-time">{when}</span>'
+                         f'<span class="msg-body"><span class="msg-who">answer</span> '
+                         f'<span class="msg-text child-text">{linker.line(redact(f.final_reply))}</span></span></li>')
+        tabs.append(AgentTab(key=key, state=state, tab=tab, head=head, lines=lines))
+    return tabs
+
+
+def child_html(f: SessionFile, steps: Steps, linker: Linker, depth: int) -> str:
+    """A subagent's session inline: what it was asked, every step it took (and its own subagents), and its answer.
+
+    For pages without tabs (a conversation without a real thread id).
+    """
+    calls = steps.calls_of(f)
+    key = f"c-{file_key(f.path)}"
+    head = _agent_head(f, steps, linker)
     task = ""
     if f.question:
         task = (f'<details class="child-task" data-k="t-{file_key(f.path)}"><summary>Prompt</summary>'
@@ -393,8 +510,8 @@ def line_html(conv: Conversation, line: ChatLine, linker: Linker, steps: Steps |
             f'<span class="msg-text">{linker.line(line.text)}</span></span></li>')
 
 
-def lines_html(conv: Conversation, linker: Linker) -> list[str]:
-    steps = Steps(conv, page_link(conv))
+def lines_html(conv: Conversation, linker: Linker, steps: Steps | None = None) -> list[str]:
+    steps = steps or Steps(conv, page_link(conv))
     return [line_html(conv, line, linker, steps) for line in conv.lines]
 
 
@@ -408,7 +525,9 @@ def card_html(conv: Conversation, now: float, linker: Linker, *, base: str = "")
     users = html.escape(conv.owner.lower() if conv.owner else "")
     channels = html.escape(" ".join(c.lstrip("#").lower() for c in conv.channels))
     state = "live" if conv.running else "done"
-    items = "\n".join(lines_html(conv, linker))
+    # Subagents link to their tabs on the conversation's own page.
+    steps = Steps(conv, page_link(conv), agent_base=page_link(conv, base))
+    items = "\n".join(lines_html(conv, linker, steps))
     return (
         f'<article class="conv-card" data-user="{users}" data-channels="{channels}" data-state="{state}">\n'
         f'<h3 class="conv-head">{heading_html(conv, now, link=page_link(conv, base))}</h3>\n'

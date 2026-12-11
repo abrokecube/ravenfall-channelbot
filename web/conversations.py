@@ -37,7 +37,7 @@ from bot.ai_help.chat_transcript import (
     span_text,
 )
 from web import convo_render
-from web.convo_render import Linker
+from web.convo_render import MAIN_KEY, AgentTab, Linker, Steps
 from web.index import TranscriptIndex
 from web.push import PushStore
 
@@ -154,6 +154,7 @@ class View:
     found: bool  # False when there's nothing on disk or queued for this id
     finished_stamp: tuple | None = None
     waiting: bool = False  # Finished, but a follow-up can still continue it: keep following
+    agents: list[AgentTab] = field(default_factory=list)  # Each subagent's tab, in the order they started
 
     @property
     def following(self) -> bool:
@@ -161,9 +162,32 @@ class View:
         return self.live or self.waiting
 
     def body_html(self) -> str:
+        """The heading, the tab strip, and the panels: the conversation's, then each subagent's.
+
+        Without scripts the strip is a list of links and every panel shows, one after another;
+        `tabs.js` shows one panel at a time.
+        """
         items = "\n".join(self.lines)
+        tabs = "".join(tab_link_html(a) for a in self.agents)
+        panels = "".join(f"\n{agent_panel_html(a)}" for a in self.agents)
         return (f'<h3 class="conv-head" id="conv-heading">{self.heading}</h3>\n'
-                f'<ol class="chat" id="conv-lines">\n{items}\n</ol>')
+                f'<nav class="agent-tabs" id="agent-tabs" aria-label="Agents"{"" if self.agents else " hidden"}>'
+                f'<a class="agent-tab" href="#{MAIN_KEY}" data-key="{MAIN_KEY}">Conversation</a>{tabs}</nav>\n'
+                f'<section class="agent-panel" id="{MAIN_KEY}">'
+                f'<ol class="chat" id="conv-lines">\n{items}\n</ol></section>{panels}')
+
+
+def tab_link_html(agent: AgentTab) -> str:
+    """A subagent's link in the tab strip. `live.js` builds the same markup."""
+    return (f'<a class="agent-tab" href="#{agent.key}" data-key="{agent.key}" data-state="{agent.state}">'
+            f'{agent.tab}</a>')
+
+
+def agent_panel_html(agent: AgentTab) -> str:
+    """A subagent's panel. `live.js` builds the same markup."""
+    items = "\n".join(agent.lines)
+    return (f'<section class="agent-panel" id="{agent.key}"><h4 class="agent-head">{agent.head}</h4>'
+            f'<ol class="chat agent-lines">\n{items}\n</ol></section>')
 
 
 def _status_text(conv: Conversation | None, info: LiveInfo, now: float, *, waiting: bool = False) -> str:
@@ -199,7 +223,9 @@ def build_view(thread_id: str, index: TranscriptIndex, cache: ParseCache, store:
         return View(title="", heading="", lines=[], status="", live=False, known=info.known, found=False)
     title = single_title(conv)
     heading = convo_render.heading_html(conv, now)
-    lines = convo_render.lines_html(conv, linker)
+    steps = Steps(conv, convo_render.page_link(conv), agent_base="")
+    lines = convo_render.lines_html(conv, linker, steps)
+    agents = convo_render.agent_tabs(steps, linker)
     unfinished = any(f.finished is None for f in files)
     # An open turn the bot names counts even before its file is indexed (a follow-up just started).
     live = conv.running or bool(info.ask_session_ids) or bool(info.jobs) or (not info.known and unfinished)
@@ -210,7 +236,7 @@ def build_view(thread_id: str, index: TranscriptIndex, cache: ParseCache, store:
     status = _status_text(conv, info, now, waiting=waiting) if live or waiting else ""
     return View(
         title=title, heading=heading, lines=lines, status=status,
-        live=live, known=info.known, found=True, finished_stamp=stamp, waiting=waiting,
+        live=live, known=info.known, found=True, finished_stamp=stamp, waiting=waiting, agents=agents,
     )
 
 
@@ -249,18 +275,50 @@ def state_event(view: View) -> Event:
     return "state", {
         "title": view.title, "heading": view.heading, "lines": view.lines,
         "status": view.status, "live": view.live, "known": view.known, "waiting": view.waiting,
+        "agents": [a.as_dict() for a in view.agents],
     }
+
+
+def _first_change(old: list[str], new: list[str]) -> int | None:
+    """The first index where two lists of lines differ, or None when they're the same."""
+    first = 0
+    while first < min(len(old), len(new)) and old[first] == new[first]:
+        first += 1
+    return first if first < len(old) or first < len(new) else None
+
+
+def _agent_events(old: list[AgentTab], new: list[AgentTab]) -> list[Event]:
+    """Subagent tabs that changed: one `agent` event each (its lines from the first that differs),
+    or, when tabs went away or moved, one `agents` event with every tab."""
+    old_keys = [a.key for a in old]
+    if [a.key for a in new[:len(old)]] != old_keys:
+        return [("agents", {"agents": [a.as_dict() for a in new]})]
+    out: list[Event] = []
+    for i, agent in enumerate(new):
+        before = old[i] if i < len(old) else None
+        if before is None:
+            out.append(("agent", {"key": agent.key, "state": agent.state, "tab": agent.tab, "head": agent.head,
+                                  "from": 0, "html": agent.lines}))
+            continue
+        first = _first_change(before.lines, agent.lines)
+        if first is None and (before.state, before.tab, before.head) == (agent.state, agent.tab, agent.head):
+            continue
+        event: dict[str, Any] = {"key": agent.key, "state": agent.state, "tab": agent.tab, "head": agent.head}
+        if first is not None:
+            event["from"] = first
+            event["html"] = agent.lines[first:]
+        out.append(("agent", event))
+    return out
 
 
 def diff_events(old: View, new: View) -> list[Event]:
     out: list[Event] = []
     if new.heading != old.heading or new.title != old.title:
         out.append(("heading", {"title": new.title, "heading": new.heading}))
-    first = 0
-    while first < min(len(old.lines), len(new.lines)) and old.lines[first] == new.lines[first]:
-        first += 1
-    if first < len(old.lines) or first < len(new.lines):
+    first = _first_change(old.lines, new.lines)
+    if first is not None:
         out.append(("lines", {"from": first, "html": new.lines[first:]}))
+    out.extend(_agent_events(old.agents, new.agents))
     if (new.status, new.live, new.known, new.waiting) != (old.status, old.live, old.known, old.waiting):
         out.append(("status", {"status": new.status, "live": new.live, "known": new.known, "waiting": new.waiting}))
     return out

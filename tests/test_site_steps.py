@@ -115,19 +115,36 @@ class Page(SiteCase):
         self.assertIn('<details class="run"', page)
         self.assertIn("3 steps, 1 subagent", page)
         self.assertIn('<code class="tool-name">kb_search</code>', page)
-        # The data lookup hangs under the call that started it, the audit under its own parent's call.
-        child = page.index('<details class="child"')
-        self.assertGreater(child, page.index('<code class="tool-name">delegate_task</code>'))
-        self.assertIn("Live-data lookup", page)
-        self.assertIn('<span class="child-kind">Live-data lookup</span> "count players"', page,
-                      "the parent's title wins")
-        self.assertIn("Audit", page)
-        self.assertLess(page.index("Live-data lookup"), page.index('<code class="tool-name">audit_code</code>'))
-        self.assertLess(page.index('<code class="tool-name">audit_code</code>'),
-                        page.index('<code class="tool-name">read_file</code>'))
-        self.assertIn("There are 42 players", page)
-        self.assertIn("step-failed", page)
-        self.assertIn("step-running", page)
+        data_key = "a-" + file_key(str(self.paths["data"]))
+        audit_key = "a-" + file_key(str(self.paths["audit"]))
+        # A tab for each subagent, in the order they started, nested ones marked.
+        strip = page.split('id="agent-tabs"')[1].split("</nav>")[0]
+        self.assertNotIn("hidden", strip.split(">")[0])
+        self.assertLess(strip.index('href="#a-main"'), strip.index(f'href="#{data_key}"'))
+        self.assertLess(strip.index(f'href="#{data_key}"'), strip.index(f'href="#{audit_key}"'))
+        self.assertIn('<span class="tab-kind">Live-data lookup</span> <span class="tab-title">count players</span>',
+                      strip, "the parent's title wins")
+        self.assertIn('tab-nested', strip.split(f'href="#{audit_key}"')[1])
+        # The conversation links to the data lookup from the call that started it, and doesn't show its steps.
+        main = page.split('id="a-main">')[1].split("</section>")[0]
+        self.assertGreater(main.index(f'href="#{data_key}"'), main.index('<code class="tool-name">delegate_task</code>'))
+        self.assertIn('<span class="child-kind">Live-data lookup</span> "count players"', main)
+        self.assertNotIn("audit_code", main)
+        self.assertNotIn('<details class="child"', page)
+        # The data lookup's panel: its prompt, steps, a link to the audit, its answer.
+        data = page.split(f'id="{data_key}">')[1].split("</section>")[0]
+        self.assertIn('href="#a-main">← Conversation', data)
+        self.assertIn("count them", data)
+        self.assertLess(data.index('<code class="tool-name">audit_code</code>'), data.index(f'href="#{audit_key}"'))
+        self.assertIn("There are 42 players", data)
+        self.assertIn("msg-step step-failed", data)
+        self.assertIn("msg-step step-running", data)
+        self.assertNotIn("read_file", data)
+        audit = page.split(f'id="{audit_key}">')[1].split("</section>")[0]
+        self.assertIn(f'href="#{data_key}">← Live-data lookup', audit)
+        self.assertIn('<code class="tool-name">read_file</code>', audit)
+        self.assertIn("looks right", audit)
+        self.assertIn("tabs.js", page)
         # No session id but the thread's own, and no step's arguments or result in the page itself.
         self.assertNotIn(SECRET, page)
         self.assertNotIn(DATA, page)
@@ -178,7 +195,55 @@ class Page(SiteCase):
         from web.convo_render import Linker, card_html
         files = [parse_session_file(p, steps=True) for p in self.paths.values()]
         conv = build_conversations(files)[0]
-        card = card_html(conv, START.timestamp() + 60, Linker())
+        card = card_html(conv, START.timestamp() + 60, Linker(), base="https://rf.example")
         self.assertIn(f'data-src="/s/{ASK}/step/', card)
-        self.assertIn('<details class="child"', card)
+        # A subagent links to its tab on the conversation's page.
+        self.assertIn(f'href="https://rf.example/s/{ASK}#a-{file_key(str(self.paths["data"]))}"', card)
+        self.assertNotIn('<details class="child"', card)
+        self.assertNotIn("audit_code", card)
         self.assertNotIn(html.escape(SECRET), card)
+
+    async def test_agent_diff_events(self):
+        from web.conversations import View, diff_events
+        from web.convo_render import AgentTab
+
+        def view(*agents: AgentTab) -> View:
+            return View(title="t", heading="h", lines=["a"], status="", live=True, known=True, found=True,
+                        agents=list(agents))
+
+        one = AgentTab("a-1", "live", "tab", "head", ["p", "s1"])
+        grown = AgentTab("a-1", "live", "tab", "head", ["p", "s1", "s2"])
+        done = AgentTab("a-1", "ok", "tab", "head2", ["p", "s1", "s2"])
+        two = AgentTab("a-2", "live", "tab2", "head", ["q"])
+        self.assertEqual(diff_events(view(one), view(one)), [])
+        self.assertEqual(diff_events(view(one), view(grown)),
+                         [("agent", {"key": "a-1", "state": "live", "tab": "tab", "head": "head",
+                                     "from": 2, "html": ["s2"]})])
+        self.assertEqual(diff_events(view(grown), view(done)),
+                         [("agent", {"key": "a-1", "state": "ok", "tab": "tab", "head": "head2"})])
+        self.assertEqual(diff_events(view(one), view(one, two)),
+                         [("agent", {"key": "a-2", "state": "live", "tab": "tab2", "head": "head",
+                                     "from": 0, "html": ["q"]})])
+        self.assertEqual(diff_events(view(one, two), view(two)),
+                         [("agents", {"agents": [two.as_dict()]})])
+
+    async def test_live_subagent_steps_go_to_its_tab(self):
+        self.live(asks=[{"session_id": ASK, "thread_id": ASK}])
+        resp = await self.client.ws_connect(f"/s/{ASK}/events")
+        state = await self.events(resp, "state")
+        data_key = "a-" + file_key(str(self.paths["data"]))
+        self.assertEqual([a["key"] for a in state[-1][1]["agents"]],
+                         [data_key, "a-" + file_key(str(self.paths["audit"]))])
+        # A second subagent starts: its tab comes as one `agent` event.
+        path = self.t.write("research", "abababababab", START + timedelta(seconds=10), {
+            "question": "check the code", "parent_session_id": ASK,
+        }, [{"t": 0.5, "kind": "tool_start", "agent": "research", "tool": "read_file", "at": at(10.5),
+             "arguments": {"path": "x.py"}}])
+        got = await self.events(resp, "agent")
+        event = got[-1][1]
+        self.assertEqual(event["key"], "a-" + file_key(str(path)))
+        self.assertEqual(event["from"], 0)
+        self.assertEqual(event["state"], "live")
+        self.assertIn("Code check", event["tab"])
+        self.assertTrue(any("read_file" in h for h in event["html"]))
+        self.assertNotIn("abababababab", str(got))

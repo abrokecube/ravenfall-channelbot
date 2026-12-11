@@ -13,10 +13,14 @@
     var lines = document.getElementById("conv-lines");
     var status = document.getElementById("live-status");
     var badge = document.getElementById("live-badge");
+    var strip = document.getElementById("agent-tabs");
+    var MAIN = "a-main";
     var finished = false;
-    // Each line's HTML as the server last sent it (conv.js changes the times in the
-    // page's copy). Unknown until the first state, which redraws the lines quietly.
-    var sources = null;
+    // Each panel's lines' HTML as the server last sent it, by panel key (conv.js
+    // changes the times in the page's copy). Unknown until the first state, which
+    // redraws the lines quietly.
+    var sources = {};
+    var synced = false;
     // The tab title gets a mark when a run this page watched finishes, so a
     // background tab shows it. It clears once the tab is looked at.
     var baseTitle = document.title;
@@ -103,13 +107,20 @@
         }
     }
 
-    function replaceLines(from, items, mark) {
-        var follow = nearBottom();
-        while (lines.children.length > from) {
-            lines.removeChild(lines.lastElementChild);
+    function activeKey() {
+        return window.rfTabs ? window.rfTabs.active() : MAIN;
+    }
+
+    // Replaces a panel's lines from `from` on. Only lines the panel didn't have
+    // flash: a redrawn one (a running tool run that grew) would flash on every update.
+    function replaceLines(list, key, from, items, mark) {
+        var follow = key === activeKey() && nearBottom();
+        var had = list.children.length;
+        while (list.children.length > from) {
+            list.removeChild(list.lastElementChild);
         }
-        sources = sources || [];
-        sources.length = Math.min(sources.length, from);
+        var src = sources[key] || (sources[key] = []);
+        src.length = Math.min(src.length, from);
         var holder = document.createElement("ol");
         for (var i = 0; i < items.length; i++) {
             holder.innerHTML = items[i];
@@ -117,15 +128,117 @@
             if (!li) {
                 continue;
             }
-            if (mark) {
+            // A hidden panel's animation would wait and play when its tab opens.
+            if (mark && list.children.length >= had && key === activeKey()) {
                 li.classList.add("fresh");
             }
-            lines.appendChild(li);
-            sources.push(items[i]);
+            list.appendChild(li);
+            src.push(items[i]);
         }
         refresh();
         if (follow && mark && items.length) {
             window.scrollTo(0, document.documentElement.scrollHeight);
+        }
+    }
+
+    // Where `lines` differs from what the panel shows: everything before the first state.
+    function firstChange(key, items) {
+        var src = sources[key];
+        if (!synced || !src) {
+            return 0;
+        }
+        var from = 0;
+        while (from < src.length && from < items.length && src[from] === items[from]) {
+            from++;
+        }
+        return from;
+    }
+
+    function tabOf(key) {
+        return strip ? strip.querySelector('.agent-tab[data-key="' + key + '"]') : null;
+    }
+
+    // A subagent's panel and tab, made (hidden, at the end) if the page doesn't have them.
+    // The same markup as web/conversations.py's agent_panel_html and tab_link_html.
+    function ensureAgent(key) {
+        var panel = document.getElementById(key);
+        if (panel) {
+            return panel;
+        }
+        panel = document.createElement("section");
+        panel.className = "agent-panel";
+        panel.id = key;
+        panel.hidden = true;
+        var head = document.createElement("h4");
+        head.className = "agent-head";
+        var list = document.createElement("ol");
+        list.className = "chat agent-lines";
+        panel.appendChild(head);
+        panel.appendChild(list);
+        var panels = main.querySelectorAll(".agent-panel");
+        var last = panels[panels.length - 1];
+        last.parentNode.insertBefore(panel, last.nextSibling);
+        var tab = document.createElement("a");
+        tab.className = "agent-tab";
+        tab.href = "#" + key;
+        tab.setAttribute("data-key", key);
+        strip.appendChild(tab);
+        sources[key] = [];
+        return panel;
+    }
+
+    // One subagent's update: its tab, heading, and lines from `from` (when sent).
+    function updateAgent(d, mark) {
+        var created = !document.getElementById(d.key);
+        var panel = ensureAgent(d.key);
+        var tab = tabOf(d.key);
+        tab.innerHTML = d.tab;
+        tab.setAttribute("data-state", d.state);
+        panel.firstElementChild.innerHTML = d.head;
+        if (d.html) {
+            replaceLines(panel.lastElementChild, d.key, d.from, d.html, mark);
+        }
+        if (mark && (created || d.html) && window.rfTabs) {
+            window.rfTabs.touched(d.key);
+        }
+    }
+
+    // Every subagent's tab, in order: drops the ones that went away and redraws what differs.
+    function syncAgents(agents) {
+        if (!strip) {
+            return;
+        }
+        var keep = {};
+        for (var i = 0; i < agents.length; i++) {
+            keep[agents[i].key] = true;
+        }
+        var panels = main.querySelectorAll(".agent-panel");
+        for (i = 0; i < panels.length; i++) {
+            if (panels[i].id !== MAIN && !keep[panels[i].id]) {
+                var gone = tabOf(panels[i].id);
+                if (gone) {
+                    gone.parentNode.removeChild(gone);
+                }
+                delete sources[panels[i].id];
+                panels[i].parentNode.removeChild(panels[i]);
+            }
+        }
+        var after = document.getElementById(MAIN);
+        for (i = 0; i < agents.length; i++) {
+            var a = agents[i];
+            var from = firstChange(a.key, a.lines);
+            var panel = ensureAgent(a.key);
+            after.parentNode.insertBefore(panel, after.nextSibling);
+            after = panel;
+            strip.appendChild(tabOf(a.key));
+            var changed = from < a.lines.length;
+            updateAgent({
+                key: a.key, state: a.state, tab: a.tab, head: a.head,
+                from: from, html: changed || from < panel.lastElementChild.children.length ? a.lines.slice(from) : null,
+            }, synced && changed);
+        }
+        if (window.rfTabs) {
+            window.rfTabs.sync();
         }
     }
 
@@ -136,12 +249,10 @@
         heading.innerHTML = d.heading;
         refresh();
         // A reconnect: only the lines that differ are redrawn.
-        var first = sources === null;
-        var from = 0;
-        while (!first && from < sources.length && from < d.lines.length && sources[from] === d.lines[from]) {
-            from++;
-        }
-        replaceLines(from, d.lines.slice(from), !first && from < d.lines.length);
+        var from = firstChange(MAIN, d.lines);
+        replaceLines(lines, MAIN, from, d.lines.slice(from), synced && from < d.lines.length);
+        syncAgents(d.agents || []);
+        synced = true;
         setStatus(d);
     };
     handlers.heading = function (d) {
@@ -150,7 +261,20 @@
         refresh();
     };
     handlers.lines = function (d) {
-        replaceLines(d.from, d.html, true);
+        replaceLines(lines, MAIN, d.from, d.html, true);
+    };
+    handlers.agent = function (d) {
+        if (!strip) {
+            return;
+        }
+        var created = !document.getElementById(d.key);
+        updateAgent(d, true);
+        if (created && window.rfTabs) {
+            window.rfTabs.sync();
+        }
+    };
+    handlers.agents = function (d) {
+        syncAgents(d.agents);
     };
     handlers.status = setStatus;
     handlers.done = function () {
