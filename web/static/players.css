@@ -336,8 +336,11 @@ body.pl-col-dragging * {
 
 /* A solid background and will-change let the browser scroll this box on the
    GPU without repainting it each frame (it won't for a see-through box on
-   screens that aren't high-DPI). */
+   screens that aren't high-DPI). It holds the time lines (position and z-index:
+   0 keep them under .pl-fixed's group labels and the sticky .pl-headbar). */
 .pl-scroll {
+    position: relative;
+    z-index: 0;
     flex: 1 1 auto;
     min-width: 0;
     overflow-x: auto;
@@ -456,39 +459,52 @@ body.pl-col-dragging * {
     vector-effect: non-scaling-stroke;
 }
 
-/* The time line and tooltip (players.js showCursor): --pl-cursor is how far
-   across the graphs the hovered moment is, the same in every graph. */
+/* The time line, dot and tooltip (players.js showCursor). One line per graph
+   column runs down the scrolling box (every graph in a column has the same
+   left and width), and it, the dot and the tooltip move by transform only, so
+   hovering repaints nothing. A solid background with opacity (not color-mix)
+   lets the browser draw each line as a plain color layer. */
 .pl-spark-box {
-    position: relative;
     display: block;
     width: fit-content;
 }
 
-.pl-cursor-on .pl-spark-box::after {
-    content: "";
+.pl-cursor-line {
     position: absolute;
-    top: -2px;
-    bottom: -2px;
-    left: calc(var(--pl-cursor, 0) * 100%);
+    top: 0;
+    bottom: 0;
+    left: 0;
     width: 1px;
-    margin-left: -0.5px;
-    background: color-mix(in srgb, var(--text) 30%, transparent);
+    background: var(--text);
+    opacity: 0.3;
     pointer-events: none;
+    will-change: transform;
 }
 
 .pl-spark-dot {
     position: absolute;
+    top: 0;
+    left: 0;
     width: 5px;
     height: 5px;
     margin: -2.5px 0 0 -2.5px;
     border-radius: 50%;
     background: var(--text);
     pointer-events: none;
+    will-change: transform;
+}
+
+.pl-cursor-line[hidden],
+.pl-spark-dot[hidden] {
+    display: none;
 }
 
 .pl-spark-tip {
     position: fixed;
+    top: 0;
+    left: 0;
     z-index: 60;
+    will-change: transform;
     display: flex;
     flex-direction: column;
     padding: 3px 7px;

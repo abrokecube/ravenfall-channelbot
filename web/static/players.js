@@ -1016,6 +1016,9 @@
     var headScrollEl = null;
     var hoverIndex = null;
     var hoverName = null;
+    var hoverPair = null;
+    // The scrolling box's scrollLeft, kept by its scroll listener.
+    var scrollLeftNow = 0;
 
     // What the table shows apart from the values: when it's the same, an update
     // changes the cells in place.
@@ -1041,7 +1044,11 @@
     function buildTable(lay, cols, key) {
         var left = scrollEl ? scrollEl.scrollLeft : 0;
         var r = graphRange();
-        var d = { struct: key, rows: {}, heads: {}, widths: {} };
+        // `byIndex`: each row's two halves by data-i. `spans`: each graph
+        // column's left and width in the scrolling box (measureSpans). `lines`:
+        // each graph column's time line. `lineFrac`: where the lines were drawn.
+        var d = { struct: key, rows: {}, heads: {}, widths: {}, byIndex: {}, spans: {}, lines: {},
+            lineFrac: null };
         var index = 0;
         // A hidden A column keeps its cells (display: none), out of the column count.
         var fixedTable = el("table", "pl-table pl-fixed-table" + (view.noA ? " pl-no-a" : ""));
@@ -1074,6 +1081,7 @@
             }
             bodies[0].appendChild(f);
             bodies[1].appendChild(s);
+            d.byIndex[i] = [f, s];
             return { f: f, s: s, i: i };
         }
 
@@ -1182,6 +1190,20 @@
         fixed.appendChild(fixedTable);
         var scroll = el("div", "pl-scroll");
         scroll.appendChild(table);
+        // The time line: one per graph column over the whole table (every
+        // graph in a column has the same left and width), and the dot.
+        cols.forEach(function (col) {
+            if (GRAPHS[col.id]) {
+                var line = el("div", "pl-cursor-line");
+                line.hidden = true;
+                scroll.appendChild(line);
+                d.lines[col.id] = line;
+            }
+        });
+        if (dotEl) {
+            dotEl.hidden = true;
+            scroll.appendChild(dotEl);
+        }
         var fixedHead = el("div", "pl-fixed");
         var scrollHead = el("div", "pl-scroll-head");
         var bar = el("div", "pl-headbar");
@@ -1226,8 +1248,11 @@
             scroll.scrollLeft = left;
             scrollHead.scrollLeft = scroll.scrollLeft;
         }
+        scrollLeftNow = scroll.scrollLeft;
+        measureSpans();
         scroll.addEventListener("scroll", function () {
-            scrollHead.scrollLeft = scroll.scrollLeft;
+            scrollLeftNow = scroll.scrollLeft;
+            scrollHead.scrollLeft = scrollLeftNow;
         }, { passive: true });
         // The strip doesn't scroll by itself; sideways wheels on it scroll the table.
         scrollHead.addEventListener("wheel", function (e) {
@@ -1236,6 +1261,10 @@
             }
         }, { passive: true });
         hoverIndex = null;
+        hoverPair = null;
+        if (drawn) {
+            drawn.svg = null;  // The dot moved to the new table: draw it again.
+        }
         var hovered = hoverName && d.rows[hoverName];
         if (hovered) {
             setHover(hovered.i, hoverName);
@@ -1310,27 +1339,31 @@
         if (index === hoverIndex) {
             return;
         }
-        Array.prototype.forEach.call(wrapEl.querySelectorAll("tr.pl-hover"), function (tr) {
-            tr.classList.remove("pl-hover");
-        });
+        if (hoverPair) {
+            hoverPair[0].classList.remove("pl-hover");
+            hoverPair[1].classList.remove("pl-hover");
+        }
         hoverIndex = index;
         hoverName = index === null ? null : name || null;
-        if (index !== null) {
-            Array.prototype.forEach.call(wrapEl.querySelectorAll('tr[data-i="' + index + '"]'), function (tr) {
-                tr.classList.add("pl-hover");
-            });
+        hoverPair = index !== null && dom ? dom.byIndex[index] || null : null;
+        if (hoverPair) {
+            hoverPair[0].classList.add("pl-hover");
+            hoverPair[1].classList.add("pl-hover");
         }
     }
 
-    // The sticky header sits below the fixed top bar.
+    // The sticky header sits below the fixed top bar. Its height is kept for
+    // the tooltip, which stays below it (the bar slides away when .hidden).
     var topBar = document.querySelector(".top-bar");
+    var barHeight = 0;
+    var viewWidth = window.innerWidth;
     function measureTopBar() {
         if (topBar) {
-            document.documentElement.style.setProperty("--pl-bar", topBar.offsetHeight + "px");
+            barHeight = topBar.offsetHeight;
+            document.documentElement.style.setProperty("--pl-bar", barHeight + "px");
         }
     }
     measureTopBar();
-    window.addEventListener("resize", measureTopBar);
 
     wrapEl.addEventListener("mouseover", function (e) {
         var tr = e.target.closest ? e.target.closest("tr[data-i]") : null;
@@ -1340,62 +1373,127 @@
 
     // The time line: hovering a graph (or tapping one) draws a faint line at
     // that moment in every graph, and a tooltip with the hovered graph's value.
-    // Every graph spans the same range, so one fraction of the width is the same
-    // time in all of them: the --pl-cursor variable on the table, which each
-    // .pl-spark-box draws as its ::after. `cursor` names the graph by row and
-    // column, so a redraw or a rebuild finds it again.
+    // Every graph spans the same range and every graph in a column has the same
+    // left and width, so one line per graph column over the whole table
+    // (dom.lines, in the scrolling box) is that moment in all of its graphs;
+    // moving it is a transform, which the browser does without layout or paint.
+    // `cursor` names the graph by row and column, so a redraw or a rebuild
+    // finds it again. Pointer events only note where the pointer is
+    // (`pointerAt`); the next frame works out the rest.
     var cursor = null;
     var cursorFrame = 0;
+    var cursorFull = false;
+    var pointerAt = null;
+    var layoutGen = 0;
     var tipEl = el("div", "pl-spark-tip");
     tipEl.hidden = true;
     tipEl.setAttribute("aria-hidden", "true");
+    var tipName = el("span", "pl-tip-name");
+    var tipValue = el("span", "pl-tip-value");
+    var tipTime = el("span", "muted");
+    tipEl.appendChild(tipName);
+    tipEl.appendChild(tipValue);
+    tipEl.appendChild(tipTime);
     document.body.appendChild(tipEl);
     var dotEl = el("span", "pl-spark-dot");
+    dotEl.hidden = true;
+    if (scrollEl) {
+        scrollEl.appendChild(dotEl);  // A table built before this part of the script ran.
+    }
+    // What was drawn last, so a frame changes only what moved: the graph and
+    // point the dot is at, the tooltip's size, where the tooltip is, and the
+    // last formatted clock.
+    var drawn = { svg: null, p: null, gen: -1, tipW: 0, tipH: 0, tipX: null, tipY: null,
+        clockSec: null, clock: "" };
     var clockFormat = window.Intl ? new Intl.DateTimeFormat(undefined,
         { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : null;
     var dayFormat = window.Intl ? new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" }) : null;
 
-    // The graph under an event: its row's name, its column, and where across it.
-    function cursorAt(e) {
-        var box = e.target.closest ? e.target.closest(".pl-spark-box") : null;
-        var td = box && box.closest("td[data-col]");
-        var tr = box && box.closest("tr[data-name]");
-        if (!td || !tr || !wrapEl.contains(box)) {
+    // Each graph column's left (in the scrolling box's content) and width,
+    // from the first row: they're the same in every row (detachHead fixes them).
+    function measureSpans() {
+        if (!dom || !scrollEl) {
+            return;
+        }
+        layoutGen = (layoutGen || 0) + 1;  // Also from a build before the cursor part ran.
+        dom.spans = {};
+        dom.lineFrac = null;
+        var origin = scrollEl.getBoundingClientRect().left - scrollEl.scrollLeft;
+        for (var name in dom.rows) {
+            var graphs = dom.rows[name].graphs;
+            var any = false;
+            for (var col in graphs) {
+                var r = graphs[col].getBoundingClientRect();
+                dom.spans[col] = { left: r.left - origin, width: r.width };
+                any = true;
+            }
+            if (any) {
+                return;
+            }
+        }
+    }
+
+    // A row's graphs' top and height in the scrolling box, measured the first
+    // time a cursor is on that row after a build or a resize.
+    function rowSpan(rec, svg, boxTop) {
+        if (rec.spanGen !== layoutGen) {
+            var r = svg.getBoundingClientRect();
+            rec.spanTop = r.top - boxTop;
+            rec.spanH = r.height;
+            rec.spanGen = layoutGen;
+        }
+        return rec;
+    }
+
+    // The graph at a pointer: its row's name, its column, and where across it.
+    function cursorAt(at, box) {
+        var target = at.target;
+        var spark = target && target.closest ? target.closest(".pl-spark-box") : null;
+        var td = spark && spark.closest("td[data-col]");
+        var tr = spark && spark.closest("tr[data-name]");
+        if (!td || !tr || !scrollEl || !scrollEl.contains(spark)) {
             return null;
         }
-        var rect = box.getBoundingClientRect();
-        if (!rect.width) {
+        var col = td.getAttribute("data-col");
+        var span = dom && dom.spans[col];
+        if (!span || !span.width) {
             return null;
         }
+        var left = box.left - scrollLeftNow + span.left;
         return {
             name: tr.getAttribute("data-name"),
-            col: td.getAttribute("data-col"),
-            frac: Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)),
+            col: col,
+            frac: Math.max(0, Math.min(1, (at.x - left) / span.width)),
         };
     }
 
-    // Sets the cursor and draws it on the next frame.
-    function setCursor(next, touch) {
-        cursor = next ? { name: next.name, col: next.col, frac: next.frac, touch: !!touch } : null;
+    // Draws the cursor on the next frame; `full` works out its point and text
+    // again, otherwise (a scroll) only the tooltip moves.
+    function requestCursor(full) {
+        if (full) {
+            cursorFull = true;
+        }
         if (!cursorFrame) {
             cursorFrame = requestAnimationFrame(function () {
                 cursorFrame = 0;
-                showCursor();
+                var full = cursorFull;
+                cursorFull = false;
+                showCursor(!full);
             });
         }
     }
 
-    function cursorBox() {
-        var rows = wrapEl.querySelectorAll("tr[data-name]");
-        for (var i = 0; i < rows.length; i++) {
-            if (rows[i].getAttribute("data-name") === cursor.name) {
-                var box = rows[i].querySelector('td[data-col="' + cursor.col + '"] .pl-spark-box');
-                if (box) {
-                    return box;
-                }
-            }
-        }
-        return null;
+    // A pointer at `x` over `target` (null: it left), by touch or not.
+    function pointTo(target, x, touch) {
+        pointerAt = { target: target, x: x, touch: touch };
+        requestCursor(true);
+    }
+
+    // Sets the cursor and draws it on the next frame.
+    function setCursor(next, touch) {
+        pointerAt = null;
+        cursor = next ? { name: next.name, col: next.col, frac: next.frac, touch: !!touch } : null;
+        requestCursor(true);
     }
 
     // The drawn point at time `t` (seconds before the right edge), or null in a gap.
@@ -1426,91 +1524,185 @@
         return near;
     }
 
+    // A moment's clock time, with the day when it isn't today. The last one
+    // is kept: moving within a second formats nothing.
     function formatClock(unix) {
-        var d = new Date(unix * 1000);
+        var sec = Math.floor(unix);
+        if (sec === drawn.clockSec) {
+            return drawn.clock;
+        }
+        var d = new Date(sec * 1000);
         var clock = clockFormat ? clockFormat.format(d) : d.toLocaleTimeString();
         if (d.toDateString() !== new Date().toDateString()) {
             clock = (dayFormat ? dayFormat.format(d) : d.toDateString()) + " " + clock;
         }
+        drawn.clockSec = sec;
+        drawn.clock = clock;
         return clock;
     }
 
-    function hideCursor() {
-        wrapEl.classList.remove("pl-cursor-on");
-        tipEl.hidden = true;
-        if (dotEl.parentNode) {
-            dotEl.parentNode.removeChild(dotEl);
+    function setText(node, text) {
+        if (node.textContent !== text) {
+            node.textContent = text;
+            return true;
+        }
+        return false;
+    }
+
+    function setHidden(node, hidden) {
+        if (node.hidden !== hidden) {
+            node.hidden = hidden;
         }
     }
 
-    // Draws the cursor where `cursor` says, or hides it.
-    function showCursor() {
+    function translate(node, x, y) {
+        node.style.transform = "translate3d(" + x.toFixed(1) + "px," + y.toFixed(1) + "px,0)";
+    }
+
+    function hideLines() {
+        if (dom) {
+            for (var col in dom.lines) {
+                setHidden(dom.lines[col], true);
+            }
+            dom.lineFrac = null;
+        }
+    }
+
+    function hideCursor() {
+        hideLines();
+        setHidden(tipEl, true);
+        setHidden(dotEl, true);
+        drawn.svg = null;
+        drawn.p = null;
+    }
+
+    // Draws the cursor where `cursor` (or a pointer noted since) says, or hides
+    // it. Reads the layout first, then writes; only a tooltip whose text changed
+    // is measured after. `moveOnly`: the page scrolled, so only the tooltip moves.
+    function showCursor(moveOnly) {
         if (!tipEl) {
             return;  // A render before this part of the script has run.
         }
-        var box = cursor && cursorBox();
-        var svg = box && box.querySelector(".pl-spark");
+        if (!cursor && !pointerAt) {
+            hideCursor();
+            return;
+        }
+        var box = scrollEl && dom ? scrollEl.getBoundingClientRect() : null;
+        if (pointerAt) {
+            var at = pointerAt;
+            pointerAt = null;
+            var next = box && cursorAt(at, box);
+            if (next) {
+                cursor = { name: next.name, col: next.col, frac: next.frac, touch: at.touch };
+            } else if (at.touch || (cursor && !cursor.touch)) {
+                cursor = null;  // A tap elsewhere, or a mouse off the graphs (not off a tapped one).
+            }
+            moveOnly = false;
+        }
+        var rec = cursor && box ? dom.rows[cursor.name] : null;
+        var svg = rec && rec.graphs[cursor.col];
         var data = svg && svg.plSpark;
-        if (!data) {
+        var span = data && dom.spans[cursor.col];
+        if (!span || !span.width) {
             cursor = null;
             hideCursor();
             return;
         }
-        wrapEl.style.setProperty("--pl-cursor", String(cursor.frac));
-        wrapEl.classList.add("pl-cursor-on");
+        rowSpan(rec, svg, box.top);
+        // The graph in the window.
+        var gLeft = box.left - scrollLeftNow + span.left;
+        var gTop = box.top + rec.spanTop;
+        var gBottom = gTop + rec.spanH;
 
-        var t = cursor.frac * data.seconds - data.seconds;
-        var p = sparkPointAt(data, t);
-        var when = data.end + t;
-        var ago = Math.max(0, Date.now() / 1000 - when);
-        tipEl.textContent = "";
-        tipEl.appendChild(el("span", "pl-tip-name", cursor.name));
-        tipEl.appendChild(el("span", p ? "pl-tip-value" : "pl-tip-value muted",
-            p ? formatNumber(p[1]) + " " + data.unit : "no data"));
-        tipEl.appendChild(el("span", "muted", formatClock(when) + " (" + formatAge(ago) + " ago)"));
-
-        if (p) {
-            var x = Math.max(0, Math.min(1, (p[0] + data.seconds) / data.seconds));
-            dotEl.style.setProperty("left", (x * 100).toFixed(2) + "%");
-            dotEl.style.setProperty("top", (sparkY(p[1], Math.max(data.peak, 1)) / VIEW_H * 100).toFixed(2) + "%");
-            if (dotEl.parentNode !== box) {
-                box.appendChild(dotEl);
+        var resized = false;
+        if (!moveOnly || drawn.svg !== svg) {
+            if (dom.lineFrac !== cursor.frac) {
+                dom.lineFrac = cursor.frac;
+                for (var col in dom.lines) {
+                    var s = dom.spans[col];
+                    var line = dom.lines[col];
+                    if (s) {
+                        translate(line, s.left + cursor.frac * s.width - 0.5, 0);
+                        setHidden(line, false);
+                    } else {
+                        setHidden(line, true);
+                    }
+                }
             }
-        } else if (dotEl.parentNode) {
-            dotEl.parentNode.removeChild(dotEl);
+
+            var t = cursor.frac * data.seconds - data.seconds;
+            var p = sparkPointAt(data, t);
+            if (p !== drawn.p || svg !== drawn.svg || drawn.gen !== layoutGen) {
+                drawn.p = p;
+                drawn.svg = svg;
+                drawn.gen = layoutGen;
+                if (p) {
+                    var x = Math.max(0, Math.min(1, (p[0] + data.seconds) / data.seconds));
+                    var y = sparkY(p[1], Math.max(data.peak, 1)) / VIEW_H;
+                    translate(dotEl, span.left + x * span.width, rec.spanTop + y * rec.spanH);
+                }
+                setHidden(dotEl, !p);
+            }
+
+            var when = data.end + t;
+            var ago = Math.max(0, Date.now() / 1000 - when);
+            resized = setText(tipName, cursor.name) || resized;
+            resized = setText(tipValue, p ? formatNumber(p[1]) + " " + data.unit : "no data") || resized;
+            var valueClass = p ? "pl-tip-value" : "pl-tip-value muted";
+            if (tipValue.className !== valueClass) {
+                tipValue.className = valueClass;
+            }
+            resized = setText(tipTime, formatClock(when) + " (" + formatAge(ago) + " ago)") || resized;
         }
 
-        // Above the graph at the line, inside the window; below it if there's no room.
-        tipEl.hidden = false;
-        var rect = box.getBoundingClientRect();
-        var w = tipEl.offsetWidth;
-        var h = tipEl.offsetHeight;
-        var lineX = rect.left + cursor.frac * rect.width;
-        var left = Math.max(8, Math.min(window.innerWidth - w - 8, lineX - w / 2));
-        var bar = topBar ? topBar.getBoundingClientRect().bottom : 0;
-        var top = rect.top - h - 6;
-        if (top < bar + 4) {
-            top = rect.bottom + 6;
+        // Hidden while its graph is scrolled out of sight.
+        var tipX = gLeft + cursor.frac * span.width;
+        var bar = topBar && !topBar.classList.contains("hidden") ? barHeight : 0;
+        var gone = tipX < box.left || tipX > box.right || gBottom < bar || gTop > window.innerHeight;
+        if (gone) {
+            setHidden(tipEl, true);
+            return;
         }
-        tipEl.style.setProperty("left", Math.round(left) + "px");
-        tipEl.style.setProperty("top", Math.round(top) + "px");
+        if (tipEl.hidden) {
+            tipEl.hidden = false;
+            resized = true;
+        }
+        if (resized) {
+            drawn.tipW = tipEl.offsetWidth;
+            drawn.tipH = tipEl.offsetHeight;
+        }
+        // Above the graph at the line, inside the window; below it if there's no room.
+        var w = drawn.tipW;
+        var h = drawn.tipH;
+        var left = Math.round(Math.max(8, Math.min(viewWidth - w - 8, tipX - w / 2)));
+        var top = gTop - h - 6;
+        if (top < bar + 4) {
+            top = gBottom + 6;
+        }
+        top = Math.round(top);
+        if (left !== drawn.tipX || top !== drawn.tipY || resized) {
+            drawn.tipX = left;
+            drawn.tipY = top;
+            translate(tipEl, left, top);
+        }
     }
 
     // Mouse and pen: hover. Touch: a tap on a graph, until a tap elsewhere.
     wrapEl.addEventListener("pointermove", function (e) {
-        if (e.pointerType === "touch") {
-            return;
-        }
-        var at = cursorAt(e);
-        if (at) {
-            setCursor(at, false);
-        } else if (cursor && !cursor.touch) {
-            setCursor(null);
+        // Nothing to do off the graphs with no cursor up.
+        if (e.pointerType !== "touch"
+                && (cursor || pointerAt || (e.target.closest && e.target.closest(".pl-spark-box")))) {
+            pointTo(e.target, e.clientX, false);
         }
     });
     wrapEl.addEventListener("pointerleave", function (e) {
-        if (e.pointerType !== "touch" && cursor && !cursor.touch) {
+        if (e.pointerType === "touch") {
+            return;
+        }
+        if (cursor && !cursor.touch) {
             setCursor(null);
+        } else if (pointerAt && !pointerAt.touch) {
+            pointerAt = null;
         }
     });
     var tap = null;
@@ -1528,25 +1720,29 @@
         if (moved > 10) {
             return;  // A scroll, not a tap.
         }
-        var at = cursorAt(e);
-        if (at) {
-            setCursor(at, true);
-        } else if (cursor) {
-            setCursor(null);
+        if (cursor || (e.target.closest && e.target.closest(".pl-spark-box"))) {
+            pointTo(e.target, e.clientX, true);
         }
     }, true);
-    // Scrolling moves the graph under the fixed tooltip.
-    function followCursor() {
+    // Scrolling moves the graph under the fixed tooltip (the lines and the
+    // dot scroll with the table).
+    window.addEventListener("scroll", function () {
         if (cursor) {
-            setCursor(cursor, cursor.touch);
+            requestCursor(false);
         }
-    }
-    window.addEventListener("scroll", followCursor, true);
-    window.addEventListener("resize", followCursor);
+    }, { capture: true, passive: true });
+    window.addEventListener("resize", function () {
+        measureTopBar();
+        viewWidth = window.innerWidth;
+        measureSpans();
+        if (cursor) {
+            requestCursor(true);
+        }
+    });
     if (document.fonts && document.fonts.ready) {
         document.fonts.ready.then(function () {
             if (dom) {
-                render(true);
+                render(true);  // Builds the table again, which measures the columns again.
             }
         });
     }
