@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import math
 import unittest.mock
 
@@ -101,6 +102,31 @@ class Cache(AsyncTestCase):
         self.assertEqual(fetch.calls[-1], (("1",), T0 + 3000, T0 + 3600))
         self.assertEqual(got, full(["1"], T0 + 3600))
 
+    async def test_reuse_fetches_only_new_players_within_the_step(self):
+        fetch = FakeFetch()
+        clock = [100.0]
+        cache = SeriesCache(fetch, 600, STEP, clock=lambda: clock[0])
+        await cache.get(["1", "2"], now=T0 + 3)
+        clock[0] += 2
+        got = await cache.get(["1", "2", "3"], now=T0 + 5, reuse_s=5)
+        self.assertEqual(fetch.calls[1:], [(("3",), T0 - 600, T0)], "1 and 2 were just fetched")
+        self.assertEqual(got, full(["1", "2", "3"], T0))
+        self.assertEqual((cache.full_fetches, cache.partial_fetches), (2, 0))
+
+        clock[0] += 10
+        await cache.get(["1", "2", "3"], now=T0 + 7, reuse_s=5)
+        self.assertEqual(fetch.calls[-1], (("1", "2", "3"), T0 - 40, T0), "too long ago: refreshed")
+        await cache.get(["1"], now=T0 + 27, reuse_s=5)
+        self.assertEqual(fetch.calls[-1], (("1",), T0 - 40, T0 + 20), "a new step: refreshed")
+
+    async def test_cached_never_fetches(self):
+        fetch = FakeFetch()
+        cache = SeriesCache(fetch, 600, STEP)
+        self.assertEqual(cache.cached(["1"]), {})
+        await cache.get(["1", "2"], now=T0)
+        self.assertEqual(cache.cached(["2", "9"]), {"2": full(["2"], T0)["2"]})
+        self.assertEqual(len(fetch.calls), 1)
+
     async def test_a_player_with_no_new_data_keeps_the_old(self):
         fetch = FakeFetch()
         cache = SeriesCache(fetch, 600, STEP)
@@ -115,19 +141,29 @@ class Recording(AsyncTestCase):
         playerseries.reset_recording_check()
         self.addCleanup(playerseries.reset_recording_check)
         self.queries: list[tuple[str, float, int, float]] = []
+        self.timeouts: list[float | None] = []
         self.recorded_from: float | None = None
         self.recorded_until: float = math.inf
+        self.players = ["1"]
+        # When set, the count query waits for it.
+        self.count_gate: asyncio.Event | None = None
+        self.count_fails = False
 
-        async def fake(query, duration_s, step_s=20, *, end=None):
+        async def fake(query, duration_s, step_s=20, *, end=None, timeout=None):
             self.queries.append((query, duration_s, step_s, end))
+            self.timeouts.append(timeout)
             if query.startswith("count("):
+                if self.count_gate is not None:
+                    await self.count_gate.wait()
+                if self.count_fails:
+                    raise OSError("down")
                 if self.recorded_from is None:
                     return []
                 start = end - duration_s
                 ts = [t for t in range(int(start), int(end) + 1, step_s)
                       if self.recorded_from <= t <= self.recorded_until]
                 return [{"metric": {}, "values": [[t, "5"] for t in ts]}] if ts else []
-            return [{"metric": {"player_id": "1"}, "values": [[end, "2.5"]]}]
+            return [{"metric": {"player_id": p}, "values": [[end, "2.5"]]} for p in self.players]
 
         patcher = unittest.mock.patch.object(playerseries, "get_prometheus_series", fake)
         patcher.start()
@@ -169,6 +205,73 @@ class Recording(AsyncTestCase):
         with unittest.mock.patch.object(playerseries.time, "time", return_value=later):
             await playerseries.query_exp(["1"], "town", later - 600, later, 20)
         self.assertIn("rate30s", self.last_series_query())
+
+    def count_queries(self) -> int:
+        return sum(q.startswith("count(") for q, *_ in self.queries)
+
+    async def test_concurrent_callers_share_one_check(self):
+        self.recorded_from = T0 - 3600
+        self.count_gate = asyncio.Event()
+        with unittest.mock.patch.object(playerseries.time, "time", return_value=T0):
+            calls = [asyncio.ensure_future(playerseries.query_exp(["1"], "town", T0 - 600, T0, 20))
+                     for _ in range(3)]
+            await asyncio.sleep(0)
+            self.count_gate.set()
+            await asyncio.gather(*calls)
+        self.assertEqual(self.count_queries(), 1)
+        series = [q for q, *_ in self.queries if not q.startswith("count(")]
+        self.assertEqual(len(series), 3)
+        self.assertTrue(all("rate30s" in q for q in series), "none answered before the check")
+        self.assertEqual(self.timeouts[0], playerseries.RECORDING_CHECK_TIMEOUT_S)
+
+    async def test_a_caller_that_gives_up_leaves_the_check_running(self):
+        self.recorded_from = T0 - 3600
+        self.count_gate = asyncio.Event()
+        with unittest.mock.patch.object(playerseries.time, "time", return_value=T0):
+            with self.assertRaises(TimeoutError):
+                await asyncio.wait_for(playerseries.exp_recording_since(), 0.01)
+            waiter = asyncio.ensure_future(playerseries.exp_recording_since())
+            await asyncio.sleep(0)
+            self.count_gate.set()
+            self.assertEqual(await waiter, T0 - 3600)
+        self.assertEqual(self.count_queries(), 1)
+
+    async def test_a_failed_check_is_retried_sooner(self):
+        self.count_fails = True
+        with self.assertLogs("bot.playerseries", "WARNING"):
+            self.assertIsNone(await playerseries.exp_recording_since(T0))
+        self.count_fails = False
+        self.recorded_from = T0 - 3600
+        self.assertIsNone(await playerseries.exp_recording_since(T0 + playerseries.RECORDING_RETRY_S - 1))
+        self.assertEqual(self.count_queries(), 1)
+        self.assertIsNotNone(await playerseries.exp_recording_since(T0 + playerseries.RECORDING_RETRY_S))
+        self.assertEqual(self.count_queries(), 2)
+
+    async def test_a_whole_town_selects_its_session(self):
+        few = [str(i) for i in range(playerseries.ID_REGEX_MAX)]
+        many = [str(i) for i in range(playerseries.ID_REGEX_MAX + 1)]
+        self.players = [*many, "999"]  # 999 is in the session but wasn't asked for
+        got = await playerseries.query_exp(few, "town", T0 - 600, T0, 20)
+        self.assertIn('player_id=~"0|1|', self.last_series_query())
+        self.assertEqual(set(got), set(few))
+        got = await playerseries.query_exp(many, "town", T0 - 600, T0, 20)
+        self.assertNotIn("player_id=", self.last_series_query())
+        self.assertIn('{session="town",stat!="health"}', self.last_series_query())
+        self.assertEqual(set(got), set(many))
+        got = await playerseries.query_combat("rf_x", many, "town", T0 - 600, T0, 20)
+        self.assertEqual(self.last_series_query(), 'max by (player_id) (rf_x{session="town"})')
+        self.assertEqual(set(got), set(many))
+        self.assertEqual(playerseries.combat_query("rf_x", ["a", "b"], "town", 60),
+                         'max by (player_id) (avg_over_time(rf_x{player_id=~"a|b",session="town"}[60s]))')
+        self.assertEqual(playerseries.exp_query(many, "town", 60, True),
+                         "sum by (player_id) (avg_over_time("
+                         'session_player:rf_player_stat_experience:rate30s{session="town"}[60s]))')
+
+    async def test_timeouts_by_range(self):
+        await playerseries.query_combat("rf_x", ["1"], "town", T0 - 600, T0, 20)
+        await playerseries.query_combat("rf_x", ["1"], "town", T0 - 3600, T0, 24)
+        await playerseries.query_combat("rf_x", ["1"], "town", T0 - 600, T0, 20, timeout=3.0)
+        self.assertEqual(self.timeouts, [playerseries.SHORT_TIMEOUT_S, playerseries.LONG_TIMEOUT_S, 3.0])
 
     async def test_failure_returns_none(self):
         async def broken(*a, **k):

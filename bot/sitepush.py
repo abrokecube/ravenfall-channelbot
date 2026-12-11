@@ -16,7 +16,8 @@ The site sends one kind of line back (protocol 2): `{"type": "demand", "topic",
 "keys"}`, the keys of a topic someone is watching, whenever they change and
 after each connect. The bot produces those keys only while they're demanded
 (`demand()`), and forgets all demand when the connection drops. A site that
-speaks protocol 1 never sends demand.
+speaks protocol 1 never sends demand. `add_demand_listener()` hears each change
+on the main loop, whichever publisher is the process's at the time.
 
 `publish()` never blocks and is safe from any thread or event loop (twitchAPI
 runs commands on its own loops). It serializes the payload right away, coalesces
@@ -29,7 +30,7 @@ Topics:
 
 - `ai.jobs` (key `all`): the open `!ask` turns and the queued and running
   research and audit jobs. See `AiHelpService.live_payload()`.
-- `players` (key: town name): a town's players for `/p/<town>`, every 15 s
+- `players` (key: town name): a town's players for `/p/<town>`, every 10 s
   while demanded. `players.towns` (key `all`): the towns the bot runs.
   `players.history` (key `<town>@<seconds>`): a town's graphs over a longer
   range, every 1 to 5 minutes while demanded. See `bot/playerfeed.py`.
@@ -166,7 +167,10 @@ class SitePublisher:
             self._demand[topic] = keys
         else:
             self._demand.pop(topic, None)
-        for listener in list(self._demand_listeners):
+        listeners = list(self._demand_listeners)
+        if self is _publisher:
+            listeners += [x for x in _demand_listeners if x not in listeners]
+        for listener in listeners:
             try:
                 listener(topic, keys)
             except Exception:
@@ -310,6 +314,8 @@ class SitePublisher:
 
 
 _publisher: SitePublisher | None = None
+# Listeners of the process's publisher, whichever it is (`add_demand_listener`).
+_demand_listeners: list[DemandListener] = []
 
 
 def publisher() -> SitePublisher | None:
@@ -333,6 +339,28 @@ def demand(topic: str) -> frozenset[str]:
     return pub.demand(topic) if pub is not None else frozenset()
 
 
+def add_demand_listener(listener: DemandListener) -> Callable[[], None]:
+    """Calls `listener(topic, keys)` on the main loop whenever the site's demand for a topic changes.
+
+    It hears the process's publisher, also one started or replaced after this
+    call, so it can be added before the site starts or when it is off.
+
+    Args:
+        listener: Called with the topic and its keys now (empty when no one
+            watches, or the site disconnected).
+
+    Returns:
+        A function that removes the listener.
+    """
+    _demand_listeners.append(listener)
+
+    def remove() -> None:
+        if listener in _demand_listeners:
+            _demand_listeners.remove(listener)
+
+    return remove
+
+
 def start_publisher(settings: Any) -> SitePublisher | None:
     """Starts the publisher on the running loop if the site is configured (`SITE_PUBLIC_URL` and the token)."""
     global _publisher
@@ -349,9 +377,11 @@ def start_publisher(settings: Any) -> SitePublisher | None:
 
 async def stop_publisher() -> None:
     global _publisher
-    pub, _publisher = _publisher, None
+    pub = _publisher
     if pub is not None:
-        await pub.stop()
+        await pub.stop()  # Still the process's: its listeners hear the demand cleared.
+    if _publisher is pub:
+        _publisher = None
 
 
 def set_publisher(pub: SitePublisher | None) -> None:

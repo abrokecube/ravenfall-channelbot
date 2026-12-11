@@ -8,6 +8,7 @@ Run with: python -m unittest tests.test_player_page
 from __future__ import annotations
 
 import asyncio
+import html
 import json
 import tempfile
 import time
@@ -22,7 +23,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from async_case import AsyncTestCase
 from live_socket import closed, ws_messages
 
-from bot import playerlist
+from bot import playerlist, sitepush
 from bot.playerfeed import HISTORY_TOPIC, TOPIC, TOWNS_TOPIC, PlayerFeed, parse_history_key
 from bot.ravenfall import Character
 from bot.sitepush import SitePublisher
@@ -268,6 +269,7 @@ class FeedTest(AsyncTestCase):
         self.feed = PlayerFeed(
             self.manager, publish=lambda t, k, p: self.published.append((t, k, p)) or True,
             demand=lambda: self.demand, enabled=lambda: True, fetch=fetch, clock=self.clock,
+            subscribe_demand=lambda listener: (lambda: None),
         )
 
     async def settle(self):
@@ -286,11 +288,11 @@ class FeedTest(AsyncTestCase):
         self.assertEqual(self.fetched, ["town1"])
         self.assertEqual(self.published[-1], (TOPIC, "town1", {"status": "ok", "rows": [1]}))
 
-        self.clock.now += 10
+        self.clock.now += 9
         self.feed.tick()
         await self.settle()
-        self.assertEqual(self.fetched, ["town1"], "not before 15 s")
-        self.clock.now += 5
+        self.assertEqual(self.fetched, ["town1"], "not before 10 s")
+        self.clock.now += 1
         self.feed.tick()
         await self.settle()
         self.assertEqual(self.fetched, ["town1", "town1"])
@@ -568,9 +570,10 @@ class PageTest(PageCase):
         self.assertEqual(self.demand, [("players", {"town1"})])
 
         self.store.put(TOPIC, "town1", _fresh_payload(count=99))
-        more = await self.events(resp, 2)
-        # After the first, only what changed in the graphs (none here).
-        delta = next(d for n, d in more if n == "delta")
+        # The status didn't change, so only the delta comes; after the first
+        # payload, only what changed in the graphs (none here).
+        (kind, delta), = await self.events(resp, 1)
+        self.assertEqual(kind, "delta")
         self.assertEqual(delta["payload"]["count"], 99)
         self.assertLess(delta["age"], 5)
         self.assertEqual(delta["base"], first[1][1]["seq"])
@@ -644,7 +647,8 @@ class PageTest(PageCase):
         name = first[1][1]["payload"]["rows"][0]["name"]
 
         self.store.put(TOPIC, "town1", with_exp([[T, 1], [T + 20, 2], [T + 40, 3]]))
-        delta = next(d for n, d in await self.events(a, 2) if n == "delta")
+        (kind, delta), = await self.events(a, 1)
+        self.assertEqual(kind, "delta")
         self.assertEqual(delta["base"], first[1][1]["seq"])
         rows = {r["name"]: r for r in delta["payload"]["rows"]}
         self.assertEqual(rows[name]["series_delta"], {"exp": [T + 40, [[T + 40, 3]]]})
@@ -736,6 +740,197 @@ class PageTest(PageCase):
         ws = await self.socket("/p/town1/events", origin=f"http://{self.client.host}:{self.client.port}")
         self.assertEqual([n for n, _ in await self.events(ws, 2)], ["status", "snapshot"])
         await ws.close()
+
+
+def _page_data(text: str) -> dict:
+    """The page's `#pl-data` JSON."""
+    return json.loads(text.split('<script type="application/json" id="pl-data">')[1].split("</script>")[0])
+
+
+def _history(rows: dict, at: datetime | None = None, range_s: int = 3600, step: int = 24) -> dict:
+    """A history of version 2 (the one deltas are made from)."""
+    at = at or datetime.now(timezone.utc)
+    return {"v": 2, "range": range_s, "step": step, "at": at.isoformat(), "rows": rows}
+
+
+class SlimPageTest(PageCase):
+    """The slim wire format (`?proto=3`), `?seq=` and the page's embedded payload."""
+
+    async def page_seq(self) -> int:
+        data = _page_data(await (await self.client.get("/p/town1")).text())
+        self.assertIsInstance(data["seq"], int)
+        return data["seq"]
+
+    async def test_embedded_payload_is_slim_and_the_table_whole(self):
+        payload = _fresh_payload()
+        self.connect(town1=payload)
+        text = await (await self.client.get("/p/town1")).text()
+        table, _, _ = text.partition('id="pl-data"')
+        data = _page_data(text)
+        self.assertEqual(data["seq"], self.site.players.snapshot_seq("town1"))
+        self.assertEqual(data["state"]["state"], "live")
+        slim = data["payload"]
+        self.assertIn("slim", slim)
+        self.assertTrue(all("graph" not in r["cells"] for r in slim["rows"]), "no braille cells in the JSON")
+        # Empty graphs are left out (zed's is his EXP; nobody's DPS or HPS has points).
+        self.assertEqual({r["name"]: sorted(r["series"]) for r in slim["rows"]},
+                         {r["name"]: (["exp"] if r["series"]["exp"] else []) for r in payload["rows"]})
+
+        # Without JavaScript the table still has every default column, braille graphs included.
+        defaults = [c for c in payload["columns"] if c.get("default")]
+        self.assertIn("graph", [c["id"] for c in defaults])
+        for column in defaults:
+            self.assertIn(html.escape(column["label"]), table)
+        for row in payload["rows"]:
+            for column in defaults:
+                cell = row["cells"].get(column["id"], "")
+                if cell:
+                    self.assertIn(html.escape(cell), table)
+        self.assertRegex(table, "[⠁-⣿]")
+
+    async def test_a_current_page_gets_no_snapshot(self):
+        self.connect(town1=_fresh_payload())
+        seq = await self.page_seq()
+        ws = await self.socket(f"/p/town1/events?proto=3&seq={seq}")
+        (kind, state), = await self.events(ws, 1)
+        self.assertEqual((kind, state["state"]), ("status", "live"))
+        # What comes next is the next payload's delta, not the one the page has.
+        self.store.put(TOPIC, "town1", _fresh_payload(count=42))
+        (kind, delta), = await self.events(ws, 1)
+        self.assertEqual(kind, "delta")
+        self.assertEqual(delta["base"], seq)
+        self.assertEqual(delta["payload"]["count"], 42)
+        self.assertIn("same", delta["payload"], "the slim delta")
+        await ws.close()
+
+    async def test_a_page_one_behind_gets_a_delta(self):
+        self.connect(town1=_fresh_payload())
+        seq = await self.page_seq()
+        self.store.put(TOPIC, "town1", _fresh_payload(count=7))
+        ws = await self.socket(f"/p/town1/events?proto=3&seq={seq}")
+        first = await self.events(ws, 2)
+        self.assertEqual([n for n, _ in first], ["status", "delta"])
+        delta = first[1][1]
+        self.assertEqual(delta["base"], seq)
+        self.assertEqual(delta["seq"], self.site.players.snapshot_seq("town1"))
+        self.assertEqual(delta["payload"]["count"], 7)
+        await ws.close()
+
+    async def test_a_page_further_behind_gets_the_whole_payload(self):
+        self.connect(town1=_fresh_payload())
+        seq = await self.page_seq()
+        self.store.put(TOPIC, "town1", _fresh_payload(count=7))
+        __ = self.site.players.payload("town1")  # Taken in: the page is now one behind
+        self.store.put(TOPIC, "town1", _fresh_payload(count=8))
+        ws = await self.socket(f"/p/town1/events?proto=3&seq={seq}")
+        first = await self.events(ws, 2)
+        self.assertEqual([n for n, _ in first], ["status", "snapshot"])
+        snapshot = first[1][1]
+        self.assertEqual(snapshot["seq"], self.site.players.snapshot_seq("town1"))
+        self.assertEqual(snapshot["payload"]["count"], 8)
+        self.assertIn("slim", snapshot["payload"])
+        await ws.close()
+
+        # An older page (no `proto`) gets the whole bot's payload whatever its `seq`.
+        current = self.site.players.snapshot_seq("town1")
+        ws = await self.socket(f"/p/town1/events?seq={current}")
+        first = await self.events(ws, 2)
+        self.assertEqual([n for n, _ in first], ["status", "snapshot"])
+        self.assertNotIn("slim", first[1][1]["payload"])
+        self.assertIn("graph", first[1][1]["payload"]["rows"][0]["cells"])
+        await ws.close()
+
+    async def test_an_old_history_is_stale(self):
+        T = round(time.time()) - 100
+        self.connect(town1=_fresh_payload())
+        old = _history({"amy": {"exp": [[T, 1]], "dps": [], "hps": []}},
+                       at=datetime.now(timezone.utc) - timedelta(hours=1))
+        self.store.put(HISTORY_TOPIC, "town1@3600", old)
+        ws = await self.socket("/p/town1/events?proto=3&range=3600")
+        first = await self.events(ws, 3)
+        self.assertEqual([n for n, _ in first], ["status", "snapshot", "history"])
+        self.assertIs(first[2][1]["stale"], True)
+
+        # The bot's next one comes as a delta, and isn't stale.
+        self.store.put(HISTORY_TOPIC, "town1@3600", _history({"amy": {"exp": [[T, 1], [T + 24, 2]], "dps": [], "hps": []}}))
+        (kind, data), = await self.events(ws, 1)
+        self.assertEqual(kind, "history_delta")
+        self.assertEqual(data["base"], first[2][1]["seq"])
+        self.assertNotIn("stale", data)
+        await ws.close()
+
+        # A fresh one isn't marked.
+        ws = await self.socket("/p/town1/events?proto=3&range=3600")
+        first = await self.events(ws, 3)
+        self.assertEqual(first[2][0], "history")
+        self.assertNotIn("stale", first[2][1])
+        await ws.close()
+
+    async def test_a_range_message_queues_the_history_before_its_deltas(self):
+        T = round(time.time()) - 100
+        self.connect(town1=_fresh_payload())
+        self.store.put(HISTORY_TOPIC, "town1@3600", _history({"amy": {"exp": [[T, 1]], "dps": [], "hps": []}}))
+        ws = await self.socket("/p/town1/events?proto=3")
+        self.assertEqual([n for n, _ in await self.events(ws, 2)], ["status", "snapshot"])
+
+        await ws.send_json({"type": "range", "range": 3600})
+        await _until(lambda: self.demand[-1] == ("players.history", {"town1@3600"}))
+        # The bot's next history right after: its delta must follow the whole one.
+        self.store.put(HISTORY_TOPIC, "town1@3600", _history({
+            "amy": {"exp": [[T, 1], [T + 24, 2]], "dps": [], "hps": []},
+            "bo": {"exp": [[T, 5]], "dps": [], "hps": []},
+        }))
+        (k1, whole), (k2, delta) = await self.events(ws, 2)
+        self.assertEqual((k1, k2), ("history", "history_delta"))
+        self.assertEqual(set(whole["payload"]["rows"]), {"amy"})
+        self.assertEqual(delta["base"], whole["seq"])
+        self.assertEqual(set(delta["payload"]["rows"]), {"amy", "bo"})
+        self.assertEqual(delta["payload"]["gone"], [])
+        await ws.close()
+
+
+class FeedWakeupTest(PageCase):
+    """The bot's feed and the site end to end: a viewer's demand wakes the feed at once."""
+
+    async def test_demand_polls_without_waiting_for_the_tick(self):
+        listener = PushListener(self.store, "secret", 0)
+        await listener.start()
+        self.site.players.set_demand = listener.set_demand
+        pub = SitePublisher("127.0.0.1", listener.port, "secret", min_backoff=0.05, max_backoff=0.1)
+        sitepush.set_publisher(pub)
+        fetched: list[str] = []
+
+        async def fetch(channel):
+            fetched.append(channel.channel_name)
+            return _fresh_payload(count=3)
+
+        # A tick far away: only the demand listener can start the poll in time.
+        feed = PlayerFeed(FakeManager("town1"), fetch=fetch, tick=60.0)
+        ws = None
+        try:
+            pub.start()
+            await _until(lambda: self.store.live)
+            feed.start()
+            await _until(lambda: self.store.get(TOWNS_TOPIC, "all") == ["town1"])
+            self.assertEqual(fetched, [])
+
+            started = time.monotonic()
+            ws = await self.socket("/p/town1/events?proto=3")
+            messages = await ws_messages(ws, until="snapshot", timeout=5.0)
+            self.assertEqual([n for n, _ in messages], ["status", "snapshot"])
+            self.assertEqual(messages[0][1]["state"], "waiting")
+            self.assertEqual(messages[1][1]["payload"]["count"], 3)
+            self.assertLess(time.monotonic() - started, 5.0)
+            self.assertEqual(fetched, ["town1"])
+            self.assertGreaterEqual(feed.wakeups, 1)
+            self.assertEqual(pub.demand(TOPIC), {"town1"})
+        finally:
+            if ws is not None:
+                await ws.close()
+            await feed.stop()
+            await pub.stop()
+            sitepush.set_publisher(None)
+            await listener.stop()
 
 
 class HubTest(unittest.TestCase):

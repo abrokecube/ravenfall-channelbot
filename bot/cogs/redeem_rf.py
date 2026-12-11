@@ -144,7 +144,8 @@ class RedeemRFCog(Cog):
         if not self.global_context.ravenfall_manager:
             return
         for ch in self.global_context.ravenfall_manager.channels:
-            chars: List[Player] | None = await ch.get_players()
+            # PlayerFeed polls a watched town every 10 s: share its answer.
+            chars: List[Player] | None = await ch.get_players(max_age=12.0)
             if not chars:
                 continue
 

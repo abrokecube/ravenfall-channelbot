@@ -4,8 +4,10 @@ The bot publishes each watched town's players on the `players` push topic
 (`bot/playerfeed.py`) and the towns it runs on `players.towns`. `PlayerHub`
 keeps the viewers of each town, tells the bot through the push listener which
 towns are watched (`demand`), and sends each new payload to the viewers over
-a WebSocket (`web/livesocket.py`). The bot polls a town at most every 15 s however many viewers it has, so
-viewers can't add game queries.
+a WebSocket (`web/livesocket.py`): a `status` on connect and whenever it
+changes, the whole payload, then deltas (`web/playerdelta.py`). The bot polls
+a town at most every 10 s however many viewers it has, so viewers can't add
+game queries.
 
 Each payload has the last 10 minutes of each player's graphs. A viewer who
 picks a longer graph range (`?range=<seconds>` when it connects, or a
@@ -27,11 +29,21 @@ import hashlib
 import html
 import json
 import re
-from pathlib import Path
+import time
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any, Callable
 
-from web.playerdelta import history_delta, payload_delta
+from web.livesocket import Outgoing, encode
+from web.playerdelta import (
+    SLIM_PROTOCOL,
+    history_delta,
+    legacy_history_delta,
+    legacy_payload_delta,
+    payload_delta,
+    ws_history,
+    ws_snapshot,
+)
 from web.push import PushStore
 
 TOPIC = "players"
@@ -42,9 +54,11 @@ HISTORY_TOPIC = "players.history"
 DEFAULT_RANGE = 600
 HISTORY_RANGES = (1800, 3600, 3 * 3600, 6 * 3600, 12 * 3600, 24 * 3600)
 TOWN_RE = re.compile(r"^[a-z0-9_]{1,25}$")
-QUEUE_SIZE = 4
+QUEUE_SIZE = 16
+# A history this old (or two of its steps, if longer) shows as loading: see `history_stale`.
+STALE_HISTORY_S = 120
 # Bump when the HTML output changes.
-PLAYERS_RENDER_VERSION = 3
+PLAYERS_RENDER_VERSION = 4
 STATIC_DIR = Path(__file__).parent / "static"
 
 
@@ -61,8 +75,6 @@ def _static_version(*names: str) -> str:
 
 
 STATIC_VERSION = _static_version("socket.js", "players.js", "players.css")
-
-Event = tuple[str, dict[str, Any]]
 
 
 def payload_age(payload: dict[str, Any] | None, now: datetime | None = None) -> float | None:
@@ -81,6 +93,11 @@ def payload_age(payload: dict[str, Any] | None, now: datetime | None = None) -> 
 class PlayerHub:
     """The viewers of each town's page, and the latest payload of each town.
 
+    What goes to many viewers is encoded once (`web/livesocket.py`'s `encode`)
+    and queued as text: one encoding per wire format (`web/playerdelta.py`:
+    the slim one for pages on `SLIM_PROTOCOL`, the legacy one for older pages).
+    A whole payload's or history's JSON is kept for the next viewer that needs it.
+
     Args:
         store: The push store the bot's snapshots land in.
         set_demand: Tells the bot which towns are watched (`PushListener.set_demand`).
@@ -89,9 +106,10 @@ class PlayerHub:
     def __init__(self, store: PushStore, set_demand: Callable[[str, set[str]], None] | None = None):
         self.store = store
         self.set_demand = set_demand
-        self.viewers: dict[str, set[asyncio.Queue[Event | None]]] = {}
-        # Each viewer's graph range, when it isn't DEFAULT_RANGE.
-        self.ranges: dict[asyncio.Queue[Event | None], int] = {}
+        self.viewers: dict[str, set[asyncio.Queue[Outgoing | None]]] = {}
+        # Each viewer's graph range, when it isn't DEFAULT_RANGE, and its page's protocol.
+        self.ranges: dict[asyncio.Queue[Outgoing | None], int] = {}
+        self.protos: dict[asyncio.Queue[Outgoing | None], int] = {}
         self._history_demand: set[str] = set()
         # `<town>@<seconds>` -> the history last sent to its viewers, and its number
         self._latest_history: dict[str, Any] = {}
@@ -101,7 +119,15 @@ class PlayerHub:
         # and its number: a delta goes from one number to the next
         self._latest: dict[str, dict[str, Any]] = {}
         self._seq: dict[str, int] = {}
-        self._next_seq = 1
+        # town -> the number and payload before the latest: a page one behind gets a delta
+        self._previous: dict[str, tuple[int, dict[str, Any]]] = {}
+        # town -> the status its viewers were last sent
+        self._states: dict[str, dict[str, Any]] = {}
+        # (kind, town or history key, slim) -> (number, JSON of the whole payload or history)
+        self._json: dict[tuple[str, str, bool], tuple[int, str]] = {}
+        # Numbers go on from the last site's (milliseconds since 1970 when it
+        # started), so a page's `?seq=` from before a restart never matches.
+        self._next_seq = time.time_ns() // 1_000_000
         self._live = store.live
         self._unsubscribe: Callable[[], None] | None = None
 
@@ -133,10 +159,37 @@ class PlayerHub:
         self._advance(town)
         return self._latest.get(town)
 
+    def snapshot_seq(self, town: str) -> int | None:
+        """The number of the payload `payload(town)` returned last: a page that
+        has it passes it back (`?seq=`) and isn't sent it again."""
+        return self._seq.get(town)
+
     def _number(self) -> int:
         seq = self._next_seq
         self._next_seq += 1
         return seq
+
+    def _slim(self, q: asyncio.Queue[Outgoing | None]) -> bool:
+        return self.protos.get(q, 1) >= SLIM_PROTOCOL
+
+    def _whole_json(self, kind: str, name: str, slim: bool, seq: int, build: Callable[[], Any]) -> str:
+        """The JSON of a whole payload or history, made once per number and format."""
+        hit = self._json.get((kind, name, slim))
+        if hit is not None and hit[0] == seq:
+            return hit[1]
+        text = _dumps(build())
+        self._json[(kind, name, slim)] = (seq, text)
+        return text
+
+    def _forget_json(self, name: str) -> None:
+        for key in [k for k in self._json if k[1] == name]:
+            del self._json[key]
+
+    def _snapshot_frame(self, town: str, slim: bool) -> str:
+        payload = self._latest[town]
+        seq = self._seq[town]
+        body = self._whole_json("snapshot", town, slim, seq, lambda: ws_snapshot(payload) if slim else payload)
+        return _frame("snapshot", body, age=payload_age(payload), seq=seq)
 
     def _advance(self, town: str) -> bool:
         """Takes the bot's newest payload for `town`, sending its viewers a delta
@@ -149,16 +202,27 @@ class PlayerHub:
         seq = self._number()
         self._latest[town] = current
         self._seq[town] = seq
-        queues = self.viewers.get(town)
-        if queues:
-            delta = payload_delta(before, current) if base is not None else None
-            if delta is not None:
-                event: Event = ("delta", {"payload": delta, "age": payload_age(current), "seq": seq, "base": base})
-            else:
-                event = ("snapshot", {"payload": current, "age": payload_age(current), "seq": seq})
-            for q in queues:
-                _offer(q, event)
+        if before is not None and base is not None:
+            self._previous[town] = (base, before)
+        else:
+            __ = self._previous.pop(town, None)
+        frames: dict[bool, str] = {}
+        for q in self.viewers.get(town, ()):
+            slim = self._slim(q)
+            if slim not in frames:
+                frames[slim] = self._update_frame(town, before, base, slim)
+            _offer(q, frames[slim])
         return True
+
+    def _update_frame(self, town: str, before: dict[str, Any] | None, base: int | None, slim: bool) -> str:
+        """The latest payload for viewers that have `before`, numbered `base`."""
+        current, seq = self._latest[town], self._seq[town]
+        delta = None
+        if before is not None and base is not None:
+            delta = (payload_delta if slim else legacy_payload_delta)(before, current)
+        if delta is None:
+            return self._snapshot_frame(town, slim)
+        return encode("delta", {"payload": delta, "age": payload_age(current), "seq": seq, "base": base})
 
     def state(self, town: str) -> dict[str, Any]:
         """The page's status: `live`, `offline` (with `reason`), `waiting` (no data yet) or `disconnected`."""
@@ -171,24 +235,53 @@ class PlayerHub:
             return {"state": "offline", "reason": str(payload.get("reason") or "")}
         return {"state": "live", "reason": ""}
 
-    def snapshot_event(self, town: str) -> Event | None:
-        """The whole payload, for a new viewer; deltas follow from its `seq`."""
+    def snapshot_frame(self, town: str, have: int | None = None, proto: int = 1) -> str | None:
+        """What a new viewer needs of the payload, encoded; deltas follow from its `seq`.
+
+        Args:
+            town: The viewer's town.
+            have: The number of the payload the page already has (the one
+                embedded in it, or its last before a reconnect), if any.
+            proto: The page's protocol: `SLIM_PROTOCOL` or later gets the slim
+                format, and only those pages pass `have`.
+
+        Returns:
+            None when there's no payload yet, or the page has the latest; a
+            delta when it has the one before; else the whole payload.
+        """
         payload = self.payload(town)
         if payload is None:
             return None
-        return "snapshot", {"payload": payload, "age": payload_age(payload), "seq": self._seq.get(town)}
+        seq = self._seq[town]
+        slim = proto >= SLIM_PROTOCOL
+        if slim and have is not None:
+            if have == seq:
+                return None
+            previous = self._previous.get(town)
+            if previous is not None and previous[0] == have:
+                return self._update_frame(town, previous[1], have, slim)
+        return self._snapshot_frame(town, slim)
 
-    def history_event(self, town: str, range_s: int) -> Event | None:
-        """The town's whole graphs over `range_s` (a HISTORY_RANGES one), once the bot has sent them."""
+    def history_frame(self, town: str, range_s: int, proto: int = 1) -> str | None:
+        """The town's whole graphs over `range_s` (a HISTORY_RANGES one), encoded,
+        once the bot has sent them.
+
+        A history older than `history_stale` allows (the bot stopped refreshing
+        it when nobody watched that range) is marked `stale`: the page shows it
+        as loading until the bot's next one, which comes as a delta.
+        """
         key = f"{town}@{range_s}"
         self._advance_history(key)
-        payload = self._latest_history.get(key)
-        if payload is None:
-            current = self.store.get(HISTORY_TOPIC, key)
-            payload = current if isinstance(current, dict) else None
-        if payload is None:
+        if key not in self._latest_history:
             return None
-        return "history", {"payload": payload, "seq": self._history_seq.get(key)}
+        return self._history_whole(key, self._history_seq[key], proto >= SLIM_PROTOCOL)
+
+    def _history_whole(self, key: str, seq: int, slim: bool) -> str:
+        payload = self._latest_history[key]
+        body = self._whole_json("history", key, slim, seq, lambda: ws_history(payload) if slim else payload)
+        if history_stale(payload):
+            return _frame("history", body, seq=seq, stale=True)
+        return _frame("history", body, seq=seq)
 
     def _advance_history(self, key: str) -> None:
         """Takes the bot's newest history for `key`, sending its viewers a delta
@@ -203,35 +296,56 @@ class PlayerHub:
         self._history_seq[key] = seq
         town, _, range_text = key.partition("@")
         range_s = int(range_text) if range_text.isdigit() else 0
-        queues = [q for q in self.viewers.get(town, ()) if self.ranges.get(q) == range_s]
-        if not queues:
-            return
-        delta = history_delta(before, current) if base is not None else None
-        if delta is not None:
-            event: Event = ("history_delta", {"payload": delta, "seq": seq, "base": base})
-        else:
-            event = ("history", {"payload": current, "seq": seq})
-        for q in queues:
-            _offer(q, event)
+        frames: dict[bool, str] = {}
+        for q in self.viewers.get(town, ()):
+            if self.ranges.get(q) != range_s:
+                continue
+            slim = self._slim(q)
+            if slim not in frames:
+                delta = None
+                if base is not None:
+                    delta = (history_delta if slim else legacy_history_delta)(before, current)
+                if delta is not None:
+                    frames[slim] = encode("history_delta", {"payload": delta, "seq": seq, "base": base})
+                else:
+                    frames[slim] = self._history_whole(key, seq, slim)
+            _offer(q, frames[slim])
 
-    def subscribe(self, town: str, range_s: int = DEFAULT_RANGE) -> asyncio.Queue[Event | None]:
-        q: asyncio.Queue[Event | None] = asyncio.Queue(maxsize=QUEUE_SIZE)
+    def subscribe(self, town: str, range_s: int = DEFAULT_RANGE,
+                  proto: int = 1) -> asyncio.Queue[Outgoing | None]:
+        """Adds a viewer of `town`.
+
+        Args:
+            town: The town.
+            range_s: Its graph range: `DEFAULT_RANGE` or one of `HISTORY_RANGES`.
+            proto: Its page's protocol (`SLIM_PROTOCOL` or later reads the slim format).
+
+        Returns:
+            The viewer's queue of messages.
+        """
+        q: asyncio.Queue[Outgoing | None] = asyncio.Queue(maxsize=QUEUE_SIZE)
         # Take in what the bot sent before adding the viewer: the viewer gets it
-        # whole from `snapshot_event` and `history_event`, not queued as well.
+        # whole from `snapshot_frame` and `history_frame`, not queued as well.
         self._advance(town)
         if range_s in HISTORY_RANGES:
             self._advance_history(f"{town}@{range_s}")
         first = town not in self.viewers
         self.viewers.setdefault(town, set()).add(q)
+        self.protos[q] = proto
         if range_s in HISTORY_RANGES:
             self.ranges[q] = range_s
         if first:
+            self._states[town] = self.state(town)
             self._demand_changed()
         self._history_demand_changed()
         return q
 
-    def set_range(self, town: str, q: asyncio.Queue[Event | None], range_s: int) -> Event | None:
+    def set_range(self, town: str, q: asyncio.Queue[Outgoing | None], range_s: int) -> str | None:
         """Moves a viewer to another graph range, over its open connection.
+
+        The range's whole history, when the bot has sent it, goes in the
+        viewer's queue, so it reaches the viewer before any delta that follows
+        it; otherwise it comes as a `history` event once the bot sends it.
 
         Args:
             town: The viewer's town.
@@ -239,9 +353,7 @@ class PlayerHub:
             range_s: `DEFAULT_RANGE` (the payload's own graphs) or one of `HISTORY_RANGES`.
 
         Returns:
-            The range's whole history to send the viewer now, or None when
-            it's the default range or the bot hasn't sent that range yet (it
-            comes as a `history` event once it does).
+            The history message queued, or None.
         """
         if q not in self.viewers.get(town, ()):
             return None
@@ -252,16 +364,24 @@ class PlayerHub:
         else:
             __ = self.ranges.pop(q, None)
         self._history_demand_changed()
-        return self.history_event(town, range_s) if range_s in HISTORY_RANGES else None
+        if range_s not in HISTORY_RANGES:
+            return None
+        frame = self.history_frame(town, range_s, self.protos.get(q, 1))
+        if frame is not None:
+            _offer(q, frame)
+        return frame
 
-    def unsubscribe(self, town: str, q: asyncio.Queue[Event | None]) -> None:
+    def unsubscribe(self, town: str, q: asyncio.Queue[Outgoing | None]) -> None:
         queues = self.viewers.get(town)
         if queues is None:
             return
         queues.discard(q)
-        self.ranges.pop(q, None)
+        __ = self.ranges.pop(q, None)
+        __ = self.protos.pop(q, None)
         if not queues:
             del self.viewers[town]
+            __ = self._states.pop(town, None)
+            self._forget_json(town)
             self._demand_changed()
         self._history_demand_changed()
 
@@ -283,7 +403,8 @@ class PlayerHub:
         for key in list(self._latest_history):
             if key not in keys:
                 del self._latest_history[key]
-                self._history_seq.pop(key, None)
+                __ = self._history_seq.pop(key, None)
+                self._forget_json(key)
         if self.set_demand is not None:
             self.set_demand(HISTORY_TOPIC, set(keys))
 
@@ -300,13 +421,40 @@ class PlayerHub:
         self._live = self.store.live
         for town, queues in self.viewers.items():
             changed = self._advance(town)
-            if live_changed or changed:
-                status = ("status", self.state(town))
-                for q in queues:
-                    _offer(q, status)
+            if not (live_changed or changed):
+                continue
+            # Only a status that changed: most updates leave a town live.
+            state = self.state(town)
+            if state == self._states.get(town):
+                continue
+            self._states[town] = state
+            frame = encode("status", state)
+            for q in queues:
+                _offer(q, frame)
 
 
-def _offer(q: asyncio.Queue[Event | None], event: Event | None) -> None:
+def history_stale(history: dict[str, Any], now: datetime | None = None) -> bool:
+    """Whether a history is older than the bot lets one get while someone
+    watches its range: `STALE_HISTORY_S`, or two steps if that's longer."""
+    age = payload_age(history, now)
+    step = history.get("step")
+    step = step if isinstance(step, int) and not isinstance(step, bool) else 0
+    return age is not None and age > max(STALE_HISTORY_S, 2 * step)
+
+
+def _dumps(data: Any) -> str:
+    return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+
+
+def _frame(event: str, payload_json: str, **fields: Any) -> str:
+    """The message `{"type": event, "data": {**fields, "payload": ...}}` around a
+    payload already encoded, so a kept payload isn't encoded again."""
+    head = _dumps(fields)[1:-1]
+    comma = "," if head else ""
+    return '{"type":' + _dumps(event) + ',"data":{' + head + comma + '"payload":' + payload_json + "}}"
+
+
+def _offer(q: asyncio.Queue[Outgoing | None], event: Outgoing | None) -> None:
     """Queues `event`, dropping the oldest when the viewer is behind: only the latest state matters."""
     while True:
         try:
@@ -413,15 +561,22 @@ def _status_text(state: dict[str, Any], payload: dict[str, Any] | None) -> str:
     return " ".join(p for p in parts if p)
 
 
-def players_page(town: str, payload: dict[str, Any] | None, state: dict[str, Any]) -> str:
-    """The whole `/p/<town>` page."""
+def players_page(town: str, payload: dict[str, Any] | None, state: dict[str, Any],
+                 seq: int | None = None) -> str:
+    """The whole `/p/<town>` page.
+
+    The table is the bot's payload, for the page without JavaScript;
+    `#pl-data` has it slim (`ws_snapshot`) for `players.js`, with its number
+    `seq`, which the script passes back when it connects so the payload isn't
+    sent again.
+    """
     title = f"Players in {town}"
     has_rows = bool(payload and payload.get("columns"))
     body = _table(payload) if has_rows else ""
     header = _header_lines(payload) if payload else ""
     count = len((payload or {}).get("rows") or [])
     count_text = f"{count} {'player' if count == 1 else 'players'} total" if has_rows else ""
-    data = _json_script({"payload": payload, "age": payload_age(payload), "state": state})
+    data = _json_script({"payload": ws_snapshot(payload), "age": payload_age(payload), "state": state, "seq": seq})
     return f"""{_head(title)}
 <body class="players-page">
     <div class="top-bar-hover">

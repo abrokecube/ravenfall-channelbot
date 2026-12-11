@@ -694,6 +694,12 @@ def graph_points(
     return points
 
 
+def nonzero_points(points: List[List[float]]) -> List[List[float]]:
+    """`points`, or [] when every value is 0: a DPS or HPS graph of zeros (a player who
+    isn't fighting or healing) draws nothing and only makes the payload bigger."""
+    return points if any(v != 0 for _, v in points) else []
+
+
 # The graph ranges the page offers, in seconds. Every payload has the first;
 # the others come as history (`build_history_payload`), only while someone
 # watches that range.
@@ -723,7 +729,8 @@ def build_history_payload(
 ) -> Dict[str, Any]:
     """A town's longer graphs for the page: each player's EXP/hour, DPS and HPS over `range_s`, by name.
 
-    Players with no series are left out. Like the player payload, no ids.
+    Players with no series are left out. DPS and HPS that stay at 0 come as []
+    (`nonzero_points`); EXP keeps its zeros. Like the player payload, no ids.
     """
     now = now or datetime.now(timezone.utc)
     now_ts = now.timestamp()
@@ -732,8 +739,8 @@ def build_history_payload(
     rows: Dict[str, Dict[str, List[List[float]]]] = {}
     for c in players:
         exp = graph_points(exp_series.get(c.id), now_ts, 3600.0, range_s, slack)
-        dps = graph_points(dps_series.get(c.id), now_ts, 1.0, range_s, slack)
-        hps = graph_points(hps_series.get(c.id), now_ts, 1.0, range_s, slack)
+        dps = nonzero_points(graph_points(dps_series.get(c.id), now_ts, 1.0, range_s, slack))
+        hps = nonzero_points(graph_points(hps_series.get(c.id), now_ts, 1.0, range_s, slack))
         if exp or dps or hps:
             rows[c.user_name] = {"exp": exp, "dps": dps, "hps": hps}
     return {"v": PAYLOAD_VERSION, "range": range_s, "step": step, "at": now.isoformat(), "rows": rows}
@@ -759,7 +766,8 @@ def build_player_payload(
     come sorted by name. Nothing beyond what the paste shows goes in: no
     character ids or raw query rows. `dps_series` and `hps_series` are each
     character's DPS and HPS over the last 10 minutes, by id; each row's
-    `series` has the graphs as points the page draws.
+    `series` has the graphs as points the page draws, with [] for a DPS or HPS
+    graph that stays at 0 (EXP keeps its zeros).
 
     Unlike the paste, whose DPS column shows healing when it's higher, the
     page has DPS (damage only) and HPS columns, each shown when anyone has it.
@@ -826,8 +834,8 @@ def build_player_payload(
             "level": c.combat_level,
             "series": {
                 "exp": graph_points(exp_series.get(c.id), now_ts, 3600.0),
-                "dps": graph_points(dps_series.get(c.id), now_ts),
-                "hps": graph_points(hps_series.get(c.id), now_ts),
+                "dps": nonzero_points(graph_points(dps_series.get(c.id), now_ts)),
+                "hps": nonzero_points(graph_points(hps_series.get(c.id), now_ts)),
             },
             "action": action_symbol(notes).strip(),
             "notes": notes,

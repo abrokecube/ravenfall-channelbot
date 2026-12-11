@@ -615,16 +615,21 @@ class Site:
         town = self._town(request)
         if town is None:
             return web.Response(status=404, text=players_not_found_page(), content_type="text/html")
-        page = players_page(town, self.players.payload(town), self.players.state(town))
+        payload = self.players.payload(town)
+        page = players_page(town, payload, self.players.state(town), self.players.snapshot_seq(town))
         return web.Response(text=page, content_type="text/html")
 
     async def player_events(self, request: web.Request) -> web.StreamResponse:
         """`/p/<town>/events`: a WebSocket with each new payload (`snapshot`, then
-        `delta`s), the town's `status`, and the chosen graph range's history.
+        `delta`s), the town's `status` when it changes, and the chosen graph
+        range's history.
 
         The page picks its range with `?range=<seconds>` when it connects and then
         with `{"type": "range", "range": <seconds>}` messages, which don't send the
-        payload again.
+        payload again. `?proto=<n>` is the page's protocol: `SLIM_PROTOCOL` or
+        later gets the slim format (`web/playerdelta.py`), and with it
+        `?seq=<n>`, the number of the payload the page has, skips sending that
+        payload again (or sends only the delta from the one before).
         """
         town = self._town(request)
         refused = await self._check_live(request, town is not None)
@@ -635,29 +640,28 @@ class Site:
         if not self.limits.open_live(ip):
             return await self._too_many(request)
         range_s = _graph_range(request.query.get("range")) or DEFAULT_RANGE
-        q = self.players.subscribe(town, range_s)
+        proto = _query_int(request.query.get("proto")) or 1
+        have = _query_int(request.query.get("seq"))
+        q = self.players.subscribe(town, range_s, proto)
         sock: LiveSocket | None = None
         try:
             sock = await self._open_socket(request)
             await sock.send("status", self.players.state(town))
-            first = self.players.snapshot_event(town)
+            first = self.players.snapshot_frame(town, have, proto)
             if first is not None:
-                await sock.send(*first)
+                await sock.send_text(first)
             if range_s != DEFAULT_RANGE:
-                history = self.players.history_event(town, range_s)
+                history = self.players.history_frame(town, range_s, proto)
                 if history is not None:
-                    await sock.send(*history)
-            live = sock
+                    await sock.send_text(history)
 
             async def on_message(message: dict[str, Any]) -> None:
                 if message.get("type") != "range":
                     return
                 new = _graph_range(message.get("range"))
-                if new is None:
-                    return
-                event = self.players.set_range(town, q, new)
-                if event is not None:
-                    await live.send(*event)
+                if new is not None:
+                    # Queued, so it goes out after what's queued before it and before what follows.
+                    __ = self.players.set_range(town, q, new)
 
             if await sock.pump(q, on_message):
                 # The site is stopping: the page reconnects to the next one.
@@ -816,6 +820,13 @@ class Site:
         (it fell behind, or the watcher failed)."""
         return (1000, "Done") if watcher.done and watcher.view is not None and not watcher.view.following \
             else (RESYNC, "Reconnect")
+
+
+def _query_int(value: str | None) -> int | None:
+    """A whole number from the query string, or None."""
+    if value is None or not value.isascii() or not value.isdigit() or len(value) > 18:
+        return None
+    return int(value)
 
 
 def _graph_range(value: Any) -> int | None:

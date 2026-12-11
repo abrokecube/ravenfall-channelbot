@@ -11,6 +11,9 @@ protocol pings, so they go end to end through Cloudflare (resetting its idle
 timeout too), and the server sends them because a background tab's timers are
 throttled.
 
+A message going to many viewers is encoded once (`encode`) and queued as
+that text: `LiveSocket.pump` sends a queued string as it is.
+
 Close codes the pages (`static/socket.js`) act on: `RESYNC` reconnects at once
 (the viewer fell behind and starts again from a whole state), 4000 plus an HTTP
 status refuses the connection for good (4404 gone, 4429 too many connections),
@@ -41,7 +44,25 @@ TIMED_OUT = 4408
 REFUSED_BASE = 4000
 
 Event = tuple[str, dict[str, Any]]
+# What a viewer's queue holds: an event, or one already encoded (`encode`).
+Outgoing = Event | str
 MessageHandler = Callable[[dict[str, Any]], Awaitable[None]]
+
+
+def encode(event: str, data: dict[str, Any] | None = None) -> str:
+    """One message as the text frame `LiveSocket` sends.
+
+    Args:
+        event: The message's type.
+        data: Its data, if any.
+
+    Returns:
+        The JSON text.
+    """
+    message: dict[str, Any] = {"type": event}
+    if data is not None:
+        message["data"] = data
+    return json.dumps(message, ensure_ascii=False, separators=(",", ":"))
 
 
 def wants_websocket(request: web.Request) -> bool:
@@ -135,10 +156,11 @@ class LiveSocket:
 
     async def send(self, event: str, data: dict[str, Any] | None = None) -> None:
         """Sends one message. Raises ConnectionError once the viewer is gone."""
-        message: dict[str, Any] = {"type": event}
-        if data is not None:
-            message["data"] = data
-        text = json.dumps(message, ensure_ascii=False, separators=(",", ":"))
+        await self.send_text(encode(event, data))
+
+    async def send_text(self, text: str) -> None:
+        """Sends one message already encoded with `encode` (the same text can go to
+        every viewer). Raises ConnectionError once the viewer is gone."""
         async with self._lock:
             if self.ws.closed:
                 raise ConnectionResetError("The socket is closed")
@@ -174,11 +196,11 @@ class LiveSocket:
             except Exception:
                 logger.exception("A live viewer's message failed")
 
-    async def pump(self, q: asyncio.Queue[Event | None], on_message: MessageHandler | None = None) -> bool:
+    async def pump(self, q: asyncio.Queue[Outgoing | None], on_message: MessageHandler | None = None) -> bool:
         """Sends the queue's events until it ends, the viewer leaves, or it stops answering.
 
         Args:
-            q: The viewer's queue; None ends it.
+            q: The viewer's queue of events, or of messages already encoded; None ends it.
             on_message: Called with each message from the viewer other than `pong`.
 
         Returns:
@@ -186,7 +208,7 @@ class LiveSocket:
             the viewer is gone or timed out (the socket is closed).
         """
         reader = asyncio.create_task(self._read(on_message))
-        getter: asyncio.Future[Event | None] | None = None
+        getter: asyncio.Future[Outgoing | None] | None = None
         last_ping = time.monotonic()
         try:
             while True:
@@ -201,7 +223,10 @@ class LiveSocket:
                     getter = None
                     if event is None:
                         return True
-                    await self.send(*event)
+                    if isinstance(event, str):
+                        await self.send_text(event)
+                    else:
+                        await self.send(*event)
                 if reader in done or self.ws.closed:
                     return False
                 now = time.monotonic()

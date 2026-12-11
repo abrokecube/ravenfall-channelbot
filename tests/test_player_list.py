@@ -223,5 +223,44 @@ class RenderTest(unittest.TestCase):
         self.assertEqual([c.user_name for c in playerlist.sort_players(chars, "dps", {})], ["b", "a"])
 
 
+class ZeroGraphsTest(unittest.TestCase):
+    """DPS and HPS graphs that stay at 0 are sent as []; EXP keeps its zeros."""
+
+    def setUp(self):
+        self.now = NOW.timestamp()
+        self.n = round(self.now)
+        self.chars = [Character(_v0983_row(name=n, id=n)) for n in ("a", "b")]
+        t = self.now
+        self.zeros = [[t - 40, 0.0], [t - 20, 0.0], [t, 0.0]]
+        self.some = [[t - 40, 0.0], [t - 20, 5.0], [t, 0.0]]
+
+    def test_nonzero_points(self):
+        self.assertEqual(playerlist.nonzero_points([]), [])
+        self.assertEqual(playerlist.nonzero_points([[1, 0], [2, 0]]), [])
+        self.assertEqual(playerlist.nonzero_points([[1, 0], [2, -1]]), [[1, 0], [2, -1]])
+
+    def test_player_payload(self):
+        payload = playerlist.build_player_payload(
+            "town1", self.chars, {"a": self.zeros, "b": self.zeros},
+            multiplier=MULT, village=VILLAGE, event_text="No active event.", now=NOW,
+            dps_series={"a": self.zeros, "b": self.some}, hps_series={"a": self.zeros, "b": self.zeros},
+        )
+        self.assertEqual(payload["v"], 2)
+        rows = {r["name"]: r["series"] for r in payload["rows"]}
+        n = self.n
+        zero_exp = [[n - 40, 0], [n - 20, 0], [n, 0]]
+        self.assertEqual(rows["a"], {"exp": zero_exp, "dps": [], "hps": []})
+        self.assertEqual(rows["b"], {"exp": zero_exp, "dps": [[n - 40, 0], [n - 20, 5], [n, 0]], "hps": []})
+
+    def test_history_payload(self):
+        h = playerlist.build_history_payload(
+            self.chars, {"b": self.zeros}, {"a": self.zeros, "b": self.some}, {"a": self.zeros},
+            range_s=3600, step=24, now=NOW)
+        n = self.n
+        self.assertEqual(h["rows"], {
+            "b": {"exp": [[n - 40, 0], [n - 20, 0], [n, 0]], "dps": [[n - 40, 0], [n - 20, 5], [n, 0]], "hps": []},
+        }, "a has only zero DPS and HPS: no graphs, no row")
+
+
 if __name__ == "__main__":
     unittest.main()

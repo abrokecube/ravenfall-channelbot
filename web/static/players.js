@@ -1,7 +1,7 @@
 // The live player list (/p/<town>). The server renders the table with the
 // default columns; this script adds sorting (click a header, shift-click for
 // another key), filters, grouping, the column menu, pins (kept in this
-// browser only) and the updates the bot sends every 15 seconds.
+// browser only) and the updates the bot sends every 10 seconds.
 (function () {
     "use strict";
 
@@ -102,20 +102,101 @@
         return p;
     }
 
-    var payload = withSkills(init.payload || null);
+    // What the site sends (see web/playerdelta.py). This page reads the slim
+    // format (`PROTO`): payloads without what the page works out itself, and
+    // deltas of only what changed. Graphs may come packed on a grid.
+    var PROTO = 3;
+    var SERIES_KINDS = ["exp", "dps", "hps"];
+    // Row fields a delta sends as their changed keys.
+    var ROW_DICTS = { cells: true, keys: true, groups: true, group_keys: true, filters: true };
+
+    function shallow(o) {
+        var out = {};
+        if (o) {
+            Object.keys(o).forEach(function (k) { out[k] = o[k]; });
+        }
+        return out;
+    }
+
+    // A graph's [t, v] points, sent as a list or packed as {t, s, v} (null for a missing point).
+    function unpack(x) {
+        if (Array.isArray(x)) {
+            return x;
+        }
+        if (!x || typeof x.t !== "number" || typeof x.s !== "number" || !Array.isArray(x.v)) {
+            return [];
+        }
+        var out = [];
+        for (var i = 0; i < x.v.length; i++) {
+            if (x.v[i] !== null && x.v[i] !== undefined) {
+                out.push([x.t + i * x.s, x.v[i]]);
+            }
+        }
+        return out;
+    }
+
+    function unpackSeries(series) {
+        var out = {};
+        SERIES_KINDS.forEach(function (k) { out[k] = unpack((series || {})[k]); });
+        return out;
+    }
+
+    // A whole payload as sent, with its graphs as points.
+    function decodePayload(p) {
+        if (!p || !Array.isArray(p.rows)) {
+            return p;
+        }
+        var out = shallow(p);
+        out.rows = p.rows.map(function (r) {
+            var row = shallow(r);
+            row.series = unpackSeries(r.series);
+            return row;
+        });
+        return out;
+    }
+
+    // The payload the page shows, from the one as sent: each row with its sort
+    // keys back (the slim format leaves out the ones the page can work out:
+    // see `slim`) and the skill columns.
+    function expand(w) {
+        if (!w) {
+            return null;
+        }
+        var p = shallow(w);
+        var meta = w.slim || null;
+        p.rows = (w.rows || []).map(function (r) {
+            var row = shallow(r);
+            row.cells = shallow(r.cells);
+            row.keys = shallow(r.keys);
+            if (meta) {
+                var name = lower(r.name);
+                (meta.ties || []).forEach(function (id) {
+                    if (Array.isArray(row.keys[id])) {
+                        row.keys[id] = row.keys[id].concat([name]);
+                    }
+                });
+                (meta.names || []).forEach(function (id) { row.keys[id] = name; });
+                var alias = meta.alias || {};
+                Object.keys(alias).forEach(function (a) { row.keys[a] = row.keys[alias[a]]; });
+            }
+            return row;
+        });
+        return withSkills(p);
+    }
+
+    // The payload as sent (`wire`) and as shown. A delta applies to the first.
+    var wire = decodePayload(init.payload || null);
+    var payload = expand(wire);
     var receivedAt = Date.now() - (init.age || 0) * 1000;
     var state = init.state || { state: "waiting", reason: "" };
-    var pending = null;
     // The graphs over the chosen range, when it isn't the payload's 10 minutes.
     var history = null;
     // The last range's history, for a partial graph while the new one loads.
     var lastHistory = null;
-    var historyPending = false;
-    // The newest payload with every delta applied (shown or waiting in `pending`),
-    // and the numbers of the last payload and history: a delta names the one
-    // it follows, and one that doesn't follow ours means we missed one.
-    var latest = payload;
-    var lastSeq = null;
+    // The numbers of the last payload and history: a delta names the one it
+    // follows, and one that doesn't follow ours means we missed one. The page's
+    // own payload has one too, so connecting doesn't send it again.
+    var lastSeq = typeof init.seq === "number" && wire ? init.seq : null;
     var lastHistorySeq = null;
     var sock = null;
     // The socket's state: "connecting", "open", "reconnecting" or "failed"
@@ -125,6 +206,12 @@
     var paused = false;
     var hiddenTimer = null;
     var pointerInTable = false;
+    // A live update that moves rows waits while the pointer is over the table
+    // (so the row under it stays put), for up to STRUCT_HOLD_MS; values and
+    // graphs change in place meanwhile.
+    var STRUCT_HOLD_MS = 30000;
+    var structPending = false;
+    var structSince = 0;
 
     // Storage (may be blocked: everything still works for this visit)
 
@@ -393,7 +480,7 @@
             pins.push(n);
         }
         save(PINS_KEY, pins);
-        render();
+        render(true);
     }
 
     function plural(n, one, many) {
@@ -458,68 +545,80 @@
             view.sorts = [{ id: id, desc: false }];
         }
         syncUrl();
-        render();
+        render(true);
     }
 
-    function headerCell(col) {
-        var th = el("th", (col.right ? "pl-r" : "") + (col.id === "name" ? " pl-name" : ""));
+    // A header cell's label, title and sort state.
+    function headText(col) {
         var at = sortIndex(col.id);
         var label = col.label;
+        var r = graphRange();
         if (GRAPHS[col.id]) {
-            label = label.replace("10min", rangeOf(graphRange().seconds).key);
+            label = label.replace("10min", rangeOf(r.seconds).key);
         }
+        var sort = "";
         if (at >= 0) {
-            th.setAttribute("aria-sort", view.sorts[at].desc ? "descending" : "ascending");
+            sort = view.sorts[at].desc ? "descending" : "ascending";
             label += (view.sorts[at].desc ? " ▼" : " ▲") + (view.sorts.length > 1 ? String(at + 1) : "");
         }
-        var btn = el("button", "button", label);
-        btn.type = "button";
         var full = col.title || col.label;
         if (GRAPHS[col.id]) {
-            full += ", last " + rangeOf(graphRange().seconds).label;
-            if (graphRange().loading) {
+            full += ", last " + rangeOf(r.seconds).label;
+            if (r.loading) {
                 full += " (loading; partial until then)";
             }
         }
         full += "\nClick to sort; shift-click to add a secondary sort";
         if (col.id !== "name") {
-            th.setAttribute("data-col", col.id);
             full += "; drag to move";
         }
-        btn.title = full;
+        return { label: label, title: full, sort: sort };
+    }
+
+    function headerCell(col, heads) {
+        var th = el("th", (col.right ? "pl-r" : "") + (col.id === "name" ? " pl-name" : ""));
+        var text = headText(col);
+        if (text.sort) {
+            th.setAttribute("aria-sort", text.sort);
+        }
+        var btn = el("button", "button", text.label);
+        btn.type = "button";
+        if (col.id !== "name") {
+            th.setAttribute("data-col", col.id);
+        }
+        btn.title = text.title;
         btn.addEventListener("click", function (e) { onSortClick(col.id, e.shiftKey); });
         th.appendChild(btn);
+        heads[col.id] = { th: th, btn: btn };
         return th;
     }
 
-    function dataRow(row, cols, extraClass) {
-        var tr = el("tr", extraClass || "");
-        tr.setAttribute("data-name", lower(row.name));
-        var a = el("td", "pl-a", row.action || "");
-        if (row.notes) {
-            a.title = row.notes;
-        }
-        tr.appendChild(a);
-        tr.appendChild(pinCell(row.name));
-        var cells = row.cells || {};
+    // The header in place: the graphs' titles change as their history loads.
+    function updateHeads(cols) {
         cols.forEach(function (col) {
-            var text = cells[col.id] || "";
-            var graph = GRAPHS[col.id];
-            var td;
-            if (graph) {
-                td = el("td", "pl-graph");
-                td.appendChild(sparkline(graphData(row, graph), graph));
-            } else {
-                td = el("td", (col.right ? "pl-r" : "") + (col.id === "name" ? " pl-name" : ""), text);
+            var h = dom.heads[col.id];
+            if (!h) {
+                return;
             }
-            td.setAttribute("data-col", col.id);
-            tr.appendChild(td);
+            var text = headText(col);
+            if (h.btn.textContent !== text.label) {
+                h.btn.textContent = text.label;
+            }
+            if (h.btn.title !== text.title) {
+                h.btn.title = text.title;
+            }
+            if ((h.th.getAttribute("aria-sort") || "") !== text.sort) {
+                if (text.sort) {
+                    h.th.setAttribute("aria-sort", text.sort);
+                } else {
+                    h.th.removeAttribute("aria-sort");
+                }
+            }
         });
-        return tr;
     }
 
-    // The graph columns, drawn as SVG (the payload's cell text is the paste's
-    // braille, for the page without JavaScript).
+    // The graph columns, drawn as SVG (the payload without JavaScript has the
+    // paste's braille; the slim payload this script gets leaves it out).
     var GRAPHS = {
         graph: { series: "exp", unit: "exp/h", kind: "exp" },
         dpsgraph: { series: "dps", unit: "DPS", kind: "dps" },
@@ -528,18 +627,23 @@
     // Points further apart than this (or 2.5 steps) are a gap, not a line.
     var GRAPH_MAX_GAP = 45;
 
-    // The range the graphs show now: always the chosen one. Until its history
-    // is here (`loading`), they show what we have: the previous range's
-    // history, if any, and the payload's 10 minutes.
+    // The range the graphs show now: always the chosen one, over `base` (its
+    // history; none for the payload's 10 minutes). Until that range's history is
+    // here and current (`loading`), `base` is what we have: its stale history
+    // or the previous range's, if any.
     function graphRange() {
         if (view.range === DEFAULT_RANGE) {
-            return { seconds: DEFAULT_RANGE, gap: GRAPH_MAX_GAP };
+            return { seconds: DEFAULT_RANGE, gap: GRAPH_MAX_GAP, base: null };
         }
-        if (history && history.range === view.range) {
-            return { seconds: history.range, gap: Math.max(GRAPH_MAX_GAP, 2.5 * (history.step || 0)) };
-        }
-        var step = lastHistory ? lastHistory.step || 0 : 0;
-        return { seconds: view.range, gap: Math.max(GRAPH_MAX_GAP, 2.5 * step), loading: true };
+        var have = history && history.range === view.range ? history : null;
+        var base = have || lastHistory;
+        var step = base ? base.step || 0 : 0;
+        return {
+            seconds: view.range,
+            gap: Math.max(GRAPH_MAX_GAP, 2.5 * step),
+            base: base,
+            loading: !have || !!have.stale,
+        };
     }
 
     // Points as seconds before `at` (version 2 has unix times).
@@ -550,36 +654,46 @@
         return points.map(function (p) { return [p[0] - at, p[1]]; });
     }
 
-    function graphData(row, graph) {
-        var r = graphRange();
+    // A row's graph over the range `r`, as seconds before the graph's right edge.
+    // A longer range is its history with the payload's newer points after it,
+    // so it moves on with every update between the history's refreshes.
+    function graphData(row, graph, r) {
+        var live = (row.series || {})[graph.series] || [];
+        var at = payload ? serverTime(payload.at) : 0;
+        var out = { seconds: r.seconds, gap: r.gap };
+        if (r.seconds === DEFAULT_RANGE) {
+            out.points = relativeTo(payload, live, at);
+            return out;
+        }
+        var base = r.base;
+        var old = base ? ((base.rows || {})[row.name] || {})[graph.series] || [] : [];
+        if (!payload || !(payload.v >= 2) || (base && !(base.v >= 2))) {
+            // Seconds before each one's own time: nothing to join.
+            out.points = r.loading || !base ? relativeTo(payload, live, at)
+                : relativeTo(base, old, serverTime(base.at));
+            return out;
+        }
         var points;
-        var source;
         if (r.loading) {
-            points = (row.series || {})[graph.series] || [];
-            if (payload && payload.v >= 2) {
-                var at = serverTime(payload.at);
-                var old = lastHistory && lastHistory.v >= 2
-                    ? ((lastHistory.rows || {})[row.name] || {})[graph.series] || []
-                    : [];
-                // The older history up to where the payload's points start.
-                var cut = points.length ? points[0][0] : Infinity;
-                var minT = -r.seconds - r.gap;
-                points = old.filter(function (p) { return p[0] < cut; }).concat(points)
-                    .map(function (p) { return [p[0] - at, p[1]]; })
-                    .filter(function (p) { return p[0] >= minT; });
-            }
-            return { points: points, seconds: r.seconds, gap: r.gap };
-        }
-        if (r.seconds !== DEFAULT_RANGE) {
-            source = history;
-            points = ((history.rows || {})[row.name] || {})[graph.series] || [];
+            // The older graph up to where the payload's points start.
+            var cut = live.length ? live[0][0] : Infinity;
+            points = old.filter(function (p) { return p[0] < cut; }).concat(live);
         } else {
-            source = payload;
-            points = (row.series || {})[graph.series] || [];
+            var last = old.length ? old[old.length - 1][0] : -Infinity;
+            points = live.length && live[live.length - 1][0] > last
+                ? old.concat(live.filter(function (p) { return p[0] > last; }))
+                : old;
         }
-        // The graph wants seconds before the source's time.
-        points = relativeTo(source, points, source ? serverTime(source.at) : 0);
-        return { points: points, seconds: r.seconds, gap: r.gap };
+        var edge = Math.max(at, base ? serverTime(base.at) : -Infinity);
+        var minT = -r.seconds - r.gap;
+        out.points = [];
+        points.forEach(function (p) {
+            var t = p[0] - edge;
+            if (t >= minT) {
+                out.points.push([t, p[1]]);
+            }
+        });
+        return out;
     }
 
     // A payload's `at` (Python's isoformat, maybe with microseconds) in unix seconds.
@@ -590,85 +704,147 @@
 
     // Deltas (see web/playerdelta.py): each changed graph comes as
     // [cut, points]: drop ours from `cut` on (all when null) and add these.
-    var SERIES_KINDS = ["exp", "dps", "hps"];
-
     function mergeSeries(old, change, minT) {
         var points = old || [];
         if (change) {
             var cut = change[0];
-            points = (cut === null ? [] : points.filter(function (p) { return p[0] < cut; })).concat(change[1]);
+            points = (cut === null ? [] : points.filter(function (p) { return p[0] < cut; }))
+                .concat(unpack(change[1]));
         }
         return points.filter(function (p) { return p[0] >= minT; });
     }
 
+    // A slim delta: changed fields of changed rows, `order` when the players
+    // changed, and the big fields that didn't change named in `same`.
+    function applyDelta(w, d) {
+        var before = {};
+        (w.rows || []).forEach(function (r) { before[r.name] = r; });
+        var patches = d.rows || {};
+        var names = Array.isArray(d.order) ? d.order : (w.rows || []).map(function (r) { return r.name; });
+        // The window the bot fills (web/playerdelta.py's live_window_start).
+        var minT = Math.floor(serverTime(d.at)) - DEFAULT_RANGE - 30;
+        var rows = names.map(function (name) {
+            var prev = before[name];
+            var patch = patches[name];
+            var row = prev ? shallow(prev) : { name: name };
+            if (patch) {
+                Object.keys(patch).forEach(function (k) {
+                    var v = patch[k];
+                    if (k === "series_delta") {
+                        return;
+                    }
+                    if (prev && ROW_DICTS[k] && v && typeof v === "object" && !Array.isArray(v)) {
+                        var merged = shallow(prev[k]);
+                        Object.keys(v).forEach(function (kk) { merged[kk] = v[kk]; });
+                        row[k] = merged;
+                    } else if (prev && k === "skills" && v && typeof v === "object" && !Array.isArray(v)) {
+                        var list = (prev.skills || []).slice();
+                        Object.keys(v).forEach(function (i) { list[Number(i)] = v[i]; });
+                        row.skills = list;
+                    } else {
+                        row[k] = v;
+                    }
+                });
+            }
+            var had = prev ? prev.series || {} : {};
+            var changes = (patch && patch.series_delta) || {};
+            row.series = {};
+            SERIES_KINDS.forEach(function (k) { row.series[k] = mergeSeries(had[k], changes[k], minT); });
+            return row;
+        });
+        var out = {};
+        Object.keys(d).forEach(function (k) {
+            if (k !== "rows" && k !== "order" && k !== "same") {
+                out[k] = d[k];
+            }
+        });
+        (d.same || []).forEach(function (k) {
+            if (k in w) {
+                out[k] = w[k];
+            }
+        });
+        out.rows = rows;
+        return out;
+    }
+
+    // A delta in the older format: every row whole but its graphs.
     function mergePayload(old, d) {
         var before = {};
         (old.rows || []).forEach(function (r) { before[r.name] = r.series || {}; });
-        // The window the bot fills (web/playerdelta.py's live_window_start).
         var minT = Math.floor(serverTime(d.at)) - DEFAULT_RANGE - 30;
-        var rows = (d.rows || []).map(function (r) {
+        var merged = shallow(d);
+        merged.rows = (d.rows || []).map(function (r) {
             var had = before[r.name] || {};
             var changes = r.series_delta || {};
-            var row = {};
-            Object.keys(r).forEach(function (k) {
-                if (k !== "series_delta") {
-                    row[k] = r[k];
-                }
-            });
+            var row = shallow(r);
+            delete row.series_delta;
             row.series = {};
-            SERIES_KINDS.forEach(function (k) {
-                row.series[k] = mergeSeries(had[k], changes[k], minT);
-            });
+            SERIES_KINDS.forEach(function (k) { row.series[k] = mergeSeries(had[k], changes[k], minT); });
             return row;
         });
-        var merged = {};
-        Object.keys(d).forEach(function (k) { merged[k] = d[k]; });
-        merged.rows = rows;
         return merged;
     }
 
+    // A whole history as sent, with its graphs as points.
+    function decodeHistory(h) {
+        if (!h || !h.rows || typeof h.rows !== "object") {
+            return h;
+        }
+        var out = shallow(h);
+        out.rows = {};
+        Object.keys(h.rows).forEach(function (name) { out.rows[name] = unpackSeries(h.rows[name]); });
+        return out;
+    }
+
+    // A history delta: the slim one lists only the players whose graphs changed
+    // and the ones `gone`; the older one lists every player.
     function mergeHistory(old, d) {
         var minT = Math.floor(serverTime(d.at)) - d.range - Math.max(30, d.step || 0);
+        var changed = d.rows || {};
+        var names;
+        if (Array.isArray(d.gone)) {
+            var gone = {};
+            d.gone.forEach(function (n) { gone[n] = true; });
+            names = Object.keys(old.rows || {}).filter(function (n) { return !gone[n]; });
+            Object.keys(changed).forEach(function (n) {
+                if (!(old.rows || {}).hasOwnProperty(n)) {
+                    names.push(n);
+                }
+            });
+        } else {
+            names = Object.keys(changed);
+        }
         var rows = {};
-        Object.keys(d.rows || {}).forEach(function (name) {
+        names.forEach(function (name) {
             var had = (old.rows || {})[name] || {};
-            var changes = d.rows[name] || {};
+            var changes = changed[name] || {};
             rows[name] = {};
             SERIES_KINDS.forEach(function (k) {
                 rows[name][k] = mergeSeries(had[k], changes[k], minT);
             });
         });
-        var merged = {};
-        Object.keys(d).forEach(function (k) { merged[k] = d[k]; });
+        var merged = shallow(d);
+        delete merged.gone;
         merged.rows = rows;
         return merged;
     }
+
     var VIEW_W = 600;
     var VIEW_H = 100;
+    var numberFormat = window.Intl ? new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 }) : null;
 
     function formatNumber(v) {
-        return Math.round(v).toLocaleString("en-US");
+        return numberFormat ? numberFormat.format(Math.round(v)) : String(Math.round(v));
     }
 
-    function sparkline(data, graph) {
-        var points = data.points;
-        var seconds = data.seconds;
+    // An empty graph; `drawSpark` draws in it.
+    function sparkline(graph) {
         var svg = document.createElementNS(SVG_NS, "svg");
         svg.setAttribute("viewBox", "0 0 " + VIEW_W + " " + VIEW_H);
         svg.setAttribute("preserveAspectRatio", "none");
         svg.setAttribute("class", "pl-spark pl-spark-" + graph.kind);
         svg.setAttribute("role", "img");
-        var peak = 0;
-        points.forEach(function (p) { peak = Math.max(peak, p[1]); });
-        var latest = points.length ? points[points.length - 1][1] : 0;
-        var label = points.length
-            ? "Now " + formatNumber(latest) + " " + graph.unit + ", peak " + formatNumber(peak)
-                + " (" + rangeOf(seconds).label + ")"
-            : "No data";
-        svg.setAttribute("aria-label", label);
-        var title = document.createElementNS(SVG_NS, "title");
-        title.textContent = label;
-        svg.appendChild(title);
+        svg.appendChild(document.createElementNS(SVG_NS, "title"));
         var base = document.createElementNS(SVG_NS, "line");
         base.setAttribute("class", "pl-spark-base");
         base.setAttribute("x1", "0");
@@ -676,46 +852,78 @@
         base.setAttribute("y1", String(VIEW_H - 1));
         base.setAttribute("y2", String(VIEW_H - 1));
         svg.appendChild(base);
-        if (!points.length || peak <= 0) {
-            return svg;
+        return svg;
+    }
+
+    // Draws `data` in a graph from `sparkline`, touching it only where it
+    // changed: its title and label, and an area and line per run of points.
+    function drawSpark(svg, data, graph) {
+        var points = data.points;
+        var seconds = data.seconds;
+        var peak = 0;
+        points.forEach(function (p) { peak = Math.max(peak, p[1]); });
+        var latest = points.length ? points[points.length - 1][1] : 0;
+        var label = points.length
+            ? "Now " + formatNumber(latest) + " " + graph.unit + ", peak " + formatNumber(peak)
+                + " (" + rangeOf(seconds).label + ")"
+            : "No data";
+        var lines = [];
+        if (points.length && peak > 0) {
+            var scale = Math.max(peak, 1);
+            var x = function (p) {
+                return Math.max(0, Math.min(VIEW_W, (p[0] + seconds) / seconds * VIEW_W));
+            };
+            var y = function (p) {
+                return VIEW_H - 2 - (Math.max(0, p[1]) / scale) * (VIEW_H - 8);
+            };
+            // Runs of points without gaps.
+            var run = [];
+            points.forEach(function (p, i) {
+                if (i && p[0] - points[i - 1][0] > data.gap) {
+                    lines.push(run);
+                    run = [];
+                }
+                run.push(p);
+            });
+            lines.push(run);
+            lines = lines.map(function (r) {
+                if (r.length === 1) {
+                    // A lone point: a short tick so it shows.
+                    var px = x(r[0]);
+                    var py = y(r[0]).toFixed(1);
+                    return [(px - 3).toFixed(1) + "," + py, (px + 3).toFixed(1) + "," + py];
+                }
+                return r.map(function (p) { return x(p).toFixed(1) + "," + y(p).toFixed(1); });
+            });
         }
-        var scale = Math.max(peak, 1);
-        function x(p) {
-            return Math.max(0, Math.min(VIEW_W, (p[0] + seconds) / seconds * VIEW_W));
+        var sig = label + "\n" + lines.map(function (l) { return l.join(" "); }).join("\n");
+        if (svg.plSig === sig) {
+            return;
         }
-        function y(p) {
-            return VIEW_H - 2 - (Math.max(0, p[1]) / scale) * (VIEW_H - 8);
-        }
-        // Runs of points without gaps.
-        var runs = [];
-        var run = [];
-        points.forEach(function (p, i) {
-            if (i && p[0] - points[i - 1][0] > data.gap) {
-                runs.push(run);
-                run = [];
-            }
-            run.push(p);
-        });
-        runs.push(run);
-        runs.forEach(function (r) {
-            var line = r.map(function (p) { return x(p).toFixed(1) + "," + y(p).toFixed(1); });
-            if (r.length === 1) {
-                // A lone point: a short tick so it shows.
-                var px = x(r[0]);
-                line = [(px - 3).toFixed(1) + "," + y(r[0]).toFixed(1), (px + 3).toFixed(1) + "," + y(r[0]).toFixed(1)];
+        svg.plSig = sig;
+        svg.setAttribute("aria-label", label);
+        svg.firstChild.textContent = label;
+        // After the title and the base line: an area and a line per run.
+        var kids = svg.childNodes;
+        lines.forEach(function (line, i) {
+            var area = kids[2 + 2 * i];
+            var stroke = kids[3 + 2 * i];
+            if (!area) {
+                area = document.createElementNS(SVG_NS, "polygon");
+                area.setAttribute("class", "pl-spark-area");
+                svg.appendChild(area);
+                stroke = document.createElementNS(SVG_NS, "polyline");
+                stroke.setAttribute("class", "pl-spark-line");
+                svg.appendChild(stroke);
             }
             var first = line[0].split(",")[0];
             var last = line[line.length - 1].split(",")[0];
-            var area = document.createElementNS(SVG_NS, "polygon");
-            area.setAttribute("class", "pl-spark-area");
             area.setAttribute("points", first + "," + VIEW_H + " " + line.join(" ") + " " + last + "," + VIEW_H);
-            svg.appendChild(area);
-            var stroke = document.createElementNS(SVG_NS, "polyline");
-            stroke.setAttribute("class", "pl-spark-line");
             stroke.setAttribute("points", line.join(" "));
-            svg.appendChild(stroke);
         });
-        return svg;
+        while (kids.length > 2 + 2 * lines.length) {
+            svg.removeChild(svg.lastChild);
+        }
     }
 
     // A flat pushpin in the text color (the shape of Lucide's "pin", ISC license).
@@ -752,102 +960,242 @@
         return td;
     }
 
-    function goneRow(name, cols) {
-        var tr = el("tr", "pl-pinned pl-gone");
-        tr.appendChild(el("td", "pl-a"));
-        tr.appendChild(pinCell(name));
-        cols.forEach(function (col, i) {
-            var text = i === 0 ? name : i === 1 ? "not in town" : "";
-            tr.appendChild(el("td", col.id === "name" ? "pl-name" : "", text));
-        });
-        return tr;
-    }
-
-    function groupRow(text, span) {
-        var tr = el("tr", "pl-group");
-        var td = el("td", "", text);
-        td.colSpan = span;
-        tr.appendChild(td);
-        return tr;
-    }
-
-    // The A, pin and USER NAME columns stay put in a table of their own beside
-    // the one that scrolls sideways. (A sticky column shook while scrolling.)
+    // The table. The A, pin and USER NAME columns are a table of their own
+    // beside the one that scrolls sideways (a sticky column shook while
+    // scrolling), and the header row of each is in a strip that sticks to the
+    // top of the window (sticky cells can't: the scrolling box would hold them).
+    // `dom` keeps what a live update changes in place: each player's row
+    // (`rows`, by lowercased name), the header cells, and `struct`, what the
+    // table was built for (columns, groups, and which rows in what order).
     var FIXED_CELLS = 3;
+    var dom = null;
     var scrollEl = null;
+    var headScrollEl = null;
     var hoverIndex = null;
+    var hoverName = null;
 
-    function splitTable(table) {
-        var fixedTable = el("table", "pl-table pl-fixed-table");
-        var index = 0;
-        Array.prototype.forEach.call(table.children, function (section) {
-            var part = el(section.tagName.toLowerCase(), section.className);
-            Array.prototype.slice.call(section.rows).forEach(function (tr) {
-                var ftr = el("tr", tr.className);
-                if (tr.classList.contains("pl-group")) {
-                    // The label sits on the fixed side and runs across the other.
-                    var cell = tr.cells[0];
-                    var label = el("td");
-                    label.colSpan = FIXED_CELLS;
-                    label.appendChild(el("div", "pl-group-label", cell.textContent));
-                    ftr.appendChild(label);
-                    cell.textContent = "";
-                    cell.colSpan = Math.max(1, cell.colSpan - FIXED_CELLS);
-                } else {
-                    for (var k = 0; k < FIXED_CELLS && tr.cells.length; k++) {
-                        ftr.appendChild(tr.cells[0]);
-                    }
-                    if (!tr.cells.length) {
-                        tr.appendChild(el(section.tagName === "THEAD" ? "th" : "td"));
-                    }
-                    if (section.tagName !== "THEAD") {
-                        ftr.setAttribute("data-i", String(index));
-                        tr.setAttribute("data-i", String(index));
-                        index++;
-                    }
-                }
-                part.appendChild(ftr);
-            });
-            fixedTable.appendChild(part);
+    // What the table shows apart from the values: when it's the same, an update
+    // changes the cells in place.
+    function structureKey(lay, cols) {
+        var parts = [cols.map(function (c) { return c.id; }).join(","), view.group];
+        parts.push(lay.pinned.map(function (p) { return p.name + (p.row ? "" : "!"); }).join(","));
+        lay.groups.forEach(function (g) {
+            parts.push(g.name + ":" + g.rows.map(function (r) { return lower(r.name); }).join(","));
         });
+        return parts.join("|");
+    }
+
+    // Each shown row's data, in the table's order.
+    function eachShown(lay, fn) {
+        lay.pinned.forEach(function (pin) {
+            if (pin.row) {
+                fn(pin.row);
+            }
+        });
+        lay.groups.forEach(function (g) { g.rows.forEach(fn); });
+    }
+
+    function buildTable(lay, cols, key) {
+        var left = scrollEl ? scrollEl.scrollLeft : 0;
+        var r = graphRange();
+        var d = { struct: key, rows: {}, heads: {}, widths: {} };
+        var index = 0;
+        var fixedTable = el("table", "pl-table pl-fixed-table");
+        var table = el("table", "pl-table");
+        table.id = "pl-table";
+
+        function pair(tag, className) {
+            var f = el(tag, className || "");
+            var s = el(tag, className || "");
+            fixedTable.appendChild(f);
+            table.appendChild(s);
+            return [f, s];
+        }
+
+        // Adds a row to each table; `cells(i)` makes the i-th cell (A, pin, then cols).
+        function addRow(bodies, className, name, cells) {
+            var f = el("tr", className || "");
+            var s = el("tr", className || "");
+            var i = String(index++);
+            f.setAttribute("data-i", i);
+            s.setAttribute("data-i", i);
+            f.setAttribute("data-name", name);
+            s.setAttribute("data-name", name);
+            for (var k = 0; k < cols.length + 2; k++) {
+                (k < FIXED_CELLS ? f : s).appendChild(cells(k));
+            }
+            if (cols.length + 2 <= FIXED_CELLS) {
+                s.appendChild(el("td"));
+            }
+            bodies[0].appendChild(f);
+            bodies[1].appendChild(s);
+            return { f: f, s: s, i: i };
+        }
+
+        function dataRow(bodies, row, className) {
+            var rec = { cells: {}, graphs: {}, a: null };
+            var cellsOf = row.cells || {};
+            var made = addRow(bodies, className, lower(row.name), function (k) {
+                if (k === 0) {
+                    rec.a = el("td", "pl-a", row.action || "");
+                    if (row.notes) {
+                        rec.a.title = row.notes;
+                    }
+                    return rec.a;
+                }
+                if (k === 1) {
+                    return pinCell(row.name);
+                }
+                var col = cols[k - 2];
+                var graph = GRAPHS[col.id];
+                var td;
+                if (graph) {
+                    td = el("td", "pl-graph");
+                    var svg = sparkline(graph);
+                    drawSpark(svg, graphData(row, graph, r), graph);
+                    td.appendChild(svg);
+                    rec.graphs[col.id] = svg;
+                } else {
+                    var text = cellsOf[col.id] || "";
+                    td = el("td", (col.right ? "pl-r" : "") + (col.id === "name" ? " pl-name" : ""), text);
+                    rec.cells[col.id] = td;
+                    d.widths[col.id] = Math.max(d.widths[col.id] || 0, text.length);
+                }
+                td.setAttribute("data-col", col.id);
+                return td;
+            });
+            rec.f = made.f;
+            rec.s = made.s;
+            rec.i = made.i;
+            d.rows[lower(row.name)] = rec;
+        }
+
+        function goneRow(bodies, name) {
+            addRow(bodies, "pl-pinned pl-gone", name, function (k) {
+                if (k === 0) {
+                    return el("td", "pl-a");
+                }
+                if (k === 1) {
+                    return pinCell(name);
+                }
+                var i = k - 2;
+                return el("td", cols[i].id === "name" ? "pl-name" : "", i === 0 ? name : i === 1 ? "not in town" : "");
+            });
+        }
+
+        var heads = pair("thead");
+        var hf = el("tr");
+        var hs = el("tr");
+        var a = el("th", "pl-a", "A");
+        a.title = "x: not earning EXP, *: should sail, -: skill maxed";
+        hf.appendChild(a);
+        var p = el("th", "pl-pin");
+        p.title = "Pinned players stay at the top (saved in this browser only)";
+        hf.appendChild(p);
+        cols.forEach(function (col, k) {
+            (k + 2 < FIXED_CELLS ? hf : hs).appendChild(headerCell(col, d.heads));
+        });
+        if (cols.length + 2 <= FIXED_CELLS) {
+            hs.appendChild(el("th"));
+        }
+        heads[0].appendChild(hf);
+        heads[1].appendChild(hs);
+
+        if (lay.pinned.length) {
+            var pinBodies = pair("tbody", "pl-pins");
+            lay.pinned.forEach(function (pin) {
+                if (pin.row) {
+                    dataRow(pinBodies, pin.row, "pl-pinned");
+                } else {
+                    goneRow(pinBodies, pin.name);
+                }
+            });
+        }
+        lay.groups.forEach(function (g) {
+            var bodies = pair("tbody");
+            if (g.name) {
+                // The label sits on the fixed side and runs across the other.
+                var f = el("tr", "pl-group");
+                var label = el("td");
+                label.colSpan = FIXED_CELLS;
+                label.appendChild(el("div", "pl-group-label", g.name + " (" + g.rows.length + ")"));
+                f.appendChild(label);
+                var s = el("tr", "pl-group");
+                var rest = el("td");
+                rest.colSpan = Math.max(1, cols.length + 2 - FIXED_CELLS);
+                s.appendChild(rest);
+                bodies[0].appendChild(f);
+                bodies[1].appendChild(s);
+            }
+            g.rows.forEach(function (row) { dataRow(bodies, row); });
+        });
+
+        // Mounted once; then one pass reads every size, and one writes them.
         var fixed = el("div", "pl-fixed");
         fixed.appendChild(fixedTable);
         var scroll = el("div", "pl-scroll");
         scroll.appendChild(table);
-        return { fixed: fixed, scroll: scroll };
-    }
+        var fixedHead = el("div", "pl-fixed");
+        var scrollHead = el("div", "pl-scroll-head");
+        var bar = el("div", "pl-headbar");
+        bar.appendChild(fixedHead);
+        bar.appendChild(scrollHead);
+        var rows = el("div", "pl-rows");
+        rows.appendChild(fixed);
+        rows.appendChild(scroll);
+        wrapEl.textContent = "";
+        wrapEl.classList.add("pl-split");
+        wrapEl.appendChild(bar);
+        wrapEl.appendChild(rows);
 
-    // Both halves of each row the same height: read them all, then set them.
-    function syncHeights(fixedTable, table) {
-        if (!fixedTable || !table) {
-            return;
-        }
-        var a = fixedTable.rows;
-        var b = table.rows;
-        var n = Math.min(a.length, b.length);
-        var i;
-        for (i = 0; i < n; i++) {
-            a[i].style.height = "";
-            b[i].style.height = "";
-        }
+        var fr = fixedTable.rows;
+        var sr = table.rows;
+        var n = Math.min(fr.length, sr.length);
         var heights = [];
-        for (i = 0; i < n; i++) {
-            heights.push(Math.max(a[i].getBoundingClientRect().height, b[i].getBoundingClientRect().height));
+        for (var i = 0; i < n; i++) {
+            heights.push(Math.max(fr[i].getBoundingClientRect().height, sr[i].getBoundingClientRect().height));
         }
+        var widthsOf = function (t) {
+            return Array.prototype.map.call(t.tHead.rows[0].cells, function (c) {
+                return c.getBoundingClientRect().width;
+            });
+        };
+        var fixedWidths = widthsOf(fixedTable);
+        var scrollWidths = widthsOf(table);
+
         for (i = 0; i < n; i++) {
-            a[i].style.height = heights[i] + "px";
-            b[i].style.height = heights[i] + "px";
+            fr[i].style.height = heights[i] + "px";
+            sr[i].style.height = heights[i] + "px";
+        }
+        fixedHead.appendChild(detachHead(fixedTable, fixedWidths));
+        scrollHead.appendChild(detachHead(table, scrollWidths));
+
+        dom = d;
+        scrollEl = scroll;
+        headScrollEl = scrollHead;
+        if (left) {
+            scroll.scrollLeft = left;
+            scrollHead.scrollLeft = scroll.scrollLeft;
+        }
+        scroll.addEventListener("scroll", function () {
+            scrollHead.scrollLeft = scroll.scrollLeft;
+        }, { passive: true });
+        // The strip doesn't scroll by itself; sideways wheels on it scroll the table.
+        scrollHead.addEventListener("wheel", function (e) {
+            if (e.deltaX) {
+                scroll.scrollLeft += e.deltaX;
+            }
+        }, { passive: true });
+        hoverIndex = null;
+        var hovered = hoverName && d.rows[hoverName];
+        if (hovered) {
+            setHover(hovered.i, hoverName);
         }
     }
 
-    // The header row moves to a table of its own in a strip that sticks to the
-    // top of the window. (Sticky cells can't: the scrolling box would hold them.)
-    // Both tables keep the widths the columns had together.
-    function detachHead(table) {
-        var head = table.tHead;
-        var widths = Array.prototype.map.call(head.rows[0].cells, function (c) {
-            return c.getBoundingClientRect().width;
-        });
+    // Fixes a table's columns at `widths` (the widths they had with the header
+    // row in it) and moves the header row to a table of its own, at the same widths.
+    function detachHead(table, widths) {
         var total = widths.reduce(function (x, y) { return x + y; }, 0);
         var headTable = el("table", table.className + " pl-head-table");
         [headTable, table].forEach(function (t) {
@@ -861,11 +1209,69 @@
             t.style.tableLayout = "fixed";
             t.style.width = total + "px";
         });
-        headTable.appendChild(head);
+        headTable.appendChild(table.tHead);
         return headTable;
     }
 
-    var headScrollEl = null;
+    // A live update in place: the header's titles, each shown row's values and
+    // graphs. False when a value no longer fits its column (the table is built again).
+    function updateTable(lay, cols) {
+        updateHeads(cols);
+        var r = graphRange();
+        var fits = true;
+        eachShown(lay, function (row) {
+            var rec = dom.rows[lower(row.name)];
+            if (!rec) {
+                return;
+            }
+            var action = row.action || "";
+            if (rec.a.textContent !== action) {
+                rec.a.textContent = action;
+            }
+            var notes = row.notes || "";
+            if (rec.a.title !== notes) {
+                rec.a.title = notes;
+            }
+            var cells = row.cells || {};
+            cols.forEach(function (col) {
+                var graph = GRAPHS[col.id];
+                if (graph) {
+                    var svg = rec.graphs[col.id];
+                    if (svg) {
+                        drawSpark(svg, graphData(row, graph, r), graph);
+                    }
+                    return;
+                }
+                var td = rec.cells[col.id];
+                var text = cells[col.id] || "";
+                if (td && td.textContent !== text) {
+                    td.textContent = text;
+                    // The font is monospaced: longer than any when the widths were set is too wide.
+                    if (text.length > (dom.widths[col.id] || 0)) {
+                        fits = false;
+                    }
+                }
+            });
+        });
+        return fits;
+    }
+
+    // The row under the pointer, both halves.
+    function setHover(index, name) {
+        if (index === hoverIndex) {
+            return;
+        }
+        Array.prototype.forEach.call(wrapEl.querySelectorAll("tr.pl-hover"), function (tr) {
+            tr.classList.remove("pl-hover");
+        });
+        hoverIndex = index;
+        hoverName = index === null ? null : name || null;
+        if (index !== null) {
+            Array.prototype.forEach.call(wrapEl.querySelectorAll('tr[data-i="' + index + '"]'), function (tr) {
+                tr.classList.add("pl-hover");
+            });
+        }
+    }
 
     // The sticky header sits below the fixed top bar.
     var topBar = document.querySelector(".top-bar");
@@ -877,117 +1283,85 @@
     measureTopBar();
     window.addEventListener("resize", measureTopBar);
 
-    function layoutSplit(split) {
-        var fixedTable = split.fixed.firstChild;
-        var table = split.scroll.firstChild;
-        syncHeights(fixedTable, table);
-        var fixedHead = el("div", "pl-fixed");
-        fixedHead.appendChild(detachHead(fixedTable));
-        var scrollHead = el("div", "pl-scroll-head");
-        scrollHead.appendChild(detachHead(table));
-        var bar = el("div", "pl-headbar");
-        bar.appendChild(fixedHead);
-        bar.appendChild(scrollHead);
-        var rows = el("div", "pl-rows");
-        rows.appendChild(split.fixed);
-        rows.appendChild(split.scroll);
-        wrapEl.textContent = "";
-        wrapEl.appendChild(bar);
-        wrapEl.appendChild(rows);
-        syncHeights(fixedHead.firstChild, scrollHead.firstChild);
-        headScrollEl = scrollHead;
-        split.scroll.addEventListener("scroll", function () {
-            scrollHead.scrollLeft = split.scroll.scrollLeft;
-        }, { passive: true });
-        // The strip doesn't scroll by itself; sideways wheels on it scroll the table.
-        scrollHead.addEventListener("wheel", function (e) {
-            if (e.deltaX) {
-                split.scroll.scrollLeft += e.deltaX;
-            }
-        }, { passive: true });
-    }
-
-    function setHover(index) {
-        if (index === hoverIndex) {
-            return;
-        }
-        Array.prototype.forEach.call(wrapEl.querySelectorAll("tr.pl-hover"), function (tr) {
-            tr.classList.remove("pl-hover");
-        });
-        hoverIndex = index;
-        if (index !== null) {
-            Array.prototype.forEach.call(wrapEl.querySelectorAll('tr[data-i="' + index + '"]'), function (tr) {
-                tr.classList.add("pl-hover");
-            });
-        }
-    }
-
     wrapEl.addEventListener("mouseover", function (e) {
         var tr = e.target.closest ? e.target.closest("tr[data-i]") : null;
-        setHover(tr ? tr.getAttribute("data-i") : null);
+        setHover(tr ? tr.getAttribute("data-i") : null, tr ? tr.getAttribute("data-name") : null);
     });
     wrapEl.addEventListener("mouseleave", function () { setHover(null); });
     if (document.fonts && document.fonts.ready) {
         document.fonts.ready.then(function () {
-            if (scrollEl) {
-                render();
+            if (dom) {
+                render(true);
             }
         });
     }
 
-    function render() {
+    var headKey = null;
+    function renderHead() {
+        var h = (payload && payload.header) || {};
+        var lines = [["Global multiplier", h.multiplier], ["Boosts", h.boosts], ["Current event", h.event],
+            ["Tower", h.tower]].filter(function (pair) { return pair[1]; });
+        var key = JSON.stringify(lines);
+        if (key === headKey) {
+            return;
+        }
+        headKey = key;
+        headEl.textContent = "";
+        lines.forEach(function (pair) {
+            var line = el("div");
+            line.appendChild(el("span", "muted", pair[0] + ":"));
+            line.appendChild(document.createTextNode(" " + pair[1]));
+            headEl.appendChild(line);
+        });
+    }
+
+    // Whether a live update that moves rows waits (see STRUCT_HOLD_MS). A column
+    // drag or the columns panel holds it until they're done.
+    function holdStructure() {
+        if (colDrag !== null || (colsPanel && !colsPanel.hidden)) {
+            return true;
+        }
+        return pointerInTable && (!structPending || Date.now() - structSince < STRUCT_HOLD_MS);
+    }
+
+    // Shows the payload. `force` (the viewer changed the view) builds the table
+    // again; a live update changes it in place when its rows and columns are
+    // the same, and builds it again otherwise unless `holdStructure`.
+    function render(force) {
         renderHead();
         refreshFilterOptions();
         var cols = shownCols();
         if (!payload || !cols.length) {
             wrapEl.textContent = "";
+            dom = null;
+            scrollEl = null;
+            structPending = false;
             countEl.textContent = "";
             emptyEl.hidden = true;
             return;
         }
         var lay = layout();
-        var span = cols.length + 2;
-        var table = el("table", "pl-table");
-        table.id = "pl-table";
-        var thead = el("thead");
-        var htr = el("tr");
-        var a = el("th", "pl-a", "A");
-        a.title = "x: not earning EXP, *: should sail, -: skill maxed";
-        htr.appendChild(a);
-        var p = el("th", "pl-pin");
-        p.title = "Pinned players stay at the top (saved in this browser only)";
-        htr.appendChild(p);
-        cols.forEach(function (col) { htr.appendChild(headerCell(col)); });
-        thead.appendChild(htr);
-        table.appendChild(thead);
-
-        if (lay.pinned.length) {
-            var pinBody = el("tbody", "pl-pins");
-            lay.pinned.forEach(function (pin) {
-                pinBody.appendChild(pin.row ? dataRow(pin.row, cols, "pl-pinned") : goneRow(pin.name, cols));
-            });
-            table.appendChild(pinBody);
-        }
-        lay.groups.forEach(function (g) {
-            var body = el("tbody");
-            if (g.name) {
-                body.appendChild(groupRow(g.name + " (" + g.rows.length + ")", span));
+        var key = structureKey(lay, cols);
+        var build = force || !dom;
+        if (!build && key !== dom.struct) {
+            if (holdStructure()) {
+                if (!structPending) {
+                    structPending = true;
+                    structSince = Date.now();
+                }
+            } else {
+                build = true;
             }
-            g.rows.forEach(function (r) { body.appendChild(dataRow(r, cols)); });
-            table.appendChild(body);
-        });
-
-        var left = scrollEl ? scrollEl.scrollLeft : 0;
-        var split = splitTable(table);
-        wrapEl.textContent = "";
-        wrapEl.classList.add("pl-split");
-        wrapEl.appendChild(split.fixed);
-        wrapEl.appendChild(split.scroll);
-        layoutSplit(split);
-        scrollEl = split.scroll;
-        scrollEl.scrollLeft = left;
-        headScrollEl.scrollLeft = scrollEl.scrollLeft;
-        hoverIndex = null;
+        } else if (!build) {
+            structPending = false;
+        }
+        if (!build && !updateTable(lay, cols)) {
+            build = true;
+        }
+        if (build) {
+            structPending = false;
+            buildTable(lay, cols, key);
+        }
 
         emptyEl.hidden = lay.shown > 0 || lay.all.length === 0;
         var total = lay.all.length;
@@ -1014,7 +1388,7 @@
 
     function changed() {
         syncUrl();
-        render();
+        render(true);
     }
 
     function buildControls() {
@@ -1095,19 +1469,19 @@
         range.value = String(view.range);
         range.addEventListener("change", function () {
             view.range = Number(range.value);
+            // Ask the site for this range's graphs on the open socket first, so
+            // they're on their way while the table is drawn; the payload isn't
+            // sent again. A reconnect asks with ?range= instead.
+            lastHistorySeq = null;
+            if (sock) {
+                sock.send({ type: "range", range: view.range });
+            }
             // Kept to draw part of the new range until its history comes.
             if (history) {
                 lastHistory = history;
             }
             history = null;
-            historyPending = false;
             changed();
-            // Ask the site for this range's graphs on the open socket; the
-            // payload isn't sent again. A reconnect asks with ?range= instead.
-            lastHistorySeq = null;
-            if (sock) {
-                sock.send({ type: "range", range: view.range });
-            }
         });
         var rangeLabel = control("Graphs", range);
         rangeLabel.title = "Time range for EXP, DPS, and HPS graphs";
@@ -1178,7 +1552,7 @@
         btn.addEventListener("click", function () {
             pins = [];
             save(PINS_KEY, pins);
-            render();
+            render(true);
         });
         return btn;
     }
@@ -1220,6 +1594,11 @@
             if (view[f] && values.indexOf(view[f]) < 0) {
                 values.push(view[f]);
             }
+            var key = values.join("\u0000") + "\u0001" + view[f];
+            if (sel.plKey === key) {
+                return;
+            }
+            sel.plKey = key;
             sel.textContent = "";
             var any = el("option", "", "any");
             any.value = "";
@@ -1523,8 +1902,8 @@
             badge = "[waiting]";
             text = "Loading players…";
         }
-        if (pending) {
-            text += " Update waiting.";
+        if (structPending) {
+            text += " Row order update waiting.";
         }
         statusEl.setAttribute("data-state", s);
         statusEl.textContent = text;
@@ -1532,29 +1911,12 @@
         badgeEl.textContent = badge;
     }
 
-    function busy() {
-        return pointerInTable || colDrag !== null || (colsPanel && !colsPanel.hidden);
-    }
-
-    function apply(p, at) {
-        payload = withSkills(p);
-        receivedAt = at;
-        render();
-        showStatus();
-    }
-
+    // A row order held back while the pointer was over the table (or a column
+    // drag or the columns panel was open), now that it isn't.
     function applyPending() {
-        if (busy()) {
-            return;
-        }
-        if (pending) {
-            var next = pending;
-            pending = null;
-            historyPending = false;
-            apply(next.payload, next.at);
-        } else if (historyPending) {
-            historyPending = false;
-            render();
+        if (structPending && !holdStructure()) {
+            render(false);
+            showStatus();
         }
     }
 
@@ -1563,26 +1925,15 @@
             return;
         }
         history = h;
-        if (busy()) {
-            historyPending = true;
-            return;
-        }
-        render();
+        render(false);
     }
 
-    function receive(p, age) {
-        if (!p) {
-            return;
-        }
-        latest = p;
-        var at = Date.now() - (age || 0) * 1000;
-        if (busy()) {
-            pending = { payload: p, at: at };
-            showStatus();
-            return;
-        }
-        pending = null;
-        apply(p, at);
+    // The payload as sent changed: show it.
+    function receive(age) {
+        payload = expand(wire);
+        receivedAt = Date.now() - (age || 0) * 1000;
+        render(false);
+        showStatus();
     }
 
     function parseSeq(d) {
@@ -1592,7 +1943,13 @@
     var handlers = {
         history: function (d) {
             lastHistorySeq = parseSeq(d);
-            receiveHistory(d.payload);
+            var h = decodeHistory(d.payload);
+            if (h) {
+                // An old history (nobody watched this range for a while): shown
+                // as loading until the bot's next one comes as a delta.
+                h.stale = !!d.stale;
+            }
+            receiveHistory(h);
         },
         history_delta: function (d) {
             if (!d.payload || d.payload.range !== view.range) {
@@ -1609,19 +1966,24 @@
             receiveHistory(mergeHistory(history, d.payload));
         },
         snapshot: function (d) {
+            if (!d.payload) {
+                return;
+            }
             lastSeq = parseSeq(d);
-            receive(d.payload, d.age);
+            wire = decodePayload(d.payload);
+            receive(d.age);
         },
         delta: function (d) {
             if (lastSeq !== null && d.seq <= lastSeq) {
                 return; // Already in the whole payload we got
             }
-            if (lastSeq === null || d.base !== lastSeq || !latest || !d.payload) {
+            if (lastSeq === null || d.base !== lastSeq || !wire || !d.payload) {
                 resync();
                 return;
             }
             lastSeq = d.seq;
-            receive(mergePayload(latest, d.payload), d.age);
+            wire = Array.isArray(d.payload.rows) ? mergePayload(wire, d.payload) : applyDelta(wire, d.payload);
+            receive(d.age);
         },
         status: function (d) {
             state = d;
@@ -1635,9 +1997,17 @@
         }
         if (!sock) {
             sock = window.rfSocket({
+                // The payload we have (`seq`) isn't sent again: the site sends
+                // only what's newer, if anything.
                 url: function () {
-                    var url = main.getAttribute("data-events");
-                    return view.range !== DEFAULT_RANGE ? url + "?range=" + view.range : url;
+                    var params = ["proto=" + PROTO];
+                    if (view.range !== DEFAULT_RANGE) {
+                        params.push("range=" + view.range);
+                    }
+                    if (lastSeq !== null && wire) {
+                        params.push("seq=" + lastSeq);
+                    }
+                    return main.getAttribute("data-events") + "?" + params.join("&");
                 },
                 onMessage: function (type, d) {
                     var fn = handlers[type];
@@ -1652,8 +2022,8 @@
                 },
                 onState: function (s, info) {
                     if (s === "open") {
-                        // The first messages of a connection are whole; deltas follow from them.
-                        lastSeq = null;
+                        // A connection's first history is whole; deltas follow from it.
+                        // Its payload follows from ours (`seq` in the URL), or is whole.
                         lastHistorySeq = null;
                     }
                     conn = s;
@@ -1743,7 +2113,7 @@
     buildControls();
     dragSort(wrapEl, "th[data-col]", "x", function () { return scrollEl; });
     dragSort(colsPanel, "li[data-col]", "y", function () { return colsPanel; });
-    render();
+    render(true);
     showStatus();
     setInterval(showStatus, 1000);
     connect();

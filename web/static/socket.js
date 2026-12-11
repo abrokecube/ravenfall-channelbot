@@ -12,6 +12,10 @@
 // reconnecting won't fix (info.code, info.reason): 4404 gone, 4429 too many
 // connections. The server closes with 4000 to have the page reconnect for a
 // fresh state.
+//
+// The server pings every 25 s. A connection that hears nothing for SILENT_MS
+// (a NAT or tunnel that dropped it without closing it) is closed and opened
+// again at once, rather than after the browser gives up on it minutes later.
 (function () {
     "use strict";
 
@@ -21,6 +25,9 @@
     var MAX_DELAY_MS = 30000;
     // A connection that stays up this long resets the backoff.
     var STABLE_MS = 10000;
+    // Nearly two missed pings, checked every WATCH_MS.
+    var SILENT_MS = 45000;
+    var WATCH_MS = 5000;
 
     function socketUrl(path) {
         var scheme = window.location.protocol === "https:" ? "wss:" : "ws:";
@@ -34,6 +41,8 @@
         var attempts = 0;
         var retryTimer = null;
         var stableTimer = null;
+        var watchTimer = null;
+        var lastRecv = 0;
 
         function state(name, info) {
             if (opts.onState) {
@@ -72,6 +81,33 @@
             state("reconnecting", info);
         }
 
+        function unwatch() {
+            clearInterval(watchTimer);
+            watchTimer = null;
+        }
+
+        // Closes a connection that has gone silent and opens another now. The old
+        // socket's close event may never come, so it's let go of here.
+        function watch(sock) {
+            unwatch();
+            watchTimer = setInterval(function () {
+                if (ws !== sock || Date.now() - lastRecv <= SILENT_MS) {
+                    return;
+                }
+                unwatch();
+                ws = null;
+                clearTimeout(stableTimer);
+                try {
+                    sock.close(4000);
+                } catch (e) {
+                    // Already closing
+                }
+                if (running) {
+                    retry({ code: 1006, reason: "No answer" }, true);
+                }
+            }, WATCH_MS);
+        }
+
         function open() {
             retryTimer = null;
             if (ws || !running) {
@@ -91,12 +127,15 @@
                 }
                 clearTimeout(stableTimer);
                 stableTimer = setTimeout(function () { attempts = 0; }, STABLE_MS);
+                lastRecv = Date.now();
+                watch(sock);
                 state("open");
             };
             sock.onmessage = function (event) {
                 if (ws !== sock) {
                     return;
                 }
+                lastRecv = Date.now();
                 var message;
                 try {
                     message = JSON.parse(event.data);
@@ -120,6 +159,7 @@
                     return;
                 }
                 ws = null;
+                unwatch();
                 clearTimeout(stableTimer);
                 if (!running) {
                     return;
@@ -152,6 +192,7 @@
                 running = false;
                 clearTimeout(retryTimer);
                 clearTimeout(stableTimer);
+                unwatch();
                 retryTimer = null;
                 if (ws) {
                     var sock = ws;

@@ -1,11 +1,29 @@
-"""Graph deltas for the player page (`web/playerdelta.py`)."""
+"""What the player page's viewers are sent (`web/playerdelta.py`), and the
+hub's encoded messages (`web/players.py`'s `PlayerHub`)."""
 
 from __future__ import annotations
 
+import asyncio
+import copy
+import json
 import random
 import unittest
+from datetime import datetime, timedelta, timezone
 
-from web.playerdelta import apply_change, history_delta, payload_delta, series_change
+from web.playerdelta import (
+    apply_change,
+    history_delta,
+    legacy_history_delta,
+    legacy_payload_delta,
+    pack,
+    payload_delta,
+    series_change,
+    unpack,
+    ws_history,
+    ws_snapshot,
+)
+from web.players import HISTORY_TOPIC, TOPIC, TOWNS_TOPIC, PlayerHub, history_stale
+from web.push import PushStore
 
 
 def pts(*pairs):
@@ -57,60 +75,505 @@ class SeriesChange(unittest.TestCase):
             new = [p for p in new if p[0] >= since]
             change = series_change(old, new, since)
             self.assertEqual(apply_change(old, change, since), new, (old, new, change))
+            packed = None if change is None else [change[0], pack(change[1])]
+            self.assertEqual(apply_change(old, packed, since), new, "packed points apply the same")
+
+
+class Packing(unittest.TestCase):
+    T = 1_800_000_000
+
+    def test_a_regular_grid_packs_with_nulls_for_gaps(self):
+        T = self.T
+        points = pts((T, 1), (T + 20, 2), (T + 60, 4), (T + 80, 5))
+        self.assertEqual(pack(points), {"t": T, "s": 20, "v": [1, 2, None, 4, 5]})
+        self.assertEqual(unpack(pack(points)), points)
+
+    def test_lists_stay_lists(self):
+        T = self.T
+        self.assertEqual(pack([]), [])
+        self.assertEqual(pack(None), [])
+        self.assertEqual(pack(pts((T, 1), (T + 20, 2))), pts((T, 1), (T + 20, 2)), "too few to bother")
+        self.assertEqual(pack(pts((T, 1), (T + 0.5, 2), (T + 1, 3))), pts((T, 1), (T + 0.5, 2), (T + 1, 3)),
+                         "not whole seconds")
+        self.assertEqual(pack(pts((T, 1), (T + 40, 2), (T + 20, 3))), pts((T, 1), (T + 40, 2), (T + 20, 3)),
+                         "out of order")
+        sparse = pts((T, 1), (T + 1, 2), (T + 1000, 3))
+        self.assertEqual(pack(sparse), sparse, "mostly gaps")
+        self.assertEqual(pack(pts((T, 1), (T, 2), (T + 1, 3))), pts((T, 1), (T, 2), (T + 1, 3)), "repeated time")
+
+    def test_irregular_times_still_round_trip(self):
+        rng = random.Random(11)
+        for _ in range(300):
+            t = self.T
+            points = []
+            for _ in range(rng.randrange(0, 40)):
+                t += rng.choice([15, 15, 15, 30, 16, 14])
+                points.append([t, rng.choice([0, 1.5, 200, 3e6])])
+            self.assertEqual(unpack(pack(points)), points)
+
+    def test_packing_shrinks_a_day_of_points(self):
+        T = self.T
+        points = [[T + 576 * k, 12300 + k] for k in range(150)]
+        self.assertLess(len(json.dumps(pack(points))), len(json.dumps(points)) / 2)
+
+    def test_unpack_takes_nonsense_as_nothing(self):
+        self.assertEqual(unpack({"t": "x", "s": 1, "v": [1]}), [])
+        self.assertEqual(unpack(None), [])
 
 
 AT = "2027-01-15T08:00:00.123456+00:00"  # 1800000000.123456
+T0 = 1_800_000_000 - 600  # Inside the window of a payload at AT
 
 
-def payload(rows, v=2):
-    return {"v": v, "at": AT, "count": len(rows), "rows": rows}
+def payload(rows, v=2, **over):
+    return {"v": v, "status": "ok", "town": "town1", "at": AT, "count": len(rows),
+            "header": {"boosts": "none"}, "columns": [{"id": "name"}], "skills": ["Attack", "Mining"],
+            "rows": rows, **over}
 
 
-def row(name, exp=(), dps=(), hps=(), cells=None):
-    return {"name": name, "cells": cells or {"name": name},
-            "series": {"exp": [list(p) for p in exp], "dps": [list(p) for p in dps], "hps": [list(p) for p in hps]}}
+def row(name, exp=(), dps=(), hps=(), cells=None, coins=0):
+    lowered = name.lower()
+    return {
+        "name": name,
+        "cells": cells or {"name": name, "coins": str(coins), "graph": "⣀⣤", "dpsgraph": "⣀", "hpsgraph": ""},
+        "keys": {"name": lowered, "coins": [-coins, lowered], "exprate": [-1, lowered],
+                 "graph": [-1, lowered], "dps": [0, lowered], "dpsgraph": [0, lowered],
+                 "island": [[0, "Kyo", 0], lowered]},
+        "groups": {"island": "Kyo"},
+        "group_keys": {"island": [0, "Kyo"]},
+        "filters": {"island": "Kyo", "status": "none"},
+        "level": 3,
+        "series": {"exp": [list(p) for p in exp], "dps": [list(p) for p in dps], "hps": [list(p) for p in hps]},
+        "action": "",
+        "notes": "",
+        "skills": [[10, 12, 5], [20, 20, 9]],
+    }
+
+
+# What players.js does with what it's sent, to check that it ends up with the payload.
+
+def restore(slim):
+    """The payload players.js shows from a slim one: graphs unpacked, sort keys back."""
+    meta = slim.get("slim") or {}
+    rows = []
+    for r in slim["rows"]:
+        r = copy.deepcopy(r)
+        name = r["name"].lower()
+        keys = r.get("keys", {})
+        for k in meta.get("ties", []):
+            keys[k] = keys[k] + [name]
+        for k in meta.get("names", []):
+            keys[k] = name
+        for a, b in meta.get("alias", {}).items():
+            keys[a] = keys[b]
+        r["series"] = {kind: unpack(p) for kind, p in (r.get("series") or {}).items()}
+        rows.append(r)
+    return {**{k: v for k, v in slim.items() if k != "slim"}, "rows": rows}
+
+
+def apply_delta(wire, d, min_t):
+    """`players.js`'s applyDelta, on a slim payload with its graphs unpacked."""
+    before = {r["name"]: r for r in wire["rows"]}
+    names = d["order"] if "order" in d else [r["name"] for r in wire["rows"]]
+    rows = []
+    for name in names:
+        prev = before.get(name)
+        patch = d["rows"].get(name, {})
+        r = copy.deepcopy(prev) if prev else {"name": name}
+        for k, v in patch.items():
+            if k == "series_delta":
+                continue
+            if prev and k in ("cells", "keys", "groups", "group_keys", "filters") and isinstance(v, dict):
+                r[k] = {**prev[k], **v}
+            elif prev and k == "skills" and isinstance(v, dict):
+                skills = list(prev["skills"])
+                for i, s in v.items():
+                    skills[int(i)] = s
+                r[k] = skills
+            else:
+                r[k] = v
+        had = (prev or {}).get("series") or {}
+        changes = patch.get("series_delta", {})
+        r["series"] = {kind: apply_change(had.get(kind), changes.get(kind), min_t) for kind in ("exp", "dps", "hps")}
+        rows.append(r)
+    out = {k: v for k, v in d.items() if k not in ("rows", "order", "same")}
+    for k in d.get("same", []):
+        out[k] = wire[k]
+    out["rows"] = rows
+    return out
+
+
+def unpacked(slim):
+    """A slim payload as players.js keeps it: graphs as points, every kind."""
+    out = copy.deepcopy(slim)
+    for r in out["rows"]:
+        r["series"] = {kind: unpack((r.get("series") or {}).get(kind)) for kind in ("exp", "dps", "hps")}
+    return out
+
+
+def shown(p):
+    """A payload as the page uses it: no braille cells, no all-zero DPS or HPS graphs."""
+    p = copy.deepcopy(p)
+    for r in p["rows"]:
+        for cell in ("graph", "dpsgraph", "hpsgraph"):
+            r["cells"].pop(cell, None)
+        series = r.get("series") or {}
+        r["series"] = {k: v for k, v in series.items()
+                       if v and not (k in ("dps", "hps") and all(x[1] == 0 for x in v))}
+    return p
+
+
+class Snapshot(unittest.TestCase):
+    def test_slim_snapshot_restores_to_the_payload(self):
+        p = payload([row("Amy", exp=pts((T0, 1), (T0 + 20, 2), (T0 + 40, 3)), dps=pts((T0, 0), (T0 + 20, 0))),
+                     row("bob", hps=pts((T0, 5)), coins=7)])
+        before = copy.deepcopy(p)
+        slim = ws_snapshot(p)
+        self.assertEqual(p, before, "the bot's payload isn't changed (the page without JavaScript uses it)")
+        amy = slim["rows"][0]
+        self.assertNotIn("graph", amy["cells"])
+        self.assertNotIn("dpsgraph", amy["cells"])
+        self.assertEqual(amy["series"], {"exp": {"t": T0, "s": 20, "v": [1, 2, 3]}}, "all-zero DPS dropped")
+        self.assertEqual(slim["rows"][1]["series"], {"hps": [[T0, 5]]})
+        self.assertEqual(amy["keys"]["coins"], [0], "the name tiebreak goes")
+        self.assertNotIn("name", amy["keys"])
+        self.assertNotIn("graph", amy["keys"])
+        self.assertEqual(slim["slim"]["alias"], {"graph": "exprate", "dpsgraph": "dps"})
+        self.assertIn("coins", slim["slim"]["ties"])
+        self.assertIn("island", slim["slim"]["ties"])
+        self.assertEqual(amy["keys"]["island"], [[0, "Kyo", 0]])
+        self.assertEqual(restore(slim), shown(p))
+        self.assertLess(len(json.dumps(slim)), len(json.dumps(p)))
+
+    def test_ties_only_when_every_row_has_them(self):
+        a, b = row("amy"), row("bob")
+        b["keys"]["coins"] = [0, "zzz"]
+        slim = ws_snapshot(payload([a, b]))
+        self.assertNotIn("coins", slim["slim"]["ties"])
+        self.assertEqual(restore(slim), shown(payload([a, b])))
+
+    def test_non_ascii_names_keep_their_keys(self):
+        slim = ws_snapshot(payload([row("İlker"), row("amy")]))
+        self.assertEqual(slim["slim"], {"alias": {}, "ties": [], "names": []})
+        self.assertEqual(slim["rows"][0]["keys"]["coins"], [0, "i̇lker"])
+
+    def test_old_and_empty_payloads(self):
+        old = payload([row("amy")], v=1)
+        self.assertIs(ws_snapshot(old), old)
+        self.assertIsNone(ws_snapshot(None))
+        offline = {"v": 2, "status": "offline", "at": None, "header": {}, "count": 0, "columns": [], "rows": []}
+        self.assertEqual(ws_snapshot(offline)["rows"], [])
 
 
 class PayloadDelta(unittest.TestCase):
-    def test_only_changed_graphs(self):
+    def test_only_what_changed(self):
         # The window starts at T + 10: T has aged out.
         T = 1_800_000_000 - 640
-        old = payload([row("amy", exp=[(T, 1), (T + 20, 2)]), row("dan", dps=[(T + 20, 5)])])
+        old = payload([row("amy", exp=[(T, 1), (T + 20, 2)]), row("dan", dps=[(T + 20, 5)]),
+                       row("eve", coins=3)])
         new = payload([row("amy", exp=[(T + 20, 2), (T + 40, 3)]),
-                       row("dan", dps=[(T + 20, 5)], cells={"name": "dan", "x": "1"}),
+                       row("dan", dps=[(T + 20, 5)], coins=9),
+                       row("eve", coins=3),
                        row("zed", hps=[(T + 40, 7)])])
         d = payload_delta(old, new)
-        rows = {r["name"]: r for r in d["rows"]}
-        self.assertEqual(rows["amy"]["series_delta"], {"exp": [T + 40, [[T + 40, 3]]]})
-        self.assertEqual(rows["dan"]["series_delta"], {})
-        self.assertEqual(rows["dan"]["cells"], {"name": "dan", "x": "1"}, "the text goes whole")
-        self.assertEqual(rows["zed"]["series_delta"], {"hps": [None, [[T + 40, 7]]]})
-        self.assertTrue(all("series" not in r for r in d["rows"]))
-        self.assertEqual(d["count"], 3)
+        self.assertEqual(d["rows"]["amy"], {"series_delta": {"exp": [T + 40, [[T + 40, 3]]]}})
+        self.assertEqual(d["rows"]["dan"], {"cells": {"coins": "9"}, "keys": {"coins": [-9]}})
+        self.assertNotIn("eve", d["rows"], "unchanged rows aren't sent")
+        zed = d["rows"]["zed"]
+        self.assertEqual(zed["series_delta"], {"hps": [None, [[T + 40, 7]]]})
+        self.assertEqual(zed["level"], 3, "a new row comes whole")
+        self.assertEqual(d["order"], ["amy", "dan", "eve", "zed"])
+        self.assertEqual(d["same"], ["header", "columns", "skills", "slim"])
+        self.assertNotIn("header", d)
+        self.assertEqual((d["count"], d["at"], d["status"]), (4, AT, "ok"))
+
+    def test_order_header_and_skills(self):
+        old = payload([row("amy"), row("bob")])
+        new = payload([row("amy"), row("bob")], header={"boosts": "Mining 20%"})
+        new["rows"][1]["skills"] = [[10, 12, 5], [21, 21, 0]]
+        d = payload_delta(old, new)
+        self.assertNotIn("order", d, "the same players in the same order")
+        self.assertEqual(d["header"], {"boosts": "Mining 20%"})
+        self.assertNotIn("header", d["same"])
+        self.assertEqual(d["rows"], {"bob": {"skills": {"1": [21, 21, 0]}}})
+        gone = payload_delta(old, payload([row("bob")]))
+        self.assertEqual((gone["order"], gone["rows"]), (["bob"], {}))
+
+    def test_a_field_that_went_goes_whole(self):
+        old = payload([row("amy")])
+        new = payload([row("amy")])
+        del new["rows"][0]["cells"]["coins"]
+        self.assertIsNone(payload_delta(old, new))
+        new = payload([row("amy")])
+        del new["rows"][0]["notes"]
+        self.assertIsNone(payload_delta(old, new))
+        self.assertIsNone(payload_delta(old, payload([row("amy"), row("amy")])), "two rows of one name")
 
     def test_old_versions_go_whole(self):
         self.assertIsNone(payload_delta(payload([], v=1), payload([])))
         self.assertIsNone(payload_delta(payload([]), payload([], v=1)))
         self.assertIsNone(payload_delta(None, payload([])))
         self.assertIsNone(payload_delta(payload([]), {"v": 2, "status": "offline"}))
+        self.assertIsNone(payload_delta(payload([]), {"v": 2, "at": None, "rows": []}))
+
+    def test_applying_gives_the_new_payload(self):
+        rng = random.Random(5)
+        names = ["amy", "bob", "cat", "dan", "eve", "fay"]
+
+        def random_payload(at_s):
+            rows = []
+            for name in names:
+                if rng.random() < 0.2:
+                    continue
+                r = row(name, coins=rng.choice([1, 2, 3]))
+                start = at_s - 600 - rng.choice([0, 20])  # Inside the window (630 s)
+                r["series"] = {
+                    "exp": [[t, rng.choice([1, 2])] for t in range(start, at_s, 20) if rng.random() > 0.1],
+                    "dps": [[t, rng.choice([0, 0, 5])] for t in range(start, at_s, 20)],
+                    "hps": [],
+                }
+                r["skills"][rng.randrange(2)] = [rng.randrange(5), 7, 0]
+                r["action"] = rng.choice(["", "x"])
+                rows.append(r)
+            when = datetime.fromtimestamp(at_s, timezone.utc)
+            return payload(rows, at=when.isoformat(), header={"boosts": rng.choice(["a", "b"])})
+
+        at_s = 1_800_000_000
+        old = random_payload(at_s)
+        wire = unpacked(ws_snapshot(old))
+        for _ in range(200):
+            at_s += 15
+            new = random_payload(at_s)
+            d = payload_delta(old, new)
+            self.assertIsNotNone(d)
+            d = json.loads(json.dumps(d))  # Over the wire: skills indexes become strings
+            wire = apply_delta(wire, d, at_s - 630)
+            self.assertEqual(restore(wire), restore(unpacked(ws_snapshot(new))))
+            old = new
+
+    def test_a_delta_is_small(self):
+        # 200 players, a few values and one graph point each changed.
+        T = 1_800_000_000
+
+        def big(at_s, bump):
+            rows = []
+            for i in range(200):
+                r = row(f"player{i:03}", coins=i + bump)
+                r["series"] = {"exp": [[t, 1000 + i + (t // 20) % 3] for t in range(at_s - 620, at_s, 20)],
+                               "dps": [[t, 0] for t in range(at_s - 620, at_s, 20)], "hps": []}
+                rows.append(r)
+            return payload(rows, at=datetime.fromtimestamp(at_s, timezone.utc).isoformat())
+
+        old, new = big(T, 0), big(T + 20, 1)
+        whole = len(json.dumps(new, separators=(",", ":")))
+        delta = len(json.dumps(payload_delta(old, new), separators=(",", ":")))
+        legacy = len(json.dumps(legacy_payload_delta(old, new), separators=(",", ":")))
+        self.assertLess(delta, legacy / 3, (delta, legacy, whole))
 
 
 class HistoryDelta(unittest.TestCase):
-    def test_every_player_listed_and_changes_only(self):
-        T = 1_800_000_000 - 600
-        old = {"v": 2, "range": 3600, "step": 24, "at": AT,
-               "rows": {"amy": {"exp": [[T, 1]]}, "gone": {"exp": [[T, 1]]}}}
-        new = {"v": 2, "range": 3600, "step": 24, "at": AT,
-               "rows": {"amy": {"exp": [[T, 1], [T + 24, 2]]}, "new": {"dps": [[T + 24, 3]]}}}
+    def hist(self, rows, at=AT):
+        return {"v": 2, "range": 3600, "step": 24, "at": at, "rows": rows}
+
+    def test_slim_history(self):
+        T = T0
+        h = self.hist({"amy": {"exp": pts((T, 1), (T + 24, 2), (T + 72, 4)), "dps": pts((T, 0)), "hps": []},
+                       "bob": {"exp": [], "dps": pts((T, 3)), "hps": pts((T, 0))}})
+        slim = ws_history(h)
+        self.assertEqual(slim["rows"], {"amy": {"exp": {"t": T, "s": 24, "v": [1, 2, None, 4]}},
+                                        "bob": {"dps": [[T, 3]]}})
+        old = {"range": 3600, "rows": {"x": {}}}
+        self.assertIs(ws_history(old), old, "an old history goes as it is")
+
+    def test_only_changed_players_and_the_gone(self):
+        T = T0
+        old = self.hist({"amy": {"exp": [[T, 1]]}, "gone": {"exp": [[T, 1]]}, "same": {"exp": [[T, 4]]}})
+        new = self.hist({"amy": {"exp": [[T, 1], [T + 24, 2]]}, "new": {"dps": [[T + 24, 3]]},
+                         "same": {"exp": [[T, 4]]}, "idle": {"dps": [[T, 0]], "hps": [[T, 0]]}})
         d = history_delta(old, new)
         self.assertEqual(d["rows"], {"amy": {"exp": [T + 24, [[T + 24, 2]]]}, "new": {"dps": [None, [[T + 24, 3]]]}})
+        self.assertEqual(d["gone"], ["gone"])
         self.assertEqual((d["range"], d["step"]), (3600, 24))
 
+    def test_applying_gives_the_new_history(self):
+        rng = random.Random(9)
+        at_s = 1_800_000_000
+
+        def random_history(at_s):
+            rows = {}
+            for name in ("amy", "bob", "cat"):
+                if rng.random() < 0.2:
+                    continue
+                start = at_s - 3600 - 24 * rng.randrange(3)
+                rows[name] = {"exp": [[t, rng.choice([1, 2])] for t in range(start, at_s, 24) if rng.random() > 0.1],
+                              "dps": [[t, rng.choice([0, 0, 0, 5])] for t in range(start, at_s, 24)],
+                              "hps": []}
+            return self.hist(rows, datetime.fromtimestamp(at_s, timezone.utc).isoformat())
+
+        def view(h):
+            return {name: {k: unpack(v) for k, v in s.items() if unpack(v)} for name, s in h["rows"].items()
+                    if any(unpack(v) for v in s.values())}
+
+        old = random_history(at_s)
+        have = {name: {k: unpack(v) for k, v in s.items()} for name, s in ws_history(old)["rows"].items()}
+        for _ in range(100):
+            at_s += 60
+            new = random_history(at_s)
+            d = json.loads(json.dumps(history_delta(old, new)))
+            min_t = at_s - 3600 - 30
+            names = [n for n in have if n not in d["gone"]] + [n for n in d["rows"] if n not in have]
+            have = {n: {k: apply_change((have.get(n) or {}).get(k), d["rows"].get(n, {}).get(k), min_t)
+                        for k in ("exp", "dps", "hps")} for n in names}
+            want = view(ws_history(new))
+            got = {n: {k: v for k, v in s.items() if v} for n, s in have.items() if any(s.values())}
+            self.assertEqual(got, {n: {k: [p for p in v if p[0] >= min_t] for k, v in s.items()}
+                                   for n, s in want.items()})
+            old = new
+
     def test_another_range_or_version_goes_whole(self):
-        a = {"v": 2, "range": 3600, "step": 24, "at": AT, "rows": {}}
-        self.assertIsNone(history_delta(a, {**a, "range": 1800}))
-        self.assertIsNone(history_delta(a, {**a, "step": 12}))
-        self.assertIsNone(history_delta({**a, "v": 1}, a))
+        a = self.hist({})
+        for fn in (history_delta, legacy_history_delta):
+            self.assertIsNone(fn(a, {**a, "range": 1800}))
+            self.assertIsNone(fn(a, {**a, "step": 12}))
+            self.assertIsNone(fn({**a, "v": 1}, a))
+
+    def test_legacy_lists_every_player(self):
+        T = T0
+        old = self.hist({"amy": {"exp": [[T, 1]]}, "gone": {"exp": [[T, 1]]}})
+        new = self.hist({"amy": {"exp": [[T, 1], [T + 24, 2]]}, "new": {"dps": [[T + 24, 3]]}})
+        d = legacy_history_delta(old, new)
+        self.assertEqual(d["rows"], {"amy": {"exp": [T + 24, [[T + 24, 2]]]}, "new": {"dps": [None, [[T + 24, 3]]]}})
+
+
+class LegacyPayloadDelta(unittest.TestCase):
+    def test_every_row_whole_but_its_graphs(self):
+        T = 1_800_000_000 - 640
+        old = payload([row("amy", exp=[(T, 1), (T + 20, 2)]), row("dan", dps=[(T + 20, 5)])])
+        new = payload([row("amy", exp=[(T + 20, 2), (T + 40, 3)]), row("dan", dps=[(T + 20, 5)], coins=4)])
+        d = legacy_payload_delta(old, new)
+        rows = {r["name"]: r for r in d["rows"]}
+        self.assertEqual(rows["amy"]["series_delta"], {"exp": [T + 40, [[T + 40, 3]]]})
+        self.assertEqual(rows["dan"]["series_delta"], {})
+        self.assertEqual(rows["dan"]["cells"]["coins"], "4")
+        self.assertTrue(all("series" not in r for r in d["rows"]))
+
+
+def _fresh(rows, **over):
+    return payload(rows, at=datetime.now(timezone.utc).isoformat(), **over)
+
+
+def _decode(frame):
+    message = json.loads(frame)
+    return message["type"], message.get("data", {})
+
+
+class HubFrames(unittest.TestCase):
+    def setUp(self):
+        self.store = PushStore()
+        self.hub = PlayerHub(self.store)
+        self.hub.start()
+        self.store.begin_sync()
+        self.store.put(TOWNS_TOPIC, "all", ["town1"])
+        self.store.put(TOPIC, "town1", _fresh([row("amy"), row("bob")]))
+        self.store.synced()
+
+    def drain(self, q):
+        out = []
+        while not q.empty():
+            item = q.get_nowait()
+            out.append(_decode(item) if isinstance(item, str) else item)
+        return out
+
+    def test_one_encoding_for_every_viewer_of_a_format(self):
+        a = self.hub.subscribe("town1", proto=3)
+        b = self.hub.subscribe("town1", proto=3)
+        old = self.hub.subscribe("town1")
+        self.store.put(TOPIC, "town1", _fresh([row("amy", coins=5), row("bob")]))
+        fa, fb, fo = a.get_nowait(), b.get_nowait(), old.get_nowait()
+        self.assertIs(fa, fb, "encoded once")
+        kind, data = _decode(fa)
+        self.assertEqual(kind, "delta")
+        self.assertEqual(data["payload"]["rows"], {"amy": {"cells": {"coins": "5"}, "keys": {"coins": [-5]}}})
+        kind, data = _decode(fo)
+        self.assertEqual(kind, "delta")
+        self.assertIsInstance(data["payload"]["rows"], list, "a page from before gets the legacy format")
+
+    def test_status_only_when_it_changes(self):
+        q = self.hub.subscribe("town1", proto=3)
+        self.store.put(TOPIC, "town1", _fresh([row("amy")]))
+        self.assertEqual([k for k, _ in self.drain(q)], ["delta"])
+        self.store.put(TOPIC, "town1", _fresh([row("amy")], status="offline", reason="Restarting."))
+        self.assertEqual(self.drain(q)[1], ("status", {"state": "offline", "reason": "Restarting."}))
+        self.store.disconnected()
+        self.assertEqual(self.drain(q), [("status", {"state": "disconnected", "reason": "Bot is offline."})])
+
+    def test_a_page_with_the_latest_payload_isnt_sent_it(self):
+        self.hub.payload("town1")
+        seq = self.hub.snapshot_seq("town1")
+        self.assertIsNone(self.hub.snapshot_frame("town1", seq, proto=3))
+        kind, data = _decode(self.hub.snapshot_frame("town1", seq, proto=1))
+        self.assertEqual(kind, "snapshot", "a page from before always gets it")
+        self.store.put(TOPIC, "town1", _fresh([row("amy", coins=8), row("bob")]))
+        kind, data = _decode(self.hub.snapshot_frame("town1", seq, proto=3))
+        self.assertEqual((kind, data["base"], data["seq"]), ("delta", seq, self.hub.snapshot_seq("town1")))
+        kind, data = _decode(self.hub.snapshot_frame("town1", seq - 1, proto=3))
+        self.assertEqual(kind, "snapshot")
+        self.assertEqual(data["payload"]["slim"]["alias"]["graph"], "exprate")
+        self.assertGreater(seq, 1_600_000_000_000, "numbers go on from the last site's")
+
+    def test_set_range_queues_the_history(self):
+        now = datetime.now(timezone.utc)
+        self.store.put(HISTORY_TOPIC, "town1@3600", {"v": 2, "range": 3600, "step": 24, "at": now.isoformat(),
+                                                      "rows": {"amy": {"exp": pts((T0, 1)), "dps": pts((T0, 0))}}})
+        q = self.hub.subscribe("town1", proto=3)
+        self.hub.set_range("town1", q, 3600)
+        (kind, data), = self.drain(q)
+        self.assertEqual(kind, "history")
+        self.assertEqual(data["payload"]["rows"], {"amy": {"exp": [[T0, 1]]}})
+        self.assertNotIn("stale", data)
+        self.store.put(HISTORY_TOPIC, "town1@3600", {"v": 2, "range": 3600, "step": 24, "at": now.isoformat(),
+                                                      "rows": {"amy": {"exp": pts((T0, 1), (T0 + 24, 2))}}})
+        (kind, delta), = self.drain(q)
+        self.assertEqual((kind, delta["base"]), ("history_delta", data["seq"]))
+
+    def test_an_old_history_is_stale(self):
+        old = (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat()
+        self.store.put(HISTORY_TOPIC, "town1@3600", {"v": 2, "range": 3600, "step": 24, "at": old, "rows": {}})
+        q = self.hub.subscribe("town1", 3600, proto=3)
+        kind, data = _decode(self.hub.history_frame("town1", 3600, proto=3))
+        self.assertTrue(data["stale"])
+        self.assertTrue(q.empty())
+        now = datetime.now(timezone.utc)
+        self.assertFalse(history_stale({"at": (now - timedelta(seconds=100)).isoformat(), "step": 24}, now))
+        self.assertTrue(history_stale({"at": (now - timedelta(seconds=130)).isoformat(), "step": 24}, now))
+        self.assertFalse(history_stale({"at": (now - timedelta(seconds=1000)).isoformat(), "step": 576}, now))
+        self.assertFalse(history_stale({"at": None}, now))
+
+
+class SendText(unittest.IsolatedAsyncioTestCase):
+    async def test_queued_text_goes_as_it_is(self):
+        from web.livesocket import LiveSocket
+
+        class FakeWs:
+            closed = False
+
+            def __init__(self):
+                self.sent = []
+
+            async def send_str(self, text):
+                self.sent.append(text)
+
+            async def receive(self):
+                await asyncio.sleep(10)
+
+        ws = FakeWs()
+        sock = LiveSocket(ws, ping_s=60, timeout_s=60)  # type: ignore[arg-type]
+        q: asyncio.Queue = asyncio.Queue()
+        q.put_nowait('{"type":"x"}')
+        q.put_nowait(("y", {"a": 1}))
+        q.put_nowait(None)
+        self.assertTrue(await sock.pump(q))
+        self.assertEqual(ws.sent, ['{"type":"x"}', '{"type":"y","data":{"a":1}}'])
 
 
 if __name__ == "__main__":

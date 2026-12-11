@@ -344,15 +344,25 @@ lock (`ravenfall-site`) and writes its pid to `site.pid` for the watchdog.
   publishes its towns on `players.towns`. `web/players.py`'s `PlayerHub` counts each
   town's viewers (`GET /p/<town>/events`, a WebSocket) and sends the watched
   towns as `players` demand. `bot/playerfeed.py`'s `PlayerFeed` polls each demanded
-  town every 15 s, stopping 30 s after its last viewer leaves, never two polls of a
-  town at once. Each poll runs `!playerlist`'s queries through `TownQuery`, builds
-  `playerlist.build_player_payload` and publishes it on `players` (key: the town). So
-  however many people watch, a town gets at most one `players` query per 15 s. The
+  town every 10 s, stopping 30 s after its last viewer leaves, never two polls of a
+  town at once. It hears demand change (`sitepush.add_demand_listener`), so a town
+  someone just opened, or a range someone just picked, is polled at once rather than
+  on the next 1 s tick. Each poll runs `!playerlist`'s queries through `TownQuery`
+  (a `players` answer up to 7 s old is shared with other callers, and `idle_points`
+  takes one up to 12 s old), builds `playerlist.build_player_payload` and publishes it
+  on `players` (key: the town). So however many people watch, a town gets at most one
+  `players` query per 10 s. Only `players` decides whether a town answers: the
+  multiplier and tower come from what the town's routines last read when they have
+  it, the multiplier and village fall back to the town's last answer, and the live
+  graphs come from Prometheus (on a keep-alive session, `get_keepalive_session()`) in
+  parallel with the `players` query, using the last poll's players, within 8 s,
+  falling back to the graph caches. A slow Prometheus never marks a town offline. The
   payload has the paste's own cell text, a sort key per column (`sort_keys`) and each
   group's order, so the page sorts and groups exactly like the paste. Each row also
   carries the last 10 minutes of its exp rate, DPS and HPS (`series`, as a unix time and
   a value since payload version 2; DPS and HPS are Prometheus's `rf_player_damage_per_second` and
-  `rf_player_healing_per_second`, fetched only when the town's game has them), which
+  `rf_player_healing_per_second`, fetched only when the town's game has them, and []
+  when they stay at 0), which
   `players.js` draws as SVG graphs in the XP RATE GRAPH, DPS GRAPH and HPS GRAPH columns. Unlike
   the paste, whose DPS column shows healing when it's higher, the page has separate DPS
   (damage only) and HPS columns, each shown by default when anyone has it. Clan and
@@ -360,13 +370,17 @@ lock (`ravenfall-site`) and writes its pid to `site.pid` for the watchdog.
   keep the paste's braille for the no-JavaScript page. The page's
   Graphs setting picks a longer range (30 minutes to 24 hours, `?range=`): the page
   sends `{"type": "range", "range": <seconds>}` on its open socket (and connects with
-  `?range=<seconds>`), `PlayerHub.set_range` moves the viewer and sends that range's
-  whole history at once if it has it, without the payload again, the hub demands `<town>@<seconds>` on
+  `?range=<seconds>`), `PlayerHub.set_range` moves the viewer and queues that range's
+  whole history if it has it (in the viewer's queue, so no `history_delta` can
+  overtake it), without the payload again, the hub demands `<town>@<seconds>` on
   `players.history`, and `PlayerFeed` fetches that range from Prometheus only (with the
   characters of the town's last poll, about 150 points per player, each the average
-  over its step) every `playerlist.history_refresh` (1 to 5 minutes) while it's
-  demanded, publishing `build_history_payload`. Until the history arrives the graphs
-  show the payload's 10 minutes. Every graph, live or history, comes from a
+  over its step) as soon as the town's first poll has its players and then every
+  `playerlist.history_refresh` (1 to 5 minutes) while it's demanded, publishing
+  `build_history_payload`. A history older than 2 minutes (or two steps) goes out
+  marked `stale: true`, and the page shows it as loading until the next one. Until
+  the history arrives the graphs show the payload's 10 minutes, and a history graph
+  always has the payload's newer live points stitched on its end. Every graph, live or history, comes from a
   `playerseries.SeriesCache` per town, metric and range: its points sit on multiples of
   the step, and each refresh asks Prometheus only for the steps since the last one (two
   steps of overlap), and for the whole range only for players it hasn't fetched yet.
@@ -376,18 +390,30 @@ lock (`ravenfall-site`) and writes its pid to `site.pid` for the watchdog.
   `rf_player_stat_experience_total`, which has a series per skill and costs about 17
   times as much. The site (`web/playerdelta.py`) sends a viewer the whole payload and
   history first, numbered (`seq`), and then `delta` and `history_delta` events naming
-  the number they follow (`base`): the row text in full, and only the graphs that
-  changed, each as `[cut, points]` (drop the points from `cut` on, add these). Points
+  the number they follow (`base`), with only the graphs that changed, each as
+  `[cut, points]` (drop the points from `cut` on, add these). Points
   before the window (`floor(at)` minus the range and the bot's slack) are aged out on
   both sides, and the bot's graph caches keep a margin past it so no point in the
-  window drops out between updates. A viewer that gets a delta not following its
+  window drops out between updates. Today's page connects with `?proto=3` and gets
+  the slim format: the payload without the braille cells and the sort keys it can
+  work out, all-zero DPS and HPS graphs left out, graphs on a regular grid packed as
+  `{t, s, v}`, and deltas with only the rows and fields that changed (big fields that
+  didn't change named in `same`, `order` when players came, went or moved). Older
+  pages (no `proto`) keep the legacy format. The page embeds the slim payload and
+  its `seq` in `#pl-data` and connects with `?seq=<seq>`: a page that has the latest
+  isn't sent it again, and one a payload behind gets only the delta. Each message
+  for many viewers is encoded once per format. `status` goes out on connect and only
+  when it changes. A viewer that gets a delta not following its
   number reconnects and starts again from a whole payload. While the town
   restarts, is shut down or doesn't answer, the last table goes out again marked
   `offline` with the reason. The page is rendered without JavaScript (default columns,
-  by name). `static/players.js` adds sorting (shift-click for more keys), filters,
+  braille graphs, by name). `static/players.js` adds sorting (shift-click for more keys), filters,
   grouping, a column menu, a graph range, and pins, which live only in the
-  viewer's `localStorage`. It holds updates while the mouse is over the table, and
-  closes the socket after a tab has been hidden for 60 s. Cells never wrap: the table
+  viewer's `localStorage`. It updates the table's cells and graphs in place. While
+  the mouse is over the table it only holds back moving rows (for up to 30 s), not
+  their values or graphs. It closes the socket after a tab has been hidden for 60 s,
+  and `static/socket.js` reconnects a socket that has heard nothing for 45 s (the
+  site pings every 25 s). Cells never wrap: the table
   scrolls sideways in its own box. Unknown towns are a 404 once the bot has said which
   towns it runs.
 

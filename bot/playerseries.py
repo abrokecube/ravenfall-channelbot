@@ -4,7 +4,17 @@ EXP comes from the recording rule `RECORDED_EXP` (one series per player) once
 Prometheus has recorded it far enough back for the query, and otherwise from
 `rf_player_stat_experience_total`, which has a series per skill per player and
 costs about 17 times as much to read. `exp_recording_since()` checks how far
-back the recording goes every `RECORDING_CHECK_S`.
+back the recording goes every `RECORDING_CHECK_S`, one check at a time per event
+loop: callers that come while it runs wait for it.
+
+A query for a few players names them (`player_id=~"..."`); one for more than
+`ID_REGEX_MAX` (a whole town) selects the town's session alone and keeps the
+asked-for players from the result, since a regex of a few hundred ids makes a
+URL of several KB that Prometheus must match against every series.
+
+Short ranges (the live 10 minutes) time out after `SHORT_TIMEOUT_S`, longer
+ones after `LONG_TIMEOUT_S`, so a slow Prometheus never holds up the player
+feed for aiohttp's default of 5 minutes.
 
 `SeriesCache` keeps one town's series for one metric, range and step, and on
 each refresh asks Prometheus only for the steps since the last one (plus a
@@ -36,9 +46,20 @@ RECORDING_CHECK_S = 600.0
 # How far back the recording check looks: the longest graph range and some.
 RECORDING_LOOKBACK_S = 25 * 3600
 RECORDING_CHECK_STEP_S = 300
+RECORDING_CHECK_TIMEOUT_S = 10.0
+# After a failed check, the next one comes this long after it (not `RECORDING_CHECK_S`).
+RECORDING_RETRY_S = 60.0
+# More ids than this and a query selects the whole session instead of naming them.
+ID_REGEX_MAX = 16
+# Ranges up to `SHORT_RANGE_S` (the live graphs) get `SHORT_TIMEOUT_S`; longer ones `LONG_TIMEOUT_S`.
+SHORT_RANGE_S = 1200
+SHORT_TIMEOUT_S = 8.0
+LONG_TIMEOUT_S = 20.0
 
 _recording_checked = -math.inf
 _recording_since: float | None = None
+# The check running on each event loop, which later callers on that loop wait for.
+_recording_checks: dict[asyncio.AbstractEventLoop, asyncio.Task[float | None]] = {}
 
 
 def reset_recording_check() -> None:
@@ -46,21 +67,47 @@ def reset_recording_check() -> None:
     global _recording_checked, _recording_since
     _recording_checked = -math.inf
     _recording_since = None
+    _recording_checks.clear()
 
 
 async def exp_recording_since(now: float | None = None) -> float | None:
     """When `RECORDED_EXP` starts, as far as `RECORDING_LOOKBACK_S` back, or None
-    when Prometheus isn't recording it now. Checked at most every `RECORDING_CHECK_S`."""
-    global _recording_checked, _recording_since
+    when Prometheus isn't recording it now.
+
+    Checked at most every `RECORDING_CHECK_S`. While a check runs, other callers
+    on the same loop wait for it rather than send their own or answer with what
+    was known before it.
+    """
     now = time.time() if now is None else now
     if now - _recording_checked < RECORDING_CHECK_S:
         return _recording_since
-    _recording_checked = now
+    loop = asyncio.get_running_loop()
+    task = _recording_checks.get(loop)
+    if task is None or task.done():
+        for other in [x for x in _recording_checks if x.is_closed()]:
+            del _recording_checks[other]
+        task = loop.create_task(_check_recording(now), name="exp-recording-check")
+        _recording_checks[loop] = task
+
+        def forget(done: asyncio.Task[float | None], loop: asyncio.AbstractEventLoop = loop) -> None:
+            if _recording_checks.get(loop) is done:
+                del _recording_checks[loop]
+
+        task.add_done_callback(forget)
+    # A caller that gives up (its own timeout) leaves the check running for the others.
+    return await asyncio.shield(task)
+
+
+async def _check_recording(now: float) -> float | None:
+    """Asks Prometheus how far back `RECORDED_EXP` goes and remembers it."""
+    global _recording_checked, _recording_since
     try:
         result = await get_prometheus_series(
-            f"count({RECORDED_EXP})", RECORDING_LOOKBACK_S, RECORDING_CHECK_STEP_S, end=now)
+            f"count({RECORDED_EXP})", RECORDING_LOOKBACK_S, RECORDING_CHECK_STEP_S, end=now,
+            timeout=RECORDING_CHECK_TIMEOUT_S)
     except Exception:
         logger.warning("Couldn't check the EXP recording rule", exc_info=True)
+        _recording_checked = now - RECORDING_CHECK_S + RECORDING_RETRY_S
         return _recording_since
     values = result[0]["values"] if result else []
     if values and now - float(values[-1][0]) <= RECORDING_CHECK_STEP_S + 60:
@@ -70,67 +117,118 @@ async def exp_recording_since(now: float | None = None) -> float | None:
     if since != _recording_since:
         logger.info("EXP recording rule: %s", "absent" if since is None else f"recorded since {since:.0f}")
     _recording_since = since
+    _recording_checked = now
     return since
 
 
-def _id_matcher(ids: Sequence[str]) -> str:
-    return "|".join(ids)
+def names_ids(ids: Sequence[str]) -> bool:
+    """Whether a query for `ids` names them, rather than select their whole session."""
+    return len(ids) <= ID_REGEX_MAX
+
+
+def _labels(ids: Sequence[str], session: str, *extra: str) -> str:
+    """The label matchers for `ids` in `session`: the ids by name only when there are few."""
+    labels = ['player_id=~"%s"' % "|".join(ids)] if names_ids(ids) else []
+    labels.append('session="%s"' % session)
+    labels.extend(extra)
+    return ",".join(labels)
 
 
 def exp_query(ids: Sequence[str], session: str, step_s: int, recorded: bool) -> str:
     """Each player's EXP/second; with a step over 20 s, averaged over the step
-    (the recorded series has a point every 15 s)."""
+    (the recorded series has a point every 15 s).
+
+    With more than `ID_REGEX_MAX` ids it is the whole session's: filter the result.
+    """
     if recorded:
-        selector = '%s{player_id=~"%s",session="%s"}' % (RECORDED_EXP, _id_matcher(ids), session)
+        selector = "%s{%s}" % (RECORDED_EXP, _labels(ids, session))
         if step_s > 20:
             return "sum by (player_id) (avg_over_time(%s[%ds]))" % (selector, step_s)
         return "sum by (player_id) (%s)" % selector
     return (
-        "sum by (player_id) (rate(rf_player_stat_experience_total"
-        '{player_id=~"%s",session="%s",stat!="health"}[%ds]))'
-        % (_id_matcher(ids), session, max(30, step_s))
+        "sum by (player_id) (rate(rf_player_stat_experience_total{%s}[%ds]))"
+        % (_labels(ids, session, 'stat!="health"'), max(30, step_s))
     )
 
 
 def combat_query(metric: str, ids: Sequence[str], session: str, step_s: int) -> str:
-    """Each player's `metric` (DPS or HPS); with a step over 20 s, averaged over the step."""
-    selector = '%s{player_id=~"%s",session="%s"}' % (metric, _id_matcher(ids), session)
+    """Each player's `metric` (DPS or HPS); with a step over 20 s, averaged over the step.
+
+    With more than `ID_REGEX_MAX` ids it is the whole session's: filter the result.
+    """
+    selector = "%s{%s}" % (metric, _labels(ids, session))
     if step_s > 20:
         return "max by (player_id) (avg_over_time(%s[%ds]))" % (selector, step_s)
     return "max by (player_id) (%s)" % selector
 
 
-def _by_player(result) -> Dict[str, Series]:
-    return {s["metric"]["player_id"]: [[float(x), float(y)] for x, y in s["values"]] for s in result}
+def query_timeout(start: float, end: float) -> float:
+    """How long a range query from `start` to `end` may take: `SHORT_TIMEOUT_S` or `LONG_TIMEOUT_S`."""
+    return SHORT_TIMEOUT_S if end - start <= SHORT_RANGE_S else LONG_TIMEOUT_S
 
 
-async def query_exp(ids: Sequence[str], session: str, start: float, end: float, step_s: int) -> Dict[str, Series] | None:
-    """EXP/second by player id from `start` to `end`; None when Prometheus fails."""
+def _by_player(result, ids: Sequence[str]) -> Dict[str, Series]:
+    """The series of `ids` in `result`, by player id."""
+    wanted = set(ids)
+    return {
+        s["metric"]["player_id"]: [[float(x), float(y)] for x, y in s["values"]]
+        for s in result
+        if s.get("metric", {}).get("player_id") in wanted
+    }
+
+
+async def query_exp(
+    ids: Sequence[str], session: str, start: float, end: float, step_s: int, *, timeout: float | None = None,
+) -> Dict[str, Series] | None:
+    """EXP/second by player id from `start` to `end`; None when Prometheus fails.
+
+    Args:
+        ids: The players' ids.
+        session: The town's session (its channel name).
+        start: The range's start (unix time).
+        end: The range's end (unix time).
+        step_s: Seconds between points.
+        timeout: Seconds the query may take; `query_timeout()` by default.
+    """
     if not ids:
         return {}
     since = await exp_recording_since()
     recorded = since is not None and since <= start
     try:
         result = await get_prometheus_series(
-            exp_query(ids, session, step_s, recorded), end - start, step_s, end=end)
+            exp_query(ids, session, step_s, recorded), end - start, step_s, end=end,
+            timeout=query_timeout(start, end) if timeout is None else timeout)
     except Exception:
         logger.warning("Couldn't get the EXP series for %s", session, exc_info=True)
         return None
-    return _by_player(result)
+    return _by_player(result, ids)
 
 
 async def query_combat(
     metric: str, ids: Sequence[str], session: str, start: float, end: float, step_s: int,
+    *, timeout: float | None = None,
 ) -> Dict[str, Series] | None:
-    """`metric` by player id from `start` to `end`; None when Prometheus fails."""
+    """`metric` by player id from `start` to `end`; None when Prometheus fails.
+
+    Args:
+        metric: `DPS_METRIC` or `HPS_METRIC`.
+        ids: The players' ids.
+        session: The town's session (its channel name).
+        start: The range's start (unix time).
+        end: The range's end (unix time).
+        step_s: Seconds between points.
+        timeout: Seconds the query may take; `query_timeout()` by default.
+    """
     if not ids:
         return {}
     try:
-        result = await get_prometheus_series(combat_query(metric, ids, session, step_s), end - start, step_s, end=end)
+        result = await get_prometheus_series(
+            combat_query(metric, ids, session, step_s), end - start, step_s, end=end,
+            timeout=query_timeout(start, end) if timeout is None else timeout)
     except Exception:
         logger.warning("Couldn't get %s for %s", metric, session, exc_info=True)
         return None
-    return _by_player(result)
+    return _by_player(result, ids)
 
 
 Fetch = Callable[[Sequence[str], float, float], Awaitable[Dict[str, Series] | None]]
@@ -144,25 +242,43 @@ class SeriesCache:
         duration_s: How far back the series go.
         step_s: Seconds between points; times are multiples of it.
         overlap: Steps fetched again on each refresh, for samples that came in late.
+        clock: Monotonic seconds, for `last_used` and `get`'s `reuse_s`.
     """
 
-    def __init__(self, fetch: Fetch, duration_s: int, step_s: int, overlap: int = 2):
+    def __init__(
+        self, fetch: Fetch, duration_s: int, step_s: int, overlap: int = 2,
+        clock: Callable[[], float] = time.monotonic,
+    ):
         self._fetch = fetch
         self.duration_s = duration_s
         self.step_s = step_s
         self.overlap = overlap
+        self.clock = clock
         self._series: Dict[str, Series] = {}
         # Players whose whole range was fetched; they get only new steps after.
         self._covered: set[str] = set()
         self._end: float | None = None
+        # When (clock) the covered players were last fetched up to `_end`.
+        self._refreshed_at = -math.inf
         self.last_used = -math.inf
         self.full_fetches = 0
         self.partial_fetches = 0
 
-    async def get(self, ids: Iterable[str], now: float | None = None) -> Dict[str, Series]:
-        """The series of `ids` by id, the cached ones if Prometheus fails."""
+    def cached(self, ids: Iterable[str]) -> Dict[str, Series]:
+        """The cached series of `ids` by id, without asking Prometheus (as of the last `get`)."""
+        return {i: self._series[i] for i in dict.fromkeys(ids) if i in self._series}
+
+    async def get(self, ids: Iterable[str], now: float | None = None, *, reuse_s: float = 0.0) -> Dict[str, Series]:
+        """The series of `ids` by id, the cached ones if Prometheus fails.
+
+        Args:
+            ids: The players' ids.
+            now: The unix time the range ends at (rounded down to a step).
+            reuse_s: Players already fetched up to this step within the last
+                `reuse_s` seconds aren't fetched again; only new players are.
+        """
         now = time.time() if now is None else now
-        self.last_used = time.monotonic()
+        self.last_used = self.clock()
         ids = list(dict.fromkeys(ids))
         end = math.floor(now / self.step_s) * self.step_s
         start = end - self.duration_s
@@ -173,23 +289,27 @@ class SeriesCache:
             self._end = None
         old = [i for i in ids if i in self._covered]
         new = [i for i in ids if i not in self._covered]
+        if old and reuse_s > 0 and self._end == end and self.clock() - self._refreshed_at < reuse_s:
+            refresh: list[str] = []
+        else:
+            refresh = old
         since = start if self._end is None else max(start, self._end - self.overlap * self.step_s)
 
         async def none() -> Dict[str, Series] | None:
             return {}
 
         recent, whole = await asyncio.gather(
-            self._fetch(old, since, end) if old else none(),
+            self._fetch(refresh, since, end) if refresh else none(),
             self._fetch(new, start, end) if new else none(),
         )
-        if old:
+        if refresh:
             self.partial_fetches += 1
         if new:
             self.full_fetches += 1
         keep = set(ids)
         series = {i: s for i, s in self._series.items() if i in keep}
-        if recent is not None and old:
-            for i in old:
+        if recent is not None and refresh:
+            for i in refresh:
                 kept = [p for p in series.get(i, ()) if p[0] < since]
                 added = recent.get(i, [])
                 if kept or added:
@@ -197,6 +317,7 @@ class SeriesCache:
                 else:
                     series.pop(i, None)
             self._end = end
+            self._refreshed_at = self.clock()
         if whole is not None and new:
             for i in new:
                 if i in whole:
@@ -204,6 +325,7 @@ class SeriesCache:
             self._covered.update(new)
             if not old:
                 self._end = end
+                self._refreshed_at = self.clock()
         self._covered &= keep
         cutoff = start - self.step_s
         for i, s in list(series.items()):

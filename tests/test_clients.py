@@ -8,6 +8,7 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
+import aiohttp
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
@@ -15,7 +16,7 @@ from bot import middleman, multichat_command, ravenfallchannel, ravenfallmanager
 from bot.clients import beefweb
 from bot.clients import session as session_module
 from bot.clients.query import QueryClient
-from bot.clients.session import close_session, get_session
+from bot.clients.session import close_session, get_keepalive_session, get_session
 from bot.cogs.music import format_now_playing
 from bot.config import ConfigError
 from bot.models import parse_boost
@@ -128,6 +129,54 @@ class SharedSession(ClientTestCase):
         get_session()
         self.assertTrue(other.closed)
         self.assertEqual(len(session_module._sessions), 1)
+
+
+class KeepAliveSession(ClientTestCase):
+    async def test_separate_from_the_query_session(self):
+        keepalive = get_keepalive_session()
+        self.assertIs(get_keepalive_session(), keepalive)
+        self.assertIsNot(keepalive, get_session())
+        self.assertTrue(get_session().connector.force_close, "game queries still close each connection")
+        self.assertFalse(keepalive.connector.force_close)
+        self.assertEqual(keepalive.connector.limit, 0)
+        self.assertIsInstance(keepalive.cookie_jar, aiohttp.DummyCookieJar)
+
+    async def test_reuses_its_connection(self):
+        async def handler(request):
+            return web.json_response({"peer": request.transport.get_extra_info("peername")[1]})
+
+        server = await self.serve(handler)
+        peers = []
+        for _ in range(2):
+            async with get_keepalive_session().get(str(server.make_url("/"))) as r:
+                peers.append((await r.json())["peer"])
+        self.assertEqual(peers[0], peers[1])
+
+    async def test_closed_and_detached_with_the_others(self):
+        keepalive = get_keepalive_session()
+        async def on_another_loop():
+            return get_keepalive_session()
+        other = await asyncio.to_thread(asyncio.run, on_another_loop())
+        await close_session()
+        self.assertTrue(keepalive.closed)
+        self.assertTrue(other.closed)
+        self.assertEqual(session_module._keepalive_sessions, {})
+        self.assertIsNot(get_keepalive_session(), keepalive)
+
+    async def test_prometheus_uses_it_with_a_timeout(self):
+        from bot import prometheus
+
+        async def slow(request):
+            await asyncio.sleep(5)
+            return web.json_response({"data": {"result": []}})
+
+        server = await self.serve(slow)
+        set_env(self, PROMETHEUS_URL=str(server.make_url("")))
+        with self.assertRaises(TimeoutError):
+            await prometheus.get_prometheus_instant("up", timeout=0.1)
+        with self.assertRaises(TimeoutError):
+            await prometheus.get_prometheus_series("up", 60, timeout=0.1)
+        self.assertIn(asyncio.get_running_loop(), session_module._keepalive_sessions)
 
 
 class Queries(ClientTestCase):

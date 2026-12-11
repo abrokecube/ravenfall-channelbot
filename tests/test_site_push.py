@@ -191,6 +191,65 @@ class PublishToSite(AsyncTestCase):
         )
 
 
+class DemandListeners(AsyncTestCase):
+    def demand(self, pub: SitePublisher, topic: str, *keys: str) -> None:
+        pub._receive(json.dumps({"type": "demand", "topic": topic, "keys": list(keys)}).encode())
+
+    async def test_module_listener_hears_the_process_publisher(self):
+        heard: list[tuple[str, frozenset[str]]] = []
+        remove = sitepush.add_demand_listener(lambda t, k: heard.append((t, k)))
+        self.addCleanup(remove)
+        self.addCleanup(sitepush.set_publisher, None)
+
+        other = SitePublisher("127.0.0.1", 1, "t")
+        self.demand(other, "players", "a")
+        self.assertEqual(heard, [], "not the process's publisher")
+
+        # Added before the publisher existed, it hears the one set later.
+        pub = SitePublisher("127.0.0.1", 1, "t")
+        sitepush.set_publisher(pub)
+        self.demand(pub, "players", "a", "b")
+        self.demand(pub, "players", "b", "a")  # No change, no call
+        self.assertEqual(heard, [("players", frozenset({"a", "b"}))])
+
+        own: list[str] = []
+        pub.add_demand_listener(lambda t, k: own.append(t))
+        self.demand(pub, "players.history", "a@3600")
+        self.assertEqual(own, ["players.history"], "a publisher's own listeners still work")
+        self.assertEqual(heard[-1], ("players.history", frozenset({"a@3600"})))
+
+        remove()
+        remove()  # Twice is fine
+        self.demand(pub, "players")
+        self.assertEqual(len(heard), 2)
+
+    async def test_stopping_the_publisher_clears_demand_for_listeners(self):
+        heard: list[tuple[str, frozenset[str]]] = []
+        self.addCleanup(sitepush.add_demand_listener(lambda t, k: heard.append((t, k))))
+        pub = SitePublisher("127.0.0.1", 1, "t")
+        sitepush.set_publisher(pub)
+        self.addCleanup(sitepush.set_publisher, None)
+        self.demand(pub, "players", "a")
+        await sitepush.stop_publisher()
+        self.assertEqual(heard[-1], ("players", frozenset()))
+        self.assertIsNone(sitepush.publisher())
+
+    async def test_a_failing_listener_does_not_stop_the_others(self):
+        heard: list[str] = []
+
+        def broken(topic, keys):
+            raise ValueError("boom")
+
+        self.addCleanup(sitepush.add_demand_listener(broken))
+        self.addCleanup(sitepush.add_demand_listener(lambda t, k: heard.append(t)))
+        pub = SitePublisher("127.0.0.1", 1, "t")
+        sitepush.set_publisher(pub)
+        self.addCleanup(sitepush.set_publisher, None)
+        with self.assertLogs("bot.sitepush", "ERROR"):
+            self.demand(pub, "players", "a")
+        self.assertEqual(heard, ["players"])
+
+
 class LivePayload(unittest.TestCase):
     def test_jobs_name_their_threads(self):
         from types import SimpleNamespace

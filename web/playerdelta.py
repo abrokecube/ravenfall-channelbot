@@ -1,15 +1,41 @@
-"""Deltas of the player page's graphs: only the points a viewer doesn't have yet.
+"""What the player page's viewers are sent: slim payloads, and deltas from one to the next.
 
-The bot sends each town's whole payload every 15 s, and each watched graph
-range's whole history every minute or few. Most of either is graph points the
-viewer already has: a refresh adds a point or two to each graph and may revise
-the last couple (`bot/playerseries.py` fetches two steps again). So after the
-first full payload the site sends a viewer deltas: the row text in full (it is
-small), and for each graph that changed, `[cut, points]`, meaning "drop your
-points from time `cut` on, then add these". A `cut` of None replaces the
-graph. Graphs left out are unchanged. Points before the payload's window
+The bot sends each town's whole payload every 10 s, and each watched graph
+range's whole history every minute or few. Most of either is what the viewer
+already has, so after the first whole payload the site sends deltas.
+
+Graphs: each changed graph goes as `[cut, points]`, meaning "drop your points
+from time `cut` on, then add these". A `cut` of None replaces the graph.
+Graphs left out are unchanged. Points before the payload's window
 (`live_window_start`, `history_window_start`: the same window the bot fills,
 whole seconds) are aged out, not changes: the viewer drops those by itself.
+
+Two wire formats, picked by the page's protocol (`?proto=` on `/p/<town>/events`):
+
+Legacy (protocol below `SLIM_PROTOCOL`, a page from before it): whole
+snapshots and histories as the bot made them, `legacy_payload_delta` (every
+row's text whole, its graphs as `series_delta`) and `legacy_history_delta`
+(every player listed).
+
+Slim (`SLIM_PROTOCOL`, today's `players.js`):
+
+- `ws_snapshot`: the payload without what the page never reads (the braille
+  graph cells) or can work out (sort keys that end in, or are, the player's
+  lowercased name, and sort keys equal to another column's, listed in `slim`),
+  without DPS and HPS graphs that are all zero, and with graphs `pack`ed.
+- `payload_delta`: only what changed. Top-level fields are sent, except
+  `BIG_FIELDS` that didn't change (named in `same`, kept by the viewer); `order`
+  lists the players' names when they changed (a name left out is gone);
+  `rows` maps each changed player's name to its changed fields: the dict fields
+  (`ROW_DICTS`) as their changed keys, `skills` as `{index: levels}` or whole,
+  others whole, and `series_delta` its changed graphs. A new player comes whole.
+- `ws_history` and `history_delta` likewise: packed graphs without all-zero DPS
+  and HPS ones, and a delta lists only the players whose graphs changed, and
+  in `gone` the ones that left.
+
+`pack` sends a graph whose points sit on a regular grid as
+`{"t": first time, "s": step, "v": [values, null for a missing point]}`
+instead of repeating each ten-digit unix time; `unpack` reads either form.
 
 Only payloads of version 2 or later have graph points in unix time, which a
 delta needs; older ones always go whole.
@@ -22,11 +48,26 @@ from datetime import UTC, datetime
 from typing import Any, Sequence
 
 KINDS = ("exp", "dps", "hps")
+# Graphs dropped when every value is zero: most players never fight or heal.
+ZERO_KINDS = ("dps", "hps")
 DELTA_VERSION = 2
+# The first page protocol that reads the slim format.
+SLIM_PROTOCOL = 3
 # The payload's own graphs: the bot's `playerlist.GRAPH_SECONDS` and the slack
 # `graph_points` allows. `players.js` has the same numbers.
 LIVE_RANGE_S = 600
 LIVE_SLACK_S = 30
+# The cells the page draws as SVG from `series` (only the page without JavaScript reads these).
+BRAILLE_CELLS = ("graph", "dpsgraph", "hpsgraph")
+# Sort keys that are always another column's (`playerlist.COLUMN_SORTS`): sent once.
+KEY_ALIASES = {"graph": "exprate", "dpsgraph": "dps", "hpsgraph": "hps"}
+# Top-level payload fields a delta sends only when they changed.
+BIG_FIELDS = ("header", "columns", "skills", "slim")
+# Row fields that are dicts: a delta sends their changed keys.
+ROW_DICTS = ("cells", "keys", "groups", "group_keys", "filters")
+# The fewest points worth packing, and how sparse a grid may be (slots per point).
+PACK_MIN_POINTS = 3
+PACK_MAX_SPARSITY = 2.0
 
 Points = Sequence[Sequence[float]]
 Change = list  # [cut or None, points]
@@ -86,21 +127,277 @@ def series_change(old: Points | None, new: Points | None, since: float = -math.i
 
 
 def apply_change(old: Points | None, change: Change | None, min_t: float = float("-inf")) -> list:
-    """`old` with `change` applied, without points before `min_t` (what `players.js` does)."""
+    """`old` with `change` applied, without points before `min_t` (what `players.js` does).
+
+    The change's points may be `pack`ed.
+    """
     if change is None:
         points = [list(p) for p in old or []]
     else:
         cut, added = change
         kept = [] if cut is None else [list(p) for p in old or [] if p[0] < cut]
-        points = kept + [list(p) for p in added]
+        points = kept + unpack(added)
     return [p for p in points if p[0] >= min_t]
+
+
+# Packed graphs
+
+
+def pack(points: Points | None) -> Any:
+    """`points` as `{"t", "s", "v"}` when they sit on a regular grid of whole
+    seconds and that's shorter, else as they are (a list of `[t, v]`).
+
+    The grid's step is the greatest common divisor of the gaps between points;
+    a missing point inside the grid is a null value. A graph whose points are
+    too few, not whole seconds, out of order or too sparse on its grid stays a list.
+    """
+    pts = [list(p) for p in points or []]
+    if len(pts) < PACK_MIN_POINTS:
+        return pts
+    times: list[int] = []
+    for t, _ in pts:
+        if isinstance(t, bool) or not isinstance(t, (int, float)) or not math.isfinite(t) or t != int(t):
+            return pts
+        times.append(int(t))
+    step = 0
+    for a, b in zip(times, times[1:]):
+        if b <= a:
+            return pts
+        step = math.gcd(step, b - a)
+    slots = (times[-1] - times[0]) // step + 1
+    if slots > PACK_MAX_SPARSITY * len(pts):
+        return pts
+    values: list[Any] = [None] * slots
+    for t, (_, v) in zip(times, pts):
+        values[(t - times[0]) // step] = v
+    return {"t": times[0], "s": step, "v": values}
+
+
+def unpack(packed: Any) -> list:
+    """The `[t, v]` points of a graph sent either way (see `pack`)."""
+    if isinstance(packed, dict):
+        t0, step, values = packed.get("t"), packed.get("s"), packed.get("v")
+        if not isinstance(t0, (int, float)) or not isinstance(step, (int, float)) or not isinstance(values, list):
+            return []
+        return [[t0 + i * step, v] for i, v in enumerate(values) if v is not None]
+    return [list(p) for p in packed or []]
+
+
+def _trimmed(series: Any) -> dict[str, list]:
+    """A row's graphs as lists, without empty ones and all-zero DPS and HPS ones."""
+    if not isinstance(series, dict):
+        return {}
+    out = {}
+    for kind in KINDS:
+        points = series.get(kind) or []
+        if not points:
+            continue
+        if kind in ZERO_KINDS and all(p[1] == 0 for p in points):
+            continue
+        out[kind] = points
+    return out
+
+
+def _packed(series: dict[str, list]) -> dict[str, Any]:
+    return {kind: pack(points) for kind, points in series.items()}
+
+
+def _changes(old: Any, new: Any, since: float) -> dict[str, Change]:
+    """Each changed graph of a row (both sides `_trimmed` first), packed."""
+    had, has = _trimmed(old), _trimmed(new)
+    changes = {}
+    for kind in KINDS:
+        change = series_change(had.get(kind), has.get(kind), since)
+        if change is not None:
+            changes[kind] = [change[0], pack(change[1])]
+    return changes
+
+
+# Slim payloads
 
 
 def _versioned(payload: Any) -> bool:
     return isinstance(payload, dict) and isinstance(payload.get("v"), int) and payload["v"] >= DELTA_VERSION
 
 
+def _slim_meta(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Which sort keys every row can do without: `alias` (equal to another
+    column's), `ties` (a list ending in the lowercased name) and `names` (the
+    lowercased name itself). Only for ASCII names, which JavaScript lowercases
+    the same."""
+    if not rows or not all(isinstance(r.get("name"), str) and r["name"].isascii() for r in rows):
+        return {"alias": {}, "ties": [], "names": []}
+    keys = [r.get("keys") if isinstance(r.get("keys"), dict) else {} for r in rows]
+    alias = {
+        a: b for a, b in KEY_ALIASES.items()
+        if all(a in k and b in k and k[a] == k[b] for k in keys)
+    }
+    common = set(keys[0]).intersection(*keys[1:]) - set(alias)
+    ties, names = [], []
+    for key_id in sorted(common):
+        lowered = [(k[key_id], r["name"].lower()) for k, r in zip(keys, rows)]
+        if all(v == name for v, name in lowered):
+            names.append(key_id)
+        elif all(isinstance(v, list) and v and v[-1] == name for v, name in lowered):
+            ties.append(key_id)
+    return {"alias": alias, "ties": ties, "names": names}
+
+
+def _slim_row(row: dict[str, Any], meta: dict[str, Any]) -> dict[str, Any]:
+    out = {k: v for k, v in row.items() if k != "series"}
+    cells = row.get("cells")
+    if isinstance(cells, dict):
+        out["cells"] = {k: v for k, v in cells.items() if k not in BRAILLE_CELLS}
+    keys = row.get("keys")
+    if isinstance(keys, dict):
+        slim: dict[str, Any] = {}
+        for k, v in keys.items():
+            if k in meta["alias"] or k in meta["names"]:
+                continue
+            slim[k] = v[:-1] if k in meta["ties"] else v
+        out["keys"] = slim
+    return out
+
+
+def _slim(payload: dict[str, Any]) -> dict[str, Any] | None:
+    """The payload in the slim format without its graphs (rows keep `series`
+    trimmed but not packed), or None when it isn't one that can be slimmed."""
+    if not _versioned(payload) or not isinstance(payload.get("rows"), list):
+        return None
+    if not all(isinstance(r, dict) for r in payload["rows"]):
+        return None
+    meta = _slim_meta(payload["rows"])
+    rows = []
+    for r in payload["rows"]:
+        row = _slim_row(r, meta)
+        row["series"] = _trimmed(r.get("series"))
+        rows.append(row)
+    return {**payload, "slim": meta, "rows": rows}
+
+
+def ws_snapshot(payload: Any) -> Any:
+    """The whole payload for the page's script (see the module's slim format).
+
+    A payload before version 2 (or not a table) goes as it is. The page
+    without JavaScript (`web/players.py`'s table) uses the bot's payload, not this.
+    """
+    slim = _slim(payload)
+    if slim is None:
+        return payload
+    for row in slim["rows"]:
+        row["series"] = _packed(row["series"])
+    return slim
+
+
+def _row_patch(old: dict[str, Any], new: dict[str, Any]) -> dict[str, Any] | None:
+    """The fields of a slim row that changed, or None when a field or key went
+    away (the payload then goes whole: it doesn't happen between two of the bot's)."""
+    if (old.keys() - new.keys()) - {"series"}:
+        return None
+    patch: dict[str, Any] = {}
+    for k, v in new.items():
+        if k in ("name", "series"):
+            continue
+        ov = old.get(k, _MISSING)
+        if ov == v:
+            continue
+        if ov is _MISSING:
+            patch[k] = v
+        elif k in ROW_DICTS and isinstance(v, dict) and isinstance(ov, dict):
+            if ov.keys() - v.keys():
+                return None
+            patch[k] = {kk: vv for kk, vv in v.items() if ov.get(kk, _MISSING) != vv}
+        elif k == "skills" and isinstance(v, list) and isinstance(ov, list) and len(v) == len(ov):
+            patch[k] = {str(i): b for i, (a, b) in enumerate(zip(ov, v)) if a != b}
+        else:
+            patch[k] = v
+    return patch
+
+
 def payload_delta(old: Any, new: Any) -> dict[str, Any] | None:
+    """What changed from `old` to `new`, in the slim format (see the module),
+    or None when only the whole payload will do."""
+    if not (_versioned(old) and _versioned(new)):
+        return None
+    since = live_window_start(new)
+    if since is None:
+        return None
+    before, after = _slim(old), _slim(new)
+    if before is None or after is None:
+        return None
+    old_names = [r.get("name") for r in before["rows"]]
+    new_names = [r.get("name") for r in after["rows"]]
+    if not all(isinstance(n, str) for n in old_names + new_names):
+        return None
+    if len(set(old_names)) != len(old_names) or len(set(new_names)) != len(new_names):
+        return None
+    had = dict(zip(old_names, before["rows"]))
+    rows: dict[str, dict[str, Any]] = {}
+    for name, row in zip(new_names, after["rows"]):
+        prev = had.get(name)
+        if prev is None:
+            patch = {k: v for k, v in row.items() if k not in ("name", "series")}
+        else:
+            patch = _row_patch(prev, row)
+            if patch is None:
+                return None
+        changes = _changes(prev.get("series") if prev else None, row.get("series"), since)
+        if changes:
+            patch["series_delta"] = changes
+        if patch or prev is None:
+            rows[name] = patch
+    out = {
+        k: v for k, v in after.items()
+        if k != "rows" and not (k in BIG_FIELDS and k in before and before[k] == v)
+    }
+    out["same"] = [k for k in BIG_FIELDS if k in after and k in before and before[k] == after[k]]
+    if old_names != new_names:
+        out["order"] = new_names
+    out["rows"] = rows
+    return out
+
+
+# Histories
+
+
+def ws_history(history: Any) -> Any:
+    """The whole history for the page's script: packed graphs, without all-zero
+    DPS and HPS ones. One before version 2 goes as it is."""
+    if not _versioned(history) or not isinstance(history.get("rows"), dict):
+        return history
+    rows = {name: _packed(_trimmed(series)) for name, series in history["rows"].items()}
+    return {**history, "rows": rows}
+
+
+def _comparable(old: Any, new: Any) -> bool:
+    return (_versioned(old) and _versioned(new) and old.get("range") == new.get("range")
+            and old.get("step") == new.get("step") and isinstance(old.get("rows"), dict)
+            and isinstance(new.get("rows"), dict))
+
+
+def history_delta(old: Any, new: Any) -> dict[str, Any] | None:
+    """`new` history as changes since `old` in the slim format: `rows` has only
+    the players whose graphs changed (packed), `gone` the ones `new` hasn't.
+    None when only the whole history will do."""
+    if not _comparable(old, new):
+        return None
+    since = history_window_start(new)
+    if since is None:
+        return None
+    old_rows, new_rows = old["rows"], new["rows"]
+    rows: dict[str, dict[str, Change]] = {}
+    for name, series in new_rows.items():
+        changes = _changes(old_rows.get(name), series, since)
+        if changes:
+            rows[name] = changes
+    gone = [name for name in old_rows if name not in new_rows]
+    return {**new, "rows": rows, "gone": gone}
+
+
+# The legacy format, for pages from before the slim one
+
+
+def legacy_payload_delta(old: Any, new: Any) -> dict[str, Any] | None:
     """`new` with each row's `series` replaced by `series_delta` (the changed graphs
     since `old`), or None when only the whole payload will do."""
     if not (_versioned(old) and _versioned(new)):
@@ -129,23 +426,18 @@ def payload_delta(old: Any, new: Any) -> dict[str, Any] | None:
     return {**new, "rows": rows}
 
 
-def history_delta(old: Any, new: Any) -> dict[str, Any] | None:
+def legacy_history_delta(old: Any, new: Any) -> dict[str, Any] | None:
     """`new` history with each player's graphs as changes since `old` (every player
     `new` has is listed, so the ones left out are gone), or None when only the
     whole history will do."""
-    if not (_versioned(old) and _versioned(new)):
-        return None
-    if old.get("range") != new.get("range") or old.get("step") != new.get("step"):
+    if not _comparable(old, new):
         return None
     since = history_window_start(new)
     if since is None:
         return None
-    old_rows, new_rows = old.get("rows"), new.get("rows")
-    if not isinstance(old_rows, dict) or not isinstance(new_rows, dict):
-        return None
     rows: dict[str, dict[str, Change]] = {}
-    for name, series in new_rows.items():
-        had = old_rows.get(name) or {}
+    for name, series in new["rows"].items():
+        had = old["rows"].get(name) or {}
         series = series or {}
         changes = {}
         for kind in KINDS:
