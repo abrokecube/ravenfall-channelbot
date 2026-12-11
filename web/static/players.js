@@ -108,6 +108,8 @@
     var pending = null;
     // The graphs over the chosen range, when it isn't the payload's 10 minutes.
     var history = null;
+    // The last range's history, for a partial graph while the new one loads.
+    var lastHistory = null;
     var historyPending = false;
     // The newest payload with every delta applied (shown or waiting in `pending`),
     // and the numbers of the last payload and history: a delta names the one
@@ -475,6 +477,9 @@
         var full = col.title || col.label;
         if (GRAPHS[col.id]) {
             full += ", last " + rangeOf(graphRange().seconds).label;
+            if (graphRange().loading) {
+                full += " (loading; partial until then)";
+            }
         }
         full += "\nClick to sort; shift-click to add a secondary sort";
         if (col.id !== "name") {
@@ -523,19 +528,48 @@
     // Points further apart than this (or 2.5 steps) are a gap, not a line.
     var GRAPH_MAX_GAP = 45;
 
-    // The range the graphs show now: the chosen one once its history is here,
-    // the payload's 10 minutes until then.
+    // The range the graphs show now: always the chosen one. Until its history
+    // is here (`loading`), they show what we have: the previous range's
+    // history, if any, and the payload's 10 minutes.
     function graphRange() {
-        if (view.range !== DEFAULT_RANGE && history && history.range === view.range) {
+        if (view.range === DEFAULT_RANGE) {
+            return { seconds: DEFAULT_RANGE, gap: GRAPH_MAX_GAP };
+        }
+        if (history && history.range === view.range) {
             return { seconds: history.range, gap: Math.max(GRAPH_MAX_GAP, 2.5 * (history.step || 0)) };
         }
-        return { seconds: DEFAULT_RANGE, gap: GRAPH_MAX_GAP };
+        var step = lastHistory ? lastHistory.step || 0 : 0;
+        return { seconds: view.range, gap: Math.max(GRAPH_MAX_GAP, 2.5 * step), loading: true };
+    }
+
+    // Points as seconds before `at` (version 2 has unix times).
+    function relativeTo(source, points, at) {
+        if (!source || source.v < 2) {
+            return points;
+        }
+        return points.map(function (p) { return [p[0] - at, p[1]]; });
     }
 
     function graphData(row, graph) {
         var r = graphRange();
         var points;
         var source;
+        if (r.loading) {
+            points = (row.series || {})[graph.series] || [];
+            if (payload && payload.v >= 2) {
+                var at = serverTime(payload.at);
+                var old = lastHistory && lastHistory.v >= 2
+                    ? ((lastHistory.rows || {})[row.name] || {})[graph.series] || []
+                    : [];
+                // The older history up to where the payload's points start.
+                var cut = points.length ? points[0][0] : Infinity;
+                var minT = -r.seconds - r.gap;
+                points = old.filter(function (p) { return p[0] < cut; }).concat(points)
+                    .map(function (p) { return [p[0] - at, p[1]]; })
+                    .filter(function (p) { return p[0] >= minT; });
+            }
+            return { points: points, seconds: r.seconds, gap: r.gap };
+        }
         if (r.seconds !== DEFAULT_RANGE) {
             source = history;
             points = ((history.rows || {})[row.name] || {})[graph.series] || [];
@@ -543,11 +577,8 @@
             source = payload;
             points = (row.series || {})[graph.series] || [];
         }
-        // Version 2 has unix times; the graph wants seconds before the payload's time.
-        if (source && source.v >= 2) {
-            var at = serverTime(source.at);
-            points = points.map(function (p) { return [p[0] - at, p[1]]; });
-        }
+        // The graph wants seconds before the source's time.
+        points = relativeTo(source, points, source ? serverTime(source.at) : 0);
         return { points: points, seconds: r.seconds, gap: r.gap };
     }
 
@@ -1064,6 +1095,10 @@
         range.value = String(view.range);
         range.addEventListener("change", function () {
             view.range = Number(range.value);
+            // Kept to draw part of the new range until its history comes.
+            if (history) {
+                lastHistory = history;
+            }
             history = null;
             historyPending = false;
             changed();
