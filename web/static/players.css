@@ -239,6 +239,10 @@ body.pl-col-dragging * {
     text-align: center;
 }
 
+.pl-table.pl-no-a .pl-a {
+    display: none;
+}
+
 /* Centred in the row, not on the text baseline, which put the icon above the text. */
 .pl-table td.pl-pin {
     vertical-align: middle;

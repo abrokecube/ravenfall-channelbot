@@ -258,6 +258,8 @@
             group: params.get("group") || prefs.group || "none",
             cols: params.has("cols") ? params.get("cols").split(",").filter(Boolean)
                 : (Array.isArray(prefs.cols) ? prefs.cols : null),
+            // The A column (actions) is hidden; it always stays first.
+            noA: params.has("a") ? params.get("a") === "0" : prefs.noA === true,
             q: params.get("q") || "",
             not: params.get("not") === "1",
             lvmin: params.get("lvmin") || "",
@@ -283,6 +285,9 @@
         }
         if (view.cols) {
             params.set("cols", view.cols.join(","));
+        }
+        if (view.noA) {
+            params.set("a", "0");
         }
         if (view.q) {
             params.set("q", view.q);
@@ -318,7 +323,7 @@
 
     function savePrefs() {
         save(VIEW_KEY, {
-            sorts: view.sorts, group: view.group, cols: view.cols, range: view.range,
+            sorts: view.sorts, group: view.group, cols: view.cols, noA: view.noA, range: view.range,
         });
     }
 
@@ -977,7 +982,7 @@
     // What the table shows apart from the values: when it's the same, an update
     // changes the cells in place.
     function structureKey(lay, cols) {
-        var parts = [cols.map(function (c) { return c.id; }).join(","), view.group];
+        var parts = [cols.map(function (c) { return c.id; }).join(","), view.group, view.noA ? "noA" : "A"];
         parts.push(lay.pinned.map(function (p) { return p.name + (p.row ? "" : "!"); }).join(","));
         lay.groups.forEach(function (g) {
             parts.push(g.name + ":" + g.rows.map(function (r) { return lower(r.name); }).join(","));
@@ -1000,7 +1005,9 @@
         var r = graphRange();
         var d = { struct: key, rows: {}, heads: {}, widths: {} };
         var index = 0;
-        var fixedTable = el("table", "pl-table pl-fixed-table");
+        // A hidden A column keeps its cells (display: none), out of the column count.
+        var fixedTable = el("table", "pl-table pl-fixed-table" + (view.noA ? " pl-no-a" : ""));
+        var fixedCount = FIXED_CELLS - (view.noA ? 1 : 0);
         var table = el("table", "pl-table");
         table.id = "pl-table";
 
@@ -1117,7 +1124,7 @@
                 // The label sits on the fixed side and runs across the other.
                 var f = el("tr", "pl-group");
                 var label = el("td");
-                label.colSpan = FIXED_CELLS;
+                label.colSpan = fixedCount;
                 label.appendChild(el("div", "pl-group-label", g.name + " (" + g.rows.length + ")"));
                 f.appendChild(label);
                 var s = el("tr", "pl-group");
@@ -1156,7 +1163,9 @@
             heights.push(Math.max(fr[i].getBoundingClientRect().height, sr[i].getBoundingClientRect().height));
         }
         var widthsOf = function (t) {
-            return Array.prototype.map.call(t.tHead.rows[0].cells, function (c) {
+            return Array.prototype.filter.call(t.tHead.rows[0].cells, function (c) {
+                return !(view.noA && c.classList.contains("pl-a"));
+            }).map(function (c) {
                 return c.getBoundingClientRect().width;
             });
         };
@@ -1505,6 +1514,7 @@
             view.sorts = [];
             view.group = "none";
             view.cols = null;
+            view.noA = false;
             view.q = "";
             view.not = false;
             view.lvmin = "";
@@ -1653,6 +1663,30 @@
         var shown = shownColIds();
         var order = colsPanelOrder(shown);
         var ul = el("ul");
+        // A: it can be hidden, but it always stays first, so it has no data-col
+        // (not draggable) and its arrows are off.
+        var aItem = el("li");
+        var aBox = el("input");
+        aBox.type = "checkbox";
+        aBox.checked = !view.noA;
+        aBox.addEventListener("change", function () {
+            view.noA = !aBox.checked;
+            changed();
+            buildColsPanel();
+        });
+        var aLabel = el("label");
+        aLabel.title = "x: not earning EXP, *: should sail, -: skill maxed (always first)";
+        aLabel.appendChild(aBox);
+        aLabel.appendChild(document.createTextNode(" A"));
+        aItem.appendChild(aLabel);
+        ["↑", "↓"].forEach(function (t) {
+            var b = el("button", "button", t);
+            b.type = "button";
+            b.disabled = true;
+            b.title = "A always stays first";
+            aItem.appendChild(b);
+        });
+        ul.appendChild(aItem);
         order.forEach(function (id) {
             var col = column(id);
             var li = el("li");
@@ -1709,6 +1743,7 @@
         reset.type = "button";
         reset.addEventListener("click", function () {
             view.cols = null;
+            view.noA = false;
             panelOrder = null;
             changed();
             buildColsPanel();
