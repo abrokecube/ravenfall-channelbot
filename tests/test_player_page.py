@@ -126,14 +126,15 @@ class PayloadTest(unittest.TestCase):
 
     def test_graph_series(self):
         now = NOW.timestamp()
+        n = round(now)
         self.assertEqual(
             playerlist.graph_points([[now - 900, 1.0], [now - 600, 2.0], [now - 15, 0.5], [now + 5, 3.0]], now, 2.0),
-            [[-600, 4.0], [-15, 1.0], [0, 6.0]],
+            [[n - 600, 4], [n - 15, 1], [n + 5, 6]],
         )
         self.assertEqual(playerlist.graph_points(None, now), [])
         payload = _payload(dps_series={"1": [[now - 30, 40.0], [now - 15, 60.0]]})
         zed = payload["rows"][-1]
-        self.assertEqual(zed["series"]["dps"], [[-30, 40.0], [-15, 60.0]])
+        self.assertEqual(zed["series"]["dps"], [[n - 30, 40], [n - 15, 60]])
         self.assertEqual(payload["rows"][0]["series"], {"exp": [], "dps": [], "hps": []})
         cols = {c["id"]: c for c in payload["columns"]}
         ids = [c["id"] for c in payload["columns"]]
@@ -146,7 +147,7 @@ class PayloadTest(unittest.TestCase):
         points = playerlist.graph_points([[now, v] for v in values], now)
         self.assertEqual([v for _, v in points], [12300, 0.0123, 100, 7, 0, -42.4, 0])
         self.assertIsInstance(points[0][1], int)
-        self.assertEqual(json.dumps(points[:1]), "[[0, 12300]]")
+        self.assertEqual(json.dumps(points[:1]), "[[%d, 12300]]" % round(now))
 
     def test_history_payload(self):
         self.assertEqual([playerlist.history_step(r) for r in playerlist.GRAPH_RANGES],
@@ -154,6 +155,7 @@ class PayloadTest(unittest.TestCase):
         self.assertEqual([playerlist.history_refresh(r) for r in playerlist.GRAPH_RANGES],
                          [60, 60, 60, 72, 144, 288, 300])
         now = NOW.timestamp()
+        n = round(now)
         chars = [Character(r) for r in _rows()]
         exp = {"1": [[now - 7300, 1.0], [now - 3600, 2.0], [now - 576, 0.5]], "3": []}
         dps = {"5": [[now - 1200, 80.0]]}
@@ -162,14 +164,15 @@ class PayloadTest(unittest.TestCase):
         self.assertEqual(h["range"], 3600)
         self.assertEqual(h["step"], 24)
         self.assertEqual(h["rows"], {
-            "zed": {"exp": [[-3600, 7200.0], [-576, 1800.0]], "dps": [], "hps": []},
-            "dan": {"exp": [], "dps": [[-1200, 80.0]], "hps": []},
-            "amy": {"exp": [], "dps": [], "hps": [[-60, 12.0]]},
+            "zed": {"exp": [[n - 3600, 7200], [n - 576, 1800]], "dps": [], "hps": []},
+            "dan": {"exp": [], "dps": [[n - 1200, 80]], "hps": []},
+            "amy": {"exp": [], "dps": [], "hps": [[n - 60, 12]]},
         })
         self.assertNotIn('"1"', json.dumps(h))
 
     def test_dps_and_hps(self):
         now = NOW.timestamp()
+        n = round(now)
         payload = _payload(hps_series={"5": [[now - 15, 80.0]]})
         rows = {r["name"]: r for r in payload["rows"]}
         # The paste's DPS column shows dan's healing; the page splits them.
@@ -177,7 +180,7 @@ class PayloadTest(unittest.TestCase):
         self.assertEqual(rows["dan"]["cells"]["hps"], "80")
         self.assertEqual(rows["zed"]["cells"]["dps"], "50")
         self.assertEqual(rows["zed"]["cells"]["hps"], "")
-        self.assertEqual(rows["dan"]["series"]["hps"], [[-15, 80.0]])
+        self.assertEqual(rows["dan"]["series"]["hps"], [[n - 15, 80]])
         by = lambda col: [r["name"] for r in sorted(payload["rows"], key=lambda r: r["keys"][col])]
         self.assertEqual(by("dps")[0], "zed")
         self.assertEqual(by("hps")[0], "dan")
@@ -559,9 +562,12 @@ class PageTest(PageCase):
 
         self.store.put(TOPIC, "town1", _fresh_payload(count=99))
         more = await self.events(resp, 2)
-        snapshot = next(d for n, d in more if n == "snapshot")
-        self.assertEqual(snapshot["payload"]["count"], 99)
-        self.assertLess(snapshot["age"], 5)
+        # After the first, only what changed in the graphs (none here).
+        delta = next(d for n, d in more if n == "delta")
+        self.assertEqual(delta["payload"]["count"], 99)
+        self.assertLess(delta["age"], 5)
+        self.assertEqual(delta["base"], first[1][1]["seq"])
+        self.assertTrue(all(r["series_delta"] == {} and "series" not in r for r in delta["payload"]["rows"]))
 
         self.store.put(TOPIC, "town1", _fresh_payload(status="offline", reason="The town is restarting."))
         more = await self.events(resp, 2)
@@ -611,6 +617,36 @@ class PageTest(PageCase):
         await _until(lambda: self.demand[-1] == ("players.history", set()))
         b.close()
         await _until(lambda: self.demand[-1] == ("players", set()))
+
+    async def test_graph_deltas(self):
+        def with_exp(points, **over):
+            p = _fresh_payload(**over)
+            p["rows"] = [dict(r, series={**r["series"], "exp": [list(x) for x in points]}) if i == 0 else r
+                         for i, r in enumerate(p["rows"])]
+            return p
+
+        T = round(time.time()) - 100  # Inside both windows
+        self.connect(town1=with_exp([[T, 1], [T + 20, 2]]))
+        hist = {"v": 2, "range": 3600, "step": 24, "at": datetime.now(timezone.utc).isoformat(),
+                "rows": {"amy": {"exp": [[T, 1]], "dps": [], "hps": []}}}
+        self.store.put(HISTORY_TOPIC, "town1@3600", hist)
+        a = await self.client.get("/p/town1/events?range=3600")
+        first = await self.events(a, 3)
+        self.assertEqual([e[0] for e in first], ["status", "snapshot", "history"])
+        name = first[1][1]["payload"]["rows"][0]["name"]
+
+        self.store.put(TOPIC, "town1", with_exp([[T, 1], [T + 20, 2], [T + 40, 3]]))
+        delta = next(d for n, d in await self.events(a, 2) if n == "delta")
+        self.assertEqual(delta["base"], first[1][1]["seq"])
+        rows = {r["name"]: r for r in delta["payload"]["rows"]}
+        self.assertEqual(rows[name]["series_delta"], {"exp": [T + 40, [[T + 40, 3]]]})
+
+        self.store.put(HISTORY_TOPIC, "town1@3600", {**hist, "rows": {"amy": {"exp": [[T, 1], [T + 24, 2]], "dps": [], "hps": []}}})
+        (kind, data), = await self.events(a, 1)
+        self.assertEqual(kind, "history_delta")
+        self.assertEqual(data["base"], first[2][1]["seq"])
+        self.assertEqual(data["payload"]["rows"], {"amy": {"exp": [T + 24, [[T + 24, 2]]]}})
+        a.close()
 
 
 class HubTest(unittest.TestCase):

@@ -559,7 +559,8 @@ def render_player_list(
 
 # --- [ the site's live page ] -------------------------------------------------
 
-PAYLOAD_VERSION = 1
+# 2: graph points are [unix time, value], so the site can send only the new ones.
+PAYLOAD_VERSION = 2
 
 # The page's columns after USER NAME: the paste's, then the ones only the page has.
 # (header, right aligned, cell)
@@ -651,12 +652,17 @@ def _graph_value(v: float) -> float | int:
 def graph_points(
     series: ExpSeries | None, now_ts: float, scale: float = 1.0, seconds: int = GRAPH_SECONDS, slack: float = 30,
 ) -> List[List[float]]:
-    """The last `seconds` of `series` for the page's SVG graph: [seconds before now (<= 0), value * scale]."""
+    """The last `seconds` of `series` for the page's SVG graph: [unix time, value * scale].
+
+    The times are whole seconds; the page draws them against the payload's `at`.
+    The window starts at a whole second, the one the site's deltas use
+    (`web/playerdelta.py`).
+    """
     points: List[List[float]] = []
+    oldest = math.floor(now_ts) - seconds - slack
     for t, v in series or ():
-        offset = float(t) - now_ts
-        if -seconds - slack <= offset <= slack:
-            points.append([round(min(offset, 0.0)), _graph_value(float(v) * scale)])
+        if oldest <= float(t) <= now_ts + slack:
+            points.append([round(float(t)), _graph_value(float(v) * scale)])
     return points
 
 

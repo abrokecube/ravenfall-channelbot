@@ -311,8 +311,8 @@ lock (`ravenfall-site`) and writes its pid to `site.pid` for the watchdog.
   however many people watch, a town gets at most one `players` query per 15 s. The
   payload has the paste's own cell text, a sort key per column (`sort_keys`) and each
   group's order, so the page sorts and groups exactly like the paste. Each row also
-  carries the last 10 minutes of its exp rate, DPS and HPS (`series`, as seconds before
-  now and a value; DPS and HPS are Prometheus's `rf_player_damage_per_second` and
+  carries the last 10 minutes of its exp rate, DPS and HPS (`series`, as a unix time and
+  a value since payload version 2; DPS and HPS are Prometheus's `rf_player_damage_per_second` and
   `rf_player_healing_per_second`, fetched only when the town's game has them), which
   `players.js` draws as SVG graphs in the XP RATE GRAPH, DPS GRAPH and HPS GRAPH columns. Unlike
   the paste, whose DPS column shows healing when it's higher, the page has separate DPS
@@ -325,7 +325,22 @@ lock (`ravenfall-site`) and writes its pid to `site.pid` for the watchdog.
   characters of the town's last poll, about 150 points per player, each the average
   over its step) every `playerlist.history_refresh` (1 to 5 minutes) while it's
   demanded, publishing `build_history_payload`. Until the history arrives the graphs
-  show the payload's 10 minutes. While the town
+  show the payload's 10 minutes. Every graph, live or history, comes from a
+  `playerseries.SeriesCache` per town, metric and range: its points sit on multiples of
+  the step, and each refresh asks Prometheus only for the steps since the last one (two
+  steps of overlap), and for the whole range only for players it hasn't fetched yet.
+  EXP comes from the recording rule `session_player:rf_player_stat_experience:rate30s`
+  (in pc3-server's `rules/ravenfall.yml`, one series per player) once Prometheus has it
+  far enough back for the query, checked every 10 minutes, and otherwise from
+  `rf_player_stat_experience_total`, which has a series per skill and costs about 17
+  times as much. The site (`web/playerdelta.py`) sends a viewer the whole payload and
+  history first, numbered (`seq`), and then `delta` and `history_delta` events naming
+  the number they follow (`base`): the row text in full, and only the graphs that
+  changed, each as `[cut, points]` (drop the points from `cut` on, add these). Points
+  before the window (`floor(at)` minus the range and the bot's slack) are aged out on
+  both sides, and the bot's graph caches keep a margin past it so no point in the
+  window drops out between updates. A viewer that gets a delta not following its
+  number reconnects and starts again from a whole payload. While the town
   restarts, is shut down or doesn't answer, the last table goes out again marked
   `offline` with the reason. The page is rendered without JavaScript (default columns,
   by name). `static/players.js` adds sorting (shift-click for more keys), filters,

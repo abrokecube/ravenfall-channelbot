@@ -63,6 +63,12 @@
     // The graphs over the chosen range, when it isn't the payload's 10 minutes.
     var history = null;
     var historyPending = false;
+    // The newest payload with every delta applied (shown or waiting in `pending`),
+    // and the numbers of the last payload and history: a delta names the one
+    // it follows, and one that doesn't follow ours means we missed one.
+    var latest = payload;
+    var lastSeq = null;
+    var lastHistorySeq = null;
     var es = null;
     var paused = false;
     var hiddenTimer = null;
@@ -474,12 +480,82 @@
     function graphData(row, graph) {
         var r = graphRange();
         var points;
+        var source;
         if (r.seconds !== DEFAULT_RANGE) {
+            source = history;
             points = ((history.rows || {})[row.name] || {})[graph.series] || [];
         } else {
+            source = payload;
             points = (row.series || {})[graph.series] || [];
         }
+        // Version 2 has unix times; the graph wants seconds before the payload's time.
+        if (source && source.v >= 2) {
+            var at = serverTime(source.at);
+            points = points.map(function (p) { return [p[0] - at, p[1]]; });
+        }
         return { points: points, seconds: r.seconds, gap: r.gap };
+    }
+
+    // A payload's `at` (Python's isoformat, maybe with microseconds) in unix seconds.
+    function serverTime(at) {
+        var ms = Date.parse(String(at || "").replace(/(\.\d{3})\d+/, "$1"));
+        return isNaN(ms) ? Date.now() / 1000 : ms / 1000;
+    }
+
+    // Deltas (see web/playerdelta.py): each changed graph comes as
+    // [cut, points]: drop ours from `cut` on (all when null) and add these.
+    var SERIES_KINDS = ["exp", "dps", "hps"];
+
+    function mergeSeries(old, change, minT) {
+        var points = old || [];
+        if (change) {
+            var cut = change[0];
+            points = (cut === null ? [] : points.filter(function (p) { return p[0] < cut; })).concat(change[1]);
+        }
+        return points.filter(function (p) { return p[0] >= minT; });
+    }
+
+    function mergePayload(old, d) {
+        var before = {};
+        (old.rows || []).forEach(function (r) { before[r.name] = r.series || {}; });
+        // The window the bot fills (web/playerdelta.py's live_window_start).
+        var minT = Math.floor(serverTime(d.at)) - DEFAULT_RANGE - 30;
+        var rows = (d.rows || []).map(function (r) {
+            var had = before[r.name] || {};
+            var changes = r.series_delta || {};
+            var row = {};
+            Object.keys(r).forEach(function (k) {
+                if (k !== "series_delta") {
+                    row[k] = r[k];
+                }
+            });
+            row.series = {};
+            SERIES_KINDS.forEach(function (k) {
+                row.series[k] = mergeSeries(had[k], changes[k], minT);
+            });
+            return row;
+        });
+        var merged = {};
+        Object.keys(d).forEach(function (k) { merged[k] = d[k]; });
+        merged.rows = rows;
+        return merged;
+    }
+
+    function mergeHistory(old, d) {
+        var minT = Math.floor(serverTime(d.at)) - d.range - Math.max(30, d.step || 0);
+        var rows = {};
+        Object.keys(d.rows || {}).forEach(function (name) {
+            var had = (old.rows || {})[name] || {};
+            var changes = d.rows[name] || {};
+            rows[name] = {};
+            SERIES_KINDS.forEach(function (k) {
+                rows[name][k] = mergeSeries(had[k], changes[k], minT);
+            });
+        });
+        var merged = {};
+        Object.keys(d).forEach(function (k) { merged[k] = d[k]; });
+        merged.rows = rows;
+        return merged;
     }
     var VIEW_W = 600;
     var VIEW_H = 100;
@@ -1191,6 +1267,7 @@
         if (!p) {
             return;
         }
+        latest = p;
         var at = Date.now() - (age || 0) * 1000;
         if (busy()) {
             pending = { payload: p, at: at };
@@ -1209,21 +1286,64 @@
         if (view.range !== DEFAULT_RANGE) {
             url += "?range=" + view.range;
         }
+        // The first events of a connection are whole; deltas follow from them.
+        lastSeq = null;
+        lastHistorySeq = null;
         es = new EventSource(url);
         es.addEventListener("history", function (e) {
             try {
-                receiveHistory(JSON.parse(e.data).payload);
+                var d = JSON.parse(e.data);
+                lastHistorySeq = typeof d.seq === "number" ? d.seq : null;
+                receiveHistory(d.payload);
             } catch (err) {
                 // Ignore a bad event
             }
         });
+        es.addEventListener("history_delta", function (e) {
+            var d;
+            try {
+                d = JSON.parse(e.data);
+            } catch (err) {
+                return;
+            }
+            if (!d.payload || d.payload.range !== view.range) {
+                return;
+            }
+            if (lastHistorySeq !== null && d.seq <= lastHistorySeq) {
+                return; // Already in the whole history we got
+            }
+            if (lastHistorySeq === null || d.base !== lastHistorySeq || !history || history.range !== d.payload.range) {
+                resync();
+                return;
+            }
+            lastHistorySeq = d.seq;
+            receiveHistory(mergeHistory(history, d.payload));
+        });
         es.addEventListener("snapshot", function (e) {
             try {
                 var d = JSON.parse(e.data);
+                lastSeq = typeof d.seq === "number" ? d.seq : null;
                 receive(d.payload, d.age);
             } catch (err) {
                 // Ignore a bad event
             }
+        });
+        es.addEventListener("delta", function (e) {
+            var d;
+            try {
+                d = JSON.parse(e.data);
+            } catch (err) {
+                return;
+            }
+            if (lastSeq !== null && d.seq <= lastSeq) {
+                return; // Already in the whole payload we got
+            }
+            if (lastSeq === null || d.base !== lastSeq || !latest || !d.payload) {
+                resync();
+                return;
+            }
+            lastSeq = d.seq;
+            receive(mergePayload(latest, d.payload), d.age);
         });
         es.addEventListener("status", function (e) {
             try {
@@ -1240,6 +1360,12 @@
             es.close();
             es = null;
         }
+    }
+
+    // We missed an update: a new connection starts with the whole payload and history.
+    function resync() {
+        disconnect();
+        connect();
     }
 
     document.addEventListener("visibilitychange", function () {

@@ -24,10 +24,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, Mapping
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, Mapping, Sequence
 
-from . import playerlist, sitepush
-from .prometheus import get_prometheus_series
+from . import playerlist, playerseries, sitepush
 from .ravenfall import Character
 
 if TYPE_CHECKING:
@@ -47,8 +46,10 @@ POLL_TIMEOUT_S = 30.0
 # After a slow poll, the next one still waits this long.
 MIN_GAP_S = 5.0
 EXP_SERIES_S = 10 * 60
-DPS_METRIC = "rf_player_damage_per_second"
-HPS_METRIC = "rf_player_healing_per_second"
+DPS_METRIC = playerseries.DPS_METRIC
+HPS_METRIC = playerseries.HPS_METRIC
+# A graph cache nobody has used for this long is dropped.
+SERIES_IDLE_S = 15 * 60.0
 
 
 async def fetch_exp_series(
@@ -58,52 +59,18 @@ async def fetch_exp_series(
 
     With a step over 30 s, each point is the average over its step. {} when Prometheus fails.
     """
-    ids = [c.id for c in characters]
-    if not ids:
-        return {}
-    query = (
-        "sum by (player_id) (rate(rf_player_stat_experience_total"
-        "{player_id=~\"%s\",session=\"%s\",stat!=\"health\"}[%ds]))"
-        % ("|".join(ids), session, max(30, step_s))
-    )
-    try:
-        result = await get_prometheus_series(query, duration_s, step_s)
-    except Exception:
-        logger.warning("Couldn't get the EXP series for %s", session, exc_info=True)
-        return {}
-    return {
-        s['metric']['player_id']: [[x, float(y)] for x, y in s['values']]
-        for s in result
-    }
+    now = time.time()
+    return await playerseries.query_exp([c.id for c in characters], session, now - duration_s, now, step_s) or {}
 
 
 async def fetch_combat_series(
     metric: str, characters: Iterable[Character], session: str, duration_s: int = EXP_SERIES_S, step_s: int = 20,
 ) -> Dict[str, playerlist.ExpSeries]:
-    """Each character's `metric` over the last `duration_s` (10 minutes), by character id.
-
-    `metric` is the exporter's `rf_player_damage_per_second` (DPS) or
-    `rf_player_healing_per_second` (HPS), from v0.9.8.3a games. With a step over
-    20 s, each point is the average over its step. {} when Prometheus fails or
-    has none.
-    """
-    ids = [c.id for c in characters]
-    if not ids:
-        return {}
-    selector = "%s{player_id=~\"%s\",session=\"%s\"}" % (metric, "|".join(ids), session)
-    if step_s > 20:
-        query = "max by (player_id) (avg_over_time(%s[%ds]))" % (selector, step_s)
-    else:
-        query = "max by (player_id) (%s)" % selector
-    try:
-        result = await get_prometheus_series(query, duration_s, step_s)
-    except Exception:
-        logger.warning("Couldn't get %s for %s", metric, session, exc_info=True)
-        return {}
-    return {
-        s['metric']['player_id']: [[x, float(y)] for x, y in s['values']]
-        for s in result
-    }
+    """Each character's `metric` (`DPS_METRIC` or `HPS_METRIC`, v0.9.8.3a games) over
+    the last `duration_s` (10 minutes), by character id. {} when Prometheus fails."""
+    now = time.time()
+    return await playerseries.query_combat(
+        metric, [c.id for c in characters], session, now - duration_s, now, step_s) or {}
 
 
 async def fetch_tower(channel: RFChannel, characters: Iterable[Character]) -> Mapping[str, Any] | None:
@@ -189,6 +156,8 @@ class PlayerFeed:
         self._hist_next_due: dict[str, float] = {}
         self._hist_polls: dict[str, asyncio.Task[None]] = {}
         self.history_polls = 0
+        # (town, metric, range) -> its graphs, refreshed a few steps at a time
+        self._series: dict[tuple[str, str, int], playerseries.SeriesCache] = {}
 
     def towns(self) -> dict[str, RFChannel]:
         return {c.channel_name.lower(): c for c in self.manager.channels}
@@ -247,6 +216,46 @@ class PlayerFeed:
                 self._next_due[key] = now + self.interval
                 self._polls[key] = asyncio.create_task(self._poll(key, towns[key]), name=f"player-feed-{key}")
         self._tick_history(towns, now)
+        self._prune_series()
+
+    def _prune_series(self) -> None:
+        cutoff = time.monotonic() - SERIES_IDLE_S
+        for key in [k for k, c in self._series.items() if c.last_used < cutoff]:
+            del self._series[key]
+
+    async def series(
+        self, town: str, session: str, characters: Sequence[Character], range_s: int, step_s: int,
+    ) -> tuple[Dict[str, playerlist.ExpSeries], Dict[str, playerlist.ExpSeries], Dict[str, playerlist.ExpSeries]]:
+        """The town's EXP/second, DPS and HPS by character id, from its caches.
+
+        DPS and HPS only on games that have them (v0.9.8.3a).
+        """
+        ids = [c.id for c in characters]
+        has_combat = any(c.has_tower_columns for c in characters)
+
+        def cache(metric: str) -> playerseries.SeriesCache:
+            key = (town, metric, range_s)
+            found = self._series.get(key)
+            if found is None or found.step_s != step_s:
+                if metric == "exp":
+                    def fetch(i, a, b):
+                        return playerseries.query_exp(i, session, a, b, step_s)
+                else:
+                    def fetch(i, a, b):
+                        return playerseries.query_combat(metric, i, session, a, b, step_s)
+                # A margin past the graph's window, which starts up to max(30, step)
+                # before the range: every point in the window stays in each update,
+                # so the site's deltas don't see a trimmed point as a change.
+                margin = max(30, step_s) + 2 * step_s
+                found = self._series[key] = playerseries.SeriesCache(fetch, range_s + margin, step_s)
+            return found
+
+        exp, dps, hps = await asyncio.gather(
+            cache("exp").get(ids),
+            cache(DPS_METRIC).get(ids) if has_combat else _no_series(),
+            cache(HPS_METRIC).get(ids) if has_combat else _no_series(),
+        )
+        return exp, dps, hps
 
     def _tick_history(self, towns: dict[str, RFChannel], now: float) -> None:
         for hkey in set(self._history_demand()):
@@ -311,14 +320,8 @@ class PlayerFeed:
         if characters is None:
             return None
         step = playerlist.history_step(range_s)
-        has_combat = any(c.has_tower_columns for c in characters)
-        exp_series, dps_series, hps_series = await asyncio.gather(
-            fetch_exp_series(characters, channel.channel_name, range_s, step),
-            fetch_combat_series(DPS_METRIC, characters, channel.channel_name, range_s, step)
-            if has_combat else _no_series(),
-            fetch_combat_series(HPS_METRIC, characters, channel.channel_name, range_s, step)
-            if has_combat else _no_series(),
-        )
+        exp_series, dps_series, hps_series = await self.series(
+            town, channel.channel_name, characters, range_s, step)
         return playerlist.build_history_payload(
             characters, exp_series, dps_series, hps_series, range_s=range_s, step=step)
 
@@ -351,11 +354,8 @@ class PlayerFeed:
             return None
         characters = [Character(x) for x in players]
         self._characters[channel.channel_name.lower()] = characters
-        has_combat = any(c.has_tower_columns for c in characters)
-        exp_series, dps_series, hps_series, tower = await asyncio.gather(
-            fetch_exp_series(characters, channel.channel_name),
-            fetch_combat_series(DPS_METRIC, characters, channel.channel_name) if has_combat else _no_series(),
-            fetch_combat_series(HPS_METRIC, characters, channel.channel_name) if has_combat else _no_series(),
+        (exp_series, dps_series, hps_series), tower = await asyncio.gather(
+            self.series(channel.channel_name.lower(), channel.channel_name, characters, EXP_SERIES_S, 20),
             fetch_tower(channel, characters),
         )
         return playerlist.build_player_payload(

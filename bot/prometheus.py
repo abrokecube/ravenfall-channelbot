@@ -33,10 +33,10 @@ def _base_url() -> str:
     return url
 
 
-async def get_prometheus_series(query: str, duration_s: int, step_s: int = 20):
-    """The `result` of a range query over the last `duration_s` seconds."""
+async def get_prometheus_series(query: str, duration_s: float, step_s: int = 20, *, end: float | None = None):
+    """The `result` of a range query over the `duration_s` seconds before `end` (now)."""
     url = _base_url()
-    now = time.time()
+    now = time.time() if end is None else end
     start = now - duration_s
     async with get_session().get(
         f"{url}/api/v1/query_range",

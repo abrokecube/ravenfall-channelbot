@@ -22,12 +22,15 @@ updates.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import html
 import json
 import re
+from pathlib import Path
 from datetime import UTC, datetime
 from typing import Any, Callable
 
+from web.playerdelta import history_delta, payload_delta
 from web.push import PushStore
 
 TOPIC = "players"
@@ -40,7 +43,23 @@ HISTORY_RANGES = (1800, 3600, 3 * 3600, 6 * 3600, 12 * 3600, 24 * 3600)
 TOWN_RE = re.compile(r"^[a-z0-9_]{1,25}$")
 QUEUE_SIZE = 4
 # Bump when the HTML output changes.
-PLAYERS_RENDER_VERSION = 2
+PLAYERS_RENDER_VERSION = 3
+STATIC_DIR = Path(__file__).parent / "static"
+
+
+def _static_version(*names: str) -> str:
+    """A hash of the page's own static files, for their URLs: a browser can't keep
+    an old players.js that reads the payload another way."""
+    digest = hashlib.sha256()
+    for name in names:
+        try:
+            digest.update((STATIC_DIR / name).read_bytes())
+        except OSError:
+            pass
+    return digest.hexdigest()[:12]
+
+
+STATIC_VERSION = _static_version("players.js", "players.css")
 
 Event = tuple[str, dict[str, Any]]
 
@@ -73,11 +92,15 @@ class PlayerHub:
         # Each viewer's graph range, when it isn't DEFAULT_RANGE.
         self.ranges: dict[asyncio.Queue[Event | None], int] = {}
         self._history_demand: set[str] = set()
-        # `<town>@<seconds>` -> the history last sent to its viewers
+        # `<town>@<seconds>` -> the history last sent to its viewers, and its number
         self._latest_history: dict[str, Any] = {}
+        self._history_seq: dict[str, int] = {}
         self._towns: frozenset[str] | None = None
-        # town -> the payload last sent to its viewers (kept while the bot is away)
+        # town -> the payload last sent to its viewers (kept while the bot is away),
+        # and its number: a delta goes from one number to the next
         self._latest: dict[str, dict[str, Any]] = {}
+        self._seq: dict[str, int] = {}
+        self._next_seq = 1
         self._live = store.live
         self._unsubscribe: Callable[[], None] | None = None
 
@@ -106,10 +129,35 @@ class PlayerHub:
         return towns is None or town in towns
 
     def payload(self, town: str) -> dict[str, Any] | None:
-        current = self.store.get(TOPIC, town)
-        if isinstance(current, dict):
-            self._latest[town] = current
+        self._advance(town)
         return self._latest.get(town)
+
+    def _number(self) -> int:
+        seq = self._next_seq
+        self._next_seq += 1
+        return seq
+
+    def _advance(self, town: str) -> bool:
+        """Takes the bot's newest payload for `town`, sending its viewers a delta
+        (or the whole payload when a delta can't be made). True if it changed."""
+        current = self.store.get(TOPIC, town)
+        before = self._latest.get(town)
+        if not isinstance(current, dict) or current is before:
+            return False
+        base = self._seq.get(town)
+        seq = self._number()
+        self._latest[town] = current
+        self._seq[town] = seq
+        queues = self.viewers.get(town)
+        if queues:
+            delta = payload_delta(before, current) if base is not None else None
+            if delta is not None:
+                event: Event = ("delta", {"payload": delta, "age": payload_age(current), "seq": seq, "base": base})
+            else:
+                event = ("snapshot", {"payload": current, "age": payload_age(current), "seq": seq})
+            for q in queues:
+                _offer(q, event)
+        return True
 
     def state(self, town: str) -> dict[str, Any]:
         """The page's status: `live`, `offline` (with `reason`), `waiting` (no data yet) or `disconnected`."""
@@ -123,20 +171,55 @@ class PlayerHub:
         return {"state": "live", "reason": ""}
 
     def snapshot_event(self, town: str) -> Event | None:
+        """The whole payload, for a new viewer; deltas follow from its `seq`."""
         payload = self.payload(town)
         if payload is None:
             return None
-        return "snapshot", {"payload": payload, "age": payload_age(payload)}
+        return "snapshot", {"payload": payload, "age": payload_age(payload), "seq": self._seq.get(town)}
 
     def history_event(self, town: str, range_s: int) -> Event | None:
-        """The town's graphs over `range_s` (a HISTORY_RANGES one), once the bot has sent them."""
-        payload = self.store.get(HISTORY_TOPIC, f"{town}@{range_s}")
-        if not isinstance(payload, dict):
+        """The town's whole graphs over `range_s` (a HISTORY_RANGES one), once the bot has sent them."""
+        key = f"{town}@{range_s}"
+        self._advance_history(key)
+        payload = self._latest_history.get(key)
+        if payload is None:
+            current = self.store.get(HISTORY_TOPIC, key)
+            payload = current if isinstance(current, dict) else None
+        if payload is None:
             return None
-        return "history", {"payload": payload}
+        return "history", {"payload": payload, "seq": self._history_seq.get(key)}
+
+    def _advance_history(self, key: str) -> None:
+        """Takes the bot's newest history for `key`, sending its viewers a delta
+        (or the whole history)."""
+        current = self.store.get(HISTORY_TOPIC, key)
+        before = self._latest_history.get(key)
+        if not isinstance(current, dict) or current is before:
+            return
+        base = self._history_seq.get(key)
+        seq = self._number()
+        self._latest_history[key] = current
+        self._history_seq[key] = seq
+        town, _, range_text = key.partition("@")
+        range_s = int(range_text) if range_text.isdigit() else 0
+        queues = [q for q in self.viewers.get(town, ()) if self.ranges.get(q) == range_s]
+        if not queues:
+            return
+        delta = history_delta(before, current) if base is not None else None
+        if delta is not None:
+            event: Event = ("history_delta", {"payload": delta, "seq": seq, "base": base})
+        else:
+            event = ("history", {"payload": current, "seq": seq})
+        for q in queues:
+            _offer(q, event)
 
     def subscribe(self, town: str, range_s: int = DEFAULT_RANGE) -> asyncio.Queue[Event | None]:
         q: asyncio.Queue[Event | None] = asyncio.Queue(maxsize=QUEUE_SIZE)
+        # Take in what the bot sent before adding the viewer: the viewer gets it
+        # whole from `snapshot_event` and `history_event`, not queued as well.
+        self._advance(town)
+        if range_s in HISTORY_RANGES:
+            self._advance_history(f"{town}@{range_s}")
         first = town not in self.viewers
         self.viewers.setdefault(town, set()).add(q)
         if range_s in HISTORY_RANGES:
@@ -175,24 +258,13 @@ class PlayerHub:
         for key in list(self._latest_history):
             if key not in keys:
                 del self._latest_history[key]
+                self._history_seq.pop(key, None)
         if self.set_demand is not None:
             self.set_demand(HISTORY_TOPIC, set(keys))
 
     def _on_history(self) -> None:
-        for town, queues in self.viewers.items():
-            for q in queues:
-                range_s = self.ranges.get(q)
-                if range_s is None:
-                    continue
-                key = f"{town}@{range_s}"
-                event = self.history_event(town, range_s)
-                if event is None or event[1]["payload"] is self._latest_history.get(key):
-                    continue
-                _offer(q, event)
-        for key in self._history_demand:
-            current = self.store.get(HISTORY_TOPIC, key)
-            if isinstance(current, dict):
-                self._latest_history[key] = current
+        for key in list(self._history_demand):
+            self._advance_history(key)
 
     def _on_push(self, topic: str) -> None:
         if topic in (HISTORY_TOPIC, "*"):
@@ -202,13 +274,8 @@ class PlayerHub:
         live_changed = self.store.live != self._live
         self._live = self.store.live
         for town, queues in self.viewers.items():
-            before = self._latest.get(town)
-            payload = self.payload(town)
-            if payload is not None and payload is not before:
-                event = self.snapshot_event(town)
-                for q in queues:
-                    _offer(q, event)
-            if live_changed or (payload is not before):
+            changed = self._advance(town)
+            if live_changed or changed:
                 status = ("status", self.state(town))
                 for q in queues:
                     _offer(q, status)
@@ -253,8 +320,8 @@ def _head(title: str) -> str:
     <link rel="icon" href="/favicon.ico">
     <link rel="stylesheet" href="/static/theme.css">
     <link rel="stylesheet" href="/static/site.css">
-    <link rel="stylesheet" href="/static/players.css">
-    <script src="/static/players.js" defer></script>
+    <link rel="stylesheet" href="/static/players.css?v={STATIC_VERSION}">
+    <script src="/static/players.js?v={STATIC_VERSION}" defer></script>
 </head>
 """
 
