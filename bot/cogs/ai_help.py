@@ -248,9 +248,9 @@ class AiHelpCog(Cog):
         - **Game, bot & live info:** Answers questions about Ravenfall mechanics, bot commands, and live town, player, item, and marketplace data (including your own credit balance).
         - **History & trends:** Answers questions about the past from recorded stats: EXP per hour, levels gained over a day or week, dungeons and raids finished, and town trends like player counts and desync.
         - **Source-code checks:** If a mechanic isn't known yet or looks outdated, it checks the game/bot source code in the background and pings you when the verified answer is ready. You can also ask it to double-check something (or use `!aiaudit` if trusted).
-        - **Follow-ups & long answers:** Remembers your recent `!ask` conversations — send another `!ask`, or reply to one of its answers on Twitch, to follow up or adjust an in-progress question. Follow-ups work in any of the bot's channels: a conversation started in one channel carries on in another, and the answer comes where you asked. Long tables or guides are shared via a paste link.
+        - **Follow-ups & long answers:** Remembers your recent `!ask` conversations — send another `!ask`, or reply to one of its answers on Twitch, to follow up or adjust an in-progress question. Follow-ups work in any of the bot's channels: a conversation started in one channel carries on in another, and the answer comes where you asked. Long tables, charts, or guides are shared as a web link.
         - **Stream memories:** Mods and trusted regulars (`!aitrust`) can ask the bot to remember channel-specific or global stream notes, and inspect or remove them with `!aimemories` and `!aiforget`.
-        - **Your past conversations:** `!aisessions` shows what's still running (with how long a code check usually takes) and links a page of your `!ask` conversations from the last day, in every channel: every line chat saw, with times and channels, and what the bot did in between. The page keeps adding new conversations for a day. Go back up to 7 days with `--since=3d`, or narrow it with `--since=2h` or `--search=sailing`. `!aisession` links your last conversation's page, and `!aisession 14:32` one by its UTC start time. Add `@user` or `--all` to see other people's. `!aimemories` links the page of what the bot remembers for the channel.
+        - **Past conversations & memories:** `!aisessions` shows running questions and links a live page of your `!ask` conversations from the last 24 hours across all channels (including tool steps; stays live for 24 hours). Filter with `--since=3d` (up to 7 days), `--search=sailing`, `@user`, or `--all`. `!aisession` opens your latest conversation (or pass a UTC start time like `!aisession 14:32`). `!aimemories` links the channel's saved bot memories.
 
         **Limits & Controls**
 
@@ -1112,17 +1112,16 @@ class AiHelpCog(Cog):
         since: Optional[str] = None,
         search: Optional[str] = None,
     ):
-        """Show your !ask conversations: what's running now, and a paste of the last day.
+        """Show your !ask conversations: what's running now, and a live page of the last day.
 
-        The paste has every line chat saw, with UTC times, and what the bot did in
-        between (searched its notes, started a code check...). Use `!aisession <time>`
-        to read one conversation.
+        Lists every message chat saw and the steps the bot took in between. Use `!aisession`
+        to open one conversation.
 
         Args:
-            user: Someone else's conversations.
-            all_: Everyone's conversations.
-            since: How far back to go, 1 day by default and at most 7 days: `--since=12h`, `--since=3d`, `--since=2d12h`. A bare number is days.
-            search: Only conversations with a line that has this text, e.g. `--search=sailing`.
+            user: View another user's conversations.
+            all_: View everyone's conversations.
+            since: Lookback window (default 1 day, max 7 days), e.g. `--since=12h`, `--since=3d`, `--since=2d12h`. A bare number is days.
+            search: Only include conversations containing this text, e.g. `--search=sailing`.
         """
         msg = ctx.message
         if not await self._history_checks(msg):
@@ -1180,11 +1179,11 @@ class AiHelpCog(Cog):
     @parameter("all_", display_name="all", aliases=["all", "a"])
     @cooldown(1, 10, BucketType.USER)
     async def aisession(self, ctx: CommandEvent, when: Optional[str] = None, *, all_: bool = False):
-        """Read one of your !ask conversations, found by its start time (UTC), with a paste of all of it.
+        """Open one !ask conversation by its UTC start time (defaults to your latest).
 
         Args:
-            when: `14:32`, `14:32:05`, `Dec 6 22:41`, `12-06 22:41`, or `last` (the default). Add `@user` for someone else's.
-            all_: Look through everyone's conversations.
+            when: Start time in UTC (`14:32`, `14:32:05`, `Dec 6 22:41`, `12-06 22:41`) or `last` (default). Add `@user` for someone else's.
+            all_: Search across everyone's conversations.
         """
         msg = ctx.message
         if not await self._history_checks(msg):
@@ -1193,7 +1192,7 @@ class AiHelpCog(Cog):
         users = [w for w in words if w.startswith("@") and len(w) > 1]
         query = parse_when(" ".join(w for w in words if w not in users) or "last")
         if query is None or len(users) > 1:
-            await msg.reply("Give a start time (UTC) like !aisession 14:32 or !aisession Dec 6 22:41, or nothing for your last one.")
+            await msg.reply("Provide a UTC start time like !aisession 14:32 or !aisession Dec 6 22:41, or omit it for your latest conversation.")
             return
         scope = await self._history_scope(msg, users[0] if users else None, all_)
         files = await self.service.chat_transcripts.load()

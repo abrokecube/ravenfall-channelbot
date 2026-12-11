@@ -552,7 +552,7 @@ class CommandTests(AsyncTestCase):
         replies = await self.dispatch("!aisession 09:00")
         self.assertEqual(replies, ["You have no !ask conversation from 09:00 UTC in the last 7 days."])
         replies = await self.dispatch("!aisession whenever")
-        self.assertIn("Give a start time (UTC)", replies[0])
+        self.assertIn("Provide a UTC start time", replies[0])
 
     async def test_aisession_defaults_to_the_last_one(self) -> None:
         last = await self.dispatch("!aisession last")

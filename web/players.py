@@ -164,7 +164,7 @@ class PlayerHub:
         """The page's status: `live`, `offline` (with `reason`), `waiting` (no data yet) or `disconnected`."""
         payload = self.payload(town)
         if not self.store.live:
-            return {"state": "disconnected", "reason": "The bot isn't connected."}
+            return {"state": "disconnected", "reason": "Bot is offline."}
         if payload is None:
             return {"state": "waiting", "reason": ""}
         if payload.get("status") == "offline":
@@ -407,9 +407,9 @@ def _status_text(state: dict[str, Any], payload: dict[str, Any] | None) -> str:
             stamp = ""
     parts = [state.get("reason") or ""]
     if stamp:
-        parts.append(f"As of {stamp}.")
+        parts.append(f"Last updated {stamp}.")
     elif state["state"] == "waiting":
-        parts.append("Getting the town's players…")
+        parts.append("Loading players…")
     return " ".join(p for p in parts if p)
 
 
@@ -440,7 +440,7 @@ def players_page(town: str, payload: dict[str, Any] | None, state: dict[str, Any
         <p class="live-status" id="pl-status" data-state="{_esc(state['state'])}">{_esc(_status_text(state, payload))}</p>
         <div class="pl-controls" id="pl-controls" hidden></div>
         <div class="pl-table-wrap" id="pl-wrap">{body}</div>
-        <p class="muted" id="pl-empty" hidden>No players match.</p>
+        <p class="muted" id="pl-empty" hidden>No matching players.</p>
         <p class="muted" id="pl-count">{_esc(count_text)}</p>
     </main>
     <script type="application/json" id="pl-data">{data}</script>
@@ -460,8 +460,8 @@ def players_not_found_page() -> str:
         </div>
     </div>
     <main class="simple-page">
-        <h1>No such town</h1>
-        <p>The bot doesn't run a town by that name.</p>
+        <h1>Town not found</h1>
+        <p>No town with that name is tracked by this bot.</p>
     </main>
 </body>
 

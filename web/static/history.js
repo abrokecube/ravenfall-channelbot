@@ -110,8 +110,8 @@
     function fail(info) {
         setBadge("offline", "[offline]");
         status.textContent = info.code === 4429
-            ? "Too many live pages open from your address. Close some and reload this one."
-            : "Live updates stopped. Reload the page to try again.";
+            ? "Too many live pages open from your IP. Close a few tabs and reload."
+            : "Live updates disconnected. Reload to reconnect.";
         status.hidden = false;
     }
 

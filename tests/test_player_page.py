@@ -343,7 +343,7 @@ class FeedTest(AsyncTestCase):
         await self.settle()
         topic, key, payload = self.published[-1]
         self.assertEqual(payload["status"], "offline")
-        self.assertEqual(payload["reason"], "The town is restarting.")
+        self.assertEqual(payload["reason"], "Town is restarting.")
         self.assertEqual(payload["rows"], [1])
 
     async def test_offline_before_any_table(self):
@@ -353,7 +353,7 @@ class FeedTest(AsyncTestCase):
         await self.settle()
         payload = self.published[-1][2]
         self.assertEqual((payload["status"], payload["rows"]), ("offline", []))
-        self.assertEqual(payload["reason"], "The town isn't answering.")
+        self.assertEqual(payload["reason"], "Town is not responding.")
 
     async def test_history_only_for_watched_ranges_at_its_refresh(self):
         histories: list[tuple[str, int]] = []

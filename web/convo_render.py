@@ -277,7 +277,7 @@ def child_html(f: SessionFile, steps: Steps, linker: Linker, depth: int) -> str:
             f'<span class="step-meta">{" · ".join(meta)}</span> {outcome_html(state)}')
     task = ""
     if f.question:
-        task = (f'<details class="child-task" data-k="t-{file_key(f.path)}"><summary>What it was asked</summary>'
+        task = (f'<details class="child-task" data-k="t-{file_key(f.path)}"><summary>Prompt</summary>'
                 f'<div class="child-text">{linker.text(redact(f.question))}</div></details>')
     items = "".join(step_html(c, steps, linker, depth) for c in calls) if depth < MAX_DEPTH else ""
     answer = ""

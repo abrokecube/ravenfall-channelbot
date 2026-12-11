@@ -430,7 +430,7 @@
         if (GRAPHS[col.id]) {
             full += ", last " + rangeOf(graphRange().seconds).label;
         }
-        btn.title = full + "\nClick to sort, shift-click to add as another sort";
+        btn.title = full + "\nClick to sort; shift-click to add a secondary sort";
         btn.addEventListener("click", function (e) { onSortClick(col.id, e.shiftKey); });
         th.appendChild(btn);
         return th;
@@ -663,7 +663,7 @@
         btn.appendChild(pinIcon());
         btn.type = "button";
         btn.setAttribute("aria-pressed", pinned ? "true" : "false");
-        btn.title = pinned ? "Unpin " + name : "Pin " + name + " to the top";
+        btn.title = pinned ? "Unpin " + name : "Pin " + name + " to top";
         btn.setAttribute("aria-label", btn.title);
         btn.addEventListener("click", function () { togglePin(name); });
         td.appendChild(btn);
@@ -804,7 +804,7 @@
         a.title = "x: not earning EXP, *: should sail, -: skill maxed";
         htr.appendChild(a);
         var p = el("th", "pl-pin");
-        p.title = "Pinned players stay at the top, in this browser only";
+        p.title = "Pinned players stay at the top (saved in this browser only)";
         htr.appendChild(p);
         cols.forEach(function (col) { htr.appendChild(headerCell(col)); });
         thead.appendChild(htr);
@@ -868,7 +868,7 @@
     function buildControls() {
         var q = el("input");
         q.type = "text";
-        q.placeholder = "name, * ? wildcards";
+        q.placeholder = "name (* and ? wildcards)";
         q.value = view.q;
         q.addEventListener("input", function () { view.q = q.value; changed(); });
         inputs.q = q;
@@ -884,7 +884,7 @@
         inputs.not = not;
         var notLabel = control("", not);
         notLabel.appendChild(document.createTextNode(" exclude"));
-        notLabel.title = "Show the players whose names don't match";
+        notLabel.title = "Hide players matching the name filter";
         nameGroup.appendChild(notLabel);
         controlsEl.appendChild(nameGroup);
 
@@ -954,7 +954,7 @@
             }
         });
         var rangeLabel = control("Graphs", range);
-        rangeLabel.title = "How far back the EXP and DPS graphs go";
+        rangeLabel.title = "Time range for EXP, DPS, and HPS graphs";
         controlsEl.appendChild(rangeLabel);
 
         var colsWrap = el("span", "pl-cols");
@@ -970,7 +970,7 @@
 
         var reset = el("button", "button", "[reset]");
         reset.type = "button";
-        reset.title = "Clear the filters, sorting, grouping and column choice (pins stay)";
+        reset.title = "Reset filters, sorting, grouping, and columns (keeps pins)";
         reset.addEventListener("click", function () {
             view.sorts = [];
             view.group = "none";
@@ -1208,35 +1208,35 @@
             s = "offline";
             badge = "[offline]";
             text = connInfo.code === 4429
-                ? "Too many live pages open from your address. Close some and reload this one."
+                ? "Too many live pages open from your IP. Close a few tabs and reload."
                 : connInfo.code === 4404
-                    ? "This town's list isn't available any more. Reload the page to check."
-                    : "Live updates stopped. Reload the page to try again.";
+                    ? "This town's player list is no longer available. Reload to check again."
+                    : "Live updates disconnected. Reload to reconnect.";
         } else if (conn === "reconnecting") {
             s = "unknown";
             badge = "[reconnecting]";
-            text = "Lost the connection, reconnecting…" + (since ? " " + since : "");
+            text = "Connection lost — reconnecting…" + (since ? " " + since : "");
         } else if (s === "live") {
             if (age !== null && age > STALE_S) {
                 s = "stale";
                 badge = "[stale]";
-                text = "No update for " + formatAge(age) + ".";
+                text = "No updates for " + formatAge(age) + ".";
             } else {
                 badge = "[live]";
                 text = since;
             }
         } else if (s === "offline") {
             badge = "[offline]";
-            text = (state.reason || "The town isn't answering.") + (since ? " " + since : "");
+            text = (state.reason || "Town is not responding.") + (since ? " " + since : "");
         } else if (s === "disconnected") {
             badge = "[bot offline]";
-            text = (state.reason || "The bot isn't connected.") + (since ? " " + since : "");
+            text = (state.reason || "Bot is offline.") + (since ? " " + since : "");
         } else {
             badge = "[waiting]";
-            text = "Getting the town's players…";
+            text = "Loading players…";
         }
         if (pending) {
-            text += " New data waiting.";
+            text += " Update waiting.";
         }
         statusEl.setAttribute("data-state", s);
         statusEl.textContent = text;
@@ -1439,11 +1439,11 @@
 
     function copy(text, btn) {
         if (!navigator.clipboard) {
-            flash(btn, "[can't copy]");
+            flash(btn, "[failed]");
             return;
         }
-        navigator.clipboard.writeText(text).then(function () { flash(btn, "[copied]"); },
-            function () { flash(btn, "[can't copy]"); });
+        navigator.clipboard.writeText(text).then(function () { flash(btn, "[copied!]"); },
+            function () { flash(btn, "[failed]"); });
     }
 
     linkBtn.hidden = false;

@@ -328,11 +328,11 @@ class PlayerFeed:
     def offline_payload(self, key: str, channel: RFChannel) -> dict[str, Any]:
         """The last table (if any) marked offline, with why."""
         if channel.is_restarting():
-            reason = "The town is restarting."
+            reason = "Town is restarting."
         elif channel in getattr(self.manager.town_shutdown, "held", ()):
-            reason = "The town is shut down."
+            reason = "Town is shut down."
         else:
-            reason = "The town isn't answering."
+            reason = "Town is not responding."
         last = self._last_good.get(key)
         if last is not None:
             return {**last, "status": "offline", "reason": reason}

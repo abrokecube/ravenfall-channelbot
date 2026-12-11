@@ -83,7 +83,7 @@ class Render(unittest.TestCase):
         # A category with only restricted commands disappears.
         self.assertNotIn("cat-admin", page)
         self.assertIn('href="/help/all"', page)
-        self.assertIn("2 mod and admin commands", page)
+        self.assertIn("Show all (2 restricted)", page)
         self.assertIn('<details class="help-guide" open><summary>Guide: Help</summary>', page)
         self.assertNotIn("<script>alert", page)
         self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", page)
@@ -106,9 +106,9 @@ class Render(unittest.TestCase):
     def test_all_page_badges_restricted(self):
         page = help_page(sample_page(), show_all=True)
         self.assertIn('id="givecredits"', page)
-        self.assertIn('<span class="help-badge" title="Not everyone can use this">moderator</span>', page)
+        self.assertIn('<span class="help-badge" title="Restricted command">moderator</span>', page)
         self.assertIn('id="cat-admin"', page)
-        self.assertIn('href="/help" class="button">[everyone]</a>', page)
+        self.assertIn('href="/help" class="button">[public only]</a>', page)
         self.assertIn('class="restricted"', page)
 
 
@@ -127,7 +127,7 @@ class HelpRoutes(AsyncTestCase):
     async def test_missing_list(self):
         resp = await self.client.get("/help")
         self.assertEqual(resp.status, 503)
-        self.assertIn("Not available yet", await resp.text())
+        self.assertIn("Command list unavailable", await resp.text())
 
     async def test_pages_cache_and_update(self):
         save_help(self.path, sample_page())

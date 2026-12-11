@@ -129,7 +129,7 @@ class InfoCog(Cog):
     @command(name="avgcombatlevel", aliases=["avgcombat", "avgcl", "gaterank"])
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
     async def avgcombatlevel(self, ctx: CommandEvent, *, channel: RFChannel = 'this'):
-        """Show a town's average combat level and the gate rank it gives.
+        """Show a town's average combat level and resulting gate rank.
 
         Args:
             channel: Ravenfall channel to check.
@@ -619,7 +619,7 @@ class InfoCog(Cog):
         Shows where each player is (the tower floor too), what they train, their EXP rate
         over the last 10 minutes, and, on games that have them, DPS and clan. Pet and
         title show when sorting by them or when picked with columns. The page updates
-        every 15 seconds and can sort, filter, group, pick columns and pin players.
+        every 15 seconds with sorting, filtering, grouping, custom columns, and pinned players.
 
         Args:
             sort_by: Field to sort players by (dps, damage and kills are for the session).
@@ -645,7 +645,7 @@ class InfoCog(Cog):
         try:
             name_pattern = re.compile(glob.translate(name_glob))
         except Exception:
-            await ctx.message.reply("Couldn't compile the name filter.")
+            await ctx.message.reply("Invalid name filter pattern.")
             return
         players: List[Player]
         multiplier: GameMultiplier

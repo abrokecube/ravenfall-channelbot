@@ -53,7 +53,7 @@
 
     var note = document.getElementById("time-note");
     if (note) {
-        note.textContent = "Times are in " + zoneName() + " (hover one for UTC).";
+        note.textContent = "Times shown in " + zoneName() + " (hover for UTC).";
     }
 
     // The !aisessions page
@@ -232,12 +232,12 @@
                 body.innerHTML = xhr.responseText;
             } else {
                 body.removeAttribute("data-loaded");
-                body.textContent = xhr.status === 429 ? "Too many requests. Try again in a minute." : "Couldn't load this step.";
+                body.textContent = xhr.status === 429 ? "Rate limited — try again in a minute." : "Failed to load step details.";
             }
         };
         xhr.onerror = function () {
             body.removeAttribute("data-loaded");
-            body.textContent = "Couldn't load this step.";
+            body.textContent = "Failed to load step details.";
         };
         xhr.send();
     }

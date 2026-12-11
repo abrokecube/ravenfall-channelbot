@@ -18,10 +18,10 @@ from bot.helppage import HelpCategory, HelpCommand, HelpPage
 from web.doc_render import render_markdown
 
 # Bump when the HTML output changes, so cached pages and ETags change too.
-HELP_RENDER_VERSION = 2
+HELP_RENDER_VERSION = 3
 # The category whose guide (the syntax primer) starts open.
 OPEN_GUIDE = "Help"
-_RESTRICTED = ' class="restricted" title="Not everyone can use this"'
+_RESTRICTED = ' class="restricted" title="Restricted command"'
 
 
 def _esc(text: str) -> str:
@@ -61,7 +61,7 @@ def _command(cmd: HelpCommand) -> str:
     badge = ""
     if cmd.restricted:
         who = ", ".join(cmd.limited_to) or "restricted"
-        badge = f'<span class="help-badge" title="Not everyone can use this">{_esc(who)}</span>'
+        badge = f'<span class="help-badge" title="Restricted command">{_esc(who)}</span>'
     return (
         f'<article class="help-cmd" id="{_esc(cmd.id)}" data-search="{_esc(_search_text(cmd))}">'
         f'<div class="help-cmd-tools">{badge}'
@@ -140,15 +140,15 @@ def help_page(page: HelpPage, *, show_all: bool) -> str:
     shown = sum(len(cmds) for _, cmds in groups)
     help_cmd = "/".join(f"<code>{_esc(p)}help &lt;command&gt;</code>" for p in page.prefixes)
     if show_all:
-        scope = ('Showing every command, including the ones limited to mods, admins or the bot owner '
-                 '(badged). <a href="/help">Show only the commands everyone can use</a>.')
-        toggle = '<a href="/help" class="button">[everyone]</a>'
+        scope = ('Showing all commands, including mod, admin, and owner commands '
+                 '(badged). <a href="/help">Show public commands only</a>.')
+        toggle = '<a href="/help" class="button">[public only]</a>'
     else:
-        scope = "Showing the commands everyone can use."
+        scope = "Showing public commands."
         if restricted:
-            scope += f' <a href="/help/all">Show all, with {restricted} mod and admin commands</a>.'
+            scope += f' <a href="/help/all">Show all ({restricted} restricted)</a>.'
         toggle = '<a href="/help/all" class="button">[all]</a>' if restricted else ""
-    title = "Bot commands (all)" if show_all else "Bot commands"
+    title = "Bot Commands (All)" if show_all else "Bot Commands"
     updated = _timestamp(page.updated_at)
     stamp = f"Updated {updated} UTC. " if updated else ""
     body = "".join(_category(c, cmds) for c, cmds in groups)
@@ -168,11 +168,11 @@ def help_page(page: HelpPage, *, show_all: bool) -> str:
 {_sidebar(groups, shown)}
     <main class="markdown-content doc help" id="doc">
         <h1>{_esc(title)}</h1>
-        <p>Type these in a town's Twitch chat. {help_cmd} in chat gives a command's usage in one line.</p>
+        <p>Use these in a town's Twitch chat. Run {help_cmd} in chat for a one-line usage summary.</p>
         <p class="muted help-scope">{scope}</p>
-        <p class="muted" id="help-empty" hidden>No commands match.</p>
+        <p class="muted" id="help-empty" hidden>No matching commands.</p>
 {body}
-        <p class="muted page-note">{stamp}The list comes from the bot's running commands.</p>
+        <p class="muted page-note">{stamp}Generated from the bot's active commands.</p>
     </main>
 </body>
 
@@ -182,17 +182,17 @@ def help_page(page: HelpPage, *, show_all: bool) -> str:
 
 def help_missing_page() -> str:
     """The page when the bot hasn't saved a command list yet."""
-    return f"""{_head("Bot commands", scripts=False)}
+    return f"""{_head("Bot Commands", scripts=False)}
 <body>
     <div class="top-bar-hover">
         <div class="top-bar single-line">
-            <div class="left item-title-wrap"><span>Bot commands</span></div>
+            <div class="left item-title-wrap"><span>Bot Commands</span></div>
             <div class="right"><a href="/" class="button">[home]</a></div>
         </div>
     </div>
     <main class="simple-page">
-        <h1>Not available yet</h1>
-        <p>The bot hasn't saved its command list. Try again in a minute, or use <code>!help &lt;command&gt;</code>
+        <h1>Command list unavailable</h1>
+        <p>The bot hasn't published its command list yet. Try again in a minute, or run <code>!help &lt;command&gt;</code>
         in chat.</p>
     </main>
 </body>

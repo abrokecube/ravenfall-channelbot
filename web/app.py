@@ -263,7 +263,7 @@ def home_page() -> str:
     body = """    <main class="simple-page">
         <h1>Ravenfall towns</h1>
         <p>Live <code>!ask</code> conversations open from the links the bot posts in chat.</p>
-        <p><a href="/help">The bot's commands</a></p>
+        <p><a href="/help">Bot commands</a></p>
     </main>"""
     return _page("Ravenfall towns", body, top_left='<span class="item-title">Ravenfall towns</span>')
 
@@ -286,7 +286,7 @@ def conversation_page(thread_id: str, view: View) -> str:
         <h1 id="conv-title">{html.escape(view.title)}</h1>
         <p class="live-status" id="live-status" data-state="{state}"{'' if status else ' hidden'}>{status}</p>
         {view.body_html()}
-        <p class="muted page-note" id="time-note">Times are UTC.</p>
+        <p class="muted page-note" id="time-note">Times shown in UTC.</p>
     </main>"""
     top_left = f'<span class="item-title" id="bar-title" title="{html.escape(view.title)}">{html.escape(view.title)}</span>'
     top_right = f'<span class="info live-badge" id="live-badge" data-state="{state}">{label}</span>'

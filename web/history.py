@@ -127,9 +127,9 @@ def build_history(query: HistoryQuery, index: TranscriptIndex, cache: ParseCache
     if query.search:
         summary += f' with "{html.escape(query.search)}"'
     if following:
-        status = f"{running} running" if running else "following new conversations"
+        status = f"{running} running" if running else "Watching for new conversations"
         if not known:
-            status = "live status unknown (the bot isn't connected)"
+            status = "Live status unavailable (bot is offline)"
     else:
         status = ""
     return HistoryView(
@@ -210,7 +210,7 @@ def history_page(page_id: str, view: HistoryView) -> str:
     badge = {"live": "[live]", "unknown": "[live?]", "finished": "[snapshot]"}[state]
     status = html.escape(view.status)
     more = (f'<p class="muted">{view.left_out} older conversation{"s" if view.left_out != 1 else ""} '
-            "left out. Narrow it with --since, @user or --search.</p>") if view.left_out else ""
+            "omitted. Narrow the list with <code>--since</code>, <code>@user</code>, or <code>--search</code>.</p>") if view.left_out else ""
     empty = "" if view.items else '<p class="muted" id="h-empty">No conversations yet.</p>'
     body = f"""    <main class="markdown-content history" id="history"
         data-events="/h/{page_id}/events" data-live="{'1' if view.following else '0'}">
@@ -220,7 +220,7 @@ def history_page(page_id: str, view: HistoryView) -> str:
         <div class="filters" id="filters" hidden>
             <label>user <select id="f-user"><option value="">everyone</option></select></label>
             <label>channel <select id="f-channel"><option value="">all</option></select></label>
-            <label>find <input id="f-text" type="search" placeholder="text" autocomplete="off"></label>
+            <label>find <input id="f-text" type="search" placeholder="search" autocomplete="off"></label>
             <label class="check"><input id="f-tools" type="checkbox"> hide bot steps</label>
         </div>
         {empty}
@@ -228,7 +228,7 @@ def history_page(page_id: str, view: HistoryView) -> str:
 {view.body_html()}
         </div>
         {more}
-        <p class="muted page-note" id="time-note">Times are UTC.</p>
+        <p class="muted page-note" id="time-note">Times shown in UTC.</p>
     </main>"""
     title = html.escape(view.title)
     top_left = f'<span class="item-title" id="bar-title" title="{title}">{title}</span>'
@@ -239,8 +239,9 @@ def history_page(page_id: str, view: HistoryView) -> str:
 
 def history_not_found_page() -> str:
     body = """    <main class="simple-page">
-        <h1>¯\\_(ツ)_/¯</h1>
-        <p>This list of conversations isn't available. They're kept for 7 days,
-        so it may have expired or the link may be wrong. Run <code>!aisessions</code> again for a new one.</p>
+        <h1>Conversation list not found</h1>
+        <p>No conversation list exists at this URL. Lists expire after 7 days,
+        or the link may be mistyped. Run <code>!aisessions</code> again to create a new one.</p>
     </main>"""
-    return _page("Not found", body, top_left="<span>404</span>", top_right='<a href="/" class="button">[home]</a>')
+    return _page("Conversation list not found", body, top_left="<span>404</span>",
+                 top_right='<a href="/" class="button">[home]</a>')

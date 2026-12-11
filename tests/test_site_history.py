@@ -304,7 +304,7 @@ class MemoryPagesRoute(PagesCase):
         self.assertIn('id="m3"', page)
         self.assertIn('id="m5"', page)
         self.assertNotIn("Gone", page, "expired memories are left out")
-        self.assertIn("Every channel", page)
+        self.assertIn("All channels", page)
         self.assertNotIn("chan1", page)
         self.assertNotIn("style=", page, "the CSP blocks inline styles")
 
