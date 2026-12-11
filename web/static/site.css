@@ -74,7 +74,8 @@
 
 /* Conversations: /s/<thread_id> and the cards of /h/<id> */
 
-.conv-head {
+.conv-head,
+.conv-link {
     display: flex;
     flex-wrap: wrap;
     align-items: baseline;
@@ -87,7 +88,12 @@
     font-weight: 600;
 }
 
+/* On /h/ the whole header links to the conversation's page. */
 .conv-link {
+    flex: 1 1 100%;
+    margin: -0.1em -0.25em;
+    padding: 0.1em 0.25em;
+    color: inherit;
     text-decoration: none !important;
 }
 
@@ -136,7 +142,7 @@
 }
 
 .outcome-live {
-    color: var(--success);
+    color: var(--warning);
     font-weight: 600;
 }
 
@@ -421,7 +427,7 @@ details.child {
     width: 0.4em;
     height: 0.4em;
     margin-left: 0.4em;
-    vertical-align: 0.25em;
+    vertical-align: 0.13em;
     border-radius: 50%;
     background: var(--focus);
 }

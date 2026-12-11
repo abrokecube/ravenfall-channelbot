@@ -13,6 +13,7 @@
     --success-bg: light-dark(#e8f6ed, #172a1d);
     --error: light-dark(#a4262c, #e4a0a5);
     --error-bg: light-dark(#fceced, #321b1d);
+    --warning: light-dark(#9a6700, #e3b341);
     --text-zoom: 1;
 }
 

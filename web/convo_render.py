@@ -144,20 +144,19 @@ def outcome_html(outcome: str) -> str:
 
 
 def heading_html(conv: Conversation, now: float, *, link: str | None = None) -> str:
-    """The conversation's header: start time (a link to its page when given), who, channels, length, outcome."""
+    """The conversation's header: start time, who, channels, length, outcome; all of it a link to its page when given."""
     span = (now - conv.start) if conv.running else (conv.last - conv.start)
     when = time_html(conv.start, fmt="day")
-    if link:
-        when = f'<a class="conv-link" href="{html.escape(link)}">{when}</a>'
     chips = "".join(
         f'<span class="chip" data-channel="{html.escape(c.lstrip("#").lower())}">{html.escape(channel_tag(c))}</span>'
         for c in conv.channels
     )
     who = html.escape(conv.owner or "someone")
-    return (
+    body = (
         f'<span class="conv-when">{when}</span> <span class="conv-who">{who}</span>'
         f'{" " + chips if chips else ""} <span class="conv-meta">{span_text(span)}</span> {outcome_html(conv.outcome)}'
     )
+    return f'<a class="conv-link" href="{html.escape(link)}">{body}</a>' if link else body
 
 
 def redact(text: str) -> str:
