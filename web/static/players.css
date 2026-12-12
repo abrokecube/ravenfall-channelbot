@@ -485,7 +485,7 @@ body.pl-col-dragging * {
 .players-page {
     --state-event: light-dark(#8250df, #c4a5ff);
     --state-tower: light-dark(#3d97a5, #2f8794);
-    --state-travel: light-dark(#9a6700, #e3b341);
+    --state-travel: light-dark(#a7822f, #9c7a2c);
     --state-idle: light-dark(#8c959f, #6e7681);
 }
 
