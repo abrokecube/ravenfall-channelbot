@@ -75,6 +75,47 @@ class TowerPlaceTest(unittest.TestCase):
         self.assertEqual(playerlist.status_text(Character(_row(island=""))), "tower")
 
 
+def _fighter(level: int) -> Character:
+    """A character whose combat level is `level` (melee skills at it, the rest at 1)."""
+    row = _row()
+    for skill in ("attack", "defense", "strength", "health"):
+        row["stats"][skill] = {"level": level, "currentvalue": level, "maxlevel": level, "experience": 0.0}
+    for skill in ("ranged", "magic", "healing"):
+        row["stats"][skill] = {"level": 1, "currentvalue": 1, "maxlevel": 1, "experience": 0.0}
+    return Character(row)
+
+
+class GateRankSummaryTest(unittest.TestCase):
+    def test_average_rank_and_next(self):
+        summary = playerlist.gate_rank_summary([_fighter(200), _fighter(275)], None)
+        self.assertEqual(summary["level"], 237)  # whole, like GateRun.GroupLevel
+        self.assertEqual((summary["own"], summary["rank"], summary["cap"], summary["capped"]), ("B", "B", None, False))
+        self.assertEqual(summary["floors"], [[1, "E"], [50, "D"], [100, "C"], [200, "B"], [350, "A"], [600, "S"]])
+        self.assertEqual(summary["max"], 999)
+        self.assertEqual(summary["text"], "Avg combat level 237 · B-rank gates and breaks · next: A at 350")
+
+    def test_s_rank_has_no_next(self):
+        summary = playerlist.gate_rank_summary([_fighter(700)], None)
+        self.assertEqual(summary["rank"], "S")
+        self.assertEqual(summary["text"], "Avg combat level 700 · S-rank gates and breaks")
+
+    def test_tower_caps_the_rank(self):
+        tower = {"step": 5, "steps": 10}  # level 50: D
+        summary = playerlist.gate_rank_summary([_fighter(240)], tower)
+        self.assertEqual((summary["own"], summary["rank"], summary["cap"], summary["capped"]), ("B", "D", "D", True))
+        self.assertIn("capped at D by the tower (B without it)", summary["text"])
+
+    def test_tower_cap_blocks_the_next_rank(self):
+        tower = {"step": 20, "steps": 30}  # level 250: B
+        summary = playerlist.gate_rank_summary([_fighter(240)], tower)
+        self.assertEqual((summary["rank"], summary["capped"]), ("B", False))
+        self.assertTrue(summary["text"].endswith("the tower caps it at B"))
+
+    def test_no_players(self):
+        self.assertIsNone(playerlist.gate_rank_summary([], None))
+        self.assertEqual(playerlist.gate_rank_text(None), "")
+
+
 class TowerSummaryTest(unittest.TestCase):
     def test_fight(self):
         tower = {"phase": "Fight", "floor": 2, "part": 4, "secondsleft": 0, "playersonfloors": 5,

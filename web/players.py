@@ -687,6 +687,43 @@ def _header_lines(payload: dict[str, Any]) -> str:
     return "".join(f'<div><span class="muted">{_esc(k)}:</span> {_esc(v)}</div>' for k, v in lines)
 
 
+def _rank_bar(payload: dict[str, Any]) -> str:
+    """The town's average combat level and its gate and break ranks on a linear
+    scale (`header.rank`, see `playerlist.gate_rank_summary`), or "".
+
+    Each rank is a column as wide as its levels (players.css has the widths,
+    players.js sets them from `floors`); the progress and the marker are an SVG
+    over them in level units, so nothing needs a `style` attribute.
+    """
+    rank = (payload.get("header") or {}).get("rank")
+    if not isinstance(rank, dict) or not rank.get("floors"):
+        return ""
+    floors = rank["floors"]
+    top = int(rank.get("max") or 999)
+    level = max(1, min(top, int(rank.get("level") or 1)))
+    order = [name for _, name in floors]
+    current = order.index(rank["rank"]) if rank.get("rank") in order else -1
+    cap = order.index(rank["cap"]) if rank.get("cap") in order else len(order)
+    segs, labels = [], []
+    for i, (floor, name) in enumerate(floors):
+        end = floors[i + 1][0] - 1 if i + 1 < len(floors) else top
+        state = "past" if i < current else "current" if i == current else "ahead"
+        classes = f"pl-rank-seg is-{state}" + (" is-capped" if i > cap else "")
+        title = f"{name}-rank: level {floor:,} to {end:,}" + (" (above the tower's cap)" if i > cap else "")
+        segs.append(f'<div class="{classes}" title="{_esc(title)}">{_esc(name)}</div>')
+        labels.append(f"<span>{floor:,}</span>")
+    width = top - 1
+    x = level - 1
+    svg = (f'<svg class="pl-rank-fill" viewBox="0 0 {width} 10" preserveAspectRatio="none" aria-hidden="true">'
+           f'<rect class="pl-rank-progress" x="0" y="0" width="{x}" height="10"/>'
+           f'<line class="pl-rank-marker" x1="{x}" x2="{x}" y1="0" y2="10" vector-effect="non-scaling-stroke"/>'
+           f'</svg>')
+    text = rank.get("text") or f"Avg combat level {level:,}"
+    return (f'<div class="pl-rank-text">{_esc(text)}</div>'
+            f'<div class="pl-rank-bar" role="img" aria-label="{_esc(text)}">{"".join(segs)}{svg}</div>'
+            f'<div class="pl-rank-floors" aria-hidden="true">{"".join(labels)}</div>')
+
+
 def _table(payload: dict[str, Any]) -> str:
     """The table with the default columns, sorted by name (the payload's order)."""
     columns = [c for c in payload.get("columns") or [] if c.get("default")]
@@ -748,6 +785,7 @@ def players_page(town: str, payload: dict[str, Any] | None, state: dict[str, Any
     has_rows = bool(payload and payload.get("columns"))
     body = _table(payload) if has_rows else ""
     header = _header_lines(payload) if payload else ""
+    rank_bar = _rank_bar(payload) if payload else ""
     count = len((payload or {}).get("rows") or [])
     count_text = f"{count} {'player' if count == 1 else 'players'} total" if has_rows else ""
     data = _json_script({"payload": ws_snapshot(payload, LATEST_PROTOCOL), "age": payload_age(payload),
@@ -768,6 +806,7 @@ def players_page(town: str, payload: dict[str, Any] | None, state: dict[str, Any
         <h1>{_esc(title)}</h1>
         <div class="pl-head" id="pl-head">{header}</div>
         <p class="live-status" id="pl-status" data-state="{_esc(state['state'])}">{_esc(_status_text(state, payload))}</p>
+        <div class="pl-rank" id="pl-rank"{"" if rank_bar else " hidden"}>{rank_bar}</div>
         <div class="pl-controls" id="pl-controls" hidden></div>
         <div class="pl-table-wrap" id="pl-wrap">{body}</div>
         <p class="muted" id="pl-empty" hidden>No matching players.</p>

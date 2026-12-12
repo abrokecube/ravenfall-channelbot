@@ -54,6 +54,97 @@
     color: var(--focus);
 }
 
+/* The rank bar: the town's average combat level and its gate and break
+   ranks, each rank as wide as its levels (players.js sets the widths from the
+   payload's floors; these are the game's, E 1 to S 600, up to 999). */
+
+.pl-rank {
+    --rank-current: light-dark(rgb(31 111 184 / 0.12), rgb(127 180 236 / 0.12));
+    --rank-progress: light-dark(rgb(31 111 184 / 0.22), rgb(127 180 236 / 0.22));
+    --rank-marker: light-dark(#1f6fb8, #7fb4ec);
+    margin: 0 0 0.75rem;
+    max-width: 900px;
+}
+
+.pl-rank[hidden] {
+    display: none;
+}
+
+.pl-rank-text {
+    margin: 0 0 0.3rem;
+    overflow-wrap: anywhere;
+}
+
+.pl-rank-bar,
+.pl-rank-floors {
+    display: grid;
+    grid-template-columns: 49fr 50fr 100fr 150fr 250fr 399fr;
+}
+
+.pl-rank-bar {
+    position: relative;
+    height: 1.6em;
+    border: 1px solid var(--line);
+    background: var(--field-bg);
+}
+
+.pl-rank-seg {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 0;
+    overflow: hidden;
+    border-left: 1px solid var(--line);
+    color: var(--muted);
+    font-size: 0.85em;
+}
+
+.pl-rank-seg:first-child {
+    border-left: none;
+}
+
+.pl-rank-seg.is-past {
+    color: var(--text);
+}
+
+.pl-rank-seg.is-current {
+    background: var(--rank-current);
+    color: var(--text);
+    font-weight: bold;
+}
+
+.pl-rank-seg.is-capped {
+    background: repeating-linear-gradient(-45deg, transparent 0 4px, var(--line) 4px 6px);
+}
+
+.pl-rank-fill {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+}
+
+.pl-rank-progress {
+    fill: var(--rank-progress);
+}
+
+.pl-rank-marker {
+    stroke: var(--rank-marker);
+    stroke-width: 3px;
+}
+
+.pl-rank-floors {
+    margin-top: 2px;
+    color: var(--muted);
+    font-size: 0.75em;
+}
+
+.pl-rank-floors > span {
+    min-width: 0;
+    white-space: nowrap;
+}
+
 /* Controls */
 
 .pl-controls {

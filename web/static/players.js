@@ -11,6 +11,7 @@
         return;
     }
     var headEl = document.getElementById("pl-head");
+    var rankEl = document.getElementById("pl-rank");
     var statusEl = document.getElementById("pl-status");
     var controlsEl = document.getElementById("pl-controls");
     var wrapEl = document.getElementById("pl-wrap");
@@ -625,23 +626,6 @@
             groups: grouped(rest),
             shown: rest.length,
         };
-    }
-
-    // The header lines
-
-    function renderHead() {
-        headEl.textContent = "";
-        var h = (payload && payload.header) || {};
-        [["Global multiplier", h.multiplier], ["Boosts", h.boosts], ["Current event", h.event], ["Tower", h.tower]]
-            .forEach(function (pair) {
-                if (!pair[1]) {
-                    return;
-                }
-                var line = el("div");
-                line.appendChild(el("span", "muted", pair[0] + ":"));
-                line.appendChild(document.createTextNode(" " + pair[1]));
-                headEl.appendChild(line);
-            });
     }
 
     // The table
@@ -2666,6 +2650,79 @@
         });
     }
 
+    // The rank bar (`header.rank`, see web/players.py's _rank_bar, which draws
+    // the same for the page without JavaScript): the town's average combat
+    // level on a linear scale, each gate and break rank as wide as its levels.
+    var rankKey = null;
+    function svgEl(tag, className, attrs) {
+        var node = document.createElementNS(SVG_NS, tag);
+        if (className) {
+            node.setAttribute("class", className);
+        }
+        Object.keys(attrs || {}).forEach(function (k) { node.setAttribute(k, attrs[k]); });
+        return node;
+    }
+
+    function renderRank() {
+        if (!rankEl) {
+            return;
+        }
+        var r = payload && payload.header && payload.header.rank;
+        var key = r ? JSON.stringify(r) : "";
+        if (key === rankKey) {
+            return;
+        }
+        rankKey = key;
+        rankEl.textContent = "";
+        if (!r || !r.floors || !r.floors.length) {
+            rankEl.hidden = true;
+            return;
+        }
+        rankEl.hidden = false;
+        var floors = r.floors;
+        var top = r.max || 999;
+        var level = Math.max(1, Math.min(top, r.level || 1));
+        var names = floors.map(function (f) { return f[1]; });
+        var current = names.indexOf(r.rank);
+        var cap = names.indexOf(r.cap);
+        if (cap < 0) {
+            cap = names.length;
+        }
+        var text = r.text || ("Avg combat level " + level.toLocaleString("en-US"));
+        rankEl.appendChild(el("div", "pl-rank-text", text));
+
+        var bar = el("div", "pl-rank-bar");
+        bar.setAttribute("role", "img");
+        bar.setAttribute("aria-label", text);
+        var labels = el("div", "pl-rank-floors");
+        labels.setAttribute("aria-hidden", "true");
+        var widths = [];
+        floors.forEach(function (f, i) {
+            var end = i + 1 < floors.length ? floors[i + 1][0] - 1 : top;
+            widths.push(Math.max(1, (i + 1 < floors.length ? floors[i + 1][0] : top) - f[0]) + "fr");
+            var state = i < current ? "past" : i === current ? "current" : "ahead";
+            var seg = el("div", "pl-rank-seg is-" + state + (i > cap ? " is-capped" : ""), f[1]);
+            seg.title = f[1] + "-rank: level " + f[0].toLocaleString("en-US") + " to " + end.toLocaleString("en-US")
+                + (i > cap ? " (above the tower's cap)" : "");
+            bar.appendChild(seg);
+            labels.appendChild(el("span", null, f[0].toLocaleString("en-US")));
+        });
+        bar.style.gridTemplateColumns = widths.join(" ");
+        labels.style.gridTemplateColumns = widths.join(" ");
+
+        var x = level - floors[0][0];
+        var svg = svgEl("svg", "pl-rank-fill", {
+            viewBox: "0 0 " + (top - floors[0][0]) + " 10", preserveAspectRatio: "none", "aria-hidden": "true",
+        });
+        svg.appendChild(svgEl("rect", "pl-rank-progress", { x: 0, y: 0, width: x, height: 10 }));
+        svg.appendChild(svgEl("line", "pl-rank-marker", {
+            x1: x, x2: x, y1: 0, y2: 10, "vector-effect": "non-scaling-stroke",
+        }));
+        bar.appendChild(svg);
+        rankEl.appendChild(bar);
+        rankEl.appendChild(labels);
+    }
+
     // Whether a live update that moves rows waits (see STRUCT_HOLD_MS). A column
     // drag or the columns panel holds it until they're done.
     function holdStructure() {
@@ -2680,6 +2737,7 @@
     // the same, and builds it again otherwise unless `holdStructure`.
     function render(force) {
         renderHead();
+        renderRank();
         renderTown();
         refreshFilterOptions();
         var cols = shownCols();

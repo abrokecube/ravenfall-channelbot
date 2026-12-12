@@ -24,7 +24,7 @@ from ravenpy import Islands, Skills
 from utils import utils
 from utils.format_time import TimeSize, format_seconds
 
-from . import braille
+from . import braille, eventinfo
 from .ravenfall import Character
 
 # [timestamp, exp per second] pairs, oldest first.
@@ -370,6 +370,67 @@ def tower_summary(tower: Mapping[str, Any] | None) -> str:
         f"{on_floors} on floors" if on_floors else "",
         f"{in_town} in town" if in_town else "",
     ) if x)
+
+
+# The highest gate level (RavenNest.Combat.Gates.MaxLevel): the rank bar's right end.
+GATE_MAX_LEVEL = 999
+
+
+def average_combat_level(players: Sequence[Character]) -> int | None:
+    """The players' average combat level as the game counts a group's
+    (`GateRun.GroupLevel`: whole, at least 1), or None with no players."""
+    if not players:
+        return None
+    return max(1, sum(c.combat_level for c in players) // len(players))
+
+
+def gate_rank_summary(players: Sequence[Character], tower: Mapping[str, Any] | None) -> Dict[str, Any] | None:
+    """The town's average combat level and the gate and break rank it opens now,
+    for the `/p/` page's rank bar, or None with no players.
+
+    Gates and breaks both take their rank from the town's average combat level,
+    capped by the tower climb (`RavenNest.Combat.Gates.Pick`). `own` is the
+    level's rank, `rank` the one after the cap (`cap`, None when unknown), and
+    `floors` every rank's lowest level, `[level, rank]` from E to S, up to `max`.
+    `text` is the line the page shows above the bar (`gate_rank_text`).
+    """
+    level = average_combat_level(players)
+    if level is None:
+        return None
+    own = eventinfo.gate_rank_for_level(level)
+    cap = eventinfo.tower_gate_rank_cap(tower)
+    rank, capped = eventinfo.gate_rank_capped(own, cap)
+    summary: Dict[str, Any] = {
+        "level": level,
+        "own": own,
+        "rank": rank,
+        "cap": cap,
+        "capped": capped,
+        "max": GATE_MAX_LEVEL,
+        "floors": [[floor, name] for floor, name in eventinfo.GATE_RANKS],
+    }
+    summary["text"] = gate_rank_text(summary)
+    return summary
+
+
+def gate_rank_text(summary: Mapping[str, Any] | None) -> str:
+    """`Avg combat level 237 · B-rank gates and breaks · next: A at 350`, or ""."""
+    if not summary:
+        return ""
+    level, rank, own = summary["level"], summary["rank"], summary["own"]
+    parts = [f"Avg combat level {level:,}", f"{rank}-rank gates and breaks"]
+    if summary.get("capped"):
+        parts.append(f"capped at {rank} by the tower ({own} without it)")
+    else:
+        floors = summary.get("floors") or []
+        later = [(floor, name) for floor, name in floors if floor > level]
+        cap = summary.get("cap")
+        order = [name for _, name in floors]
+        if later and (cap is None or order.index(later[0][1]) <= order.index(cap)):
+            parts.append(f"next: {later[0][1]} at {later[0][0]:,}")
+        elif later:
+            parts.append(f"the tower caps it at {cap}")
+    return " · ".join(parts)
 
 
 def multiplier_text(multiplier: Mapping[str, Any]) -> str:
@@ -1037,6 +1098,9 @@ def build_player_payload(
 ) -> Dict[str, Any]:
     """The town's players for the site's live page (`/p/<town>`), as JSON.
 
+    `header.rank` is the town's average combat level and the gate and break
+    rank it opens (`gate_rank_summary`), for the page's rank bar.
+
     `town` has the town's own graphs over the last 10 minutes (`town_points`,
     from `town_series`, `playerseries.query_town`'s series by name).
 
@@ -1202,6 +1266,7 @@ def build_player_payload(
             "boosts": str(village.get('boost') or 'none'),
             "event": event_text,
             "tower": tower_summary(tower),
+            "rank": gate_rank_summary(players, tower),
         },
         "count": len(rows),
         "town_graphs": town_points(town_series, now_ts),

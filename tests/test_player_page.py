@@ -29,7 +29,7 @@ from bot.ravenfall import Character
 from bot.sitepush import SitePublisher
 from test_query_players import _row, _v0983_row
 from web.app import Limits, Site, SiteConfig
-from web.players import PlayerHub, payload_age
+from web.players import PlayerHub, payload_age, players_page
 from web.push import PushListener, PushStore
 
 # The graphs beyond EXP, DPS, HPS and state, all empty (`playerlist.EXTRA_SERIES_POINTS`).
@@ -129,6 +129,33 @@ class PayloadTest(unittest.TestCase):
         self.assertEqual(payload["at"], NOW.isoformat())
         json.dumps(payload)  # Must serialize as is
         self.assertNotIn('"id"', json.dumps(payload["rows"]))
+
+    def test_rank_in_header(self):
+        payload = _payload()
+        rank = payload["header"]["rank"]
+        self.assertEqual(rank["level"], playerlist.average_combat_level([Character(r) for r in _rows()]))
+        self.assertTrue(rank["text"].startswith(f"Avg combat level {rank['level']}"))
+        empty = playerlist.build_player_payload("town1", [], {}, multiplier=MULT, village=VILLAGE,
+                                                event_text="", now=NOW)
+        self.assertIsNone(empty["header"]["rank"])
+
+    def test_rank_bar_on_the_page(self):
+        state = {"state": "live", "reason": ""}
+        payload = _payload()
+        page = players_page("town1", payload, state)
+        bar = page.index('id="pl-rank"')
+        self.assertLess(bar, page.index('id="pl-controls"'))
+        self.assertIn(html.escape(payload["header"]["rank"]["text"]), page)
+        for name in ("E", "D", "C", "B", "A", "S"):
+            self.assertIn(f">{name}</div>", page)
+        x = payload["header"]["rank"]["level"] - 1  # linear in levels, from 1
+        self.assertIn(f'viewBox="0 0 998 10"', page)
+        self.assertIn(f'x1="{x}" x2="{x}"', page)
+        self.assertNotIn(' style="', page[bar:page.index('id="pl-controls"')])
+
+        payload["header"]["rank"] = None
+        page = players_page("town1", payload, state)
+        self.assertIn('<div class="pl-rank" id="pl-rank" hidden></div>', page)
 
     def test_graph_series(self):
         now = NOW.timestamp()
