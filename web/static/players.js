@@ -103,9 +103,10 @@
     }
 
     // What the site sends (see web/playerdelta.py). This page reads the slim
-    // format (`PROTO`): payloads without what the page works out itself, and
-    // deltas of only what changed. Graphs may come packed on a grid.
-    var PROTO = 3;
+    // format of protocol `PROTO` (web/playerdelta.py's LATEST_PROTOCOL):
+    // payloads without what the page works out itself, and deltas of only what
+    // changed. Graphs may come packed on a grid.
+    var PROTO = 4;
     // `state`: each player's state codes, drawn as the graphs' event strip.
     // coins, kills, rest and level: the bot's playerseries.PLAYER_KINDS.
     var SERIES_KINDS = ["exp", "dps", "hps", "state", "coins", "kills", "rest", "level"];

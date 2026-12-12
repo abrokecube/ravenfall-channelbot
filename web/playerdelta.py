@@ -10,7 +10,10 @@ Graphs left out are unchanged. Points before the payload's window
 (`live_window_start`, `history_window_start`: the same window the bot fills,
 whole seconds) are aged out, not changes: the viewer drops those by itself.
 
-Two wire formats, picked by the page's protocol (`?proto=` on `/p/<town>/events`):
+Wire formats, picked by the page's protocol (`?proto=` on `/p/<town>/events`,
+see `wire_format`): the legacy one, and the slim one, which each protocol from
+`SLIM_PROTOCOL` on extends (`ws_snapshot`, `payload_delta`, `ws_history` and
+`history_delta` take the protocol):
 
 Legacy (protocol below `SLIM_PROTOCOL`, a page from before it): whole
 snapshots and histories as the bot made them, `legacy_payload_delta` (every
@@ -37,6 +40,10 @@ Slim (`SLIM_PROTOCOL`, today's `players.js`):
   `town_graphs_delta`: each changed graph as `[cut, points]`, `[None, []]` for one gone.
   The legacy format leaves them out (those pages don't draw them).
 
+Protocol 4 (`COMPACT_PROTOCOL`) extends the slim format:
+
+- (nothing yet: it reads the same as protocol 3)
+
 `pack` sends a graph whose points sit on a regular grid as
 `{"t": first time, "s": step, "v": [values, null for a missing point]}`
 instead of repeating each ten-digit unix time; `unpack` reads either form.
@@ -57,8 +64,11 @@ KINDS = ("exp", "dps", "hps", "state", "coins", "kills", "rest", "level")
 # Graphs dropped when every value is zero: most players never fight or heal.
 ZERO_KINDS = ("dps", "hps", "coins", "kills", "rest")
 DELTA_VERSION = 2
-# The first page protocol that reads the slim format.
+# The first page protocol that reads the slim format, the one that extends it
+# (see the module), and the newest, which today's `players.js` sends.
 SLIM_PROTOCOL = 3
+COMPACT_PROTOCOL = 4
+LATEST_PROTOCOL = COMPACT_PROTOCOL
 # The payload's own graphs: the bot's `playerlist.GRAPH_SECONDS` and the slack
 # `graph_points` allows. `players.js` has the same numbers.
 LIVE_RANGE_S = 600
@@ -80,6 +90,12 @@ Points = Sequence[Sequence[float]]
 Change = list  # [cut or None, points]
 
 _MISSING = object()
+
+
+def wire_format(proto: int) -> int:
+    """The wire format a page on protocol `proto` reads: 1 for the legacy one,
+    else its protocol, up to `LATEST_PROTOCOL` (a newer page reads the newest)."""
+    return 1 if proto < SLIM_PROTOCOL else min(proto, LATEST_PROTOCOL)
 
 
 def _unix(at: Any) -> float | None:
@@ -302,8 +318,9 @@ def _slim(payload: dict[str, Any]) -> dict[str, Any] | None:
     return {**payload, "slim": meta, "rows": rows}
 
 
-def ws_snapshot(payload: Any) -> Any:
-    """The whole payload for the page's script (see the module's slim format).
+def ws_snapshot(payload: Any, proto: int = SLIM_PROTOCOL) -> Any:
+    """The whole payload for the page's script, in the slim format of protocol
+    `proto` (see the module).
 
     A payload before version 2 (or not a table) goes as it is. The page
     without JavaScript (`web/players.py`'s table) uses the bot's payload, not this.
@@ -343,8 +360,8 @@ def _row_patch(old: dict[str, Any], new: dict[str, Any]) -> dict[str, Any] | Non
     return patch
 
 
-def payload_delta(old: Any, new: Any) -> dict[str, Any] | None:
-    """What changed from `old` to `new`, in the slim format (see the module),
+def payload_delta(old: Any, new: Any, proto: int = SLIM_PROTOCOL) -> dict[str, Any] | None:
+    """What changed from `old` to `new`, in the slim format of protocol `proto` (see the module),
     or None when only the whole payload will do."""
     if not (_versioned(old) and _versioned(new)):
         return None
@@ -392,9 +409,10 @@ def payload_delta(old: Any, new: Any) -> dict[str, Any] | None:
 # Histories
 
 
-def ws_history(history: Any) -> Any:
-    """The whole history for the page's script: packed graphs, without all-zero
-    DPS and HPS ones. One before version 2 goes as it is."""
+def ws_history(history: Any, proto: int = SLIM_PROTOCOL) -> Any:
+    """The whole history for the page's script in the slim format of protocol
+    `proto`: packed graphs, without all-zero DPS and HPS ones. One before
+    version 2 goes as it is."""
     if not _versioned(history) or not isinstance(history.get("rows"), dict):
         return history
     rows = {name: _packed(_trimmed(series)) for name, series in history["rows"].items()}
@@ -410,8 +428,8 @@ def _comparable(old: Any, new: Any) -> bool:
             and isinstance(new.get("rows"), dict))
 
 
-def history_delta(old: Any, new: Any) -> dict[str, Any] | None:
-    """`new` history as changes since `old` in the slim format: `rows` has only
+def history_delta(old: Any, new: Any, proto: int = SLIM_PROTOCOL) -> dict[str, Any] | None:
+    """`new` history as changes since `old` in the slim format of protocol `proto`: `rows` has only
     the players whose graphs changed (packed), `gone` the ones `new` hasn't.
     None when only the whole history will do."""
     if not _comparable(old, new):

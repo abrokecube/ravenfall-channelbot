@@ -39,6 +39,7 @@ from typing import Any, Callable
 
 from web.livesocket import Outgoing, encode
 from web.playerdelta import (
+    LATEST_PROTOCOL,
     SLIM_PROTOCOL,
     history_delta,
     legacy_history_delta,
@@ -46,6 +47,7 @@ from web.playerdelta import (
     payload_delta,
     ws_history,
     ws_snapshot,
+    wire_format,
 )
 from web.push import PushStore
 
@@ -97,8 +99,8 @@ class PlayerHub:
     """The viewers of each town's page, and the latest payload of each town.
 
     What goes to many viewers is encoded once (`web/livesocket.py`'s `encode`)
-    and queued as text: one encoding per wire format (`web/playerdelta.py`:
-    the slim one for pages on `SLIM_PROTOCOL`, the legacy one for older pages).
+    and queued as text: one encoding per wire format (`web/playerdelta.py`'s
+    `wire_format`: the legacy one, then one per protocol from `SLIM_PROTOCOL` on).
     A whole payload's or history's JSON is kept for the next viewer that needs it.
 
     Args:
@@ -128,7 +130,7 @@ class PlayerHub:
         self._previous: dict[str, tuple[int, dict[str, Any]]] = {}
         # town -> the status its viewers were last sent
         self._states: dict[str, dict[str, Any]] = {}
-        # (kind, town or history key, slim) -> (number, JSON of the whole payload or history)
+        # (kind, town or history key, wire format) -> (number, JSON of the whole payload or history)
         self._json: dict[tuple[str, str, bool], tuple[int, str]] = {}
         # Numbers go on from the last site's (milliseconds since 1970 when it
         # started), so a page's `?seq=` from before a restart never matches.
@@ -174,26 +176,27 @@ class PlayerHub:
         self._next_seq += 1
         return seq
 
-    def _slim(self, q: asyncio.Queue[Outgoing | None]) -> bool:
-        return self.protos.get(q, 1) >= SLIM_PROTOCOL
+    def _format(self, q: asyncio.Queue[Outgoing | None]) -> int:
+        return wire_format(self.protos.get(q, 1))
 
-    def _whole_json(self, kind: str, name: str, slim: bool, seq: int, build: Callable[[], Any]) -> str:
+    def _whole_json(self, kind: str, name: str, fmt: int, seq: int, build: Callable[[], Any]) -> str:
         """The JSON of a whole payload or history, made once per number and format."""
-        hit = self._json.get((kind, name, slim))
+        hit = self._json.get((kind, name, fmt))
         if hit is not None and hit[0] == seq:
             return hit[1]
         text = _dumps(build())
-        self._json[(kind, name, slim)] = (seq, text)
+        self._json[(kind, name, fmt)] = (seq, text)
         return text
 
     def _forget_json(self, name: str) -> None:
         for key in [k for k in self._json if k[1] == name]:
             del self._json[key]
 
-    def _snapshot_frame(self, town: str, slim: bool) -> str:
+    def _snapshot_frame(self, town: str, fmt: int) -> str:
         payload = self._latest[town]
         seq = self._seq[town]
-        body = self._whole_json("snapshot", town, slim, seq, lambda: ws_snapshot(payload) if slim else payload)
+        body = self._whole_json("snapshot", town, fmt, seq,
+                                lambda: ws_snapshot(payload, fmt) if fmt >= SLIM_PROTOCOL else payload)
         return _frame("snapshot", body, age=payload_age(payload), seq=seq)
 
     def _advance(self, town: str) -> bool:
@@ -211,22 +214,23 @@ class PlayerHub:
             self._previous[town] = (base, before)
         else:
             __ = self._previous.pop(town, None)
-        frames: dict[bool, str] = {}
+        frames: dict[int, str] = {}
         for q in self.viewers.get(town, ()):
-            slim = self._slim(q)
-            if slim not in frames:
-                frames[slim] = self._update_frame(town, before, base, slim)
-            _offer(q, frames[slim])
+            fmt = self._format(q)
+            if fmt not in frames:
+                frames[fmt] = self._update_frame(town, before, base, fmt)
+            _offer(q, frames[fmt])
         return True
 
-    def _update_frame(self, town: str, before: dict[str, Any] | None, base: int | None, slim: bool) -> str:
-        """The latest payload for viewers that have `before`, numbered `base`."""
+    def _update_frame(self, town: str, before: dict[str, Any] | None, base: int | None, fmt: int) -> str:
+        """The latest payload for viewers that have `before`, numbered `base`, in wire format `fmt`."""
         current, seq = self._latest[town], self._seq[town]
         delta = None
         if before is not None and base is not None:
-            delta = (payload_delta if slim else legacy_payload_delta)(before, current)
+            delta = (payload_delta(before, current, fmt) if fmt >= SLIM_PROTOCOL
+                     else legacy_payload_delta(before, current))
         if delta is None:
-            return self._snapshot_frame(town, slim)
+            return self._snapshot_frame(town, fmt)
         return encode("delta", {"payload": delta, "age": payload_age(current), "seq": seq, "base": base})
 
     def state(self, town: str) -> dict[str, Any]:
@@ -258,14 +262,14 @@ class PlayerHub:
         if payload is None:
             return None
         seq = self._seq[town]
-        slim = proto >= SLIM_PROTOCOL
-        if slim and have is not None:
+        fmt = wire_format(proto)
+        if fmt >= SLIM_PROTOCOL and have is not None:
             if have == seq:
                 return None
             previous = self._previous.get(town)
             if previous is not None and previous[0] == have:
-                return self._update_frame(town, previous[1], have, slim)
-        return self._snapshot_frame(town, slim)
+                return self._update_frame(town, previous[1], have, fmt)
+        return self._snapshot_frame(town, fmt)
 
     def history_frame(self, town: str, range_s: int, proto: int = 1, parts: Parts = (True, True)) -> str | None:
         """The town's whole graphs over `range_s` (a HISTORY_RANGES one), encoded,
@@ -279,8 +283,9 @@ class PlayerHub:
         self._advance_history(key)
         if key not in self._latest_history:
             return None
-        slim = proto >= SLIM_PROTOCOL
-        return self._history_whole(key, self._history_seq[key], slim, parts if slim else (True, False))
+        fmt = wire_format(proto)
+        return self._history_whole(key, self._history_seq[key], fmt,
+                                   parts if fmt >= SLIM_PROTOCOL else (True, False))
 
     def history_frames(self, town: str, q: asyncio.Queue[Outgoing | None]) -> list[str]:
         """The whole histories of each range a viewer watches, for its first messages."""
@@ -297,12 +302,12 @@ class PlayerHub:
         """What of the `range_s` history a viewer uses: (the players' rows, the
         town's graphs). Pages before the slim format never get the town's."""
         return (self.ranges.get(q) == range_s,
-                self._slim(q) and self.town_ranges.get(q) == range_s)
+                self._format(q) >= SLIM_PROTOCOL and self.town_ranges.get(q) == range_s)
 
-    def _history_whole(self, key: str, seq: int, slim: bool, parts: Parts = (True, True)) -> str:
+    def _history_whole(self, key: str, seq: int, fmt: int, parts: Parts = (True, True)) -> str:
         payload = _history_parts(self._latest_history[key], parts)
-        body = self._whole_json(_parts_kind("history", parts), key, slim, seq,
-                                lambda: ws_history(payload) if slim else payload)
+        body = self._whole_json(_parts_kind("history", parts), key, fmt, seq,
+                                lambda: ws_history(payload, fmt) if fmt >= SLIM_PROTOCOL else payload)
         if history_stale(payload):
             return _frame("history", body, seq=seq, stale=True)
         return _frame("history", body, seq=seq)
@@ -320,24 +325,25 @@ class PlayerHub:
         self._history_seq[key] = seq
         town, _, range_text = key.partition("@")
         range_s = int(range_text) if range_text.isdigit() else 0
-        frames: dict[tuple[bool, Parts], str] = {}
-        deltas: dict[bool, dict[str, Any] | None] = {}
+        frames: dict[tuple[int, Parts], str] = {}
+        deltas: dict[int, dict[str, Any] | None] = {}
         for q in self.viewers.get(town, ()):
             parts = self._parts(q, range_s)
             if parts == (False, False):
                 continue
-            slim = self._slim(q)
-            if (slim, parts) not in frames:
-                if slim not in deltas:
-                    deltas[slim] = None if base is None else (
-                        history_delta if slim else legacy_history_delta)(before, current)
-                delta = deltas[slim]
+            fmt = self._format(q)
+            if (fmt, parts) not in frames:
+                if fmt not in deltas:
+                    deltas[fmt] = None if base is None else (
+                        history_delta(before, current, fmt) if fmt >= SLIM_PROTOCOL
+                        else legacy_history_delta(before, current))
+                delta = deltas[fmt]
                 if delta is not None:
-                    frames[slim, parts] = encode("history_delta", {
+                    frames[fmt, parts] = encode("history_delta", {
                         "payload": _history_parts(delta, parts), "seq": seq, "base": base})
                 else:
-                    frames[slim, parts] = self._history_whole(key, seq, slim, parts)
-            _offer(q, frames[slim, parts])
+                    frames[fmt, parts] = self._history_whole(key, seq, fmt, parts)
+            _offer(q, frames[fmt, parts])
 
     def subscribe(self, town: str, range_s: int = DEFAULT_RANGE,
                   proto: int = 1, town_range: int = DEFAULT_RANGE) -> asyncio.Queue[Outgoing | None]:
@@ -346,7 +352,8 @@ class PlayerHub:
         Args:
             town: The town.
             range_s: Its graph range: `DEFAULT_RANGE` or one of `HISTORY_RANGES`.
-            proto: Its page's protocol (`SLIM_PROTOCOL` or later reads the slim format).
+            proto: Its page's protocol (`SLIM_PROTOCOL` or later reads the slim
+                format, see `web/playerdelta.py`'s `wire_format`).
             town_range: Its town graphs' range, like `range_s`.
 
         Returns:
@@ -629,7 +636,8 @@ def players_page(town: str, payload: dict[str, Any] | None, state: dict[str, Any
     """The whole `/p/<town>` page.
 
     The table is the bot's payload, for the page without JavaScript;
-    `#pl-data` has it slim (`ws_snapshot`) for `players.js`, with its number
+    `#pl-data` has it slim (`ws_snapshot` in the format of `LATEST_PROTOCOL`,
+    the one today's `players.js` reads), with its number
     `seq`, which the script passes back when it connects so the payload isn't
     sent again.
     """
@@ -639,7 +647,8 @@ def players_page(town: str, payload: dict[str, Any] | None, state: dict[str, Any
     header = _header_lines(payload) if payload else ""
     count = len((payload or {}).get("rows") or [])
     count_text = f"{count} {'player' if count == 1 else 'players'} total" if has_rows else ""
-    data = _json_script({"payload": ws_snapshot(payload), "age": payload_age(payload), "state": state, "seq": seq})
+    data = _json_script({"payload": ws_snapshot(payload, LATEST_PROTOCOL), "age": payload_age(payload),
+                         "state": state, "seq": seq})
     return f"""{_head(title)}
 <body class="players-page">
     <div class="top-bar-hover">

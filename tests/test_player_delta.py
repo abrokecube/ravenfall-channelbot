@@ -11,6 +11,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 
 from web.playerdelta import (
+    LATEST_PROTOCOL,
     apply_change,
     history_delta,
     legacy_history_delta,
@@ -19,6 +20,7 @@ from web.playerdelta import (
     payload_delta,
     series_change,
     unpack,
+    wire_format,
     ws_history,
     ws_snapshot,
 )
@@ -560,6 +562,20 @@ class HubFrames(unittest.TestCase):
         kind, data = _decode(fo)
         self.assertEqual(kind, "delta")
         self.assertIsInstance(data["payload"]["rows"], list, "a page from before gets the legacy format")
+
+    def test_each_protocol_gets_its_own_format(self):
+        self.assertEqual([wire_format(p) for p in (1, 2, 3, 4, 9)], [1, 1, 3, 4, LATEST_PROTOCOL])
+        three = self.hub.subscribe("town1", proto=3)
+        four = self.hub.subscribe("town1", proto=4)
+        newer = self.hub.subscribe("town1", proto=LATEST_PROTOCOL + 1)
+        self.store.put(TOPIC, "town1", _fresh([row("amy", coins=5), row("bob")]))
+        f3, f4, fn = three.get_nowait(), four.get_nowait(), newer.get_nowait()
+        self.assertIs(f4, fn, "a newer page reads the newest format")
+        self.assertIsNot(f3, f4)
+        for frame in (f3, f4):
+            kind, data = _decode(frame)
+            self.assertEqual(kind, "delta")
+            self.assertIn("amy", data["payload"]["rows"])
 
     def test_status_only_when_it_changes(self):
         q = self.hub.subscribe("town1", proto=3)
