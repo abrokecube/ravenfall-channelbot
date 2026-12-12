@@ -570,13 +570,125 @@ def render_player_list(
 # 2: graph points are [unix time, value], so the site can send only the new ones.
 PAYLOAD_VERSION = 2
 
+def _count(n: float) -> str:
+    return f"{n:,.0f}" if n else ""
+
+
+def training_stat(c: Character):
+    """The one skill the player trains (a `CharacterStat`), or None when they
+    train none or several (All, Melee)."""
+    if not c.training or c.training in (Skills.All, Skills.Melee):
+        return None
+    return c.get_skill(c.training)
+
+
+def level_progress(c: Character) -> float | None:
+    """How far into its level the training skill is, 0 to 1, or None."""
+    stat = training_stat(c)
+    if stat is None or not stat.total_exp_for_level:
+        return None
+    return min(1.0, max(0.0, stat.level_exp / stat.total_exp_for_level))
+
+
+def series_mean(series: ExpSeries | None) -> float:
+    """The average value of a series (0 for none): a rate over its whole range."""
+    values = [float(v) for _, v in series or () if math.isfinite(float(v))]
+    return sum(values) / len(values) if values else 0.0
+
+
+# The last level of a skill (`ravenpy.experience_for_level` stops there).
+MAX_LEVEL = 999
+
+
+def time_to_level(c: Character, exp_series: ExpSeries | None) -> float | None:
+    """Seconds until the training skill's next level at the player's EXP rate over
+    the series (the last 10 minutes), or None without one skill, a rate or a
+    next level. The rate is all the player's EXP but health's, which is close to
+    the one skill's."""
+    stat = training_stat(c)
+    rate = series_mean(exp_series)
+    if stat is None or rate <= 0 or stat.level >= MAX_LEVEL:
+        return None
+    return max(0.0, stat.total_exp_for_level - stat.level_exp) / rate
+
+
+def time_to_level_text(seconds: float | None) -> str:
+    if seconds is None:
+        return ""
+    if seconds >= 365 * 86400:
+        return "over a year"
+    return format_seconds(seconds, TimeSize.SMALL, 2) if seconds >= 1 else "0s"
+
+
+def idle_text(c: Character) -> str:
+    """Time since the player's last command, "" without one."""
+    seconds = c.command_idle_time
+    return format_seconds(seconds, TimeSize.SMALL, 2) if seconds and seconds >= 1 else ""
+
+
+def levels_gained_text(gained: Mapping[str, int] | None) -> str:
+    """`+3 Mining, +1 Attack` (most first), or ""."""
+    if not gained:
+        return ""
+    ordered = sorted(gained.items(), key=lambda kv: (-kv[1], kv[0]))
+    return ", ".join(f"+{n} {stat.capitalize()}" for stat, n in ordered)
+
+
+def target_text(c: Character) -> str:
+    item = c.target_item.item if c.target_item is not None else None
+    return getattr(item, "name", "") or ""
+
+
+def floor_text(c: Character) -> str:
+    return f"{c.tower_floor:,}" if c.in_tower and c.tower_floor else ""
+
+
 # The page's columns after USER NAME: the paste's, then the ones only the page has.
 # (header, right aligned, cell)
 _PAGE_ONLY_COLUMNS: Dict[str, tuple[str, bool, Callable[[Character], str]]] = {
-    'damage': ("DAMAGE", True, lambda c: f"{c.total_damage:,}" if c.total_damage else ""),
-    'kills': ("KILLS", True, lambda c: f"{c.kills:,}" if c.kills else ""),
+    'damage': ("DAMAGE", True, lambda c: _count(c.total_damage)),
+    'kills': ("KILLS", True, lambda c: _count(c.kills)),
     'hps': ("HPS", True, lambda c: f"{c.hps:,.0f}" if c.hps > 0 else ""),
+    'lvlpct': ("LVL %", True, lambda c: "" if level_progress(c) is None else f"{level_progress(c):.1%}"),
+    'idle': ("IDLE", True, idle_text),
+    'bighit': ("BIG HIT", True, lambda c: _count(c.biggest_hit)),
+    'healing': ("HEALED", True, lambda c: _count(c.total_healing)),
+    'bigheal': ("BIG HEAL", True, lambda c: _count(c.biggest_heal)),
+    'hp': ("HP", True, lambda c: _count(c.hp)),
+    'target': ("TARGET", False, target_text),
+    'floor': ("FLOOR", True, floor_text),
+    'petlv': ("PET LV", True, lambda c: _count(c.pet_level)),
+    'pets': ("PETS", True, lambda c: _count(c.pet_count)),
 }
+
+# The page's graphs beyond EXP, DPS and HPS: column id -> (series kind, header).
+# Their series come from `playerseries.player_query`, by kind, in the payloads'
+# `extra_series`.
+EXTRA_GRAPHS: Dict[str, tuple[str, str]] = {
+    'coingraph': ("coins", "COINS/H GRAPH (10min)"),
+    'killgraph': ("kills", "KILLS/MIN GRAPH (10min)"),
+    'restgraph': ("rest", "RESTED GRAPH (10min)"),
+    'levelgraph': ("level", "LEVEL GRAPH (10min)"),
+}
+# Each kind's points: (scale, exact). Rested time goes in hours; levels whole and
+# exact (`state_points`), since `_graph_value`'s 3 figures would hide a level up.
+EXTRA_SERIES_POINTS: Dict[str, tuple[float, bool]] = {
+    "coins": (1.0, False),
+    "kills": (1.0, False),
+    "rest": (1 / 3600, False),
+    "level": (1.0, True),
+}
+
+
+def extra_points(kind: str, series: ExpSeries | None, now_ts: float, seconds: int | None = None,
+                 slack: float = 30) -> List[List[float]]:
+    """A `EXTRA_GRAPHS` kind's points over `seconds` (`GRAPH_SECONDS`) for the
+    page: [] for coins, kills and rested time that stay at 0 (like DPS and HPS)."""
+    seconds = GRAPH_SECONDS if seconds is None else seconds
+    scale, exact = EXTRA_SERIES_POINTS[kind]
+    if exact:
+        return state_points(series, now_ts, seconds, slack)
+    return nonzero_points(graph_points(series, now_ts, scale, seconds, slack))
 
 # The skills whose levels each row carries (`skills`), in this order: combat
 # skills first, as in the game. The page makes two columns of each, the level
@@ -620,8 +732,11 @@ COLUMN_SORTS: Dict[str, str] = {
 # The page's columns in order (the paste's order, with HPS after DPS and the
 # DPS and HPS graphs after the EXP one).
 PAGE_COLUMN_ORDER = [
-    'name', 'level', 'status', 'island', 'rest', 'coins', 'dps', 'hps', 'clan', 'pet', 'title',
-    'exprate', 'graph', 'dpsgraph', 'hpsgraph', 'training', 'damage', 'kills', 'notes',
+    'name', 'level', 'status', 'island', 'floor', 'rest', 'restgraph', 'coins', 'coinrate', 'coingraph',
+    'dps', 'hps', 'hp', 'clan', 'pet', 'petlv', 'pets', 'title',
+    'exprate', 'graph', 'dpsgraph', 'hpsgraph', 'killgraph', 'levelgraph',
+    'training', 'lvlpct', 'ttl', 'levels', 'target',
+    'damage', 'kills', 'bighit', 'healing', 'bigheal', 'idle', 'notes',
 ]
 # Each column's full name, shown when hovering its header on the page.
 COLUMN_TITLES: Dict[str, str] = {
@@ -644,6 +759,23 @@ COLUMN_TITLES: Dict[str, str] = {
     'damage': "Total damage",
     'kills': "Kills",
     'notes': "Required actions",
+    'coinrate': "Coins earned per hour (last 10 minutes; spending doesn't count against it)",
+    'coingraph': "Coins earned per hour over time",
+    'killgraph': "Kills per minute over time",
+    'restgraph': "Rested time left over time, in hours",
+    'levelgraph': "Total level (every skill's level added up) over time",
+    'lvlpct': "How far the training skill is into its level",
+    'ttl': "Time to the training skill's next level, at the last 10 minutes' EXP rate",
+    'levels': "Levels gained in the last 24 hours",
+    'target': "Item the player is gathering or crafting",
+    'floor': "Tower floor",
+    'hp': "Current health",
+    'petlv': "Pet level",
+    'pets': "Pets owned",
+    'bighit': "Biggest hit this session",
+    'healing': "Total healing this session",
+    'bigheal': "Biggest heal this session",
+    'idle': "Time since the player's last command",
 }
 # The points of a graph the page draws: [seconds before the payload's time, value].
 GRAPH_SECONDS = 10 * 60
@@ -740,26 +872,34 @@ def build_history_payload(
     step: int,
     now: datetime | None = None,
     state_series: Mapping[str, ExpSeries] | None = None,
+    extra_series: Mapping[str, Mapping[str, ExpSeries]] | None = None,
 ) -> Dict[str, Any]:
-    """A town's longer graphs for the page: each player's EXP/hour, DPS, HPS and
-    state codes (`state_points`) over `range_s`, by name.
+    """A town's longer graphs for the page: each player's EXP/hour, DPS, HPS,
+    state codes (`state_points`) and the `EXTRA_GRAPHS` kinds (`extra_series`,
+    by kind, then id) over `range_s`, by name.
 
-    Players with no series are left out. DPS and HPS that stay at 0 come as []
-    (`nonzero_points`); EXP keeps its zeros. Like the player payload, no ids.
+    Players with no series are left out. DPS, HPS, coins, kills and rested time
+    that stay at 0 come as [] (`nonzero_points`); EXP keeps its zeros. Like the
+    player payload, no ids.
     """
     now = now or datetime.now(timezone.utc)
     now_ts = now.timestamp()
     hps_series = hps_series or {}
     state_series = state_series or {}
+    extra_series = extra_series or {}
     slack = max(30, step)
     rows: Dict[str, Dict[str, List[List[float]]]] = {}
     for c in players:
-        exp = graph_points(exp_series.get(c.id), now_ts, 3600.0, range_s, slack)
-        dps = nonzero_points(graph_points(dps_series.get(c.id), now_ts, 1.0, range_s, slack))
-        hps = nonzero_points(graph_points(hps_series.get(c.id), now_ts, 1.0, range_s, slack))
-        state = state_points(state_series.get(c.id), now_ts, range_s, slack)
-        if exp or dps or hps or state:
-            rows[c.user_name] = {"exp": exp, "dps": dps, "hps": hps, "state": state}
+        graphs = {
+            "exp": graph_points(exp_series.get(c.id), now_ts, 3600.0, range_s, slack),
+            "dps": nonzero_points(graph_points(dps_series.get(c.id), now_ts, 1.0, range_s, slack)),
+            "hps": nonzero_points(graph_points(hps_series.get(c.id), now_ts, 1.0, range_s, slack)),
+            "state": state_points(state_series.get(c.id), now_ts, range_s, slack),
+        }
+        for kind in EXTRA_SERIES_POINTS:
+            graphs[kind] = extra_points(kind, (extra_series.get(kind) or {}).get(c.id), now_ts, range_s, slack)
+        if any(graphs.values()):
+            rows[c.user_name] = graphs
     return {"v": PAYLOAD_VERSION, "range": range_s, "step": step, "at": now.isoformat(), "rows": rows}
 
 
@@ -776,8 +916,15 @@ def build_player_payload(
     hps_series: Mapping[str, ExpSeries] | None = None,
     now: datetime | None = None,
     state_series: Mapping[str, ExpSeries] | None = None,
+    extra_series: Mapping[str, Mapping[str, ExpSeries]] | None = None,
+    levels_gained: Mapping[str, Mapping[str, int]] | None = None,
 ) -> Dict[str, Any]:
     """The town's players for the site's live page (`/p/<town>`), as JSON.
+
+    `extra_series` has the `EXTRA_GRAPHS` kinds' last 10 minutes (by kind, then
+    character id): coins/hour (also the COINS/H column, their average), kills/minute,
+    rested seconds and total level. `levels_gained` has each character's levels
+    gained in the last day, by skill (`playerseries.query_levels_gained`).
 
     Every cell is the paste's own text, and each sortable column has the key of
     `sort_keys`, so the page shows and sorts exactly like `!playerlist`. Rows
@@ -801,6 +948,9 @@ def build_player_payload(
     dps_series = dps_series or {}
     hps_series = hps_series or {}
     state_series = state_series or {}
+    extra_series = extra_series or {}
+    levels_gained = levels_gained or {}
+    coin_series = extra_series.get("coins") or {}
     has_dps = any(c.dps > 0 for c in players)
     has_hps = any(c.hps > 0 for c in players)
     paste_columns = _all_columns(exp_series)
@@ -820,6 +970,15 @@ def build_player_payload(
     cells["dpsgraph"] = lambda c: graph_text(dps_series.get(c.id))
     columns.append({"id": "hpsgraph", "label": "HPS GRAPH (10min)", "right": False, "default": False})
     cells["hpsgraph"] = lambda c: graph_text(hps_series.get(c.id))
+    for col_id, (kind, label) in EXTRA_GRAPHS.items():
+        columns.append({"id": col_id, "label": label, "right": False, "default": False})
+        cells[col_id] = lambda c, s=extra_series.get(kind) or {}: graph_text(s.get(c.id))
+    columns.append({"id": "coinrate", "label": "COINS/H", "right": True, "default": False})
+    cells["coinrate"] = lambda c: _count(round(series_mean(coin_series.get(c.id))))
+    columns.append({"id": "ttl", "label": "TO LEVEL", "right": True, "default": False})
+    cells["ttl"] = lambda c: time_to_level_text(time_to_level(c, exp_series.get(c.id)))
+    columns.append({"id": "levels", "label": "LEVELS (24h)", "right": False, "default": False})
+    cells["levels"] = lambda c: levels_gained_text(levels_gained.get(c.id))
     columns.append({"id": "notes", "label": "NOTES", "right": False, "default": False})
     columns.sort(key=lambda col: PAGE_COLUMN_ORDER.index(col["id"]))
     for col in columns:
@@ -839,6 +998,30 @@ def build_player_payload(
         row_keys["dps"] = row_keys["dpsgraph"] = [-c.dps, c.user_name.lower()]
         row_keys["hps"] = row_keys["hpsgraph"] = [-c.hps, c.user_name.lower()]
         row_keys["notes"] = [not notes, notes.lower(), c.user_name.lower()]
+        lower = c.user_name.lower()
+        coin_rate = series_mean(coin_series.get(c.id))
+        ttl = time_to_level(c, exp_series.get(c.id))
+        progress = level_progress(c)
+        gained = levels_gained.get(c.id) or {}
+        row_keys.update({
+            "coinrate": [-coin_rate, lower],
+            "coingraph": [-coin_rate, lower],
+            "killgraph": [-series_mean((extra_series.get("kills") or {}).get(c.id)), lower],
+            "restgraph": row_keys["rest"],
+            "levelgraph": [-sum(s.level for s in c.stats), lower],
+            "ttl": [ttl is None, ttl or 0, lower],
+            "lvlpct": [progress is None, -(progress or 0), lower],
+            "levels": [-sum(gained.values()), lower],
+            "idle": [-(c.command_idle_time or 0), lower],
+            "bighit": [-c.biggest_hit, lower],
+            "healing": [-c.total_healing, lower],
+            "bigheal": [-c.biggest_heal, lower],
+            "hp": [-c.hp, lower],
+            "target": [not target_text(c), target_text(c).lower(), lower],
+            "floor": [not floor_text(c), -c.tower_floor, lower],
+            "petlv": [-c.pet_level, lower],
+            "pets": [-c.pet_count, lower],
+        })
         groups = {name: group_of(c) for name, (group_of, _) in GROUPINGS.items()}
         rows.append({
             "name": c.user_name,
@@ -858,6 +1041,8 @@ def build_player_payload(
                 "dps": nonzero_points(graph_points(dps_series.get(c.id), now_ts)),
                 "hps": nonzero_points(graph_points(hps_series.get(c.id), now_ts)),
                 "state": state_points(state_series.get(c.id), now_ts),
+                **{kind: extra_points(kind, (extra_series.get(kind) or {}).get(c.id), now_ts)
+                   for kind in EXTRA_SERIES_POINTS},
             },
             "action": action_symbol(notes).strip(),
             "notes": notes,

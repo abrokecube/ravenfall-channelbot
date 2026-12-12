@@ -3,8 +3,9 @@ someone watches it.
 
 The site tells the bot which towns its viewers have open (`sitepush.demand`).
 For each, `PlayerFeed` runs the same queries as `!playerlist` (players,
-multiplier, village, tower, and the graphs from Prometheus: EXP, DPS, HPS
-and each player's state, for the graphs' event boundaries), builds
+multiplier, village, tower, and the graphs from Prometheus: EXP, DPS, HPS,
+coins, kills, rested time, total level, and each player's state, for the
+graphs' event boundaries), builds
 `playerlist.build_player_payload`, and publishes it on the `players` topic. A
 town is polled at most once per `interval`, however many people watch it, and
 stops being polled `grace` seconds after its last viewer leaves. The queries go
@@ -71,13 +72,22 @@ HPS_METRIC = playerseries.HPS_METRIC
 # A graph cache nobody has used for this long is dropped.
 SERIES_IDLE_S = 30 * 60.0
 
-# The graphs by character id: EXP/second, DPS, HPS, and the state codes
-# (`playerseries.STATE_CODE`) that mark where each player was.
-GraphSeries = tuple[
-    Dict[str, playerlist.ExpSeries], Dict[str, playerlist.ExpSeries], Dict[str, playerlist.ExpSeries],
-    Dict[str, playerlist.ExpSeries]]
+# The graphs by kind, then character id: "exp" (EXP/second), "dps", "hps",
+# "state" (the codes, `playerseries.STATE_CODE`, that mark where each player
+# was) and `playerseries.PLAYER_KINDS` (coins/hour, kills/minute, rested
+# seconds, total level).
+GraphSeries = Dict[str, Dict[str, playerlist.ExpSeries]]
 # The state codes' cache (`PlayerFeed._cache`).
 STATE = "state"
+# Each kind's cache key (`PlayerFeed._cache`): the metric for DPS and HPS.
+GRAPH_CACHES = {"exp": "exp", "dps": DPS_METRIC, "hps": HPS_METRIC, "state": STATE,
+                **{k: k for k in playerseries.PLAYER_KINDS}}
+# Kinds only games with the combat columns (v0.9.8.3a) have.
+COMBAT_KINDS = ("dps", "hps", playerseries.KILLS)
+# How often each town's levels gained in the last day are read again, and
+# again after a failed read.
+LEVELS_REFRESH_S = 300.0
+LEVELS_RETRY_S = 60.0
 
 
 async def fetch_exp_series(
@@ -121,6 +131,11 @@ def parse_history_key(key: str) -> tuple[str, int] | None:
     if range_s not in playerlist.GRAPH_RANGES[1:]:
         return None
     return town.lower(), range_s
+
+
+def _extra(graphs: GraphSeries) -> Dict[str, Dict[str, playerlist.ExpSeries]]:
+    """The `playerseries.PLAYER_KINDS` graphs, for the payloads' `extra_series`."""
+    return {k: graphs.get(k) or {} for k in playerseries.PLAYER_KINDS}
 
 
 def _only(series: Mapping[str, playerlist.ExpSeries], ids: set[str]) -> Dict[str, playerlist.ExpSeries]:
@@ -206,6 +221,11 @@ class PlayerFeed:
         self.history_polls = 0
         # (town, metric, range) -> its graphs, refreshed a few steps at a time
         self._series: dict[tuple[str, str, int], playerseries.SeriesCache] = {}
+        # Each town's levels gained in the last day: (when read, by character id),
+        # when it's next read, and the read running.
+        self._levels: dict[str, tuple[float, dict[str, dict[str, int]]]] = {}
+        self._levels_due: dict[str, float] = {}
+        self._levels_tasks: dict[str, asyncio.Future[None]] = {}
 
     def towns(self) -> dict[str, RFChannel]:
         return {c.channel_name.lower(): c for c in self.manager.channels}
@@ -226,10 +246,12 @@ class PlayerFeed:
         unsubscribe, self._unsubscribe = self._unsubscribe, None
         if unsubscribe is not None:
             unsubscribe()
-        tasks = [t for t in (self._task, *self._polls.values(), *self._hist_polls.values()) if t is not None]
+        tasks = [t for t in (self._task, *self._polls.values(), *self._hist_polls.values(),
+                             *self._levels_tasks.values()) if t is not None]
         self._task = None
         self._polls.clear()
         self._hist_polls.clear()
+        self._levels_tasks.clear()
         for t in tasks:
             t.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -319,6 +341,9 @@ class PlayerFeed:
             elif metric == STATE:
                 def fetch(i, a, b):
                     return playerseries.query_state(i, session, a, b, step_s)
+            elif metric in playerseries.PLAYER_KINDS:
+                def fetch(i, a, b):
+                    return playerseries.query_player(metric, i, session, a, b, step_s)
             else:
                 def fetch(i, a, b):
                     return playerseries.query_combat(metric, i, session, a, b, step_s)
@@ -333,38 +358,33 @@ class PlayerFeed:
         self, town: str, session: str, characters: Sequence[Character], range_s: int, step_s: int,
         *, reuse_s: float = 0.0,
     ) -> GraphSeries:
-        """The town's EXP/second, DPS, HPS and state codes by character id, from its caches.
+        """The town's graphs (`GraphSeries`) from its caches.
 
-        DPS and HPS only on games that have them (v0.9.8.3a). Players fetched
-        within `reuse_s` seconds aren't fetched again (`SeriesCache.get`).
+        DPS, HPS and kills only on games that have them (v0.9.8.3a). Players
+        fetched within `reuse_s` seconds aren't fetched again (`SeriesCache.get`).
         """
         ids = [c.id for c in characters]
         has_combat = any(c.has_tower_columns for c in characters)
-        exp, dps, hps, state = await asyncio.gather(
-            self._cache(town, session, "exp", range_s, step_s).get(ids, reuse_s=reuse_s),
-            self._cache(town, session, DPS_METRIC, range_s, step_s).get(ids, reuse_s=reuse_s)
-            if has_combat else _no_series(),
-            self._cache(town, session, HPS_METRIC, range_s, step_s).get(ids, reuse_s=reuse_s)
-            if has_combat else _no_series(),
-            self._cache(town, session, STATE, range_s, step_s).get(ids, reuse_s=reuse_s),
-        )
-        return exp, dps, hps, state
+        kinds = list(GRAPH_CACHES)
+        found = await asyncio.gather(*(
+            self._cache(town, session, GRAPH_CACHES[k], range_s, step_s).get(ids, reuse_s=reuse_s)
+            if has_combat or k not in COMBAT_KINDS else _no_series()
+            for k in kinds
+        ))
+        return dict(zip(kinds, found))
 
     def cached_series(self, town: str, characters: Sequence[Character], range_s: int) -> GraphSeries:
         """What the town's caches have for `characters` over `range_s`, without asking Prometheus."""
         ids = [c.id for c in characters]
         has_combat = any(c.has_tower_columns for c in characters)
 
-        def cached(metric: str) -> Dict[str, playerlist.ExpSeries]:
-            found = self._series.get((town, metric, range_s))
+        def cached(kind: str) -> Dict[str, playerlist.ExpSeries]:
+            if kind in COMBAT_KINDS and not has_combat:
+                return {}
+            found = self._series.get((town, GRAPH_CACHES[kind], range_s))
             return found.cached(ids) if found is not None else {}
 
-        return (
-            cached("exp"),
-            cached(DPS_METRIC) if has_combat else {},
-            cached(HPS_METRIC) if has_combat else {},
-            cached(STATE),
-        )
+        return {k: cached(k) for k in GRAPH_CACHES}
 
     async def live_series(
         self, town: str, session: str, characters: Sequence[Character], *, reuse_s: float = 0.0,
@@ -470,10 +490,10 @@ class PlayerFeed:
         if characters is None:
             return None
         step = playerlist.history_step(range_s)
-        exp_series, dps_series, hps_series, state_series = await self.series(
-            town, channel.channel_name, characters, range_s, step)
+        graphs = await self.series(town, channel.channel_name, characters, range_s, step)
         return playerlist.build_history_payload(
-            characters, exp_series, dps_series, hps_series, range_s=range_s, step=step, state_series=state_series)
+            characters, graphs["exp"], graphs["dps"], graphs["hps"], range_s=range_s, step=step,
+            state_series=graphs["state"], extra_series=_extra(graphs))
 
     def offline_payload(self, key: str, channel: RFChannel) -> dict[str, Any]:
         """The last table (if any) marked offline, with why."""
@@ -545,18 +565,40 @@ class PlayerFeed:
             if early is not None and known is not None:
                 graphs, answered = await early
                 if not answered or ids == {c.id for c in known}:
-                    exp, dps, hps, state = graphs
-                    return _only(exp, ids), _only(dps, ids), _only(hps, ids), _only(state, ids)
+                    return {k: _only(s, ids) for k, s in graphs.items()}
                 # Players came or went: the ones just fetched aren't asked for again.
                 graphs, _ = await self.live_series(town, session, characters, reuse_s=SERIES_REUSE_S)
                 return graphs
             graphs, _ = await self.live_series(town, session, characters)
             return graphs
 
-        (exp_series, dps_series, hps_series, state_series), tower = await asyncio.gather(
-            live(), self._tower(channel, characters))
+        self._refresh_levels(town, session)
+        graphs, tower = await asyncio.gather(live(), self._tower(channel, characters))
+        levels = self._levels.get(town)
         return playerlist.build_player_payload(
-            channel.channel_name, characters, exp_series,
+            channel.channel_name, characters, graphs["exp"],
             multiplier=multiplier, village=village, event_text=channel.event_text, tower=tower,
-            dps_series=dps_series, hps_series=hps_series, state_series=state_series,
+            dps_series=graphs["dps"], hps_series=graphs["hps"], state_series=graphs["state"],
+            extra_series=_extra(graphs), levels_gained=levels[1] if levels else None,
         )
+
+    def _refresh_levels(self, town: str, session: str) -> None:
+        """Reads the town's levels gained in the last day again, in the background,
+        once the last read is `LEVELS_REFRESH_S` old (`LEVELS_RETRY_S` after a
+        failed one). A poll never waits for it: it uses what the last read found."""
+        now = self.clock()
+        running = self._levels_tasks.get(town)
+        if running is not None and not running.done():
+            return
+        if now < self._levels_due.get(town, now):
+            return
+        self._levels_due[town] = now + LEVELS_REFRESH_S
+
+        async def read() -> None:
+            gained = await playerseries.query_levels_gained(session)
+            if gained is not None:
+                self._levels[town] = (self.clock(), gained)
+            else:
+                self._levels_due[town] = self.clock() + LEVELS_RETRY_S
+
+        self._levels_tasks[town] = asyncio.ensure_future(read())

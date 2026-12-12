@@ -47,10 +47,11 @@ import math
 from datetime import UTC, datetime
 from typing import Any, Sequence
 
-# `state` is each player's state codes (`bot/playerseries.py` STATE_CODE), for the event strip.
-KINDS = ("exp", "dps", "hps", "state")
+# `state` is each player's state codes (`bot/playerseries.py` STATE_CODE), for the event strip;
+# coins, kills, rest and level are `bot/playerseries.py`'s PLAYER_KINDS.
+KINDS = ("exp", "dps", "hps", "state", "coins", "kills", "rest", "level")
 # Graphs dropped when every value is zero: most players never fight or heal.
-ZERO_KINDS = ("dps", "hps")
+ZERO_KINDS = ("dps", "hps", "coins", "kills", "rest")
 DELTA_VERSION = 2
 # The first page protocol that reads the slim format.
 SLIM_PROTOCOL = 3
@@ -59,9 +60,10 @@ SLIM_PROTOCOL = 3
 LIVE_RANGE_S = 600
 LIVE_SLACK_S = 30
 # The cells the page draws as SVG from `series` (only the page without JavaScript reads these).
-BRAILLE_CELLS = ("graph", "dpsgraph", "hpsgraph")
+BRAILLE_CELLS = ("graph", "dpsgraph", "hpsgraph", "coingraph", "killgraph", "restgraph", "levelgraph")
 # Sort keys that are always another column's (`playerlist.COLUMN_SORTS`): sent once.
-KEY_ALIASES = {"graph": "exprate", "dpsgraph": "dps", "hpsgraph": "hps"}
+KEY_ALIASES = {"graph": "exprate", "dpsgraph": "dps", "hpsgraph": "hps", "coingraph": "coinrate",
+               "restgraph": "rest"}
 # Top-level payload fields a delta sends only when they changed.
 BIG_FIELDS = ("header", "columns", "skills", "slim")
 # Row fields that are dicts: a delta sends their changed keys.

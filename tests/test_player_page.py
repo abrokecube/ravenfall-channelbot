@@ -32,6 +32,9 @@ from web.app import Limits, Site, SiteConfig
 from web.players import PlayerHub, payload_age
 from web.push import PushListener, PushStore
 
+# The graphs beyond EXP, DPS, HPS and state, all empty (`playerlist.EXTRA_SERIES_POINTS`).
+NO_EXTRA = {"coins": [], "kills": [], "rest": [], "level": []}
+
 NOW = datetime(2026, 12, 6, 12, 0, 0, tzinfo=timezone.utc)
 MULT = {"multiplier": 1, "timeleft": 0, "eventname": ""}
 VILLAGE = {"boost": "Mining 20%"}
@@ -138,7 +141,7 @@ class PayloadTest(unittest.TestCase):
         payload = _payload(dps_series={"1": [[now - 30, 40.0], [now - 15, 60.0]]})
         zed = payload["rows"][-1]
         self.assertEqual(zed["series"]["dps"], [[n - 30, 40], [n - 15, 60]])
-        self.assertEqual(payload["rows"][0]["series"], {"exp": [], "dps": [], "hps": [], "state": []})
+        self.assertEqual(payload["rows"][0]["series"], {"exp": [], "dps": [], "hps": [], "state": [], **NO_EXTRA})
         cols = {c["id"]: c for c in payload["columns"]}
         ids = [c["id"] for c in payload["columns"]]
         self.assertEqual(ids.index("dpsgraph"), ids.index("graph") + 1)
@@ -167,9 +170,9 @@ class PayloadTest(unittest.TestCase):
         self.assertEqual(h["range"], 3600)
         self.assertEqual(h["step"], 24)
         self.assertEqual(h["rows"], {
-            "zed": {"exp": [[n - 3600, 7200], [n - 576, 1800]], "dps": [], "hps": [], "state": []},
-            "dan": {"exp": [], "dps": [[n - 1200, 80]], "hps": [], "state": []},
-            "amy": {"exp": [], "dps": [], "hps": [[n - 60, 12]], "state": []},
+            "zed": {"exp": [[n - 3600, 7200], [n - 576, 1800]], "dps": [], "hps": [], "state": [], **NO_EXTRA},
+            "dan": {"exp": [], "dps": [[n - 1200, 80]], "hps": [], "state": [], **NO_EXTRA},
+            "amy": {"exp": [], "dps": [], "hps": [[n - 60, 12]], "state": [], **NO_EXTRA},
         })
         self.assertNotIn('"1"', json.dumps(h))
 
@@ -198,6 +201,85 @@ class PayloadTest(unittest.TestCase):
         nobody_heals = [r for r in _rows() if r["name"] != "dan"]
         defaults = {c["id"]: c["default"] for c in _payload(nobody_heals)["columns"]}
         self.assertFalse(defaults["hps"] or defaults["hpsgraph"])
+
+    def test_new_columns(self):
+        rows = _rows()
+        rows[0]["stats"]["mining"] = {"level": 80, "currentvalue": 80, "maxlevel": 80, "experience": 0.0}
+        rows[0].update(commandidletime=3725.0, taskargument="Iron Ore")
+        rows[0]["combat"].update(biggesthit=1200, totalhealing=0, biggestheal=0)
+        rows[0]["stats"]["health"]["currentvalue"] = 640
+        rows[4]["combat"].update(totalhealing=5000, biggestheal=300)
+        rows[1].update(pets=4)
+        needed = playerlist.ravenpy.experience_for_level(81)
+        # zed earns `needed` EXP an hour: the level takes an hour.
+        exp = {"1": [[0, needed / 3600], [20, needed / 3600]]}
+        now = NOW.timestamp()
+        payload = playerlist.build_player_payload(
+            "town1", [Character(r) for r in rows], exp, multiplier=MULT, village=VILLAGE,
+            event_text="No active event.", now=NOW,
+            extra_series={"coins": {"1": [[now - 40, 600.0], [now - 20, 0.0], [now, 1200.0]]},
+                          "kills": {"1": [[now - 20, 0.0], [now, 0.0]], "5": [[now, 2.5]]},
+                          "rest": {"5": [[now - 20, 7200.0], [now, 3600.0]]},
+                          "level": {"1": [[now - 20, 901.0], [now, 902.0]]}},
+            levels_gained={"1": {"mining": 3, "attack": 1}},
+        )
+        cols = {c["id"]: c for c in payload["columns"]}
+        for col in ("coinrate", "coingraph", "killgraph", "restgraph", "levelgraph", "ttl", "lvlpct", "levels",
+                    "idle", "bighit", "healing", "bigheal", "hp", "target", "floor", "petlv", "pets"):
+            self.assertIn(col, cols)
+            self.assertFalse(cols[col]["default"], col)
+            self.assertNotEqual(cols[col]["title"], cols[col]["label"], f"{col} has a full name")
+        rows = {r["name"]: r for r in payload["rows"]}
+        zed, dan, amy, bob = rows["zed"], rows["dan"], rows["amy"], rows["bob"]
+        self.assertEqual(zed["cells"]["ttl"], "1h0m")
+        self.assertEqual(zed["cells"]["lvlpct"], "0.0%")
+        self.assertEqual(zed["cells"]["coinrate"], "600", "the average of the coins/hour points")
+        self.assertEqual(zed["cells"]["levels"], "+3 Mining, +1 Attack")
+        self.assertEqual(zed["cells"]["idle"], "1h2m")
+        self.assertEqual(zed["cells"]["bighit"], "1,200")
+        self.assertEqual(zed["cells"]["hp"], "640")
+        self.assertEqual(zed["cells"]["target"], "Iron Ore")
+        self.assertEqual(dan["cells"]["healing"], "5,000")
+        self.assertEqual(dan["cells"]["bigheal"], "300")
+        self.assertEqual(amy["cells"]["pets"], "4")
+        self.assertEqual(amy["cells"]["petlv"], "3")
+        self.assertEqual(bob["cells"]["floor"], "2")
+        self.assertEqual(amy["cells"]["ttl"], "", "not training")
+        self.assertEqual(dan["cells"]["ttl"], "", "no EXP rate")
+        self.assertEqual(amy["cells"]["target"], "")
+
+        n = round(now)
+        self.assertEqual(zed["series"]["coins"], [[n - 40, 600], [n - 20, 0], [n, 1200]])
+        self.assertEqual(zed["series"]["kills"], [], "all zero")
+        self.assertEqual(dan["series"]["kills"], [[n, 2.5]])
+        self.assertEqual(dan["series"]["rest"], [[n - 20, 2], [n, 1]], "in hours")
+        self.assertEqual(zed["series"]["level"], [[n - 20, 901], [n, 902]])
+
+        by = lambda col: [r["name"] for r in sorted(payload["rows"], key=lambda r: r["keys"][col])]
+        self.assertEqual(by("coinrate")[0], "zed")
+        self.assertEqual(by("ttl")[0], "zed", "players without one last")
+        self.assertEqual(by("levels")[0], "zed")
+        self.assertEqual(by("killgraph")[0], "dan")
+        self.assertEqual(by("floor")[0], "bob")
+        self.assertEqual(by("restgraph"), by("rest"))
+
+        h = playerlist.build_history_payload(
+            [Character(r) for r in _rows()], {}, {}, {}, range_s=3600, step=24, now=NOW,
+            extra_series={"level": {"1": [[now - 24, 1999.0], [now, 2000.0]]}})
+        self.assertEqual(h["rows"], {"zed": {
+            "exp": [], "dps": [], "hps": [], "state": [], **NO_EXTRA, "level": [[n - 24, 1999], [n, 2000]]}},
+            "levels exactly, past 3 figures")
+
+    def test_time_to_level(self):
+        rows = _rows()
+        zed = Character(rows[0])
+        self.assertIsNone(playerlist.time_to_level(zed, []))
+        self.assertIsNone(playerlist.time_to_level(zed, [[0, 0.0]]))
+        rows[0]["stats"]["mining"].update(level=999, currentvalue=999, maxlevel=999)
+        self.assertIsNone(playerlist.time_to_level(Character(rows[0]), [[0, 5.0]]), "no level after 999")
+        self.assertEqual(playerlist.time_to_level_text(400 * 86400), "over a year")
+        self.assertEqual(playerlist.time_to_level_text(0.2), "0s")
+        self.assertEqual(playerlist.levels_gained_text({}), "")
 
     def test_skill_levels(self):
         rows = _rows()

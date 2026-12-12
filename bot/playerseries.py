@@ -1,4 +1,6 @@
-"""The players' graph series from Prometheus: EXP/second, DPS and HPS.
+"""The players' graph series from Prometheus: EXP/second, DPS, HPS, coins/hour,
+kills/minute, rested time and total level, and the levels each player gained
+in the last day.
 
 EXP comes from the recording rule `RECORDED_EXP` (one series per player) once
 Prometheus has recorded it far enough back for the query, and otherwise from
@@ -35,7 +37,7 @@ import math
 import time
 from typing import Awaitable, Callable, Dict, Iterable, List, Sequence
 
-from .prometheus import get_prometheus_series
+from .prometheus import get_prometheus_instant, get_prometheus_series
 
 logger = logging.getLogger(__name__)
 
@@ -178,6 +180,107 @@ def state_query(ids: Sequence[str], session: str, step_s: int) -> str:
     """
     selector = "%s{%s}" % (STATE_CODE, _labels(ids, session))
     return "max by (player_id) (max_over_time(%s[%ds]))" % (selector, max(10, step_s))
+
+
+# The graphs `player_query` makes, by kind: coins/hour, kills/minute, rested
+# seconds, and total level (every skill's base level summed, so it steps up on
+# each level up).
+COINS = "coins"
+KILLS = "kills"
+REST = "rest"
+LEVEL = "level"
+PLAYER_KINDS = (COINS, KILLS, REST, LEVEL)
+COINS_METRIC = "rf_player_coins_total"
+KILLS_METRIC = "rf_player_kills_total"
+REST_METRIC = "rf_player_rested_time_seconds"
+LEVEL_METRIC = "rf_player_stat_base_level"
+
+
+def player_query(kind: str, ids: Sequence[str], session: str, step_s: int) -> str:
+    """Each player's `kind` (`PLAYER_KINDS`) graph.
+
+    Coins and kills are what was gained over each window (at least a minute,
+    else the step) as a rate: the value now less the value a window ago, never
+    below 0, since coins (a gauge) go down when spent and kills restart with
+    the session. Overlapping windows count a gain in several points, each
+    scaled to the window, so the points' average is still the rate.
+
+    With more than `ID_REGEX_MAX` ids it is the whole session's: filter the result.
+    """
+    window = max(60, step_s)
+    if kind in (COINS, KILLS):
+        metric, per = (COINS_METRIC, 3600) if kind == COINS else (KILLS_METRIC, 60)
+        selector = "%s{%s}" % (metric, _labels(ids, session))
+        return "max by (player_id) (clamp_min(%s - %s offset %ds, 0)) * %s" % (
+            selector, selector, window, repr(per / window))
+    if kind == REST:
+        selector = "%s{%s}" % (REST_METRIC, _labels(ids, session))
+        if step_s > 20:
+            return "max by (player_id) (avg_over_time(%s[%ds]))" % (selector, step_s)
+        return "max by (player_id) (%s)" % selector
+    if kind == LEVEL:
+        selector = "%s{%s}" % (LEVEL_METRIC, _labels(ids, session))
+        return "sum by (player_id) (max_over_time(%s[%ds]))" % (selector, max(30, step_s))
+    raise ValueError(f"no such graph: {kind}")
+
+
+async def query_player(
+    kind: str, ids: Sequence[str], session: str, start: float, end: float, step_s: int,
+    *, timeout: float | None = None,
+) -> Dict[str, Series] | None:
+    """`kind` (`PLAYER_KINDS`) by player id from `start` to `end`; None when Prometheus fails.
+
+    Args:
+        kind: `COINS`, `KILLS`, `REST` or `LEVEL`.
+        ids: The players' ids.
+        session: The town's session (its channel name).
+        start: The range's start (unix time).
+        end: The range's end (unix time).
+        step_s: Seconds between points.
+        timeout: Seconds the query may take; `query_timeout()` by default.
+    """
+    if not ids:
+        return {}
+    try:
+        result = await get_prometheus_series(
+            player_query(kind, ids, session, step_s), end - start, step_s, end=end,
+            timeout=query_timeout(start, end) if timeout is None else timeout)
+    except Exception:
+        logger.warning("Couldn't get the %s graphs for %s", kind, session, exc_info=True)
+        return None
+    return _by_player(result, ids)
+
+
+# The levels each player gained over the last day: each skill's base level now
+# less its lowest in the day (read every 5 minutes, which is plenty for levels
+# and much cheaper than every sample).
+LEVELS_GAINED_QUERY = (
+    'sum by (player_id, stat) (%(m)s{session="%(s)s"} - min_over_time(%(m)s{session="%(s)s"}[24h:5m])) > 0'
+)
+LEVELS_GAINED_TIMEOUT_S = 15.0
+
+
+async def query_levels_gained(session: str) -> Dict[str, Dict[str, int]] | None:
+    """Each player's levels gained in the last 24 hours, by player id, then by
+    skill (the `stat` label, like `mining`); players who gained none are left
+    out. None when Prometheus fails."""
+    try:
+        result = await get_prometheus_instant(
+            LEVELS_GAINED_QUERY % {"m": LEVEL_METRIC, "s": session}, timeout=LEVELS_GAINED_TIMEOUT_S)
+    except Exception:
+        logger.warning("Couldn't get the levels gained in %s", session, exc_info=True)
+        return None
+    out: Dict[str, Dict[str, int]] = {}
+    for s in result or ():
+        labels = s.get("metric", {})
+        player, stat = labels.get("player_id"), labels.get("stat")
+        try:
+            gained = int(round(float(s["value"][1])))
+        except (KeyError, IndexError, TypeError, ValueError):
+            continue
+        if player and stat and gained > 0:
+            out.setdefault(player, {})[stat] = gained
+    return out
 
 
 def query_timeout(start: float, end: float) -> float:

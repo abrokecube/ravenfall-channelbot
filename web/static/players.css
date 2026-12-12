@@ -420,6 +420,10 @@ body.pl-col-dragging * {
     --graph-exp: light-dark(#1f6fb8, #7fb4ec);
     --graph-dps: light-dark(#b4451f, #ec9a7f);
     --graph-hps: light-dark(#2b7a3d, #7fd08f);
+    --graph-coins: light-dark(#9a6b00, #e0bd5c);
+    --graph-kills: light-dark(#a3245c, #e88ab4);
+    --graph-rest: light-dark(#5b5bb8, #a3a3ec);
+    --graph-level: light-dark(#0f7a74, #6fcfc8);
 }
 
 .pl-table td.pl-graph {
@@ -444,6 +448,22 @@ body.pl-col-dragging * {
 
 .pl-spark-hps {
     color: var(--graph-hps);
+}
+
+.pl-spark-coins {
+    color: var(--graph-coins);
+}
+
+.pl-spark-kills {
+    color: var(--graph-kills);
+}
+
+.pl-spark-rest {
+    color: var(--graph-rest);
+}
+
+.pl-spark-level {
+    color: var(--graph-level);
 }
 
 .pl-spark-base {

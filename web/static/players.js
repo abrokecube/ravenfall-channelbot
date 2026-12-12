@@ -107,7 +107,8 @@
     // deltas of only what changed. Graphs may come packed on a grid.
     var PROTO = 3;
     // `state`: each player's state codes, drawn as the graphs' event strip.
-    var SERIES_KINDS = ["exp", "dps", "hps", "state"];
+    // coins, kills, rest and level: the bot's playerseries.PLAYER_KINDS.
+    var SERIES_KINDS = ["exp", "dps", "hps", "state", "coins", "kills", "rest", "level"];
     // Row fields a delta sends as their changed keys.
     var ROW_DICTS = { cells: true, keys: true, groups: true, group_keys: true, filters: true };
 
@@ -657,6 +658,12 @@
         graph: { series: "exp", unit: "exp/h", kind: "exp" },
         dpsgraph: { series: "dps", unit: "DPS", kind: "dps" },
         hpsgraph: { series: "hps", unit: "HPS", kind: "hps" },
+        coingraph: { series: "coins", unit: "coins/h", kind: "coins" },
+        killgraph: { series: "kills", unit: "kills/min", kind: "kills" },
+        restgraph: { series: "rest", unit: "h rested", kind: "rest" },
+        // Total level is in the thousands and moves a few levels a day: drawn
+        // from its lowest point (`fromMin`), not from 0, or a level up wouldn't show.
+        levelgraph: { series: "level", unit: "total level", kind: "level", fromMin: true },
     };
     // Points further apart than this (or 2.5 steps) are a gap, not a line.
     var GRAPH_MAX_GAP = 45;
@@ -1168,9 +1175,21 @@
         var seconds = data.seconds;
         var peak = 0;
         points.forEach(function (p) { peak = Math.max(peak, p[1]); });
-        var scale = sparkScale(points, peak);
+        // What the graph's bottom stands for: 0, or for a `fromMin` graph one
+        // under its lowest point, with its top one over the peak, so a flat line
+        // sits in the middle and every step up shows.
+        var floor = 0;
+        var scale;
+        if (graph.fromMin && points.length) {
+            var lowest = Infinity;
+            points.forEach(function (p) { lowest = Math.min(lowest, p[1]); });
+            floor = lowest - 1;
+            scale = peak + 1 - floor;
+        } else {
+            scale = sparkScale(points, peak);
+        }
         // For the tooltip: what's drawn, in the graph's own time.
-        svg.plSpark = { points: points, seconds: seconds, gap: data.gap, end: data.end,
+        svg.plSpark = { points: points, seconds: seconds, gap: data.gap, end: data.end, floor: floor,
             peak: peak, scale: scale, unit: graph.unit, state: data.state || [], step: data.step || LIVE_STEP };
         var latest = points.length ? points[points.length - 1][1] : 0;
         var label = points.length
@@ -1183,7 +1202,7 @@
             var x = function (p) {
                 return Math.max(0, Math.min(VIEW_W, (p[0] + seconds) / seconds * VIEW_W));
             };
-            var y = function (p) { return sparkY(p[1], scale); };
+            var y = function (p) { return sparkY(p[1] - floor, scale); };
             // Runs of points without gaps.
             var run = [];
             points.forEach(function (p, i) {
@@ -1198,11 +1217,11 @@
             lines.forEach(function (r) {
                 var from = null;
                 r.forEach(function (p, i) {
-                    if (p[1] > scale) {
+                    if (p[1] - floor > scale) {
                         if (from === null) {
                             from = x(p);
                         }
-                        if (i === r.length - 1 || !(r[i + 1][1] > scale)) {
+                        if (i === r.length - 1 || !(r[i + 1][1] - floor > scale)) {
                             clips.push([from - 6, x(p) + 6]);
                             from = null;
                         }
@@ -1950,7 +1969,7 @@
                 drawn.gen = layoutGen;
                 if (p) {
                     var x = Math.max(0, Math.min(1, (p[0] + data.seconds) / data.seconds));
-                    var y = sparkY(p[1], data.scale) / VIEW_TOTAL;
+                    var y = sparkY(p[1] - (data.floor || 0), data.scale) / VIEW_TOTAL;
                     translate(dotEl, span.left + x * span.width, rec.spanTop + y * rec.spanH);
                 }
                 setHidden(dotEl, !p);

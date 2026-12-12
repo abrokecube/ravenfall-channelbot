@@ -10,6 +10,9 @@ from bot.ravenfall import Character
 from test_query_players import _row, _v0983_row
 from utils.markdown import md_escape, md_table
 
+# The graphs beyond EXP, DPS, HPS and state, all empty (`playerlist.EXTRA_SERIES_POINTS`).
+NO_EXTRA = {"coins": [], "kills": [], "rest": [], "level": []}
+
 NOW = datetime(2026, 12, 6, 12, 0, 0, tzinfo=timezone.utc)
 MULT = {"multiplier": 1, "timeleft": 0, "eventname": ""}
 VILLAGE = {"boost": "Mining 20%"}
@@ -247,7 +250,7 @@ class ZeroGraphsTest(unittest.TestCase):
         self.assertEqual(rows, {"a": [[self.n, code]], "b": []})
         h = playerlist.build_history_payload(
             self.chars, {}, {}, {}, range_s=3600, step=24, now=NOW, state_series={"b": [[t, float(code)]]})
-        self.assertEqual(h["rows"], {"b": {"exp": [], "dps": [], "hps": [], "state": [[self.n, code]]}},
+        self.assertEqual(h["rows"], {"b": {"exp": [], "dps": [], "hps": [], "state": [[self.n, code]], **NO_EXTRA}},
                          "a state alone makes a row")
 
     def test_nonzero_points(self):
@@ -265,8 +268,8 @@ class ZeroGraphsTest(unittest.TestCase):
         rows = {r["name"]: r["series"] for r in payload["rows"]}
         n = self.n
         zero_exp = [[n - 40, 0], [n - 20, 0], [n, 0]]
-        self.assertEqual(rows["a"], {"exp": zero_exp, "dps": [], "hps": [], "state": []})
-        self.assertEqual(rows["b"], {"exp": zero_exp, "dps": [[n - 40, 0], [n - 20, 5], [n, 0]], "hps": [], "state": []})
+        self.assertEqual(rows["a"], {"exp": zero_exp, "dps": [], "hps": [], "state": [], **NO_EXTRA})
+        self.assertEqual(rows["b"], {"exp": zero_exp, "dps": [[n - 40, 0], [n - 20, 5], [n, 0]], "hps": [], "state": [], **NO_EXTRA})
 
     def test_history_payload(self):
         h = playerlist.build_history_payload(
@@ -274,7 +277,7 @@ class ZeroGraphsTest(unittest.TestCase):
             range_s=3600, step=24, now=NOW)
         n = self.n
         self.assertEqual(h["rows"], {
-            "b": {"exp": [[n - 40, 0], [n - 20, 0], [n, 0]], "dps": [[n - 40, 0], [n - 20, 5], [n, 0]], "hps": [], "state": []},
+            "b": {"exp": [[n - 40, 0], [n - 20, 0], [n, 0]], "dps": [[n - 40, 0], [n - 20, 5], [n, 0]], "hps": [], "state": [], **NO_EXTRA},
         }, "a has only zero DPS and HPS: no graphs, no row")
 
 

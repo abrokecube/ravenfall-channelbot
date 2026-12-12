@@ -285,6 +285,62 @@ class Recording(AsyncTestCase):
         with unittest.mock.patch.object(playerseries, "get_prometheus_series", broken),                 self.assertLogs("bot.playerseries", "WARNING"):
             self.assertIsNone(await playerseries.query_state(["1"], "town", T0 - 600, T0, 20))
 
+    async def test_player_kinds(self):
+        q = playerseries.player_query
+        sel = 'rf_player_coins_total{player_id=~"a",session="town"}'
+        self.assertEqual(q("coins", ["a"], "town", 20),
+                         f"max by (player_id) (clamp_min({sel} - {sel} offset 60s, 0)) * 60.0",
+                         "gains over a minute, as coins/hour, never below 0 (spending)")
+        self.assertIn("offset 576s, 0)) * 6.25", q("coins", ["a"], "town", 576), "a long step is its own window")
+        self.assertIn("rf_player_kills_total", q("kills", ["a"], "town", 20))
+        self.assertTrue(q("kills", ["a"], "town", 20).endswith(" * 1.0"), "kills/minute over a minute")
+        self.assertEqual(q("rest", ["a"], "town", 20),
+                         'max by (player_id) (rf_player_rested_time_seconds{player_id=~"a",session="town"})')
+        self.assertIn("avg_over_time(", q("rest", ["a"], "town", 60))
+        self.assertEqual(q("level", ["a"], "town", 20),
+                         'sum by (player_id) (max_over_time('
+                         'rf_player_stat_base_level{player_id=~"a",session="town"}[30s]))')
+        with self.assertRaises(ValueError):
+            q("nope", ["a"], "town", 20)
+
+        many = [str(i) for i in range(playerseries.ID_REGEX_MAX + 1)]
+        self.players = [*many, "999"]
+        got = await playerseries.query_player("level", many, "town", T0 - 600, T0, 20)
+        self.assertNotIn("player_id=", self.last_series_query())
+        self.assertEqual(set(got), set(many))
+        self.assertEqual(await playerseries.query_player("coins", [], "town", T0 - 600, T0, 20), {})
+
+        async def broken(*a, **k):
+            raise OSError("down")
+        with unittest.mock.patch.object(playerseries, "get_prometheus_series", broken), \
+                self.assertLogs("bot.playerseries", "WARNING"):
+            self.assertIsNone(await playerseries.query_player("rest", ["1"], "town", T0 - 600, T0, 20))
+
+    async def test_levels_gained(self):
+        asked: list[str] = []
+
+        async def instant(query, *, timeout=None):
+            asked.append(query)
+            return [
+                {"metric": {"player_id": "a", "stat": "mining"}, "value": [T0, "3"]},
+                {"metric": {"player_id": "a", "stat": "attack"}, "value": [T0, "1"]},
+                {"metric": {"player_id": "b", "stat": "fishing"}, "value": [T0, "1"]},
+                {"metric": {"player_id": "c", "stat": "fishing"}, "value": [T0, "0"]},
+                {"metric": {"stat": "fishing"}, "value": [T0, "4"]},
+                {"metric": {"player_id": "d", "stat": "fishing"}, "value": [T0, "NaN?"]},
+            ]
+        with unittest.mock.patch.object(playerseries, "get_prometheus_instant", instant):
+            got = await playerseries.query_levels_gained("town")
+        self.assertEqual(got, {"a": {"mining": 3, "attack": 1}, "b": {"fishing": 1}})
+        self.assertIn('rf_player_stat_base_level{session="town"}', asked[0])
+        self.assertIn("[24h:5m]", asked[0])
+
+        async def broken(*a, **k):
+            raise OSError("down")
+        with unittest.mock.patch.object(playerseries, "get_prometheus_instant", broken), \
+                self.assertLogs("bot.playerseries", "WARNING"):
+            self.assertIsNone(await playerseries.query_levels_gained("town"))
+
     async def test_timeouts_by_range(self):
         await playerseries.query_combat("rf_x", ["1"], "town", T0 - 600, T0, 20)
         await playerseries.query_combat("rf_x", ["1"], "town", T0 - 3600, T0, 24)

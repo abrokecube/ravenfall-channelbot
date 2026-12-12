@@ -246,6 +246,25 @@ class Snapshot(unittest.TestCase):
         self.assertEqual(restore(slim), shown(p))
         self.assertLess(len(json.dumps(slim)), len(json.dumps(p)))
 
+    def test_the_new_graphs(self):
+        amy = row("Amy")
+        amy["cells"].update(coingraph="⣀", killgraph="⣀", restgraph="⣀", levelgraph="⣀")
+        amy["series"].update(coins=pts((T0, 0), (T0 + 20, 0)), kills=pts((T0, 0)), rest=pts((T0, 0)),
+                             level=pts((T0, 0), (T0 + 20, 900), (T0 + 40, 901)))
+        bob = row("bob")
+        bob["series"].update(coins=pts((T0, 60)))
+        slim = ws_snapshot(payload([amy, bob]))
+        self.assertEqual(slim["rows"][0]["series"], {"level": {"t": T0, "s": 20, "v": [0, 900, 901]}},
+                         "all-zero coins, kills and rested time dropped; levels kept")
+        self.assertEqual(slim["rows"][1]["series"], {"coins": [[T0, 60]]})
+        for cell in ("coingraph", "killgraph", "restgraph", "levelgraph"):
+            self.assertNotIn(cell, slim["rows"][0]["cells"])
+
+        later = payload([copy.deepcopy(amy), bob])
+        later["rows"][0]["series"]["level"].append([T0 + 60, 902])
+        delta = payload_delta(payload([amy, bob]), later)
+        self.assertEqual(delta["rows"], {"Amy": {"series_delta": {"level": [T0 + 60, [[T0 + 60, 902]]]}}})
+
     def test_ties_only_when_every_row_has_them(self):
         a, b = row("amy"), row("bob")
         b["keys"]["coins"] = [0, "zzz"]
