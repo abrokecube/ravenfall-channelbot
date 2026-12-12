@@ -115,6 +115,37 @@ class Parsing(unittest.TestCase):
         self.assertNotIn("Double-checking", paste)
         self.assertNotIn("Looking for notes", paste)
 
+    def test_parent_follow_ups_show_in_the_subagent_tab(self):
+        import json
+        from web.convo_render import Linker, Steps, agent_tabs
+
+        def task_message(t: float, text: str, **extra) -> dict:
+            return {"t": t, "kind": "tool_call", "agent": "orchestrator", "tool": "task_message",
+                    "arguments": {"task_id": "t1", "message": text}, "duration_s": 0.0,
+                    "effects": [{"t": t, "kind": "subagent_message", "task_id": "t1", "agent": "data",
+                                 "text": text}], **extra}
+
+        lines = self.paths["ask"].read_text(encoding="utf-8").splitlines()
+        lines[4:4] = [json.dumps(r) for r in (
+            task_message(4.0, f"Count the bots too ({SECRET})."),
+            task_message(4.1, "Refused one.", error="already finished"),
+            task_message(8.8, "After it finished."),
+        )]
+        self.paths["ask"].write_text("\n".join(lines) + "\n", encoding="utf-8")
+        ask = parse_session_file(self.paths["ask"], steps=True)
+        self.assertEqual([(m.task_id, m.text) for m in ask.task_messages],
+                         [("t1", f"Count the bots too ({SECRET})."), ("t1", "After it finished.")])
+        conv = build_conversations([parse_session_file(p, steps=True) for p in self.paths.values()])[0]
+        tab = next(a for a in agent_tabs(Steps(conv, f"/s/{ASK}", agent_base=""), Linker())
+                   if a.key == "a-" + file_key(str(self.paths["data"])))
+        text = [" ".join(re.sub(r"<[^>]+>", " ", html.unescape(line)).split()) for line in tab.lines]
+        follow = [i for i, line in enumerate(text) if "follow-up" in line]
+        self.assertEqual(len(follow), 1, text)
+        self.assertIn("Count the bots too (…).", text[follow[0]])
+        self.assertIn("game_query", text[follow[0] - 1], "after the steps before it")
+        self.assertIn("Double-checking", text[follow[0] + 1], "before the next note")
+        self.assertNotIn(SECRET, "".join(tab.lines))
+
     def test_redact(self):
         self.assertEqual(redact(f"a {SECRET} b x{SECRET} {SECRET}0"), f"a … b x{SECRET} {SECRET}0")
         detail = step_detail_html({"kind": "tool_call", "arguments": {"id": SECRET}, "result": "<b>"})

@@ -359,6 +359,20 @@ class AgentNote:
     line: int = -1
 
 
+@dataclass(frozen=True)
+class TaskMessage:
+    """A message a session sent one of its subagents with `task_message`.
+
+    `at` is its UTC epoch timestamp, `task_id` the subagent's task (`t1`), `text`
+    the message, and `line` the 0-based line of its record in the sender's JSONL.
+    """
+
+    at: float
+    task_id: str
+    text: str
+    line: int = -1
+
+
 @dataclass
 class SessionFile:
     """What one `ask`, `research`, `audit` or `data` transcript says about the chat side of it.
@@ -396,6 +410,8 @@ class SessionFile:
     calls: list[ToolCall] = field(default_factory=list)
     notes: list[AgentNote] = field(default_factory=list)
     task_titles: dict[str, str] = field(default_factory=dict)
+    # Messages this session sent its subagents (`task_message`), in order.
+    task_messages: list[TaskMessage] = field(default_factory=list)
 
     @property
     def thread(self) -> str:
@@ -486,6 +502,11 @@ def parse_session_file(path: Path, *, steps: bool = False) -> SessionFile | None
         # Lines record their channel when a follow-up moved the turn to another one.
         return str(record.get("channel") or out.channel_name)
 
+    def take_task_message(record: dict[str, Any], line: int) -> None:
+        task_id, text = str(record.get("task_id") or ""), str(record.get("text") or "").strip()
+        if task_id and text:
+            out.task_messages.append(TaskMessage(at_of(record), task_id, text, line))
+
     def take_update(record: dict[str, Any]) -> None:
         text = str(record.get("text") or "")
         if text:
@@ -520,6 +541,8 @@ def parse_session_file(path: Path, *, steps: bool = False) -> SessionFile | None
                 out.steers.append(ChatLine(at_of(record), "follow_up", caller, text, channel_of(record)))
         elif kind in UPDATE_KINDS:
             take_update(record)
+        elif kind == "subagent_message":
+            take_task_message(record, numbers.get(id(record), -1))
         elif kind == "tool_start":
             if kept(record):
                 key = json.dumps(record.get("arguments"), sort_keys=True, default=str)
@@ -527,8 +550,13 @@ def parse_session_file(path: Path, *, steps: bool = False) -> SessionFile | None
                                     numbers.get(id(record), -1), str(record.get("agent") or "")))
         elif kind == "tool_call":
             for effect in record.get("effects") or ():
-                if isinstance(effect, dict) and effect.get("kind") in UPDATE_KINDS:
+                if not isinstance(effect, dict):
+                    continue
+                if effect.get("kind") in UPDATE_KINDS:
                     take_update(effect)
+                elif effect.get("kind") == "subagent_message" and not _failed(record):
+                    # A refused `task_message` (the child already finished) never reached it.
+                    take_task_message(effect, numbers.get(id(record), -1))
             if not kept(record):
                 continue
             tool = str(record.get("tool") or "")

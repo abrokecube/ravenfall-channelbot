@@ -396,6 +396,28 @@ def _note_buckets(calls: Sequence[ToolCall], notes: Sequence[tuple[str, AgentNot
     return buckets
 
 
+@dataclass(frozen=True)
+class ParentMessage(AgentNote):
+    """A message from a subagent's parent (`task_message`), placed among the subagent's notes by time.
+
+    `line` is the line of its record in the parent's transcript.
+    """
+
+
+def _ask_line(who: str, text: str, at: float, key: str, linker: Linker) -> str:
+    """A line of what a subagent was told: its prompt, or a follow-up from its parent. Long ones fold."""
+    text = redact(text)
+    if len(text) <= 280 and "\n" not in text.strip():
+        body = f'<span class="msg-text child-text">{linker.text(text)}</span>'
+    else:
+        preview = " ".join(text.split())[:160]
+        body = (f'<details class="agent-prompt" data-k="{key}"><summary>'
+                f'<span class="msg-text">{linker.text(preview)}…</span></summary>'
+                f'<div class="child-text">{linker.text(text)}</div></details>')
+    return (f'<li class="msg msg-ask"><span class="msg-time">{time_html(at)}</span>'
+            f'<span class="msg-body"><span class="msg-who">{html.escape(who)}</span> {body}</span></li>')
+
+
 def note_html(note: AgentNote, linker: Linker) -> str:
     """An agent's note: one line of what it's checking, between its tool runs."""
     text = linker.line(redact(note.text))
@@ -416,17 +438,25 @@ def _noted_run_lines(calls: Sequence[ToolCall], notes: Sequence[tuple[str, Agent
     lines: list[str] = []
     buckets = _note_buckets(calls, notes)
     for i, group in enumerate(buckets):
+        owner_key = ""
         if i > 0:
-            note = note_html(notes[i - 1][1], linker)
-            if note:
-                lines.append(note)
+            origin, mark = notes[i - 1]
+            owner = steps.files.get(origin)
+            owner_key = file_key(owner.path) if owner is not None else "x"
+            if isinstance(mark, ParentMessage):
+                # Its line is in the parent's transcript: `m` keeps it apart from the parent's own keys.
+                owner_key += "-m"
+                lines.append(_ask_line("follow-up", mark.text, mark.at, f"t-{owner_key}{mark.line}", linker))
+            else:
+                note = note_html(mark, linker)
+                if note:
+                    lines.append(note)
         if not group:
             continue
         first = group[0]
         f = steps.files.get(first.origin)
         if i > 0:
-            owner = steps.files.get(notes[i - 1][0])
-            key = f"r-{file_key(owner.path) if owner is not None else 'x'}-{notes[i - 1][1].line}"
+            key = f"r-{owner_key}-{notes[i - 1][1].line}"
         else:
             key = f"r-{file_key(f.path) if f is not None else 'x'}-{first.line}"
         desc = redact(describe_run(group, f.task_titles if f is not None else {}, steps.starts))
@@ -436,9 +466,39 @@ def _noted_run_lines(calls: Sequence[ToolCall], notes: Sequence[tuple[str, Agent
     return lines
 
 
+def _parent_messages(f: SessionFile, steps: Steps) -> list[tuple[str, AgentNote]]:
+    """The `task_message`s `f`'s parent sent it while it ran, or while it was queued.
+
+    A message after a run finished is left out: either it resumed the task as a new run,
+    whose prompt it is, or it was refused.
+    """
+    parent = steps.files.get(f.parent_session_id or "")
+    if parent is None or not f.task_id:
+        return []
+    runs = sorted((k for k in steps.conv.children
+                   if k.parent_session_id == f.parent_session_id and k.task_id == f.task_id),
+                  key=lambda k: k.started)
+    out: list[tuple[str, AgentNote]] = []
+    for m in parent.task_messages:
+        if m.task_id != f.task_id:
+            continue
+        started = [k for k in runs if k.started <= m.at]
+        owner = started[-1] if started else (runs[0] if runs else None)
+        if owner is None or owner.session_id != f.session_id:
+            continue
+        if f.finished is not None and m.at > f.finished:
+            continue
+        out.append((parent.session_id, ParentMessage(at=m.at, text=m.text, line=m.line)))
+    return out
+
+
 def _agent_step_lines(f: SessionFile, steps: Steps, linker: Linker, depth: int) -> list[str]:
-    """A subagent's notes, with the tool calls between them folded into collapsible runs."""
-    return _noted_run_lines(steps.calls_of(f), [(f.session_id, n) for n in f.notes], steps, linker, depth)
+    """A subagent's notes and its parent's follow-ups, with the tool calls between them folded into runs."""
+    marks = [(f.session_id, n) for n in f.notes]
+    messages = _parent_messages(f, steps)
+    if messages:
+        marks = sorted([*marks, *messages], key=lambda m: m[1].at)
+    return _noted_run_lines(steps.calls_of(f), marks, steps, linker, depth)
 
 
 def agent_tabs(steps: Steps, linker: Linker) -> list[AgentTab]:
@@ -459,16 +519,7 @@ def agent_tabs(steps: Steps, linker: Linker) -> list[AgentTab]:
                 f'{_agent_head(f, steps, linker)}')
         lines: list[str] = []
         if f.question:
-            question = redact(f.question)
-            if len(question) <= 280 and "\n" not in question.strip():
-                prompt = f'<span class="msg-text child-text">{linker.text(question)}</span>'
-            else:
-                preview = " ".join(question.split())[:160]
-                prompt = (f'<details class="agent-prompt" data-k="t-{file_key(f.path)}"><summary>'
-                          f'<span class="msg-text">{linker.text(preview)}…</span></summary>'
-                          f'<div class="child-text">{linker.text(question)}</div></details>')
-            lines.append(f'<li class="msg msg-ask"><span class="msg-time">{time_html(f.started)}</span>'
-                         f'<span class="msg-body"><span class="msg-who">prompt</span> {prompt}</span></li>')
+            lines.append(_ask_line("prompt", f.question, f.started, f"t-{file_key(f.path)}", linker))
         lines.extend(_agent_step_lines(f, steps, linker, depth))
         if f.final_reply:
             when = time_html(f.finished) if f.finished is not None else ""
