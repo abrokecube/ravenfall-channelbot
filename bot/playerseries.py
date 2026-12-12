@@ -564,7 +564,9 @@ class SeriesCache:
         self.last_used = self.clock()
         ids = list(dict.fromkeys(ids))
         end = math.floor(now / self.step_s) * self.step_s
-        start = end - self.duration_s
+        # Whole steps back, so a whole fetch's points sit on the grid a refresh's do
+        # (a graph with both, off by part of a step, packs badly on the site).
+        start = end - math.ceil(self.duration_s / self.step_s) * self.step_s
         if self._end is None or self._end < start:
             # Nothing yet, or too old to extend: start over.
             self._series.clear()

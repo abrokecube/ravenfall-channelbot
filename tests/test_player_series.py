@@ -135,6 +135,16 @@ class Cache(AsyncTestCase):
         got = await cache.get(["1", "2"], now=T0 + 20)
         self.assertEqual(got["2"][-1][0], T0 - 60, "up to where the overlap starts")
 
+    async def test_a_range_of_part_steps_stays_on_the_grid(self):
+        # The live graphs' cache spans 670 s at 20 s steps: a whole fetch from
+        # T0 - 670 would put its points 10 s off the refreshes' grid.
+        fetch = FakeFetch()
+        cache = SeriesCache(fetch, 670, STEP)
+        await cache.get(["1"], now=T0)
+        self.assertEqual(fetch.calls[-1], (("1",), T0 - 680, T0), "rounded up to whole steps")
+        got = await cache.get(["1", "2"], now=T0 + 20)
+        self.assertTrue(all(t % STEP == 0 for s in got.values() for t, _ in s), got)
+
 
 class Recording(AsyncTestCase):
     def setUp(self):
