@@ -125,6 +125,8 @@
     min-width: 15em;
     max-height: 70vh;
     overflow-y: auto;
+    /* Reserve the scrollbar's width so it doesn't cover the rows' down arrows. */
+    scrollbar-gutter: stable;
     padding: 6px 8px;
     border: 1px solid var(--line);
     background: var(--bg);
