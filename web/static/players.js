@@ -917,10 +917,16 @@
         }
         return Math.max(SPIKE_HEADROOM * p90, 1);
     }
-    var numberFormat = window.Intl ? new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 }) : null;
+    // Small values keep decimals (a DPS of 3.4 shouldn't read as 3): two below 10, one below 100.
+    var numberFormats = [0, 1, 2].map(function (d) {
+        return window.Intl ? new Intl.NumberFormat("en-US", { minimumFractionDigits: d, maximumFractionDigits: d }) : null;
+    });
 
     function formatNumber(v) {
-        return numberFormat ? numberFormat.format(Math.round(v)) : String(Math.round(v));
+        var a = Math.abs(v);
+        var digits = a === 0 || a >= 100 ? 0 : a >= 10 ? 1 : 2;
+        var f = numberFormats[digits];
+        return f ? f.format(v) : v.toFixed(digits);
     }
 
     // The player's state (where they are and what they do) under each graph,
