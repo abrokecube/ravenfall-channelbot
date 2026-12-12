@@ -78,13 +78,14 @@ Code Example
     asyncio.run(run())
 """
 import asyncio
+import concurrent.futures
 import datetime
 import json
 import threading
 from asyncio import CancelledError
 from dataclasses import dataclass
 from functools import partial
-from time import sleep
+from time import sleep, monotonic
 from typing import Optional, List, Dict, Callable, Awaitable
 
 import aiohttp
@@ -92,15 +93,50 @@ from aiohttp import ClientSession, WSMessage, ClientWebSocketResponse
 from collections import deque
 import random
 
-from .base import EventSubBase
+from twitchAPI.eventsub.base import EventSubBase
 
 
-__all__ = ['EventSubWebsocket']
+__all__ = ['EventSubWebsocket', 'Session', 'Reconnect']
 
 from twitchAPI.twitch import Twitch
-from ..helper import TWITCH_EVENT_SUB_WEBSOCKET_URL, done_task_callback
-from ..type import AuthType, UnauthorizedException, TwitchBackendException, EventSubSubscriptionConflict, EventSubSubscriptionError, \
-    TwitchAuthorizationException
+from twitchAPI.helper import TWITCH_EVENT_SUB_WEBSOCKET_URL, done_task_callback, submit_coroutine, notify_state_change
+from twitchAPI.type import AuthType, UnauthorizedException, TwitchBackendException, EventSubSubscriptionConflict, EventSubSubscriptionError, \
+    TwitchAuthorizationException, ConnectionState, ConnectionStateHandler
+
+
+def _remaining_timeout(deadline: Optional[float]) -> Optional[float]:
+    if deadline is None:
+        return None
+    return max(0.0, deadline - monotonic())
+
+
+def _validate_subscription_response(
+    *,
+    status: int,
+    payload: dict,
+    requested_type: str,
+    requested_version: str,
+    session_id: str,
+) -> dict:
+    data = payload.get('data')
+    if status != 202 or not isinstance(data, list) or len(data) != 1:
+        raise EventSubSubscriptionError('invalid subscription response')
+    item = data[0]
+    transport = item.get('transport') if isinstance(item, dict) else None
+    valid = (
+        isinstance(item, dict)
+        and item.get('status') == 'enabled'
+        and item.get('type') == requested_type
+        and item.get('version') == requested_version
+        and isinstance(item.get('id'), str) and bool(item['id'])
+        and isinstance(item.get('cost'), int) and item['cost'] >= 0
+        and isinstance(transport, dict)
+        and transport.get('method') == 'websocket'
+        and transport.get('session_id') == session_id
+    )
+    if not valid:
+        raise EventSubSubscriptionError('invalid subscription response')
+    return item
 
 
 @dataclass
@@ -111,7 +147,7 @@ class Session:
     reconnect_url: str
 
     @classmethod
-    def from_twitch(cls, data: dict):
+    def from_twitch(cls, data: dict) -> 'Session':
         return cls(
             id=data.get('id'),
             keepalive_timeout_seconds=data.get('keepalive_timeout_seconds'),
@@ -128,14 +164,17 @@ class Reconnect:
 
 class EventSubWebsocket(EventSubBase):
     _reconnect: Optional[Reconnect] = None
-    
+    _connection_state: ConnectionState = ConnectionState.STOPPED
+    _state_change_handler: Optional[ConnectionStateHandler] = None
+
     def __init__(self,
                  twitch: Twitch,
                  connection_url: Optional[str] = None,
                  subscription_url: Optional[str] = None,
                  callback_loop: Optional[asyncio.AbstractEventLoop] = None,
                  revocation_handler: Optional[Callable[[dict], Awaitable[None]]] = None,
-                 message_deduplication_history_length: int = 50):
+                 message_deduplication_history_length: int = 50,
+                 state_change_handler: Optional[ConnectionStateHandler] = None) -> None:
         """
         :param twitch: The Twitch instance to be used
         :param connection_url: Alternative connection URL, useful for development with the twitch-cli
@@ -145,6 +184,8 @@ class EventSubWebsocket(EventSubBase):
             Defaults to the one used by EventSub Websocket.
         :param revocation_handler: Optional handler for when subscriptions get revoked. |default| :code:`None`
         :param message_deduplication_history_length: The amount of messages being considered for the duplicate message deduplication. |default| :code:`50`
+        :param state_change_handler: Optional callback that is notified with the new
+            :const:`~twitchAPI.type.ConnectionState` whenever the connection state changes. |default| :code:`None`
         """
         super().__init__(twitch, 'twitchAPI.eventsub.websocket')
         self.subscription_url: Optional[str] = subscription_url
@@ -164,6 +205,10 @@ class EventSubWebsocket(EventSubBase):
         self._connection = None
         self._session = None
         self._callback_loop = callback_loop
+        self._configured_callback_loop = callback_loop
+        self._state_change_handler = state_change_handler
+        self._state_lock = threading.RLock()
+        self._connection_state = ConnectionState.STOPPED
         self._is_reconnecting: bool = False
         self._active_subscriptions = {}
         self._msg_id_history: deque = deque(maxlen=message_deduplication_history_length)
@@ -174,7 +219,75 @@ class EventSubWebsocket(EventSubBase):
         self.reconnect_delay_steps: List[int] = [0, 1, 2, 4, 8, 16, 32, 64, 128]
         """Time in seconds between reconnect attempts"""
 
-    def start(self):
+    @property
+    def is_running(self) -> bool:
+        """Returns :code:`True` while the socket thread has been started and not yet stopped."""
+        return self._running
+
+    @property
+    def is_ready(self) -> bool:
+        """Returns :code:`True` once the EventSub session is connected and ready."""
+        return self._ready
+
+    @property
+    def connection_state(self) -> ConnectionState:
+        """The current, sanitized :const:`~twitchAPI.type.ConnectionState` of the EventSub client."""
+        return self._connection_state
+
+    def _set_connection_state(self, state: ConnectionState) -> None:
+        """Record ``state`` and notify the handler synchronously outside the state lock.
+
+        The handler is invoked synchronously, outside the state lock. It may execute on the socket
+        thread, and it may be called concurrently and out of order from different threads (for
+        example the thread that called :meth:`start`/:meth:`stop` and the socket thread). It must
+        therefore be thread-safe and must not block. In particular it must not perform shutdown work
+        on the socket thread: the synchronous :meth:`wait_closed` raises :exc:`RuntimeError` when
+        called on that thread, and the asynchronous :meth:`stop` must be awaited and must not be
+        scheduled or awaited from the socket thread either, since neither can join or stop the socket
+        thread from itself. If the handler observes a last state other than the one it expected,
+        :attr:`connection_state` is the source of truth.
+        """
+        with self._state_lock:
+            if state == self._connection_state:
+                return
+            self._connection_state = state
+            self._ready = (state is ConnectionState.READY)
+            handler = self._state_change_handler
+        notify_state_change(handler, state, self.logger)
+
+    def _dispatch_callback(self, coroutine) -> None:
+        """Run a user callback on the configured callback loop.
+
+        When the callback loop is the loop that is currently running (the socket loop), a plain task is
+        created. When it is a different loop it is submitted with :func:`~twitchAPI.helper.submit_coroutine`
+        so that it is safe to call from the socket thread.
+        """
+        running_loop = asyncio.get_running_loop()
+        if self._callback_loop is not None and self._callback_loop is not running_loop:
+            try:
+                submit_coroutine(self._callback_loop, coroutine, on_done=self._task_callback)
+            except Exception:
+                self.logger.warning('failed to schedule callback on the configured event loop', exc_info=True)
+        else:
+            task = asyncio.ensure_future(coroutine, loop=running_loop)
+            task.add_done_callback(self._task_callback)
+
+    def wait_closed(self, timeout: Optional[float] = None) -> bool:
+        """Wait for the socket thread to terminate.
+
+        :param timeout: Maximum number of seconds to wait. :code:`None` waits forever.
+        :returns: :code:`True` if there is no socket thread or it has terminated, :code:`False` on timeout.
+        :raises RuntimeError: if called from the socket thread itself
+        """
+        thread = self._socket_thread
+        if thread is None:
+            return True
+        if thread is threading.current_thread():
+            raise RuntimeError('socket thread cannot wait for itself')
+        thread.join(timeout)
+        return not thread.is_alive()
+
+    def start(self) -> None:
         """Starts the EventSub client
 
         :raises RuntimeError: If EventSub is already running
@@ -186,30 +299,59 @@ class EventSubWebsocket(EventSubBase):
         if not self._twitch.has_required_auth(AuthType.USER, []):
             raise UnauthorizedException('Twitch needs user authentication')
         self._startup_complete = False
-        self._ready = False
         self._closing = False
+        self._set_connection_state(ConnectionState.STARTING)
         self._socket_thread = threading.Thread(target=self._run_socket)
         self._running = True
         self._active_subscriptions = {}
         self._socket_thread.start()
         while not self._startup_complete:
+            if not self._socket_thread.is_alive():
+                # startup failed, make sure we do not leave a half started client behind
+                self._socket_thread.join()
+                self._socket_thread = None
+                self._socket_loop = None
+                self._running = False
+                self._set_connection_state(ConnectionState.FAILED)
+                raise RuntimeError('EventSubWebsocket socket thread died during startup')
             sleep(0.01)
         self.logger.debug('EventSubWebsocket started up!')
 
-    async def stop(self):
+    async def stop(self, timeout: Optional[float] = 5.0) -> None:
         """Stops the EventSub client
 
-        :raises RuntimeError: If EventSub is not running
+        Calling this when the client is not running is a no-op. Waiting for the socket thread does not
+        block the calling event loop.
+
+        :param timeout: Maximum number of seconds to wait for the socket thread to stop. :code:`None` waits forever.
+        :raises TimeoutError: if the socket thread is still alive after :code:`timeout` seconds
         """
         if not self._running:
-            raise RuntimeError('EventSubWebsocket is not running')
+            return
+        if self._socket_thread is threading.current_thread():
+            raise RuntimeError('socket thread cannot stop itself')
         self.logger.debug('stopping websocket EventSub...')
+        self._set_connection_state(ConnectionState.STOPPING)
         self._startup_complete = False
         self._running = False
-        self._ready = False
+        deadline = None if timeout is None else monotonic() + timeout
         if self._socket_loop is not None:
             f = asyncio.run_coroutine_threadsafe(self._stop(), self._socket_loop)
-            f.result()
+            try:
+                await asyncio.wait_for(asyncio.wrap_future(f), _remaining_timeout(deadline))
+            except (asyncio.TimeoutError, concurrent.futures.TimeoutError):
+                f.cancel()
+                raise TimeoutError('Twitch socket thread did not stop')
+        thread = self._socket_thread
+        if thread is not None:
+            while thread.is_alive():
+                remaining = _remaining_timeout(deadline)
+                if remaining is not None and remaining <= 0:
+                    raise TimeoutError('Twitch socket thread did not stop')
+                await asyncio.sleep(0.01 if remaining is None else min(0.01, remaining))
+        self._socket_thread = None
+        self._socket_loop = None
+        self._set_connection_state(ConnectionState.STOPPED)
 
     def _get_transport(self) -> dict:
         return {
@@ -240,7 +382,14 @@ class EventSubWebsocket(EventSubBase):
             if error.lower() == 'conflict':
                 raise EventSubSubscriptionConflict(result.get('message', ''))
             raise EventSubSubscriptionError(result.get('message'))
-        sub_id = result['data'][0]['id']
+        sub = _validate_subscription_response(
+            status=r_data.status,
+            payload=result,
+            requested_type=sub_type,
+            requested_version=sub_version,
+            session_id=self.active_session.id
+        )
+        sub_id = sub['id']
         self.logger.debug(f'subscription for {sub_type} version {sub_version} with condition {condition} has id {sub_id}')
         self._add_callback(sub_id, callback, event)
         self._callbacks[sub_id]['active'] = True
@@ -256,11 +405,12 @@ class EventSubWebsocket(EventSubBase):
     def _target_token(self) -> AuthType:
         return AuthType.USER
 
-    async def _connect(self, is_startup: bool = False):
+    async def _connect(self, is_startup: bool = False) -> None:
         if is_startup:
             self.logger.debug(f'connecting to {self.connection_url}...')
         else:
             self._is_reconnecting = True
+            self._set_connection_state(ConnectionState.RECONNECTING)
             self.logger.debug(f'reconnecting using {self.connection_url}...')
         self._reconnect_timeout = None
         if self._connection is not None and not self._connection.closed:
@@ -280,21 +430,26 @@ class EventSubWebsocket(EventSubBase):
                 self.logger.warning(f'connection attempt failed, retry in {backoff:.2f}s...')
                 await asyncio.sleep(backoff)
 
-    def _run_socket(self):
+    def _run_socket(self) -> None:
         self._socket_loop = asyncio.new_event_loop()
-        if self._callback_loop is None:
-            self._callback_loop = self._socket_loop
+        self._callback_loop = self._configured_callback_loop if self._configured_callback_loop is not None else self._socket_loop
         asyncio.set_event_loop(self._socket_loop)
 
-        self._socket_loop.run_until_complete(self._connect(is_startup=True))
+        try:
+            self._socket_loop.run_until_complete(self._connect(is_startup=True))
 
-        self._tasks = [
-            asyncio.ensure_future(self._task_receive(), loop=self._socket_loop),
-            asyncio.ensure_future(self._task_reconnect_handler(), loop=self._socket_loop)
-        ]
-        self._socket_loop.run_until_complete(self._keep_loop_alive())
+            self._tasks = [
+                asyncio.ensure_future(self._task_receive(), loop=self._socket_loop),
+                asyncio.ensure_future(self._task_reconnect_handler(), loop=self._socket_loop)
+            ]
+            self._socket_loop.run_until_complete(self._keep_loop_alive())
+        finally:
+            if self._closing:
+                self._set_connection_state(ConnectionState.STOPPED)
+            else:
+                self._set_connection_state(ConnectionState.FAILED)
 
-    async def _stop(self):
+    async def _stop(self) -> None:
         await self._connection.close()
         await self._session.close()
         await asyncio.sleep(0.25)
@@ -302,11 +457,11 @@ class EventSubWebsocket(EventSubBase):
         self._session = None
         self._closing = True
 
-    async def _keep_loop_alive(self):
+    async def _keep_loop_alive(self) -> None:
         while not self._closing:
             await asyncio.sleep(0.1)
 
-    async def _task_reconnect_handler(self):
+    async def _task_reconnect_handler(self) -> None:
         try:
             while not self._closing:
                 await asyncio.sleep(0.1)
@@ -319,7 +474,7 @@ class EventSubWebsocket(EventSubBase):
         except CancelledError:
             return
 
-    async def _task_receive(self):
+    async def _task_receive(self) -> None:
         handler: Dict[str, Callable] = {
             'session_welcome': self._handle_welcome,
             'session_keepalive': self._handle_keepalive,
@@ -359,6 +514,10 @@ class EventSubWebsocket(EventSubBase):
                         self._connection = self._reconnect.connection
                         self.active_session = self._reconnect.session
                         self._reconnect = None
+                        self._is_reconnecting = False
+                        if self._active_subscriptions:
+                            await self._resubscribe()
+                        self._set_connection_state(ConnectionState.READY)
                         self.logger.debug("websocket session_reconnect completed")
                         continue
                 elif message.type == aiohttp.WSMsgType.CLOSED:
@@ -379,7 +538,7 @@ class EventSubWebsocket(EventSubBase):
         except CancelledError:
             return
 
-    async def _build_request_header(self):
+    async def _build_request_header(self) -> dict[str,str]:
         token = await self._twitch.get_refreshed_user_auth_token()
         if token is None:
             raise TwitchAuthorizationException('no Authorization set!')
@@ -400,33 +559,43 @@ class EventSubWebsocket(EventSubBase):
         try:
             for sub in subs.values():
                 await self._subscribe(**sub)
-        except BaseException:
+        except Exception:
             self.logger.exception('exception while resubscribing')
             if not self._active_subscriptions:  # Restore old subscriptions for next reconnect
                 self._active_subscriptions = subs
             return
+        # NOTE: asyncio.CancelledError is a BaseException and is not caught above, so a cancelled
+        # reconnect leaves the active-subscription map intentionally cleared while aborting.
         self.logger.debug('done resubscribing!')
 
-    def _reset_timeout(self):
+    def _reset_timeout(self) -> None:
         self._reconnect_timeout = datetime.datetime.now() + datetime.timedelta(seconds=self.active_session.keepalive_timeout_seconds*2)
 
-    async def _handle_revocation(self, data: dict):
-        _payload = data.get('payload', {})
-        sub_id: str = _payload.get('subscription', {}).get('id')
-        self.logger.debug(f'got revocation of subscription {sub_id} for reason {_payload.get("subscription").get("status")}')
-        if sub_id not in self._active_subscriptions.keys():
+    async def _handle_revocation(self, data: dict) -> None:
+        _payload = data.get('payload', {}) if isinstance(data, dict) else {}
+        if not isinstance(_payload, dict):
+            _payload = {}
+        subscription = _payload.get('subscription', {})
+        if not isinstance(subscription, dict):
+            subscription = {}
+        sub_id = subscription.get('id')
+        if not isinstance(sub_id, str) or not sub_id:
+            self.logger.warning('got malformed revocation without a valid subscription id. ignore')
+            return
+        self.logger.debug(f'got revocation of subscription {sub_id} for reason {subscription.get("status")}')
+        if sub_id not in self._active_subscriptions:
             self.logger.warning(f'unknown subscription {sub_id} got revoked. ignore')
             return
         self._active_subscriptions.pop(sub_id)
-        self._callbacks.pop(sub_id)
+        self._callbacks.pop(sub_id, None)
         if self.revokation_handler is not None:
-            t = self._callback_loop.create_task(self.revokation_handler(_payload))
-            t.add_done_callback(self._task_callback)
+            self._dispatch_callback(self.revokation_handler(_payload))
 
-    async def _handle_reconnect(self, data: dict):
+    async def _handle_reconnect(self, data: dict) -> None:
         session = data.get('payload', {}).get('session', {})
         new_session = Session.from_twitch(session)
         self.logger.debug(f"got request from websocket to reconnect, reconnect url: {new_session.reconnect_url}")
+        self._set_connection_state(ConnectionState.RECONNECTING)
         self._reset_timeout()
         new_connection = None
         retry = 0
@@ -466,7 +635,7 @@ class EventSubWebsocket(EventSubBase):
         self._reconnect = reconnect
         await self._connection.close()  # This will wake up _task_receive with a CLOSING message
 
-    async def _handle_welcome(self, data: dict):
+    async def _handle_welcome(self, data: dict) -> None:
         session = data.get('payload', {}).get('session', {})
         self.active_session = Session.from_twitch(session)
         self.logger.debug(f'new session id: {self.active_session.id}')
@@ -475,12 +644,13 @@ class EventSubWebsocket(EventSubBase):
             await self._resubscribe()
         self._is_reconnecting = False
         self._startup_complete = True
+        self._set_connection_state(ConnectionState.READY)
 
-    async def _handle_keepalive(self, data: dict):
+    async def _handle_keepalive(self, data: dict) -> None:
         self.logger.debug('got session keep alive')
         self._reset_timeout()
 
-    async def _handle_notification(self, data: dict):
+    async def _handle_notification(self, data: dict) -> None:
         self._reset_timeout()
         _payload = data.get('payload', {})
         _payload['metadata'] = data.get('metadata', {})
@@ -490,9 +660,10 @@ class EventSubWebsocket(EventSubBase):
             self.logger.error(f'received event for unknown subscription with ID {sub_id}')
         else:
             msg_id = _payload['metadata'].get('message_id')
-            if msg_id is not None and msg_id in self._msg_id_history:
+            if msg_id and msg_id in self._msg_id_history:
                 self.logger.warning(f'got message with duplicate id {msg_id}! Discarding message')
             else:
-                t = self._callback_loop.create_task(callback['callback'](callback['event'](**_payload)))
-                t.add_done_callback(self._task_callback)
+                if msg_id:
+                    self._msg_id_history.append(msg_id)
+                self._dispatch_callback(callback['callback'](callback['event'](**_payload)))
 

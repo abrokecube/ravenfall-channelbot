@@ -106,16 +106,16 @@ from random import choice
 from string import ascii_lowercase
 from ssl import SSLContext
 from time import sleep
-from typing import Optional, Union, Callable, Awaitable
+from typing import Optional, Union, Callable, Awaitable, Dict
 import datetime
 from collections import deque
 
 from aiohttp import web, ClientSession
 
 from twitchAPI.eventsub.base import EventSubBase
-from ..twitch import Twitch
-from ..helper import done_task_callback
-from ..type import TwitchBackendException, EventSubSubscriptionConflict, EventSubSubscriptionError, EventSubSubscriptionTimeout, \
+from twitchAPI.twitch import Twitch
+from twitchAPI.helper import done_task_callback, remove_none_values
+from twitchAPI.type import TwitchBackendException, EventSubSubscriptionConflict, EventSubSubscriptionError, EventSubSubscriptionTimeout, \
     TwitchAuthorizationException, AuthType
 
 __all__ = ['EventSubWebhook']
@@ -132,7 +132,8 @@ class EventSubWebhook(EventSubBase):
                  subscription_url: Optional[str] = None,
                  callback_loop: Optional[asyncio.AbstractEventLoop] = None,
                  revocation_handler: Optional[Callable[[dict], Awaitable[None]]] = None,
-                 message_deduplication_history_length: int = 50):
+                 message_deduplication_history_length: int = 50,
+                 max_payload_size: Optional[int] = None) -> None:
         """
         :param callback_url: The full URL of the webhook.
         :param port: the port on which this webhook should run
@@ -145,6 +146,8 @@ class EventSubWebhook(EventSubBase):
             Defaults to the one used by EventSub Webhook.
         :param revocation_handler: Optional handler for when subscriptions get revoked. |default| :code:`None`
         :param message_deduplication_history_length: The amount of messages being considered for the duplicate message deduplication. |default| :code:`50`
+        :param max_payload_size: The maximum size in bytes that incoming payloads may have. Setting this might help with combating DOS attacks,
+            setting it too low might result in valid payloads not being processed. |default| :code:`None`
         """
         super().__init__(twitch, 'twitchAPI.eventsub.webhook')
         self.callback_url: str = callback_url
@@ -172,6 +175,7 @@ class EventSubWebhook(EventSubBase):
         self._startup_complete = False
         self.unsubscribe_on_stop: bool = True
         """Unsubscribe all currently active Webhooks on calling :const:`~twitchAPI.eventsub.EventSub.stop()` |default| :code:`True`"""
+        self.__max_payload_size: Union[int, None] = max_payload_size
 
         self._closing = False
         self.__ssl_context: Optional[SSLContext] = ssl_context
@@ -188,13 +192,13 @@ class EventSubWebhook(EventSubBase):
     async def _unsubscribe_hook(self, topic_id: str) -> bool:
         return True
 
-    def __build_runner(self):
-        hook_app = web.Application()
+    def __build_runner(self) -> 'web.AppRunner':
+        hook_app = web.Application(**remove_none_values({'client_max_size': self.__max_payload_size}))
         hook_app.add_routes([web.post('/callback', self.__handle_callback),
                              web.get('/', self.__handle_default)])
         return web.AppRunner(hook_app)
 
-    def __run_hook(self, runner: 'web.AppRunner'):
+    def __run_hook(self, runner: 'web.AppRunner') -> None:
         self.__hook_runner = runner
         self.__hook_loop = asyncio.new_event_loop()
         if self._callback_loop is None:
@@ -207,11 +211,11 @@ class EventSubWebhook(EventSubBase):
         self._startup_complete = True
         self.__hook_loop.run_until_complete(self._keep_loop_alive())
 
-    async def _keep_loop_alive(self):
+    async def _keep_loop_alive(self) -> None:
         while not self._closing:
             await asyncio.sleep(0.1)
 
-    def start(self):
+    def start(self) -> None:
         """Starts the EventSub client
 
         :rtype: None
@@ -227,7 +231,7 @@ class EventSubWebhook(EventSubBase):
         while not self._startup_complete:
             sleep(0.1)
 
-    async def stop(self):
+    async def stop(self) -> None:
         """Stops the EventSub client
 
         This also unsubscribes from all known subscriptions if unsubscribe_on_stop is True
@@ -251,14 +255,14 @@ class EventSubWebhook(EventSubBase):
         self.__running = False
         self.logger.debug('eventsub shut down')
 
-    def _get_transport(self) -> dict:
+    def _get_transport(self) -> Dict[str,str]:
         return {
             'method': 'webhook',
             'callback': f'{self.callback_url}/callback',
             'secret': self.secret
         }
 
-    async def _build_request_header(self) -> dict:
+    async def _build_request_header(self) -> Dict[str,str]:
         token = await self._twitch.get_refreshed_app_token()
         if token is None:
             raise TwitchAuthorizationException('no Authorization set!')
@@ -311,28 +315,22 @@ class EventSubWebhook(EventSubBase):
         return AuthType.APP
 
     async def _verify_signature(self, request: 'web.Request') -> bool:
-        expected = request.headers['Twitch-Eventsub-Message-Signature']
-        hmac_message = request.headers['Twitch-Eventsub-Message-Id'] + \
-            request.headers['Twitch-Eventsub-Message-Timestamp'] + await request.text()
+        try:
+            expected = request.headers['Twitch-Eventsub-Message-Signature']
+            hmac_message = request.headers['Twitch-Eventsub-Message-Id'] + request.headers['Twitch-Eventsub-Message-Timestamp'] + await request.text()
+        except KeyError:
+            return False
         sig = 'sha256=' + hmac.new(bytes(self.secret, 'utf-8'),
                                    msg=bytes(hmac_message, 'utf-8'),
                                    digestmod=hashlib.sha256).hexdigest().lower()
-        return sig == expected
+        return hmac.compare_digest(sig, expected)
 
     # noinspection PyUnusedLocal
     @staticmethod
-    async def __handle_default(request: 'web.Request'):
+    async def __handle_default(request: 'web.Request') -> 'web.Response':
         return web.Response(text="pyTwitchAPI EventSub")
 
-    async def __handle_challenge(self, request: 'web.Request', data: dict):
-        self.logger.debug(f'received challenge for subscription {data.get("subscription", {}).get("id")}')
-        if not await self._verify_signature(request):
-            self.logger.warning('message signature is not matching! Discarding message')
-            return web.Response(status=403)
-        await self._activate_callback(data.get('subscription', {}).get('id'))
-        return web.Response(text=data.get('challenge'))
-
-    async def _handle_revokation(self, data):
+    async def _handle_revokation(self, data) -> None:
         sub_id: str = data.get('subscription', {}).get('id')
         self.logger.debug(f'got revocation of subscription {sub_id} for reason {data.get("subscription").get("status")}')
         if sub_id not in self._callbacks.keys():
@@ -340,25 +338,26 @@ class EventSubWebhook(EventSubBase):
             return
         self._callbacks.pop(sub_id)
         if self.revokation_handler is not None and self._callback_loop is not None:
-            t = self._callback_loop.create_task(self.revokation_handler(data)) #type: ignore
-            t.add_done_callback(self._task_callback)
+            self._run_callback(self.revokation_handler(data))
 
-    async def __handle_callback(self, request: 'web.Request'):
+    async def __handle_callback(self, request: 'web.Request')-> 'web.Response':
+        if not await self._verify_signature(request):
+            self.logger.warning('message signature is not matching! Discarding message')
+            return web.Response(status=403)
         try:
             data: dict = await request.json()
         except JSONDecodeError:
             self.logger.error('got request with malformed body! Discarding message')
             return web.Response(status=400)
         if data.get('challenge') is not None:
-            return await self.__handle_challenge(request, data)
+            self.logger.debug(f'received challenge for subscription {data.get("subscription", {}).get("id")}')
+            await self._activate_callback(data.get('subscription', {}).get('id'))
+            return web.Response(text=data.get('challenge'))
         sub_id = data.get('subscription', {}).get('id')
         callback = self._callbacks.get(sub_id)
         if callback is None:
             self.logger.error(f'received event for unknown subscription with ID {sub_id}')
         else:
-            if not await self._verify_signature(request):
-                self.logger.warning('message signature is not matching! Discarding message')
-                return web.Response(status=403)
             msg_type = request.headers['Twitch-Eventsub-Message-Type']
             if msg_type.lower() == 'revocation':
                 await self._handle_revokation(data)
@@ -377,6 +376,5 @@ class EventSubWebhook(EventSubBase):
                     }
                     dat = callback['event'](**data)
                     if self._callback_loop is not None:
-                        t = self._callback_loop.create_task(callback['callback'](dat))
-                        t.add_done_callback(self._task_callback)
+                        self._run_callback(callback['callback'](dat))
         return web.Response(status=200)

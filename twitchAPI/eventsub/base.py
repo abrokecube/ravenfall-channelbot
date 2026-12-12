@@ -91,6 +91,19 @@ class EventSubBase(ABC):
         headers = await self._build_request_header()
         return await session.post(url, headers=headers, json=data)
 
+    def _run_callback(self, coro: Awaitable[None]):
+        """Run a user callback on the callback loop.
+
+        Subclasses set ``_callback_loop`` and ``_task_callback``. This is called from the client's own
+        event loop, which runs in a separate thread. ``loop.create_task`` must only be called from the
+        thread that runs that loop, so a different callback loop is handed the callback with
+        ``asyncio.run_coroutine_threadsafe``."""
+        if self._callback_loop is asyncio.get_running_loop():
+            task = self._callback_loop.create_task(coro)
+        else:
+            task = asyncio.run_coroutine_threadsafe(coro, self._callback_loop)
+        task.add_done_callback(self._task_callback)
+
     def _add_callback(self, c_id: str, callback, event):
         self._callbacks[c_id] = {'id': c_id, 'callback': callback, 'active': False, 'event': event}
 
@@ -875,7 +888,7 @@ class EventSubBase(ABC):
         :raises ~twitchAPI.type.TwitchBackendException: if the subscription failed due to a twitch backend error
         :returns: The id of the topic subscription
         """
-        return await self._subscribe('channel.hype_train.begin', '1', {'broadcaster_user_id': broadcaster_user_id}, callback,
+        return await self._subscribe('channel.hype_train.begin', '2', {'broadcaster_user_id': broadcaster_user_id}, callback,
                                      HypeTrainEvent)
 
     async def listen_hype_train_progress(self, broadcaster_user_id: str, callback: Callable[[HypeTrainEvent], Awaitable[None]]) -> str:
@@ -895,7 +908,7 @@ class EventSubBase(ABC):
         :raises ~twitchAPI.type.TwitchBackendException: if the subscription failed due to a twitch backend error
         :returns: The id of the topic subscription
         """
-        return await self._subscribe('channel.hype_train.progress', '1', {'broadcaster_user_id': broadcaster_user_id}, callback,
+        return await self._subscribe('channel.hype_train.progress', '2', {'broadcaster_user_id': broadcaster_user_id}, callback,
                                      HypeTrainEvent)
 
     async def listen_hype_train_end(self, broadcaster_user_id: str, callback: Callable[[HypeTrainEndEvent], Awaitable[None]]) -> str:
@@ -915,7 +928,7 @@ class EventSubBase(ABC):
         :raises ~twitchAPI.type.TwitchBackendException: if the subscription failed due to a twitch backend error
         :returns: The id of the topic subscription
         """
-        return await self._subscribe('channel.hype_train.end', '1', {'broadcaster_user_id': broadcaster_user_id}, callback,
+        return await self._subscribe('channel.hype_train.end', '2', {'broadcaster_user_id': broadcaster_user_id}, callback,
                                      HypeTrainEndEvent)
 
     async def listen_stream_online(self, broadcaster_user_id: str, callback: Callable[[StreamOnlineEvent], Awaitable[None]]) -> str:

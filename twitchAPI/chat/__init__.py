@@ -145,7 +145,10 @@ Code example
     TARGET_CHANNEL = 'teekeks42'
 
 
-    # this will be called when the event READY is triggered, which will be on bot start
+    # This is called whenever the READY event is triggered: on initial startup and again after a
+    # reconnect, each time a session transitions into the ready state. Because it can run more than
+    # once, do not assume one-time initialization here. While a reconnect is in progress, is_ready
+    # is False and connection_state reports a non-ready state until the replacement session is ready.
     async def on_ready(ready_event: EventData):
         print('Bot is ready for work, joining channels')
         # join our target channel, if you want to join multiple, either call join for each individually
@@ -219,6 +222,7 @@ Class Documentation
 *******************
 """
 import asyncio
+import concurrent.futures
 import dataclasses
 import datetime
 import re
@@ -226,16 +230,16 @@ import threading
 from asyncio import CancelledError
 from functools import partial
 from logging import getLogger, Logger
-from time import sleep
+from time import sleep, monotonic
 import aiohttp
 import random
 
 from twitchAPI.twitch import Twitch
 from twitchAPI.object.api import TwitchUser
-from twitchAPI.helper import TWITCH_CHAT_URL, first, RateLimitBucket, RATE_LIMIT_SIZES, done_task_callback
-from twitchAPI.type import ChatRoom, TwitchBackendException, AuthType, AuthScope, ChatEvent, UnauthorizedException
+from twitchAPI.helper import TWITCH_CHAT_URL, first, RateLimitBucket, RATE_LIMIT_SIZES, done_task_callback, submit_coroutine, notify_state_change
+from twitchAPI.type import ChatRoom, TwitchBackendException, AuthType, AuthScope, ChatEvent, UnauthorizedException, ConnectionState, ConnectionStateHandler
 
-from typing import List, Optional, Union, Callable, Dict, Awaitable, Any, TYPE_CHECKING
+from typing import List, Optional, Union, Callable, Dict, Awaitable, Any, TYPE_CHECKING, Generator
 
 if TYPE_CHECKING:
     from twitchAPI.chat.middleware import BaseCommandMiddleware
@@ -245,11 +249,17 @@ __all__ = ['Chat', 'ChatUser', 'EventData', 'ChatMessage', 'ChatCommand', 'ChatS
            'JoinEvent', 'JoinedEvent', 'LeftEvent', 'ClearChatEvent', 'WhisperEvent', 'MessageDeletedEvent', 'NoticeEvent', 'HypeChat']
 
 
+def _remaining_timeout(deadline: Optional[float]) -> Optional[float]:
+    if deadline is None:
+        return None
+    return max(0.0, deadline - monotonic())
+
+
 class ChatUser:
     """Represents a user in a chat channel
     """
 
-    def __init__(self, chat, parsed, name_override=None):
+    def __init__(self, chat, parsed, name_override=None) -> None:
         self.chat: 'Chat' = chat
         """The :const:`twitchAPI.chat.Chat` instance"""
         self.name: str = parsed['source']['nick'] if parsed['source']['nick'] is not None else f'{chat.username}'
@@ -289,14 +299,14 @@ class ChatUser:
 class EventData:
     """Represents a basic chat event"""
 
-    def __init__(self, chat):
+    def __init__(self, chat) -> None:
         self.chat: 'Chat' = chat
         """The :const:`twitchAPI.chat.Chat` instance"""
 
 
 class MessageDeletedEvent(EventData):
 
-    def __init__(self, chat, parsed):
+    def __init__(self, chat, parsed) -> None:
         super(MessageDeletedEvent, self).__init__(chat)
         self._room_name = parsed['command']['channel'][1:]
         self.message: str = parsed['parameters']
@@ -317,7 +327,7 @@ class MessageDeletedEvent(EventData):
 class RoomStateChangeEvent(EventData):
     """Triggered when a room state changed"""
 
-    def __init__(self, chat, prev, new):
+    def __init__(self, chat, prev, new) -> None:
         super(RoomStateChangeEvent, self).__init__(chat)
         self.old: Optional[ChatRoom] = prev
         """The State of the room from before the change, might be Null if not in cache"""
@@ -333,7 +343,7 @@ class RoomStateChangeEvent(EventData):
 class JoinEvent(EventData):
     """"""
 
-    def __init__(self, chat, channel_name, user_name):
+    def __init__(self, chat, channel_name, user_name) -> None:
         super(JoinEvent, self).__init__(chat)
         self._name = channel_name
         self.user_name: str = user_name
@@ -348,7 +358,7 @@ class JoinEvent(EventData):
 class JoinedEvent(EventData):
     """"""
 
-    def __init__(self, chat, channel_name, user_name):
+    def __init__(self, chat, channel_name, user_name) -> None:
         super(JoinedEvent, self).__init__(chat)
         self.room_name: str = channel_name
         """the name of the room the bot joined to"""
@@ -359,7 +369,7 @@ class JoinedEvent(EventData):
 class LeftEvent(EventData):
     """When the bot or a user left a room"""
 
-    def __init__(self, chat, channel_name, room, user):
+    def __init__(self, chat, channel_name, room, user) -> None:
         super(LeftEvent, self).__init__(chat)
         self.room_name: str = channel_name
         """the name of the channel the bot left"""
@@ -371,13 +381,13 @@ class LeftEvent(EventData):
 
 class HypeChat:
 
-    def __init__(self, parsed):
+    def __init__(self, parsed) -> None:
         self.amount: int = int(parsed['tags'].get('pinned-chat-paid-amount'))
         """The value of the Hype Chat sent by the user."""
         self.currency: str = parsed['tags'].get('pinned-chat-paid-currency')
         """The ISO 4217 alphabetic currency code the user has sent the Hype Chat in."""
         self.exponent: int = int(parsed['tags'].get('pinned-chat-paid-exponent'))
-        """Indicates how many decimal points this currency represents partial amounts in. 
+        """Indicates how many decimal points this currency represents partial amounts in.
         Decimal points start from the right side of the value defined in :const:`~twitchAPI.chat.HypeChat.amount`"""
         self.level: str = parsed['tags'].get('pinned-chat-paid-level')
         """The level of the Hype Chat, in English.\n
@@ -392,7 +402,7 @@ class HypeChat:
 class ChatMessage(EventData):
     """Represents a chat message"""
 
-    def __init__(self, chat, parsed):
+    def __init__(self, chat, parsed) -> None:
         super(ChatMessage, self).__init__(chat)
         self._parsed = parsed
         self.text: str = parsed['parameters']
@@ -447,7 +457,7 @@ class ChatMessage(EventData):
         """The user that issued the message"""
         return ChatUser(self.chat, self._parsed)
 
-    async def reply(self, text: str):
+    async def reply(self, text: str) -> None:
         """Reply to this message"""
         bucket = self.chat._get_message_bucket(self._parsed['command']['channel'][1:])
         await bucket.put()
@@ -457,7 +467,7 @@ class ChatMessage(EventData):
 class ChatCommand(ChatMessage):
     """Represents a command"""
 
-    def __init__(self, chat, parsed):
+    def __init__(self, chat, parsed) -> None:
         super(ChatCommand, self).__init__(chat, parsed)
         self.name: str = parsed['command'].get('bot_command')
         """the name of the command"""
@@ -475,7 +485,7 @@ class ChatCommand(ChatMessage):
 class ChatSub:
     """Represents a sub to a channel"""
 
-    def __init__(self, chat, parsed):
+    def __init__(self, chat, parsed) -> None:
         self.chat: 'Chat' = chat
         """The :const:`twitchAPI.chat.Chat` instance"""
         self._parsed = parsed
@@ -498,7 +508,7 @@ class ChatSub:
 
 class ClearChatEvent(EventData):
 
-    def __init__(self, chat, parsed):
+    def __init__(self, chat, parsed) -> None:
         super(ClearChatEvent, self).__init__(chat)
         self.room_name: str = parsed['command']['channel'][1:]
         """The name of the chat room the event happened in"""
@@ -522,7 +532,7 @@ class ClearChatEvent(EventData):
 
 class WhisperEvent(EventData):
 
-    def __init__(self, chat, parsed):
+    def __init__(self, chat, parsed) -> None:
         super(WhisperEvent, self).__init__(chat)
         self._parsed = parsed
         self.message: str = parsed['parameters']
@@ -537,7 +547,7 @@ class WhisperEvent(EventData):
 class NoticeEvent(EventData):
     """Represents a server notice"""
 
-    def __init__(self, chat, parsed):
+    def __init__(self, chat, parsed) -> None:
         super(NoticeEvent, self).__init__(chat)
         self._room_name = parsed['command']['channel'][1:]
         """The name of the chat room the notice is from"""
@@ -562,6 +572,9 @@ _ME_REGEX = re.compile(r'^\x01ACTION (?P<msg>.+)\x01$')
 class Chat:
     """The chat bot instance"""
 
+    _connection_state: ConnectionState = ConnectionState.STOPPED
+    _state_change_handler: Optional[ConnectionStateHandler] = None
+
     def __init__(self,
                  twitch: Twitch,
                  connection_url: Optional[str] = None,
@@ -569,7 +582,8 @@ class Chat:
                  initial_channel: Optional[List[str]] = None,
                  callback_loop: Optional[asyncio.AbstractEventLoop] = None,
                  no_message_reset_time: Optional[float] = 10,
-                 no_shared_chat_messages: bool = True):
+                 no_shared_chat_messages: bool = True,
+                 state_change_handler: Optional[ConnectionStateHandler] = None) -> None:
         """
         :param twitch: A Authenticated twitch instance
         :param connection_url: alternative connection url |default|:code:`None`
@@ -583,6 +597,8 @@ class Chat:
             the connection active. At 10 minutes we've definitely missed at least one PING |default|:code:`10`
         :param no_shared_chat_messages: Filter out Twitch shared chat messages from other channels. This will only
             listen for messages that were sent in the chat room that the bot is listening in.
+        :param state_change_handler: Optional callback that is notified with the new
+            :const:`~twitchAPI.type.ConnectionState` whenever the connection state changes. |default| :code:`None`
         """
         self.logger: Logger = getLogger('twitchAPI.chat')
         """The logger used for Chat related log messages"""
@@ -598,6 +614,10 @@ class Chat:
         self.ping_jitter: int = 4
         """Jitter in seconds for ping messages. This should usually not be changed."""
         self._callback_loop = callback_loop
+        self._configured_callback_loop = callback_loop
+        self._state_change_handler = state_change_handler
+        self._state_lock = threading.RLock()
+        self._connection_state = ConnectionState.STOPPED
         self.no_message_reset_time: Optional[float] = no_message_reset_time
         self.no_shared_chat_messages: bool = no_shared_chat_messages
         self.listen_confirm_timeout: int = 30
@@ -625,6 +645,8 @@ class Chat:
         self._closing: bool = False
         self.join_timeout: int = 10
         """Time in seconds till a channel join attempt times out"""
+        self.leave_timeout: int = 10
+        """Time in seconds till a channel leave attempt times out"""
         self._mod_status_cache = {}
         self._subscriber_status_cache = {}
         self._channel_command_prefix = {}
@@ -635,12 +657,12 @@ class Chat:
         """The default handler to be called should a command execution be blocked by a middleware that has no specific handler set."""
         self.username: Optional[str] = None
 
-    def __await__(self):
+    def __await__(self) -> Generator[Any, None, 'Chat']:
         t = asyncio.create_task(self._get_username())
         yield from t
         return self
 
-    async def _get_username(self):
+    async def _get_username(self) -> None:
         user: TwitchUser = await first(self.twitch.get_users())
         self.username = user.login.lower()
 
@@ -712,7 +734,7 @@ class Chat:
         return command
 
     @staticmethod
-    def _parse_irc_source(raw_source_component: str):
+    def _parse_irc_source(raw_source_component: str) -> Dict[str, Optional[str]]:
         if raw_source_component is None:
             return None
         source_parts = raw_source_component.split('!')
@@ -821,31 +843,58 @@ class Chat:
             raise UnauthorizedException('CHAT_READ authscope is required to run a chat bot')
         self.__startup_complete = False
         self._closing = False
-        self._ready = False
+        self._set_connection_state(ConnectionState.STARTING)
         self.__socket_thread = threading.Thread(target=self.__run_socket)
         self.__running = True
         self.__socket_thread.start()
         while not self.__startup_complete:
+            if not self.__socket_thread.is_alive():
+                # startup failed, make sure we do not leave a half started client behind
+                self.__socket_thread.join()
+                self.__socket_thread = None
+                self.__socket_loop = None
+                self.__running = False
+                self._set_connection_state(ConnectionState.FAILED)
+                raise RuntimeError('Chat socket thread died during startup')
             sleep(0.01)
         self.logger.debug('chat started up!')
 
-    def stop(self) -> None:
+    def stop(self, timeout: Optional[float] = 5.0) -> None:
         """
         Stop the Chat Client
 
-        :raises RuntimeError: if the client is not running
+        Calling this when the client is not running is a no-op.
+
+        :param timeout: Maximum number of seconds to wait for the socket thread to stop. :code:`None` waits forever.
+        :raises TimeoutError: if the socket thread is still alive after :code:`timeout` seconds
         """
 
         if not self.__running:
-            raise RuntimeError('not running')
+            return
+        if self.__socket_thread is threading.current_thread():
+            raise RuntimeError('socket thread cannot stop itself')
         self.logger.debug('stopping chat...')
+        self._set_connection_state(ConnectionState.STOPPING)
         self.__startup_complete = False
         self.__running = False
-        self._ready = False
-        f = asyncio.run_coroutine_threadsafe(self._stop(), self.__socket_loop)
-        f.result()
+        deadline = None if timeout is None else monotonic() + timeout
+        if self.__socket_loop is not None:
+            f = asyncio.run_coroutine_threadsafe(self._stop(), self.__socket_loop)
+            try:
+                f.result(timeout=_remaining_timeout(deadline))
+            except concurrent.futures.TimeoutError:
+                f.cancel()
+                raise TimeoutError('Twitch socket thread did not stop')
+        thread = self.__socket_thread
+        if thread is not None:
+            thread.join(_remaining_timeout(deadline))
+            if thread.is_alive():
+                raise TimeoutError('Twitch socket thread did not stop')
+        self.__socket_thread = None
+        self.__socket_loop = None
+        self._set_connection_state(ConnectionState.STOPPED)
 
-    async def _stop(self):
+    async def _stop(self) -> None:
         await self.__connection.close()
         await self._session.close()
         # wait for ssl to close as per aiohttp docs...
@@ -858,7 +907,74 @@ class Chat:
         self._room_leave_locks = []
         self._closing = True
 
-    async def __connect(self, is_startup=False):
+    @property
+    def is_running(self) -> bool:
+        """Returns :code:`True` while the chat socket thread has been started and not yet stopped."""
+        return self.__running
+
+    @property
+    def is_ready(self) -> bool:
+        """Returns True if the chat bot is ready to join channels and/or receive events"""
+        return self._ready
+
+    @property
+    def connection_state(self) -> ConnectionState:
+        """The current, sanitized :const:`~twitchAPI.type.ConnectionState` of the chat client."""
+        return self._connection_state
+
+    def _set_connection_state(self, state: ConnectionState) -> None:
+        """Record ``state`` and notify the handler synchronously outside the state lock.
+
+        The handler is invoked synchronously, outside the state lock. It may execute on the socket
+        thread, and it may be called concurrently and out of order from different threads (for
+        example the thread that called :meth:`start`/:meth:`stop` and the socket thread). It must
+        therefore be thread-safe and must not block. In particular it must not perform shutdown work
+        on the socket thread: the synchronous :meth:`stop` and :meth:`wait_closed` raise
+        :exc:`RuntimeError` when called on that thread, and they must never be used to join or stop
+        the socket thread from itself. If the handler observes a last state other than the one it
+        expected, :attr:`connection_state` is the source of truth.
+        """
+        with self._state_lock:
+            if state == self._connection_state:
+                return
+            self._connection_state = state
+            self._ready = (state is ConnectionState.READY)
+            handler = self._state_change_handler
+        notify_state_change(handler, state, self.logger)
+
+    def _dispatch_callback(self, coroutine) -> None:
+        """Run a user callback on the configured callback loop.
+
+        When the callback loop is the loop that is currently running (the socket loop), a plain task is
+        created. When it is a different loop it is submitted with :func:`~twitchAPI.helper.submit_coroutine`
+        so that it is safe to call from the socket thread.
+        """
+        running_loop = asyncio.get_running_loop()
+        if self._callback_loop is not None and self._callback_loop is not running_loop:
+            try:
+                submit_coroutine(self._callback_loop, coroutine, on_done=self._task_callback)
+            except Exception:
+                self.logger.warning('failed to schedule callback on the configured event loop', exc_info=True)
+        else:
+            task = asyncio.ensure_future(coroutine, loop=running_loop)
+            task.add_done_callback(self._task_callback)
+
+    def wait_closed(self, timeout: Optional[float] = None) -> bool:
+        """Wait for the chat socket thread to terminate.
+
+        :param timeout: Maximum number of seconds to wait. :code:`None` waits forever.
+        :returns: :code:`True` if there is no socket thread or it has terminated, :code:`False` on timeout.
+        :raises RuntimeError: if called from the socket thread itself
+        """
+        thread = self.__socket_thread
+        if thread is None:
+            return True
+        if thread is threading.current_thread():
+            raise RuntimeError('socket thread cannot wait for itself')
+        thread.join(timeout)
+        return not thread.is_alive()
+
+    async def __connect(self, is_startup=False) -> None:
         if is_startup:
             self.logger.debug('connecting...')
         else:
@@ -878,31 +994,36 @@ class Chat:
                 self.logger.warning(f'connection attempt failed, retry in {backoff:.2f}s...')
                 await asyncio.sleep(backoff)
 
-    async def _keep_loop_alive(self):
+    async def _keep_loop_alive(self) -> None:
         while not self._closing:
             await asyncio.sleep(0.1)
 
-    def __run_socket(self):
+    def __run_socket(self) -> None:
         self.__socket_loop = asyncio.new_event_loop()
-        if self._callback_loop is None:
-            self._callback_loop = self.__socket_loop
+        self._callback_loop = self._configured_callback_loop if self._configured_callback_loop is not None else self.__socket_loop
         asyncio.set_event_loop(self.__socket_loop)
 
-        # startup
-        self.__socket_loop.run_until_complete(self.__connect(is_startup=True))
+        try:
+            # startup
+            self.__socket_loop.run_until_complete(self.__connect(is_startup=True))
 
-        self.__tasks = [
-            asyncio.ensure_future(self.__task_receive(), loop=self.__socket_loop),
-            asyncio.ensure_future(self.__task_startup(), loop=self.__socket_loop)
-        ]
-        # keep loop alive
-        self.__socket_loop.run_until_complete(self._keep_loop_alive())
+            self.__tasks = [
+                asyncio.ensure_future(self.__task_receive(), loop=self.__socket_loop),
+                asyncio.ensure_future(self.__task_startup(), loop=self.__socket_loop)
+            ]
+            # keep loop alive
+            self.__socket_loop.run_until_complete(self._keep_loop_alive())
+        finally:
+            if self._closing:
+                self._set_connection_state(ConnectionState.STOPPED)
+            else:
+                self._set_connection_state(ConnectionState.FAILED)
 
-    async def _send_message(self, message: str):
+    async def _send_message(self, message: str) -> None:
         self.logger.debug(f'> "{message}"')
         await self.__connection.send_str(message)
 
-    async def __task_receive(self):
+    async def __task_receive(self) -> None:
         receive_timeout = None if self.no_message_reset_time is None else self.no_message_reset_time * 60
         try:
             handlers: Dict[str, Callable] = {
@@ -965,48 +1086,45 @@ class Chat:
             # print('we are closing down!')
             return
 
-    async def _handle_base_reconnect(self):
+    async def _handle_base_reconnect(self) -> None:
+        self._set_connection_state(ConnectionState.RECONNECTING)
         await self.__connect(is_startup=False)
         await self.__task_startup()
 
     # noinspection PyUnusedLocal
-    async def _handle_reconnect(self, parsed: dict):
+    async def _handle_reconnect(self, parsed: dict) -> None:
         self.logger.info('got reconnect request...')
         await self._handle_base_reconnect()
         self.logger.info('reconnect completed')
 
-    async def _handle_whisper(self, parsed: dict):
+    async def _handle_whisper(self, parsed: dict) -> None:
         e = WhisperEvent(self, parsed)
         for handler in self._event_handler.get(ChatEvent.WHISPER, []):
-            t = asyncio.ensure_future(handler(e), loop=self._callback_loop)
-            t.add_done_callback(self._task_callback)
+            self._dispatch_callback(handler(e))
 
-    async def _handle_clear_chat(self, parsed: dict):
+    async def _handle_clear_chat(self, parsed: dict) -> None:
         e = ClearChatEvent(self, parsed)
         for handler in self._event_handler.get(ChatEvent.CHAT_CLEARED, []):
-            t = asyncio.ensure_future(handler(e), loop=self._callback_loop)
-            t.add_done_callback(self._task_callback)
+            self._dispatch_callback(handler(e))
 
-    async def _handle_notice(self, parsed: dict):
+    async def _handle_notice(self, parsed: dict) -> None:
         e = NoticeEvent(self, parsed)
         for handler in self._event_handler.get(ChatEvent.NOTICE, []):
-            t = asyncio.ensure_future(handler(e), loop=self._callback_loop)
-            t.add_done_callback(self._task_callback)
+            self._dispatch_callback(handler(e))
         self.logger.debug(f'got NOTICE for channel {parsed["command"]["channel"]}: {parsed["tags"].get("msg-id")}')
 
-    async def _handle_clear_msg(self, parsed: dict):
+    async def _handle_clear_msg(self, parsed: dict) -> None:
         ev = MessageDeletedEvent(self, parsed)
         for handler in self._event_handler.get(ChatEvent.MESSAGE_DELETE, []):
-            t = asyncio.ensure_future(handler(ev), loop=self._callback_loop)
-            t.add_done_callback(self._task_callback)
+            self._dispatch_callback(handler(ev))
 
-    async def _handle_cap_reply(self, parsed: dict):
+    async def _handle_cap_reply(self, parsed: dict) -> None:
         self.logger.debug(f'got CAP reply, granted caps: {parsed["parameters"]}')
         caps = parsed['parameters'].split()
         if not all([x in caps for x in ['twitch.tv/membership', 'twitch.tv/tags', 'twitch.tv/commands']]):
             self.logger.warning(f'chat bot did not get all requested capabilities granted, this might result in weird bot behavior!')
 
-    async def _handle_join(self, parsed: dict):
+    async def _handle_join(self, parsed: dict) -> None:
         ch = parsed['command']['channel'][1:]
         nick = parsed['source']['nick'][1:]
         if ch in self._room_join_locks and nick == self.username:
@@ -1014,15 +1132,13 @@ class Chat:
         if nick == self.username:
             e = JoinedEvent(self, ch, nick)
             for handler in self._event_handler.get(ChatEvent.JOINED, []):
-                t = asyncio.ensure_future(handler(e), loop=self._callback_loop)
-                t.add_done_callback(self._task_callback)
+                self._dispatch_callback(handler(e))
         else:
             e = JoinEvent(self, ch, nick)
             for handler in self._event_handler.get(ChatEvent.JOIN, []):
-                t = asyncio.ensure_future(handler(e), loop=self._callback_loop)
-                t.add_done_callback(self._task_callback)
+                self._dispatch_callback(handler(e))
 
-    async def _handle_part(self, parsed: dict):
+    async def _handle_part(self, parsed: dict) -> None:
         ch = parsed['command']['channel'][1:]
         usr = parsed['source']['nick'][1:]
         if usr == self.username:
@@ -1031,27 +1147,24 @@ class Chat:
             room = self.room_cache.pop(ch, None)
             e = LeftEvent(self, ch, room, usr)
             for handler in self._event_handler.get(ChatEvent.LEFT, []):
-                t = asyncio.ensure_future(handler(e), loop=self._callback_loop)
-                t.add_done_callback(self._task_callback)
+                self._dispatch_callback(handler(e))
         else:
             room = self.room_cache.get(ch)
             e = LeftEvent(self, ch, room, usr)
             for handler in self._event_handler.get(ChatEvent.USER_LEFT, []):
-                t = asyncio.ensure_future(handler(e), loop=self._callback_loop)
-                t.add_done_callback(self._task_callback)
+                self._dispatch_callback(handler(e))
 
-    async def _handle_user_notice(self, parsed: dict):
+    async def _handle_user_notice(self, parsed: dict) -> None:
         if parsed['tags'].get('msg-id') == 'raid':
             handlers = self._event_handler.get(ChatEvent.RAID, [])
             for handler in handlers:
-                asyncio.ensure_future(handler(parsed))
+                self._dispatch_callback(handler(parsed))
         elif parsed['tags'].get('msg-id') in ('sub', 'resub', 'subgift'):
             sub = ChatSub(self, parsed)
             for handler in self._event_handler.get(ChatEvent.SUB, []):
-                t = asyncio.ensure_future(handler(sub), loop=self._callback_loop)
-                t.add_done_callback(self._task_callback)
+                self._dispatch_callback(handler(sub))
 
-    async def _handle_room_state(self, parsed: dict):
+    async def _handle_room_state(self, parsed: dict) -> None:
         self.logger.debug('got room state event')
         state = ChatRoom(
             name=parsed['command']['channel'][1:],
@@ -1069,10 +1182,9 @@ class Chat:
         self.room_cache[state.name] = state
         dat = RoomStateChangeEvent(self, prev, state)
         for handler in self._event_handler.get(ChatEvent.ROOM_STATE_CHANGE, []):
-            t = asyncio.ensure_future(handler(dat), loop=self._callback_loop)
-            t.add_done_callback(self._task_callback)
+            self._dispatch_callback(handler(dat))
 
-    async def _handle_user_state(self, parsed: dict):
+    async def _handle_user_state(self, parsed: dict) -> None:
         self.logger.debug('got user state event')
         is_broadcaster = False
         if parsed['tags'].get('badges') is not None:
@@ -1080,16 +1192,16 @@ class Chat:
         self._mod_status_cache[parsed['command']['channel'][1:]] = 'mod' if parsed['tags']['mod'] == '1' or is_broadcaster else 'user'
         self._subscriber_status_cache[parsed['command']['channel'][1:]] = 'sub' if parsed['tags']['subscriber'] == '1' else 'non-sub'
 
-    async def _handle_ping(self, parsed: dict):
+    async def _handle_ping(self, parsed: dict) -> None:
         self.logger.debug('got PING')
         await self._send_message('PONG ' + parsed['parameters'])
 
     # noinspection PyUnusedLocal
-    async def _handle_ready(self, parsed: dict):
+    async def _handle_ready(self, parsed: dict) -> None:
         self.logger.debug('got ready event')
         dat = EventData(self)
         was_ready = self._ready
-        self._ready = True
+        self._set_connection_state(ConnectionState.READY)
         if self._join_target is not None and len(self._join_target) > 0:
             _failed = await self.join_room(self._join_target)
             if len(_failed) > 0:
@@ -1098,10 +1210,9 @@ class Chat:
                 self.logger.info('done joining initial channels')
         if not was_ready:
             for h in self._event_handler.get(ChatEvent.READY, []):
-                t = asyncio.ensure_future(h(dat), loop=self._callback_loop)
-                t.add_done_callback(self._task_callback)
+                self._dispatch_callback(h(dat))
 
-    async def _handle_msg(self, parsed: dict):
+    async def _handle_msg(self, parsed: dict) -> None:
         if self.no_shared_chat_messages and "source-room-id" in parsed["tags"]:
             if parsed["tags"]["source-room-id"] != parsed["tags"].get("room-id"):
                 return
@@ -1124,17 +1235,15 @@ class Chat:
                 command = ChatCommand(self, parsed)
                 # check middleware
                 if await _can_execute_command(command, command_name):
-                    t = asyncio.ensure_future(handler(command), loop=self._callback_loop)
-                    t.add_done_callback(self._task_callback)
+                    self._dispatch_callback(handler(command))
                     for _mid in self._command_middleware + self._command_specific_middleware.get(command_name, []):
                         await _mid.was_executed(command)
         handler = self._event_handler.get(ChatEvent.MESSAGE, [])
         message = ChatMessage(self, parsed)
         for h in handler:
-            t = asyncio.ensure_future(h(message), loop=self._callback_loop)
-            t.add_done_callback(self._task_callback)
+            self._dispatch_callback(h(message))
 
-    async def __task_startup(self):
+    async def __task_startup(self) -> None:
         await self._send_message('CAP REQ :twitch.tv/membership twitch.tv/tags twitch.tv/commands')
         await self._send_message(f'PASS oauth:{await self.twitch.get_refreshed_user_auth_token()}')
         await self._send_message(f'NICK {self.username}')
@@ -1154,7 +1263,7 @@ class Chat:
     # user functions
     ##################################################################################################################################################
 
-    def set_prefix(self, prefix: str):
+    def set_prefix(self, prefix: str) -> None:
         """Sets a command prefix.
 
         The default prefix is !, the prefix can not start with / or .
@@ -1166,7 +1275,7 @@ class Chat:
             raise ValueError('Prefix starting with / or . are reserved for twitch internal use')
         self._prefix = prefix
 
-    def set_channel_prefix(self, prefix: str, channel: Union[CHATROOM_TYPE, List[CHATROOM_TYPE]]):
+    def set_channel_prefix(self, prefix: str, channel: Union[CHATROOM_TYPE, List[CHATROOM_TYPE]]) -> None:
         """Sets a command prefix for the given channel or channels
 
         The default channel prefix is either ! or the one set by :const:`~twitchAPI.chat.Chat.set_prefix()`, the prefix can not start with / or .
@@ -1184,7 +1293,7 @@ class Chat:
                 ch = ch.name
             self._channel_command_prefix[ch] = prefix
 
-    def reset_channel_prefix(self, channel: Union[CHATROOM_TYPE, List[CHATROOM_TYPE]]):
+    def reset_channel_prefix(self, channel: Union[CHATROOM_TYPE, List[CHATROOM_TYPE]]) -> None:
         """Resets the custom command prefix set by :const:`~twitchAPI.chat.Chat.set_channel_prefix()` back to the global one.
 
         :param channel: The channel or channels you want to reset the channel command prefix for
@@ -1225,7 +1334,7 @@ class Chat:
         self._command_handler.pop(name, None)
         return True
 
-    def register_event(self, event: ChatEvent, handler: EVENT_CALLBACK_TYPE):
+    def register_event(self, event: ChatEvent, handler: EVENT_CALLBACK_TYPE) -> None:
         """Register a event handler
 
         :param event: The Event you want to register the handler to
@@ -1255,10 +1364,6 @@ class Chat:
         if self.__connection is None:
             return False
         return not self.__connection.closed
-
-    def is_ready(self) -> bool:
-        """Returns True if the chat bot is ready to join channels and/or receive events"""
-        return self._ready
 
     def is_mod(self, room: CHATROOM_TYPE) -> bool:
         """Check if chat bot is a mod in a channel
@@ -1336,13 +1441,13 @@ class Chat:
             self._room_join_locks.remove(r)
         return failed_to_join
 
-    async def send_raw_irc_message(self, message: str):
+    async def send_raw_irc_message(self, message: str) -> None:
         """Send a raw IRC message
 
         :param message: the message to send
         :raises ValueError: if bot is not ready
         """
-        if not self.is_ready():
+        if not self.is_ready:
             raise ValueError('can\'t send message: bot not ready')
         while not self.is_connected():
             await asyncio.sleep(0.1)
@@ -1350,7 +1455,7 @@ class Chat:
             raise ValueError('message must be a non empty string')
         await self._send_message(message)
 
-    async def send_message(self, room: CHATROOM_TYPE, text: str, reply_id: Optional[str] = None):
+    async def send_message(self, room: CHATROOM_TYPE, text: str, reply_id: Optional[str] = None) -> None:
         """Send a message to the given channel
 
         Please note that you first need to join a channel before you can send a message to it.
@@ -1361,7 +1466,7 @@ class Chat:
         :raises ValueError: if message is empty or room is not given
         :raises ValueError: if bot is not ready
         """
-        if not self.is_ready():
+        if not self.is_ready:
             raise ValueError('can\'t send message: bot not ready')
         while not self.is_connected():
             await asyncio.sleep(0.1)
@@ -1379,12 +1484,14 @@ class Chat:
             await self._send_message(f'@reply-parent-msg-id={reply_id} PRIVMSG {room} :{text}')
         else:
             await self._send_message(f'PRIVMSG {room} :{text}')
-            
-    async def leave_room(self, chat_rooms: Union[List[str], str]):
-        """leave one or more chat rooms\n
-        Will only exit once all given chat rooms where successfully left
 
-        :param chat_rooms: The room or rooms you want to leave"""
+    async def leave_room(self, chat_rooms: Union[List[str], str]) -> List[str]:
+        """leave one or more chat rooms\n
+        Will only exit once all given chat rooms where successfully left or :const:`twitchAPI.chat.Chat.leave_timeout` run out.
+
+        :param chat_rooms: The room or rooms you want to leave
+        :returns: list of channels that could not be left
+        """
         if isinstance(chat_rooms, str):
             chat_rooms = [chat_rooms]
         room_str = ','.join([f'#{c}'.lower() if c[0] != '#' else c.lower() for c in chat_rooms])
@@ -1396,15 +1503,20 @@ class Chat:
             if x in self._join_target:
                 self._join_target.remove(x)
         # wait to leave all rooms
-        while any([r in self._room_leave_locks for r in target]):
+        timeout = datetime.datetime.now() + datetime.timedelta(seconds=self.leave_timeout)
+        while any([r in self._room_leave_locks for r in target]) and timeout > datetime.datetime.now():
             await asyncio.sleep(0.01)
+        failed_to_leave = [r for r in self._room_leave_locks if r in target]
+        for r in failed_to_leave:
+            self._room_leave_locks.remove(r)
+        return failed_to_leave
 
-    def register_command_middleware(self, mid: 'BaseCommandMiddleware'):
+    def register_command_middleware(self, mid: 'BaseCommandMiddleware') -> None:
         """Adds the given command middleware as a general middleware"""
         if mid not in self._command_middleware:
             self._command_middleware.append(mid)
 
-    def unregister_command_middleware(self, mid: 'BaseCommandMiddleware'):
+    def unregister_command_middleware(self, mid: 'BaseCommandMiddleware') -> None:
         """Removes the given command middleware from the general list"""
         if mid in self._command_middleware:
             self._command_middleware.remove(mid)

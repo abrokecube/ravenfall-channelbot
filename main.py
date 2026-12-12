@@ -242,6 +242,8 @@ async def setup_twitch(global_ctx: GlobalContext, event_manager: EventManager):
 
     async def on_ready(ready_event: EventData):
         logger.info("Twitch chat is ready")
+        # READY comes again after each reconnect: register on_message once, not once per READY
+        chat.unregister_event(ChatEvent.MESSAGE, on_message)
         chat.register_event(ChatEvent.MESSAGE, on_message)
         
     chat.register_event(ChatEvent.READY, on_ready)
@@ -384,7 +386,10 @@ async def run():
             await asyncio.sleep(9999)
     except asyncio.CancelledError:
         logger.info("Bot is shutting down")
-        global_ctx.twitch_chat.stop()
+        try:
+            global_ctx.twitch_chat.stop()
+        except Exception as e:  # e.g. TimeoutError: carry on shutting the rest down
+            logger.error(f"Error stopping twitch chat: {e}")
         tasks = []
         for twitch in global_ctx.channel_twitches.values():
             tasks.append(twitch.close())
