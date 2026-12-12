@@ -620,6 +620,13 @@ def time_to_level_text(seconds: float | None) -> str:
     return format_seconds(seconds, TimeSize.SMALL, 2) if seconds >= 1 else "0s"
 
 
+def kill_rate_text(rate: float) -> str:
+    """Kills per minute: one decimal under 10 (a slow fight's 0.4), whole above, "" for none."""
+    if rate <= 0:
+        return ""
+    return f"{rate:.1f}" if rate < 10 else f"{rate:,.0f}"
+
+
 def idle_text(c: Character) -> str:
     """Time since the player's last command, "" without one."""
     seconds = c.command_idle_time
@@ -736,7 +743,7 @@ PAGE_COLUMN_ORDER = [
     'dps', 'hps', 'hp', 'clan', 'pet', 'petlv', 'pets', 'title',
     'exprate', 'graph', 'dpsgraph', 'hpsgraph', 'killgraph', 'levelgraph',
     'training', 'lvlpct', 'ttl', 'levels', 'target',
-    'damage', 'kills', 'bighit', 'healing', 'bigheal', 'idle', 'notes',
+    'damage', 'kills', 'killrate', 'bighit', 'healing', 'bigheal', 'idle', 'notes',
 ]
 # Each column's full name, shown when hovering its header on the page.
 COLUMN_TITLES: Dict[str, str] = {
@@ -762,6 +769,7 @@ COLUMN_TITLES: Dict[str, str] = {
     'coinrate': "Coins earned per hour (last 10 minutes; spending doesn't count against it)",
     'coingraph': "Coins earned per hour over time",
     'killgraph': "Kills per minute over time",
+    'killrate': "Kills per minute (last 10 minutes)",
     'restgraph': "Rested time left over time, in hours",
     'levelgraph': "Total level (every skill's level added up) over time",
     'lvlpct': "How far the training skill is into its level",
@@ -951,6 +959,7 @@ def build_player_payload(
     extra_series = extra_series or {}
     levels_gained = levels_gained or {}
     coin_series = extra_series.get("coins") or {}
+    kill_series = extra_series.get("kills") or {}
     has_dps = any(c.dps > 0 for c in players)
     has_hps = any(c.hps > 0 for c in players)
     paste_columns = _all_columns(exp_series)
@@ -975,6 +984,8 @@ def build_player_payload(
         cells[col_id] = lambda c, s=extra_series.get(kind) or {}: graph_text(s.get(c.id))
     columns.append({"id": "coinrate", "label": "COINS/H", "right": True, "default": False})
     cells["coinrate"] = lambda c: _count(round(series_mean(coin_series.get(c.id))))
+    columns.append({"id": "killrate", "label": "KILLS/MIN", "right": True, "default": False})
+    cells["killrate"] = lambda c: kill_rate_text(series_mean(kill_series.get(c.id)))
     columns.append({"id": "ttl", "label": "TO LEVEL", "right": True, "default": False})
     cells["ttl"] = lambda c: time_to_level_text(time_to_level(c, exp_series.get(c.id)))
     columns.append({"id": "levels", "label": "LEVELS (24h)", "right": False, "default": False})
@@ -1000,13 +1011,15 @@ def build_player_payload(
         row_keys["notes"] = [not notes, notes.lower(), c.user_name.lower()]
         lower = c.user_name.lower()
         coin_rate = series_mean(coin_series.get(c.id))
+        kill_rate = series_mean(kill_series.get(c.id))
         ttl = time_to_level(c, exp_series.get(c.id))
         progress = level_progress(c)
         gained = levels_gained.get(c.id) or {}
         row_keys.update({
             "coinrate": [-coin_rate, lower],
             "coingraph": [-coin_rate, lower],
-            "killgraph": [-series_mean((extra_series.get("kills") or {}).get(c.id)), lower],
+            "killrate": [-kill_rate, lower],
+            "killgraph": [-kill_rate, lower],
             "restgraph": row_keys["rest"],
             "levelgraph": [-sum(s.level for s in c.stats), lower],
             "ttl": [ttl is None, ttl or 0, lower],

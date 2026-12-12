@@ -224,7 +224,7 @@ class PayloadTest(unittest.TestCase):
             levels_gained={"1": {"mining": 3, "attack": 1}},
         )
         cols = {c["id"]: c for c in payload["columns"]}
-        for col in ("coinrate", "coingraph", "killgraph", "restgraph", "levelgraph", "ttl", "lvlpct", "levels",
+        for col in ("coinrate", "killrate", "coingraph", "killgraph", "restgraph", "levelgraph", "ttl", "lvlpct", "levels",
                     "idle", "bighit", "healing", "bigheal", "hp", "target", "floor", "petlv", "pets"):
             self.assertIn(col, cols)
             self.assertFalse(cols[col]["default"], col)
@@ -252,6 +252,9 @@ class PayloadTest(unittest.TestCase):
         self.assertEqual(zed["series"]["coins"], [[n - 40, 600], [n - 20, 0], [n, 1200]])
         self.assertEqual(zed["series"]["kills"], [], "all zero")
         self.assertEqual(dan["series"]["kills"], [[n, 2.5]])
+        self.assertEqual(dan["cells"]["killrate"], "2.5")
+        self.assertEqual(zed["cells"]["killrate"], "", "no kills")
+        self.assertEqual(playerlist.kill_rate_text(12.4), "12")
         self.assertEqual(dan["series"]["rest"], [[n - 20, 2], [n, 1]], "in hours")
         self.assertEqual(zed["series"]["level"], [[n - 20, 901], [n, 902]])
 
@@ -260,6 +263,7 @@ class PayloadTest(unittest.TestCase):
         self.assertEqual(by("ttl")[0], "zed", "players without one last")
         self.assertEqual(by("levels")[0], "zed")
         self.assertEqual(by("killgraph")[0], "dan")
+        self.assertEqual(by("killrate"), by("killgraph"))
         self.assertEqual(by("floor")[0], "bob")
         self.assertEqual(by("restgraph"), by("rest"))
 

@@ -63,7 +63,7 @@ LIVE_SLACK_S = 30
 BRAILLE_CELLS = ("graph", "dpsgraph", "hpsgraph", "coingraph", "killgraph", "restgraph", "levelgraph")
 # Sort keys that are always another column's (`playerlist.COLUMN_SORTS`): sent once.
 KEY_ALIASES = {"graph": "exprate", "dpsgraph": "dps", "hpsgraph": "hps", "coingraph": "coinrate",
-               "restgraph": "rest"}
+               "killgraph": "killrate", "restgraph": "rest"}
 # Top-level payload fields a delta sends only when they changed.
 BIG_FIELDS = ("header", "columns", "skills", "slim")
 # Row fields that are dicts: a delta sends their changed keys.
