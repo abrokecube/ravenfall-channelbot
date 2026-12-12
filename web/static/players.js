@@ -121,19 +121,37 @@
         return out;
     }
 
-    // A graph's [t, v] points, sent as a list or packed as {t, s, v} (null for a missing point).
+    // A graph's [t, v] points, sent as a list or packed (web/playerdelta.py's
+    // pack_compact): one segment as {t, s, v}, several as {s, g: [[t, v], ...]},
+    // each value null for a missing point or [value, count] for a run of one value.
     function unpack(x) {
         if (Array.isArray(x)) {
             return x;
         }
-        if (!x || typeof x.t !== "number" || typeof x.s !== "number" || !Array.isArray(x.v)) {
+        if (!x || typeof x.s !== "number") {
             return [];
         }
+        var segments = Array.isArray(x.g) ? x.g : [[x.t, x.v]];
         var out = [];
-        for (var i = 0; i < x.v.length; i++) {
-            if (x.v[i] !== null && x.v[i] !== undefined) {
-                out.push([x.t + i * x.s, x.v[i]]);
+        for (var n = 0; n < segments.length; n++) {
+            var seg = segments[n];
+            if (!Array.isArray(seg) || typeof seg[0] !== "number" || !Array.isArray(seg[1])) {
+                return [];
             }
+            var i = 0;
+            seg[1].forEach(function (v) {
+                if (Array.isArray(v)) {
+                    for (var k = 0; k < v[1]; k++) {
+                        out.push([seg[0] + i * x.s, v[0]]);
+                        i++;
+                    }
+                    return;
+                }
+                if (v !== null && v !== undefined) {
+                    out.push([seg[0] + i * x.s, v]);
+                }
+                i++;
+            });
         }
         return out;
     }
@@ -797,9 +815,20 @@
 
     // Deltas (see web/playerdelta.py): each changed graph comes as
     // [cut, points]: drop ours from `cut` on (all when null) and add these.
+    // Or (compact_change) as the points alone, cut at the first one's time, or
+    // as a time alone: a point there with the value of our point before it.
     function mergeSeries(old, change, minT) {
         var points = old || [];
-        if (change) {
+        var kept;
+        if (typeof change === "number") {
+            kept = points.filter(function (p) { return p[0] < change; });
+            points = kept.length ? kept.concat([[change, kept[kept.length - 1][1]]]) : kept;
+        } else if (change && (!Array.isArray(change) || Array.isArray(change[0]))) {
+            var added = unpack(change);
+            if (added.length) {
+                points = points.filter(function (p) { return p[0] < added[0][0]; }).concat(added);
+            }
+        } else if (change) {
             var cut = change[0];
             points = (cut === null ? [] : points.filter(function (p) { return p[0] < cut; }))
                 .concat(unpack(change[1]));

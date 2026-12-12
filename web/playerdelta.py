@@ -42,7 +42,14 @@ Slim (`SLIM_PROTOCOL`, today's `players.js`):
 
 Protocol 4 (`COMPACT_PROTOCOL`) extends the slim format:
 
-- (nothing yet: it reads the same as protocol 3)
+- Graphs go `pack_compact`ed: lossless segments on the graph's most common
+  gap, `{"t", "s", "v"}` for one and `{"s": step, "g": [[first time, values], ...]}`
+  for several (a point off the grid, or more than `PACK_MAX_GAP` missing in a
+  row, starts a new one), and in the values a run of `PACK_MIN_RUN` or more of
+  one value as `[value, count]`.
+- A changed graph in a delta (`compact_change`) is `[cut, packed]`, or just
+  `packed` when `cut` is its first point's time (or the graph is new), or just
+  a time `t` for one new point at `t` with the value of the point before it.
 
 `pack` sends a graph whose points sit on a regular grid as
 `{"t": first time, "s": step, "v": [values, null for a missing point]}`
@@ -85,6 +92,10 @@ ROW_DICTS = ("cells", "keys", "groups", "group_keys", "filters")
 # The fewest points worth packing, and how sparse a grid may be (slots per point).
 PACK_MIN_POINTS = 3
 PACK_MAX_SPARSITY = 2.0
+# `pack_compact`: the most missing points (nulls) a segment fills in before a
+# gap starts a new one, and the shortest run of one value sent as `[value, count]`.
+PACK_MAX_GAP = 3
+PACK_MIN_RUN = 3
 
 Points = Sequence[Sequence[float]]
 Change = list  # [cut or None, points]
@@ -149,18 +160,64 @@ def series_change(old: Points | None, new: Points | None, since: float = -math.i
     return [cut, [list(p) for p in new if p[0] >= cut]]
 
 
-def apply_change(old: Points | None, change: Change | None, min_t: float = float("-inf")) -> list:
+def apply_change(old: Points | None, change: Any, min_t: float = float("-inf")) -> list:
     """`old` with `change` applied, without points before `min_t` (what `players.js` does).
 
-    The change's points may be `pack`ed.
+    The change may be in any protocol's form (see `compact_change`), its points packed.
     """
-    if change is None:
-        points = [list(p) for p in old or []]
-    else:
+    points = [list(p) for p in old or []]
+    if _is_time(change):
+        kept = [p for p in points if p[0] < change]
+        points = kept + [[change, kept[-1][1]]] if kept else kept
+    elif _is_bare(change):
+        added = unpack(change)
+        if added:
+            points = [p for p in points if p[0] < added[0][0]] + added
+    elif change is not None:
         cut, added = change
-        kept = [] if cut is None else [list(p) for p in old or [] if p[0] < cut]
+        kept = [] if cut is None else [p for p in points if p[0] < cut]
         points = kept + unpack(added)
     return [p for p in points if p[0] >= min_t]
+
+
+def _is_time(x: Any) -> bool:
+    return isinstance(x, (int, float)) and not isinstance(x, bool)
+
+
+def _is_bare(change: Any) -> bool:
+    """Whether a change is protocol 4's packed graph alone (`compact_change`), not `[cut, points]`."""
+    return isinstance(change, dict) or (isinstance(change, list) and bool(change) and isinstance(change[0], list))
+
+
+def _same(a: Any, b: Any) -> bool:
+    """Equal and of one type, so JSON writes both alike (1 and 1.0 aren't)."""
+    return type(a) is type(b) and a == b
+
+
+def compact_change(old: Points | None, change: Change, since: float = -math.inf) -> Any:
+    """`change` (`series_change(old, new, since)`) in protocol 4's form, its points
+    `pack_compact`ed: `[cut, packed]`, or `packed` alone when `cut` is its first
+    point's time or None (a new graph: the viewer has no point from `since` on),
+    or the time `t` alone for one new point at `t` with the value of `old`'s
+    point before it (the viewer has that point: it's from `since` on).
+    """
+    cut, added = change
+    if not added:
+        return [cut, []]
+    if cut is not None and added[0][0] != cut:
+        return [cut, pack_compact(added)]
+    if cut is not None and len(added) == 1:
+        before = [p for p in old or [] if since <= p[0] < cut]
+        if before and _same(before[-1][1], added[0][1]):
+            return added[0][0]
+    return pack_compact(added)
+
+
+def _encoded(old: Points | None, change: Change, since: float, proto: int) -> Any:
+    """`change` as a page on protocol `proto` reads it."""
+    if proto >= COMPACT_PROTOCOL:
+        return compact_change(old, change, since)
+    return [change[0], pack(change[1])]
 
 
 # Packed graphs
@@ -177,11 +234,9 @@ def pack(points: Points | None) -> Any:
     pts = [list(p) for p in points or []]
     if len(pts) < PACK_MIN_POINTS:
         return pts
-    times: list[int] = []
-    for t, _ in pts:
-        if isinstance(t, bool) or not isinstance(t, (int, float)) or not math.isfinite(t) or t != int(t):
-            return pts
-        times.append(int(t))
+    times = _whole_times(pts)
+    if times is None:
+        return pts
     step = 0
     for a, b in zip(times, times[1:]):
         if b <= a:
@@ -196,13 +251,107 @@ def pack(points: Points | None) -> Any:
     return {"t": times[0], "s": step, "v": values}
 
 
+def _whole_times(pts: list) -> list[int] | None:
+    """The points' times as ints, or None when one isn't a whole number of seconds."""
+    times: list[int] = []
+    for t, _ in pts:
+        if isinstance(t, bool) or not isinstance(t, (int, float)) or not math.isfinite(t) or t != int(t):
+            return None
+        times.append(int(t))
+    return times
+
+
+def pack_compact(points: Points | None) -> Any:
+    """`points` in protocol 4's packed form, which unpacks to exactly them.
+
+    The step is the most common gap (the smallest of the most common). Points
+    a step or a few apart go in one segment, missing ones as null (at most
+    `PACK_MAX_GAP` in a row); any other gap, such as a point off the grid,
+    starts a new segment at its own time. A run of `PACK_MIN_RUN` or more of one
+    value goes as `[value, count]`. One segment is `{"t", "s", "v"}` (as `pack`'s),
+    several are `{"s": step, "g": [[first time, values], ...]}`. Too few points,
+    times out of order or not whole seconds, a value that's a list or dict, or
+    segments of mostly one point: a list of `[t, v]` as they are.
+    """
+    pts = [list(p) for p in points or []]
+    if len(pts) < PACK_MIN_POINTS:
+        return pts
+    times = _whole_times(pts)
+    if times is None or any(isinstance(p[1], (list, dict)) for p in pts):
+        return pts
+    gaps: dict[int, int] = {}
+    for a, b in zip(times, times[1:]):
+        if b <= a:
+            return pts
+        gaps[b - a] = gaps.get(b - a, 0) + 1
+    most = max(gaps.values())
+    step = min(g for g, n in gaps.items() if n == most)
+    segments: list[list[Any]] = [[times[0], [pts[0][1]]]]
+    for prev, t, (_, v) in zip(times, times[1:], pts[1:]):
+        missing = (t - prev) // step - 1
+        if (t - prev) % step == 0 and missing <= PACK_MAX_GAP:
+            segments[-1][1].extend([None] * missing + [v])
+        else:
+            segments.append([t, [v]])
+    if 2 * len(segments) > len(pts):
+        return pts
+    for seg in segments:
+        seg[1] = _runs(seg[1])
+    if len(segments) == 1:
+        return {"t": segments[0][0], "s": step, "v": segments[0][1]}
+    return {"s": step, "g": segments}
+
+
+def _runs(values: list) -> list:
+    """`values` with each run of `PACK_MIN_RUN` or more of one (not null) as `[value, count]`."""
+    out: list = []
+    i = 0
+    while i < len(values):
+        j = i + 1
+        while j < len(values) and _same(values[j], values[i]):
+            j += 1
+        if j - i >= PACK_MIN_RUN and values[i] is not None:
+            out.append([values[i], j - i])
+        else:
+            out.extend(values[i:j])
+        i = j
+    return out
+
+
+def _segment(t0: Any, step: Any, values: Any) -> list | None:
+    """The points of one packed segment, or None when it isn't one. A value
+    `[v, n]` is `v` n times (`pack_compact`), a null a missing point."""
+    if not _is_time(t0) or not _is_time(step) or not isinstance(values, list):
+        return None
+    out = []
+    i = 0
+    for v in values:
+        if isinstance(v, list):
+            if len(v) != 2 or not isinstance(v[1], int) or isinstance(v[1], bool):
+                return None
+            for _ in range(max(0, v[1])):
+                out.append([t0 + i * step, v[0]])
+                i += 1
+            continue
+        if v is not None:
+            out.append([t0 + i * step, v])
+        i += 1
+    return out
+
+
 def unpack(packed: Any) -> list:
-    """The `[t, v]` points of a graph sent either way (see `pack`)."""
+    """The `[t, v]` points of a graph sent any way (see `pack` and `pack_compact`)."""
     if isinstance(packed, dict):
-        t0, step, values = packed.get("t"), packed.get("s"), packed.get("v")
-        if not isinstance(t0, (int, float)) or not isinstance(step, (int, float)) or not isinstance(values, list):
+        segments = packed.get("g") if "g" in packed else [[packed.get("t"), packed.get("v")]]
+        if not isinstance(segments, list):
             return []
-        return [[t0 + i * step, v] for i, v in enumerate(values) if v is not None]
+        out = []
+        for seg in segments:
+            points = _segment(seg[0], packed.get("s"), seg[1]) if isinstance(seg, list) and len(seg) == 2 else None
+            if points is None:
+                return []
+            out.extend(points)
+        return out
     return [list(p) for p in packed or []]
 
 
@@ -221,8 +370,9 @@ def _trimmed(series: Any) -> dict[str, list]:
     return out
 
 
-def _packed(series: dict[str, list]) -> dict[str, Any]:
-    return {kind: pack(points) for kind, points in series.items()}
+def _packed(series: dict[str, list], proto: int) -> dict[str, Any]:
+    packer = pack_compact if proto >= COMPACT_PROTOCOL else pack
+    return {kind: packer(points) for kind, points in series.items()}
 
 
 def _town(payload: Any) -> dict[str, list]:
@@ -230,14 +380,14 @@ def _town(payload: Any) -> dict[str, list]:
     return {k: v for k, v in town.items() if v} if isinstance(town, dict) else {}
 
 
-def _town_changes(old: Any, new: Any, since: float) -> dict[str, Change]:
-    """Each changed town graph from payload or history `old` to `new`, packed."""
+def _town_changes(old: Any, new: Any, since: float, proto: int) -> dict[str, Any]:
+    """Each changed town graph from payload or history `old` to `new`, as protocol `proto` sends it."""
     had, has = _town(old), _town(new)
     changes = {}
     for name in [*has, *(n for n in had if n not in has)]:
         change = series_change(had.get(name), has.get(name), since)
         if change is not None:
-            changes[name] = [change[0], pack(change[1])]
+            changes[name] = _encoded(had.get(name), change, since, proto)
     return changes
 
 
@@ -245,14 +395,14 @@ def _without_town(payload: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in payload.items() if k != "town_graphs"}
 
 
-def _changes(old: Any, new: Any, since: float) -> dict[str, Change]:
-    """Each changed graph of a row (both sides `_trimmed` first), packed."""
+def _changes(old: Any, new: Any, since: float, proto: int) -> dict[str, Any]:
+    """Each changed graph of a row (both sides `_trimmed` first), as protocol `proto` sends it."""
     had, has = _trimmed(old), _trimmed(new)
     changes = {}
     for kind in KINDS:
         change = series_change(had.get(kind), has.get(kind), since)
         if change is not None:
-            changes[kind] = [change[0], pack(change[1])]
+            changes[kind] = _encoded(had.get(kind), change, since, proto)
     return changes
 
 
@@ -329,9 +479,9 @@ def ws_snapshot(payload: Any, proto: int = SLIM_PROTOCOL) -> Any:
     if slim is None:
         return payload
     for row in slim["rows"]:
-        row["series"] = _packed(row["series"])
+        row["series"] = _packed(row["series"], proto)
     if "town_graphs" in slim:
-        slim["town_graphs"] = _packed(_town(slim))
+        slim["town_graphs"] = _packed(_town(slim), proto)
     return slim
 
 
@@ -387,7 +537,7 @@ def payload_delta(old: Any, new: Any, proto: int = SLIM_PROTOCOL) -> dict[str, A
             patch = _row_patch(prev, row)
             if patch is None:
                 return None
-        changes = _changes(prev.get("series") if prev else None, row.get("series"), since)
+        changes = _changes(prev.get("series") if prev else None, row.get("series"), since, proto)
         if changes:
             patch["series_delta"] = changes
         if patch or prev is None:
@@ -396,7 +546,7 @@ def payload_delta(old: Any, new: Any, proto: int = SLIM_PROTOCOL) -> dict[str, A
         k: v for k, v in after.items()
         if k not in ("rows", "town_graphs") and not (k in BIG_FIELDS and k in before and before[k] == v)
     }
-    town = _town_changes(old, new, since)
+    town = _town_changes(old, new, since, proto)
     if town:
         out["town_graphs_delta"] = town
     out["same"] = [k for k in BIG_FIELDS if k in after and k in before and before[k] == after[k]]
@@ -415,10 +565,10 @@ def ws_history(history: Any, proto: int = SLIM_PROTOCOL) -> Any:
     version 2 goes as it is."""
     if not _versioned(history) or not isinstance(history.get("rows"), dict):
         return history
-    rows = {name: _packed(_trimmed(series)) for name, series in history["rows"].items()}
+    rows = {name: _packed(_trimmed(series), proto) for name, series in history["rows"].items()}
     out = {**history, "rows": rows}
     if "town_graphs" in out:
-        out["town_graphs"] = _packed(_town(history))
+        out["town_graphs"] = _packed(_town(history), proto)
     return out
 
 
@@ -440,12 +590,12 @@ def history_delta(old: Any, new: Any, proto: int = SLIM_PROTOCOL) -> dict[str, A
     old_rows, new_rows = old["rows"], new["rows"]
     rows: dict[str, dict[str, Change]] = {}
     for name, series in new_rows.items():
-        changes = _changes(old_rows.get(name), series, since)
+        changes = _changes(old_rows.get(name), series, since, proto)
         if changes:
             rows[name] = changes
     gone = [name for name in old_rows if name not in new_rows]
     out = {**_without_town(new), "rows": rows, "gone": gone}
-    town = _town_changes(old, new, since)
+    town = _town_changes(old, new, since, proto)
     if town:
         out["town_graphs_delta"] = town
     return out

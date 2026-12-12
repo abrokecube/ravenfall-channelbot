@@ -6,17 +6,22 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import math
 import random
 import unittest
 from datetime import datetime, timedelta, timezone
 
 from web.playerdelta import (
+    COMPACT_PROTOCOL,
     LATEST_PROTOCOL,
+    SLIM_PROTOCOL,
     apply_change,
+    compact_change,
     history_delta,
     legacy_history_delta,
     legacy_payload_delta,
     pack,
+    pack_compact,
     payload_delta,
     series_change,
     unpack,
@@ -121,6 +126,178 @@ class Packing(unittest.TestCase):
     def test_unpack_takes_nonsense_as_nothing(self):
         self.assertEqual(unpack({"t": "x", "s": 1, "v": [1]}), [])
         self.assertEqual(unpack(None), [])
+
+
+class CompactGraphs(unittest.TestCase):
+    """Protocol 4's graphs: `pack_compact` and `compact_change`."""
+    T = 1_800_000_000
+
+    def test_a_point_off_the_grid_starts_a_segment(self):
+        T = self.T
+        # A whole fetch 10 s off the grid, then the refreshes on it (what the bot sent).
+        points = pts((T + 10, 1), (T + 30, 2), (T + 50, 3), (T + 60, 4), (T + 80, 5), (T + 140, 6))
+        packed = pack_compact(points)
+        self.assertEqual(packed, {"s": 20, "g": [[T + 10, [1, 2, 3]], [T + 60, [4, 5, None, None, 6]]]})
+        self.assertEqual(unpack(packed), points)
+        self.assertEqual(unpack(pack(points)), points)
+        self.assertIsInstance(pack(points), list, "protocol 3 can't pack it")
+
+    def test_one_segment_is_the_old_form(self):
+        T = self.T
+        points = pts((T, 1), (T + 24, 2), (T + 72, 4))
+        self.assertEqual(pack_compact(points), {"t": T, "s": 24, "v": [1, 2, None, 4]})
+
+    def test_runs_of_one_value(self):
+        T = self.T
+        points = [[T + 20 * k, v] for k, v in enumerate([7, 7, 7, 7, 3, 3, 1.0, 1.0, 1.0, 1, 1, 1])]
+        packed = pack_compact(points)
+        self.assertEqual(packed, {"t": T, "s": 20, "v": [[7, 4], 3, 3, [1.0, 3], [1, 3]]},
+                         "1.0 and 1 aren't one run: JSON writes them apart")
+        self.assertEqual(unpack(packed), points)
+        self.assertEqual(json.loads(json.dumps(unpack(json.loads(json.dumps(packed))))), points)
+
+    def test_long_gaps_split_short_ones_are_nulls(self):
+        T = self.T
+        points = pts((T, 1), (T + 20, 2), (T + 100, 3), (T + 120, 4), (T + 140, 5), (T + 300, 6), (T + 320, 7))
+        self.assertEqual(pack_compact(points), {"s": 20, "g": [[T, [1, 2, None, None, None, 3, 4, 5]],
+                                                                [T + 300, [6, 7]]]})
+
+    def test_lists_stay_lists(self):
+        T = self.T
+        for points in ([], pts((T, 1), (T + 20, 2)), pts((T, 1), (T + 0.5, 2), (T + 1, 3)),
+                       pts((T, 1), (T + 40, 2), (T + 20, 3)), pts((T, 1), (T, 2), (T + 1, 3)),
+                       pts((T, [1]), (T + 20, 2), (T + 40, 3)), pts((T, 1), (T + 7, 2), (T + 30, 3), (T + 41, 4))):
+            self.assertEqual(pack_compact(points), points)
+        self.assertEqual(pack_compact(None), [])
+
+    def test_round_trips(self):
+        rng = random.Random(13)
+        for _ in range(500):
+            t = self.T
+            points = []
+            for _ in range(rng.randrange(0, 40)):
+                t += rng.choice([20, 20, 20, 40, 60, 100, 10, 7])
+                points.append([t, rng.choice([0, 0, 0, 1, 1.5, 300, 300])])
+            packed = json.loads(json.dumps(pack_compact(points)))
+            self.assertEqual(unpack(packed), points)
+
+    def test_a_history_with_one_odd_point_still_packs(self):
+        # The bot's hour-long histories had one point 6 s off their 24 s grid,
+        # which left every graph unpacked in protocol 3.
+        T = self.T
+        points = [[T + 24 * k, 1000 + k % 7] for k in range(149)] + [[T + 24 * 148 + 6, 5]]
+        self.assertIsInstance(pack(points), list)
+        packed = pack_compact(points)
+        self.assertLess(len(json.dumps(packed)), len(json.dumps(points)) / 2)
+        self.assertEqual(unpack(packed), points)
+
+    def test_change_forms(self):
+        T = self.T
+        old = pts((T, 1), (T + 20, 2), (T + 40, 2))
+        cases = [
+            (pts((T, 1), (T + 20, 2), (T + 40, 2), (T + 60, 3)), [[T + 60, 3]]),
+            (pts((T, 1), (T + 20, 2), (T + 40, 2), (T + 60, 2)), T + 60),
+            (pts((T, 1), (T + 20, 2), (T + 40, 2), (T + 60, 2.0)), [[T + 60, 2.0]]),
+            (pts((T, 1), (T + 20, 2), (T + 40, 5), (T + 60, 5), (T + 80, 5)), {"t": T + 40, "s": 20, "v": [[5, 3]]}),
+            (pts((T, 1), (T + 40, 2)), [T + 20, [[T + 40, 2]]]),
+            (pts((T, 1), (T + 20, 2)), [T + 40, []]),
+            ([], [None, []]),
+        ]
+        for new, want in cases:
+            change = compact_change(old, series_change(old, new), -math.inf)
+            self.assertEqual(change, want, new)
+            self.assertEqual(apply_change(old, json.loads(json.dumps(change))), new)
+        new = pts((T + 60, 1), (T + 80, 1))
+        self.assertEqual(compact_change([], series_change([], new)), [[T + 60, 1], [T + 80, 1]], "a new graph")
+        self.assertEqual(compact_change(None, [None, pts((T + 60, 1))]), [[T + 60, 1]])
+
+    def test_extend_needs_a_point_the_viewer_has(self):
+        T = self.T
+        old = pts((T, 2), (T + 20, 2))
+        new = pts((T + 20, 2), (T + 40, 2))
+        # The viewer drops T (before `since`) but keeps T + 20, which the extension copies.
+        self.assertEqual(compact_change(old, series_change(old, new, T + 10), T + 10), T + 40)
+        self.assertEqual(apply_change(old, T + 40, T + 10), new)
+        # With nothing before the new point from `since` on, it goes as points.
+        self.assertEqual(compact_change(old, [T + 40, pts((T + 40, 2))], T + 30), [[T + 40, 2]])
+        self.assertEqual(apply_change([], T + 40), [], "no point to extend: nothing")
+
+    def protocols(self, fn, *args):
+        return fn(*args, proto=SLIM_PROTOCOL), fn(*args, proto=COMPACT_PROTOCOL)
+
+    def test_only_protocol_4_reads_it(self):
+        T = T0
+        exp = [[T + 20 * k, 5] for k in range(10)]
+        old = payload([row("amy", exp=exp, state=exp)])
+        new = payload([row("amy", exp=exp + [[T + 200, 5]], state=exp + [[T + 200, 6]])])
+        slim, compact = self.protocols(ws_snapshot, new)
+        self.assertEqual(slim["rows"][0]["series"]["exp"], {"t": T, "s": 20, "v": [5] * 11})
+        self.assertEqual(compact["rows"][0]["series"]["exp"], {"t": T, "s": 20, "v": [[5, 11]]})
+        slim, compact = self.protocols(payload_delta, old, new)
+        self.assertEqual(slim["rows"]["amy"]["series_delta"],
+                         {"exp": [T + 200, [[T + 200, 5]]], "state": [T + 200, [[T + 200, 6]]]})
+        self.assertEqual(compact["rows"]["amy"]["series_delta"], {"exp": T + 200, "state": [[T + 200, 6]]})
+        self.assertEqual(ws_snapshot(new), ws_snapshot(new, SLIM_PROTOCOL), "protocol 3 by default")
+
+    def test_town_graphs_and_histories(self):
+        T = T0
+        hist = {"v": 2, "range": 3600, "step": 24, "at": AT}
+        old = {**hist, "rows": {"amy": {"level": [[T + 24 * k, 9] for k in range(5)]}},
+               "town_graphs": {"events": [[T + 24 * k, 0] for k in range(5)]}}
+        new = {**hist, "rows": {"amy": {"level": [[T + 24 * k, 9] for k in range(6)]}},
+               "town_graphs": {"events": [[T + 24 * k, 0] for k in range(5)] + [[T + 120, 2]]}}
+        compact = ws_history(new, COMPACT_PROTOCOL)
+        self.assertEqual(compact["rows"]["amy"]["level"], {"t": T, "s": 24, "v": [[9, 6]]})
+        self.assertEqual(compact["town_graphs"]["events"], {"t": T, "s": 24, "v": [[0, 5], 2]})
+        d = history_delta(old, new, COMPACT_PROTOCOL)
+        self.assertEqual(d["rows"], {"amy": {"level": T + 120}})
+        self.assertEqual(d["town_graphs_delta"], {"events": [[T + 120, 2]]})
+        self.assertEqual(history_delta(old, new, SLIM_PROTOCOL)["rows"], {"amy": {"level": [T + 120, [[T + 120, 9]]]}})
+
+    def test_applying_protocol_4_deltas_gives_the_new_payload(self):
+        rng = random.Random(21)
+        names = ["amy", "bob", "cat", "dan"]
+
+        def random_payload(at_s):
+            rows = []
+            for name in names:
+                if rng.random() < 0.2:
+                    continue
+                r = row(name)
+                start = at_s - 600 - rng.choice([0, 10, 20])  # Sometimes off the grid
+                r["series"] = {
+                    "exp": [[t, rng.choice([1, 1, 1, 2])] for t in range(start, at_s, 20) if rng.random() > 0.1],
+                    "dps": [[t, rng.choice([0, 0, 5])] for t in range(start - start % 20, at_s, 20)],
+                    "hps": [],
+                }
+                rows.append(r)
+            return payload(rows, at=datetime.fromtimestamp(at_s, timezone.utc).isoformat())
+
+        at_s = 1_800_000_000
+        old = random_payload(at_s)
+        wire = unpacked(ws_snapshot(old, COMPACT_PROTOCOL))
+        for _ in range(200):
+            at_s += rng.choice([10, 20])
+            new = random_payload(at_s) if rng.random() < 0.3 else self.step(old, at_s, rng)
+            d = json.loads(json.dumps(payload_delta(old, new, COMPACT_PROTOCOL)))
+            wire = apply_delta(wire, d, at_s - 630)
+            self.assertEqual(restore(wire), restore(unpacked(ws_snapshot(new, COMPACT_PROTOCOL))))
+            self.assertEqual(restore(wire), restore(unpacked(ws_snapshot(new))), "the same graphs as protocol 3")
+            old = new
+
+    @staticmethod
+    def step(old, at_s, rng):
+        """`old` a step later: each graph gets a point, mostly its last value again."""
+        new = copy.deepcopy(old)
+        new["at"] = datetime.fromtimestamp(at_s, timezone.utc).isoformat()
+        for r in new["rows"]:
+            for kind, points in r["series"].items():
+                if points:
+                    last = points[-1][1]
+                    points.append([at_s - at_s % 20, last if rng.random() < 0.8 else last + 1])
+                    # As the bot sends it: one point a time, none before the window.
+                    r["series"][kind] = [p for p in dict((p[0], p) for p in points).values() if p[0] >= at_s - 630]
+        return new
 
 
 AT = "2027-01-15T08:00:00.123456+00:00"  # 1800000000.123456
