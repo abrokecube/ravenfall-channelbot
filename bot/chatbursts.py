@@ -17,6 +17,11 @@ as that many have arrived, and otherwise after `DROP_QUIET_WITH_HEADER` seconds
 of quiet. Drops without the line (tower chests, hero waves) wait for
 `DROP_QUIET_SECONDS` of quiet. A new victory line always starts a new burst.
 
+Treasure (`treasure_dig_item`, one message per player, after the pirates are
+held or a treasure map is dug up) also waits for `DROP_QUIET_SECONDS` of quiet,
+since the pirates' victory line comes about half a second before the items.
+That line starts a new burst the same way.
+
 Messages with their own group are in `GROUP_OF_KEY`. Any other announcement
 (a message to no player) that comes 3 times within `REPEAT_WINDOW` seconds is
 held from the 3rd on, and those are combined the same way.
@@ -57,8 +62,8 @@ NAME_ARGS = frozenset((
     "hero", "winner", "captainName", "helper", "helpers", "top",
 ))
 
-EGGS, ACHIEVEMENTS, PETS, TITLES, ARRIVALS, DROPS = (
-    "eggs", "achievements", "pets", "titles", "arrivals", "drops")
+EGGS, ACHIEVEMENTS, PETS, TITLES, ARRIVALS, DROPS, TREASURE = (
+    "eggs", "achievements", "pets", "titles", "arrivals", "drops", "treasure")
 
 GROUP_OF_KEY: Dict[str, str] = {
     "pet_streak_egg": EGGS,
@@ -76,9 +81,14 @@ GROUP_OF_KEY: Dict[str, str] = {
     "item_drop_you_found": DROPS,
     "dungeon_finished_with_treasure": DROPS,
     "raid_finished_with_treasure": DROPS,
+    "treasure_dig_item": TREASURE,
+    "pirates_held": TREASURE,
 }
 
 DROP_HEADER_KEYS = frozenset(("dungeon_finished_with_treasure", "raid_finished_with_treasure"))
+TREASURE_HEADER_KEYS = frozenset(("pirates_held",))
+# A header starts a new burst of its group.
+HEADER_KEYS = {DROPS: DROP_HEADER_KEYS, TREASURE: TREASURE_HEADER_KEYS}
 REPEAT_PREFIX = "repeat:"
 
 _FOUND_BY = re.compile(r"(.+?) was found by (.+?)\.(?=\s|$)")
@@ -300,16 +310,35 @@ def parse_drops(entries: List[BurstEntry]) -> Dict[str, List[str]]:
 
 def format_drops(entries: List[BurstEntry]) -> Combined:
     header = next((e.text for e in entries if e.key in DROP_HEADER_KEYS), "")
-    drops = parse_drops(entries)
+    return _format_found(header, parse_drops(entries), "Item drops")
+
+
+def format_treasure(entries: List[BurstEntry]) -> Combined:
+    """The pirates' victory line, or none, with everyone's treasure in one line."""
+    header = next((e.text for e in entries if e.key in TREASURE_HEADER_KEYS), "")
+    finds: Dict[str, List[str]] = {}
+    for e in entries:
+        if e.key == "treasure_dig_item":
+            finds.setdefault(_arg(e, "item"), []).append(_arg(e, "player"))
+    return _format_found(header, finds, "Treasure",
+                         lead=lambda players: f"Treasure for {_plural(players, 'player', 'players')}!")
+
+
+def _format_found(header: str, drops: Dict[str, List[str]], title: str,
+                  lead: Optional[Callable[[int], str]] = None) -> Combined:
+    """Items found by players (item -> players), after the event's own line if there is one."""
     if not drops:
-        return Combined(line=header, summary=header, paste_title="Item drops", paste=header)
+        return Combined(line=header, summary=header, paste_title=title, paste=header)
     found = ", ".join(f"{item} ({join_names(players)})" for item, players in drops.items())
     by_player: Dict[str, List[str]] = defaultdict(list)
     for item, players in drops.items():
         for p in players:
             by_player[p].append(item)
     items = sum(len(p) for p in drops.values())
-    lead = header or f"Item drops for {_plural(len(by_player), 'player', 'players')}!"
+    if header or lead is None:
+        lead = header or f"Item drops for {_plural(len(by_player), 'player', 'players')}!"
+    else:
+        lead = lead(len(by_player))
     if items == 1 and len(by_player) == 1:
         drop_summary = "1 item dropped."
     else:
@@ -324,7 +353,7 @@ def format_drops(entries: List[BurstEntry]) -> Combined:
     return Combined(
         line=f"{lead} Found: {found}.",
         summary=f"{lead} Full list:",
-        paste_title="Item drops",
+        paste_title=title,
         paste="\n".join(paste),
     )
 
@@ -357,10 +386,11 @@ FORMATTERS: Dict[str, Callable[[List[BurstEntry]], Combined]] = {
     TITLES: format_titles,
     ARRIVALS: format_arrivals,
     DROPS: format_drops,
+    TREASURE: format_treasure,
 }
 
 # Groups whose lone message goes out as it is, instead of through the formatter.
-PASSTHROUGH_ALONE = frozenset((EGGS, ACHIEVEMENTS, PETS, TITLES))
+PASSTHROUGH_ALONE = frozenset((EGGS, ACHIEVEMENTS, PETS, TITLES, TREASURE))
 
 
 class ChatBursts:
@@ -417,8 +447,8 @@ class ChatBursts:
     def add(self, group: str, entry: BurstEntry):
         now = self.clock()
         burst = self.bursts.get(group)
-        if burst is not None and group == DROPS and entry.key in DROP_HEADER_KEYS:
-            # another dungeon or raid: what is held belongs to the one before
+        if burst is not None and entry.key in HEADER_KEYS.get(group, ()):
+            # another dungeon, raid or pirate raid: what is held belongs to the one before
             del self.bursts[group]
             burst.ready.set()
             burst = None
@@ -437,6 +467,8 @@ class ChatBursts:
 
     def _timing(self, group: str, burst: _Burst) -> tuple[float, float]:
         """How long a burst waits after its last message, and at most after its first."""
+        if group == TREASURE:
+            return self.drop_quiet, self.drop_max_hold
         if group != DROPS:
             return self.quiet, self.max_hold
         if burst.expected is not None:

@@ -17,6 +17,8 @@ SECRET = "Secret achievement: {achievement}! New title: {title}. Wear it with pr
 ARRIVED = "You have arrived at your destination, {islandName}!"
 RAID_WON = "Victorious!! The raid boss was slain and yielded {itemCount} item treasures!"
 DIG = "{player} found {thing}! ({progress}/{amount})"
+PIRATES_HELD = "The pirates are beaten back from the banana island! {kills} pirates fell. The defenders share the pirates' chest."
+TREASURE_ITEM = "{player} found a {item} in the pirates' treasure!"
 
 TRANSCRIPT = [
     ("knoxdiver", "Penguin Egg"), ("shinedcube", "Goose Egg"), ("lcddem", "Wolf Pup Egg"),
@@ -275,6 +277,44 @@ class Bursts(AsyncTestCase):
         await asyncio.sleep(0.2)
         self.assertEqual(self.sent, [
             f"Item drops for 2 players! Found: Ruby ({unping('cccccc')}), Rune Sword ({unping('aaaaaa')})."
+        ])
+
+    async def test_pirate_treasure_joins_the_victory_line(self):
+        town = self.make_town()
+        outs = await self.feed(town, system(PIRATES_HELD, "69"))
+        await asyncio.sleep(0.02)  # the items come about half a second after the line
+        outs += await self.feed(town, *[system(TREASURE_ITEM, p, item) for p, item in (
+            ("aaaaaa", "Bananarang"), ("bbbbbb", "Golden Banana"), ("cccccc", "Bananarang"),
+            ("dddddd", "Golden Banana"), ("eeeeee", "Monkey Pet"))])
+        self.assertTrue(all(o == {"block": True} for o in outs))
+        await asyncio.sleep(0.2)
+        self.assertEqual(self.sent, [
+            "The pirates are beaten back from the banana island! 69 pirates fell. The defenders share the "
+            f"pirates' chest. Found: Bananarang ({unping('aaaaaa')} and {unping('cccccc')}), Golden Banana "
+            f"({unping('bbbbbb')} and {unping('dddddd')}), Monkey Pet ({unping('eeeeee')})."
+        ])
+
+    async def test_a_lone_treasure_goes_out_as_it_is(self):
+        town = self.make_town()
+        await self.feed(town, system(TREASURE_ITEM, "aaaaaa", "Bananarang"))
+        await asyncio.sleep(0.2)
+        self.assertEqual(self.sent, [f"{unping('aaaaaa')} found a Bananarang in the pirates' treasure!"])
+
+    async def test_pirates_held_with_no_treasure_is_sent_alone(self):
+        town = self.make_town()
+        await self.feed(town, system(PIRATES_HELD, "12"))
+        await asyncio.sleep(0.2)
+        self.assertEqual(self.sent, [
+            "The pirates are beaten back from the banana island! 12 pirates fell. The defenders share the pirates' chest."
+        ])
+
+    async def test_dug_treasure_without_a_victory_line(self):
+        town = self.make_town()
+        await self.feed(town, system(TREASURE_ITEM, "aaaaaa", "Bananarang"),
+                        system(TREASURE_ITEM, "bbbbbb", "Golden Banana"))
+        await town.chat_bursts.flush()
+        self.assertEqual(self.sent, [
+            f"Treasure for 2 players! Found: Bananarang ({unping('aaaaaa')}), Golden Banana ({unping('bbbbbb')})."
         ])
 
     async def test_cancel_drops_what_is_held(self):
