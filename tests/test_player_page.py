@@ -294,7 +294,8 @@ class PayloadTest(unittest.TestCase):
 
     def test_skill_levels(self):
         rows = _rows()
-        rows[0]["stats"]["mining"] = {"level": 80, "currentvalue": 80, "maxlevel": 95, "experience": 10.4}
+        needed = playerlist.ravenpy.experience_for_level(81)
+        rows[0]["stats"]["mining"] = {"level": 80, "currentvalue": 80, "maxlevel": 95, "experience": needed * 0.4719}
         payload = _payload(rows)
         # The page makes the skill columns, cells and keys from the levels.
         self.assertEqual(payload["skills"], [s.name for s in playerlist.SKILL_COLUMNS])
@@ -302,7 +303,8 @@ class PayloadTest(unittest.TestCase):
         self.assertNotIn("mining", [c["id"] for c in payload["columns"]])
         zed = {r["name"]: r for r in payload["rows"]}["zed"]
         self.assertNotIn("mining", zed["cells"])
-        self.assertEqual(zed["skills"][payload["skills"].index("Mining")], [80, 95, 10])
+        self.assertEqual(zed["skills"][payload["skills"].index("Mining")], [80, 95, 472],
+                         "progress in the tenths of a percent the training cell shows (47.2%)")
         self.assertEqual(zed["skills"][payload["skills"].index("Attack")], [50, 50, 0])
 
     def test_parse_history_key(self):

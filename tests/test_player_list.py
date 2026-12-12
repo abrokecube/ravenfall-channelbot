@@ -1,7 +1,7 @@
 """Run with: python -m unittest tests.test_player_list"""
 
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from bot import playerlist
 from bot.commands.converters import ChoiceList
@@ -314,6 +314,98 @@ class TownGraphsTest(unittest.TestCase):
         history = playerlist.build_history_payload(chars, {}, {}, {}, range_s=3600, step=24, town_series=town,
                                                    now=now)
         self.assertEqual(history["town_graphs"], {"players": [[1_800_000_000, 3.0]]})
+
+
+class PageRowsTest(unittest.TestCase):
+    """The live page's rows change only when what they show does: sort keys as
+    their cells show them, skill progress in the training cell's tenths of a percent."""
+
+    def _page(self, rows, exp=None, now=NOW):
+        return {r["name"]: r for r in playerlist.build_player_payload(
+            "town1", [Character(r) for r in rows], exp or {}, multiplier=MULT, village=VILLAGE,
+            event_text="", now=now)["rows"]}
+
+    def test_permille_is_the_percent_shown(self):
+        import random
+        rng = random.Random(3)
+        values = [0, 1, 0.0005, 0.00049999, 0.0015, 0.0025, 0.9995, 0.99949, 0.47195, 0.4719701660411616,
+                  1.0049, 1.2345, 259064999 / playerlist.ravenpy.experience_for_level(1000)]
+        values += [rng.random() for _ in range(20000)] + [rng.randrange(100000) / 100000 for _ in range(5000)]
+        for x in values:
+            self.assertEqual(playerlist.permille_text(playerlist.permille(x)), f"{x:.1%}", x)
+        self.assertEqual(playerlist.permille(0.4719701660411616), 472)
+        self.assertEqual(playerlist.permille_text(-5), "-0.5%")
+
+    def test_shown_seconds_is_the_text(self):
+        from utils.format_time import TimeSize, format_seconds
+        last = -1
+        for s in [*range(0, 4000, 7), *range(80000, 100000, 61), 365 * 86400 + 5, 0.4, 59.9, 3600.5]:
+            shown = playerlist.shown_seconds(s)
+            self.assertEqual(format_seconds(shown, TimeSize.SMALL, 2), format_seconds(s, TimeSize.SMALL, 2), s)
+            self.assertLessEqual(shown, s)
+            self.assertGreaterEqual(shown, last if s >= last else 0)
+            last = shown
+        self.assertEqual(playerlist.shown_seconds(90061), 90000, "1d1h")
+        self.assertEqual(playerlist.shown_seconds(3725.9), 3720, "1h2m")
+        self.assertEqual(playerlist.shown_seconds(-5), 0)
+
+    def test_keys_follow_the_cells(self):
+        rows = [
+            _v0983_row(name="bea", id="1", commandidletime=11110.0, restedtime=7370.0,
+                       combat={"dps": 144.6, "hps": 0.0, "totaldamage": 0, "kills": 0}),
+            _v0983_row(name="amy", id="2", commandidletime=11150.0, restedtime=7330.0,
+                       combat={"dps": 145.2, "hps": 0.0, "totaldamage": 0, "kills": 0}),
+            _v0983_row(name="cat", id="3", commandidletime=0.0),
+        ]
+        exp = {"1": [[0, 1000.4 / 3600]], "2": [[0, 999.6 / 3600]]}
+        page = self._page(rows, exp)
+        bea, amy, cat = page["bea"], page["amy"], page["cat"]
+        for col in ("exprate", "graph", "dps", "dpsgraph", "idle", "rest", "restgraph"):
+            self.assertEqual(bea["cells"].get(col), amy["cells"].get(col), col)
+            self.assertEqual(bea["keys"][col][:-1], amy["keys"][col][:-1], f"{col}: same cell, same key")
+        self.assertEqual(amy["cells"]["exprate"], "1,000 exp/h")
+        self.assertEqual(amy["keys"]["exprate"], [-1000, "amy"])
+        self.assertEqual(amy["keys"]["dps"], [-145, "amy"])
+        self.assertEqual(amy["cells"]["idle"], "3h5m")
+        self.assertEqual(amy["keys"]["idle"], [-11100, "amy"])
+        self.assertEqual(cat["keys"]["idle"], [0, "cat"], "no command: after everyone")
+        self.assertEqual(amy["cells"]["rest"], "2h2m-")
+        self.assertEqual(amy["keys"]["rest"], [-7320, "amy"])
+
+    def test_keys_stay_while_the_cells_do(self):
+        def page(idle, exp, now):
+            row = _v0983_row(name="amy", id="1", commandidletime=idle, training="Mining", taskargument="mining",
+                             island="Kyo")
+            row["stats"]["mining"].update(level=80, currentvalue=80, maxlevel=80, experience=exp)
+            return self._page([row], {"1": [[0, 9000.0]]}, now)["amy"]
+
+        needed = playerlist.ravenpy.experience_for_level(81)
+        a = page(200000.0, needed * 0.47210, NOW)
+        b = page(200010.4, needed * 0.47240, NOW + timedelta(seconds=10.4))
+        self.assertEqual(a["keys"], b["keys"], "idle, level %, time to level: the same as shown")
+        self.assertEqual(a["skills"], b["skills"])
+        self.assertEqual(a["cells"]["training"], "Mining 80 (47.2%)")
+        self.assertEqual(a["skills"][playerlist.SKILL_COLUMNS.index(playerlist.Skills.Mining)], [80, 80, 472])
+        c = page(200000.0, needed * 0.47260, NOW)
+        self.assertEqual(c["skills"][playerlist.SKILL_COLUMNS.index(playerlist.Skills.Mining)], [80, 80, 473])
+        self.assertEqual(c["cells"]["training"], "Mining 80 (47.3%)")
+
+    def test_training_indexes(self):
+        index = {s.name: i for i, s in enumerate(playerlist.SKILL_COLUMNS)}
+        cases = [
+            (dict(training="Mining", taskargument="mining"), ["Mining"]),
+            (dict(training="Fighting", taskargument="attack"), ["Attack", "Health"]),
+            (dict(training="Fighting", taskargument="all"), ["Health", "Attack", "Defense", "Strength"]),
+            (dict(training="Fighting", taskargument="ranged", inraid=True), ["Ranged", "Health", "Slayer"]),
+            (dict(), []),
+        ]
+        for over, skills in cases:
+            c = Character(_v0983_row(**over))
+            self.assertEqual(playerlist.training_indexes(c), [index[s] for s in skills], over)
+            self.assertEqual([s.skill.name for s in c.training_stats], skills)
+        page = self._page([_v0983_row(name="amy", training="Mining", taskargument="mining")])
+        self.assertEqual(page["amy"]["train"], [index["Mining"]])
+
 
 if __name__ == "__main__":
     unittest.main()

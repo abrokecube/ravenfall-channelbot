@@ -56,10 +56,35 @@
     } catch (e) {
         init = {};
     }
+    // Tenths of a percent as text, `47.2%` (web/playerdelta.py's permille_text).
+    function permilleText(p) {
+        var a = Math.abs(p);
+        return (p < 0 ? "-" : "") + Math.floor(a / 10) + "." + (a % 10) + "%";
+    }
+
+    // The training cell from a row's `skills` and `train` (the indexes of the
+    // skills it trains), like `Ranged 169 [+13] (99.4%), Health 821 (89.6%)`:
+    // web/playerdelta.py's training_cell, which leaves the bot's cell out only
+    // when this makes the same text. null when it can't.
+    function trainingCell(names, levels, train) {
+        var parts = [];
+        for (var j = 0; j < train.length; j++) {
+            var i = train[j];
+            var s = levels[i];
+            if (typeof i !== "number" || i < 0 || i >= names.length || !Array.isArray(s)) {
+                return null;
+            }
+            parts.push(names[i] + " " + s[0] + (s[1] > s[0] ? " [+" + (s[1] - s[0]) + "]" : "")
+                + " (" + permilleText(s[2]) + ")");
+        }
+        return parts.join(", ");
+    }
+
     // The skill columns: the bot sends only each row's levels (`skills`, in
     // the order of the payload's `skills`, each [level, level with bonus,
-    // experience into the level]), and these make the columns, before NOTES,
-    // and their cells and sort keys (highest first, then by experience).
+    // progress into the level in tenths of a percent]), and these make the
+    // columns, before NOTES, and their cells and sort keys (highest first, then
+    // by progress), and the training cell when it was left out.
     function withSkills(p) {
         var names = p && Array.isArray(p.skills) ? p.skills : [];
         if (!names.length || p.skillsDone) {
@@ -86,6 +111,12 @@
             var levels = Array.isArray(row.skills) ? row.skills : [];
             row.cells = row.cells || {};
             row.keys = row.keys || {};
+            if (Array.isArray(row.train) && row.cells.training === undefined) {
+                var training = trainingCell(names, levels, row.train);
+                if (training !== null) {
+                    row.cells.training = training;
+                }
+            }
             names.forEach(function (name, i) {
                 var s = levels[i];
                 if (!Array.isArray(s)) {
@@ -166,9 +197,22 @@
         return out;
     }
 
+    // A cell's number, for the sort keys `slim.num` names: `1,234`, `1.5` or
+    // `8,808,108 exp/h`, 0 for an empty cell, null for other text
+    // (web/playerdelta.py's NUM_CELL and cell_number).
+    var NUM_CELL = /^(-?(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+))(\.[0-9]+)?(?: [A-Za-z\/]+)?$/;
+
+    function cellNumber(text) {
+        if (text === "") {
+            return 0;
+        }
+        var m = typeof text === "string" ? NUM_CELL.exec(text) : null;
+        return m ? Number(m[1].replace(/,/g, "") + (m[2] || "")) : null;
+    }
+
     // The payload the page shows, from the one as sent: each row with its sort
     // keys back (the slim format leaves out the ones the page can work out:
-    // see `slim`) and the skill columns.
+    // see `slim`), the skill columns and, on protocol 4, the training cell.
     function expand(w) {
         if (!w) {
             return null;
@@ -181,6 +225,13 @@
             row.keys = shallow(r.keys);
             if (meta) {
                 var name = lower(r.name);
+                // Protocol 4: number keys read from their cells, before the name goes on.
+                (meta.num || []).forEach(function (id) {
+                    var n = cellNumber(row.cells[id]);
+                    if (n !== null) {
+                        row.keys[id] = [n ? -n : 0];
+                    }
+                });
                 (meta.ties || []).forEach(function (id) {
                     if (Array.isArray(row.keys[id])) {
                         row.keys[id] = row.keys[id].concat([name]);

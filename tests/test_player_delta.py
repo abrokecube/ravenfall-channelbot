@@ -7,18 +7,26 @@ import asyncio
 import copy
 import json
 import random
+import re
+import shutil
+import subprocess
+import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from web.playerdelta import (
     LATEST_PROTOCOL,
     apply_change,
+    cell_number,
     history_delta,
     legacy_history_delta,
     legacy_payload_delta,
     pack,
     payload_delta,
+    permille_text,
     series_change,
+    training_cell,
     unpack,
     wire_format,
     ws_history,
@@ -685,6 +693,241 @@ class SendText(unittest.IsolatedAsyncioTestCase):
         q.put_nowait(None)
         self.assertTrue(await sock.pump(q))
         self.assertEqual(ws.sent, ['{"type":"x"}', '{"type":"y","data":{"a":1}}'])
+
+
+# Protocol 4's rows: number sort keys and the training cell made on the page.
+
+SKILL_NAMES = ["Attack", "Defense", "Strength", "Health", "Magic", "Ranged", "Healing", "Woodcutting", "Fishing",
+               "Mining", "Crafting", "Cooking", "Farming", "Slayer", "Sailing", "Gathering", "Alchemy", "Taming"]
+# Real rows from a 194-player town's recorded payload: each one's `skills`, `train` and the bot's cell.
+REAL_TRAINING = [
+    ([[639, 639, 472], [639, 639, 472], [639, 639, 472], [639, 639, 472], [1, 1, 0], [3, 3, 22], [1, 1, 0],
+      [1, 1, 0], [1, 1, 0], [999, 999, 996], [999, 999, 996], [1, 1, 0], [1, 1, 0], [999, 999, 996],
+      [21, 21, 686], [152, 152, 654], [999, 999, 996], [1, 1, 0]], [3, 0, 1, 2],
+     "Health 639 (47.2%), Attack 639 (47.2%), Defense 639 (47.2%), Strength 639 (47.2%)"),
+    ([[531, 531, 778], [908, 1089, 501], [809, 809, 481], [821, 821, 896], [515, 669, 761], [169, 182, 994],
+      [596, 596, 895], [678, 678, 649], [24, 24, 252], [611, 696, 768], [899, 1276, 38], [691, 932, 811],
+      [1, 1, 0], [999, 1108, 996], [73, 83, 985], [1, 1, 0], [778, 871, 125], [1, 1, 0]], [5, 3],
+     "Ranged 169 [+13] (99.4%), Health 821 (89.6%)"),
+    ([[38, 38, 230], [38, 38, 230], [38, 38, 619], [747, 747, 770], [936, 936, 673], [1, 1, 0], [86, 86, 561],
+      [189, 189, 766], [1, 1, 0], [476, 476, 72], [1, 1, 0], [1, 1, 0], [1, 1, 0], [999, 999, 996],
+      [558, 558, 853], [1, 1, 0], [1, 1, 0], [1, 1, 0]], [9],
+     "Mining 476 (7.2%)"),
+    ([[797, 1075, 442], [797, 868, 442], [797, 1004, 442], [818, 818, 6], [657, 880, 859], [520, 644, 426],
+      [410, 557, 997], [730, 773, 844], [431, 448, 411], [593, 836, 439], [999, 999, 996], [407, 435, 662],
+      [426, 485, 727], [555, 649, 73], [410, 500, 215], [5, 5, 788], [547, 547, 193], [1, 1, 0]], [3, 0, 1, 2],
+     "Health 818 (0.6%), Attack 797 [+278] (44.2%), Defense 797 [+71] (44.2%), Strength 797 [+207] (44.2%)"),
+    ([[999, 1828, 996], [999, 1388, 996], [999, 2157, 996], [999, 999, 996], [999, 2107, 996], [999, 1698, 996],
+      [999, 1638, 996], [999, 1358, 996], [999, 1938, 996], [999, 1618, 996], [930, 1776, 568],
+      [924, 1875, 365], [999, 1618, 996], [979, 1351, 747], [999, 1738, 996], [999, 1378, 996],
+      [999, 1548, 996], [520, 520, 836]], [10],
+     "Crafting 930 [+846] (56.8%)"),
+    ([[330, 343, 670], [329, 329, 298], [329, 329, 298], [695, 695, 875], [866, 866, 923], [159, 170, 528],
+      [5, 5, 891], [117, 117, 186], [62, 79, 327], [600, 600, 0], [670, 670, 592], [145, 175, 508], [1, 1, 0],
+      [257, 257, 183], [999, 1368, 996], [123, 123, 29], [1, 1, 0], [1, 1, 0]], [14],
+     "Sailing 999 [+369] (99.6%)"),
+    ([[1, 1, 0]] * 18, [], ""),
+]
+# Number cells from the same payload, and others.
+NUM_CELLS = ["1264", "10", "0", "1", "1,105", "24,160,295,050", "-15", "-550", "-1,234", "9.5", "3.0", "0.1",
+             "26,114,845 exp/h", "0 exp/h", "", "1h0m-", "47.2%", "1,23", "12,3456", "abc", "1.", ".5", "1 2"]
+
+
+def compact_row(name, coins=0, hp=10, rate=0, training="", skills=None, train=None):
+    lowered = name.lower()
+    out = row(name, coins=coins)
+    out["cells"].update(hp=f"{hp:,}" if hp else "", exprate=f"{rate:,} exp/h", training=training)
+    out["keys"].update(hp=[-hp, lowered], exprate=[-rate, lowered], graph=[-rate, lowered])
+    out["skills"] = skills if skills is not None else [[10, 12, 5], [20, 20, 9]]
+    if train is not None:
+        out["train"] = train
+    return out
+
+
+def restore4(slim):
+    """`players.js`'s expand on protocol 4: `restore`, plus the number keys and training cells."""
+    slim = copy.deepcopy(slim)
+    meta = slim.get("slim") or {}
+    for r in slim["rows"]:
+        for k in meta.get("num", []):
+            n = cell_number(r["cells"][k])
+            r["keys"][k] = [-n if n else 0]
+        if "train" in r and "training" not in r["cells"]:
+            text = training_cell(slim["skills"], r["skills"], r["train"])
+            if text is not None:
+                r["cells"]["training"] = text
+    return restore(slim)
+
+
+def run_page_helpers(cases):
+    """`players.js`'s trainingCell, cellNumber and permilleText run in node on `cases`
+    ({"training": [[names, skills, train]], "numbers": [...], "permille": [...]}), or None without node."""
+    node = shutil.which("node")
+    if node is None:
+        return None
+    src = (Path(__file__).resolve().parent.parent / "web" / "static" / "players.js").read_text(encoding="utf-8")
+    parts = [
+        re.search(r"function permilleText\(p\) \{.*?\n    \}\n", src, re.S),
+        re.search(r"function trainingCell\(names, levels, train\) \{.*?\n    \}\n", src, re.S),
+        re.search(r"var NUM_CELL = .*;\n", src),
+        re.search(r"function cellNumber\(text\) \{.*?\n    \}\n", src, re.S),
+    ]
+    assert all(parts), "players.js has the helpers"
+    script = "\n".join(m.group(0) for m in parts) + """
+const cases = JSON.parse(require("fs").readFileSync(0, "utf8"));
+process.stdout.write(JSON.stringify({
+    training: cases.training.map(c => trainingCell(c[0], c[1], c[2])),
+    numbers: cases.numbers.map(cellNumber),
+    permille: cases.permille.map(permilleText),
+}));
+"""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "helpers.js"
+        path.write_text(script, encoding="utf-8")
+        done = subprocess.run([node, str(path)], input=json.dumps(cases), capture_output=True, text=True,
+                              timeout=60, check=True)
+    return json.loads(done.stdout)
+
+
+class CompactRows(unittest.TestCase):
+    def test_number_keys_and_training_cells_go(self):
+        p = payload([compact_row("amy", coins=1234, hp=-5, rate=8808108, training="Attack 10 [+2] (0.5%)", train=[0]),
+                     compact_row("bob", hp=0, training="Mining 20 (0.9%), Attack 10 [+2] (0.5%)", train=[1, 0]),
+                     compact_row("cat", training="", train=[])])
+        before = copy.deepcopy(p)
+        slim = ws_snapshot(p, 4)
+        self.assertEqual(p, before, "the bot's payload isn't changed")
+        self.assertEqual(sorted(slim["slim"]["num"]), ["coins", "exprate", "hp"])
+        amy = slim["rows"][0]
+        for k in ("coins", "exprate", "hp", "graph"):
+            self.assertNotIn(k, amy["keys"])
+        self.assertIn("island", amy["keys"], "not a number")
+        self.assertNotIn("training", amy["cells"])
+        self.assertEqual(amy["train"], [0])
+        self.assertNotIn("training", slim["rows"][2]["cells"], "an empty one too")
+        self.assertEqual(restore4(slim), shown(p))
+
+        three = ws_snapshot(p, 3)
+        self.assertNotIn("num", three["slim"])
+        self.assertEqual(three["rows"][0]["cells"]["training"], "Attack 10 [+2] (0.5%)")
+        self.assertNotIn("train", three["rows"][0], "protocol 3 pages don't read it")
+        self.assertEqual(three["rows"][0]["keys"]["coins"], [-1234])
+        self.assertLess(len(json.dumps(slim)), len(json.dumps(three)))
+
+    def test_what_the_page_cant_make_stays(self):
+        a, b = compact_row("amy", coins=5, training="Attack 10 [+2] (0.6%)", train=[0]), compact_row("bob", coins=7)
+        b["keys"]["coins"] = [-7.5, "bob"]
+        c = compact_row("cat", training="Attack 10", train=[0])
+        d = compact_row("dan", training="Attack 10 [+2] (0.5%)", train=[5])
+        e = compact_row("eve", training="Attack 10 [+2] (0.5%)", train=[0])
+        e["skills"][0] = [10, 12, "5"]
+        p = payload([a, b, c, d, e])
+        slim = ws_snapshot(p, 4)
+        self.assertNotIn("coins", slim["slim"]["num"], "bob's key isn't his cell's")
+        self.assertIn("exprate", slim["slim"]["num"])
+        for r in slim["rows"]:
+            self.assertIn("training", r["cells"], r["name"])
+        self.assertEqual(restore4(slim), shown(p))
+        self.assertEqual(ws_snapshot(payload([compact_row("İlker")]), 4)["slim"],
+                         {"alias": {}, "ties": [], "names": [], "num": []})
+
+    def test_cell_number(self):
+        self.assertEqual([cell_number(t) for t in NUM_CELLS], [
+            1264, 10, 0, 1, 1105, 24160295050, -15, -550, -1234, 9.5, 3, 0.1, 26114845, 0, 0,
+            None, None, None, None, None, None, None, None])
+        self.assertIsNone(cell_number(None))
+
+    def test_the_bots_rows(self):
+        from bot import playerlist
+        from bot.ravenfall import Character
+        from test_query_players import _v0983_row
+
+        def stats(row, **levels):
+            for skill, (level, bonus, part) in levels.items():
+                needed = playerlist.ravenpy.experience_for_level(level + 1)
+                row["stats"][skill].update(level=level, currentvalue=level, maxlevel=bonus, experience=needed * part)
+            return row
+
+        rows = [
+            stats(_v0983_row(name="amy", id="1", training="Mining", taskargument="mining", coins=1234567),
+                  mining=(476, 476, 0.07249)),
+            stats(_v0983_row(name="bob", id="2", training="Fighting", taskargument="ranged", inraid=True,
+                             combat={"dps": 1234.4, "hps": 0.0, "totaldamage": 5, "kills": 3}),
+                  ranged=(169, 182, 0.99449), health=(821, 821, 0.896), slayer=(5, 5, 0.0)),
+            stats(_v0983_row(name="cat", id="3", training="Fighting", taskargument="all"),
+                  attack=(797, 1075, 0.442), health=(818, 818, 0.0005), strength=(999, 999, 0.9996)),
+            _v0983_row(name="dan", id="4"),
+        ]
+        bot = playerlist.build_player_payload("town1", [Character(r) for r in rows],
+                                              {"1": [[0, 2.5]], "2": [[0, 1000.0]]}, multiplier={}, village={},
+                                              event_text="")
+        slim = ws_snapshot(bot, 4)
+        self.assertTrue({"exprate", "coins", "level", "dps", "kills", "damage", "hp"} <= set(slim["slim"]["num"]))
+        for r in slim["rows"]:
+            self.assertNotIn("training", r["cells"], r["name"])
+        shown_rows = {r["name"]: r for r in restore4(slim)["rows"]}
+        for r in bot["rows"]:
+            self.assertEqual(shown_rows[r["name"]]["cells"]["training"], r["cells"]["training"])
+            for k in slim["slim"]["num"]:
+                self.assertEqual(shown_rows[r["name"]]["keys"][k], r["keys"][k], k)
+        self.assertEqual(bot["rows"][1]["cells"]["training"], "Ranged 169 [+13] (99.4%), Health 821 (89.6%), Slayer 5 (0.0%)")
+
+    def test_real_training_cells(self):
+        for skills, train, text in REAL_TRAINING:
+            self.assertEqual(training_cell(SKILL_NAMES, skills, train), text)
+        self.assertIsNone(training_cell(SKILL_NAMES, REAL_TRAINING[0][0], [18]))
+        self.assertIsNone(training_cell(SKILL_NAMES, REAL_TRAINING[0][0], [True]))
+        self.assertIsNone(training_cell(None, REAL_TRAINING[0][0], [0]))
+
+    def test_the_page_makes_the_same(self):
+        permille = [0, 5, 9, 10, 472, 996, 1000, 1004, 12345, -5, -472]
+        got = run_page_helpers({"training": [[SKILL_NAMES, s, t] for s, t, _ in REAL_TRAINING],
+                                "numbers": NUM_CELLS, "permille": permille})
+        if got is None:
+            self.skipTest("no node")
+        self.assertEqual(got["training"], [text for _, _, text in REAL_TRAINING])
+        self.assertEqual(got["numbers"], [cell_number(t) for t in NUM_CELLS])
+        self.assertEqual(got["permille"], [permille_text(p) for p in permille])
+
+    def test_applying_deltas_gives_the_new_payload(self):
+        rng = random.Random(9)
+        names = ["amy", "bob", "cat", "dan", "eve"]
+
+        def random_payload(at_s):
+            rows = []
+            for name in names:
+                if rng.random() < 0.2:
+                    continue
+                level, part = rng.choice([(10, 5), (10, 6), (11, 0)])
+                skills = [[level, level + 2, part], [20, 20, rng.choice([9, 10])]]
+                train = rng.choice([[0], [1, 0], []])
+                text = training_cell(["Attack", "Mining"], skills, train)
+                if rng.random() < 0.1:
+                    text = "Attack (odd)"
+                r = compact_row(name, coins=rng.choice([0, 5, 1234]), hp=rng.choice([0, -3, 40]),
+                                rate=rng.choice([0, 999, 1000]), training=text, skills=skills, train=train)
+                start = at_s - 600
+                r["series"] = {"exp": [[t, rng.choice([1, 2])] for t in range(start, at_s, 20)], "dps": [], "hps": []}
+                rows.append(r)
+            when = datetime.fromtimestamp(at_s, timezone.utc)
+            return payload(rows, at=when.isoformat())
+
+        at_s = 1_800_000_000
+        old = random_payload(at_s)
+        wire = unpacked(ws_snapshot(old, 4))
+        whole = 0
+        for _ in range(200):
+            at_s += 15
+            new = random_payload(at_s)
+            d = payload_delta(old, new, 4)
+            if d is None:  # A key or cell left out now and not before: the page gets it whole
+                whole += 1
+                wire = unpacked(ws_snapshot(new, 4))
+            else:
+                wire = apply_delta(wire, json.loads(json.dumps(d)), at_s - 630)
+            self.assertEqual(restore4(wire), restore4(unpacked(ws_snapshot(new, 4))))
+            old = new
+        self.assertLess(whole, 100)
 
 
 if __name__ == "__main__":
