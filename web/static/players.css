@@ -67,7 +67,8 @@
     background: var(--field-bg);
 }
 
-.pl-controls label {
+.pl-controls label,
+.pl-town-top label {
     display: inline-flex;
     align-items: center;
     gap: 5px;
@@ -76,7 +77,8 @@
 
 .pl-controls input[type="text"],
 .pl-controls input[type="number"],
-.pl-controls select {
+.pl-controls select,
+.pl-town-top select {
     min-width: 0;
     padding: 2px 4px;
     border: 1px solid var(--line);
@@ -636,8 +638,16 @@ body.pl-col-dragging * {
     display: none;
 }
 
+.pl-town-top {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.4rem 1.2em;
+    margin-bottom: 0.5rem;
+}
+
 .pl-main .pl-town-heading {
-    margin: 0 0 0.5rem;
+    margin: 0;
 }
 
 .pl-town-grid {

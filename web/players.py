@@ -9,12 +9,15 @@ changes, the whole payload, then deltas (`web/playerdelta.py`). The bot polls
 a town at most every 10 s however many viewers it has, so viewers can't add
 game queries.
 
-Each payload has the last 10 minutes of each player's graphs. A viewer who
-picks a longer graph range (`?range=<seconds>` when it connects, or a
-`{"type": "range"}` message on the open socket) is counted
-under `<town>@<seconds>` on the `players.history` topic; the bot fetches
-each demanded range from Prometheus every minute or few
+Each payload has the last 10 minutes of each player's graphs and the town's.
+A viewer who picks a longer graph range (`?range=<seconds>` when it connects,
+or a `{"type": "range"}` message on the open socket) is counted under
+`<town>@<seconds>` on the `players.history` topic; the bot fetches each
+demanded range from Prometheus every minute or few
 (`playerlist.history_refresh`) and the hub sends it as a `history` event.
+The town's graphs have a range of their own (`?town_range=`, or a range
+message with `"graphs": "town"`): a history goes to a viewer with only the
+parts its ranges use (the players' rows, the town's graphs or both).
 
 The page is rendered here with the bot's default columns sorted by name, so it
 reads without JavaScript. `static/players.js` then does the sorting, filters,
@@ -107,8 +110,10 @@ class PlayerHub:
         self.store = store
         self.set_demand = set_demand
         self.viewers: dict[str, set[asyncio.Queue[Outgoing | None]]] = {}
-        # Each viewer's graph range, when it isn't DEFAULT_RANGE, and its page's protocol.
+        # Each viewer's graph range and its town graphs' range, when they aren't
+        # DEFAULT_RANGE, and its page's protocol.
         self.ranges: dict[asyncio.Queue[Outgoing | None], int] = {}
+        self.town_ranges: dict[asyncio.Queue[Outgoing | None], int] = {}
         self.protos: dict[asyncio.Queue[Outgoing | None], int] = {}
         self._history_demand: set[str] = set()
         # `<town>@<seconds>` -> the history last sent to its viewers, and its number
@@ -262,9 +267,9 @@ class PlayerHub:
                 return self._update_frame(town, previous[1], have, slim)
         return self._snapshot_frame(town, slim)
 
-    def history_frame(self, town: str, range_s: int, proto: int = 1) -> str | None:
+    def history_frame(self, town: str, range_s: int, proto: int = 1, parts: Parts = (True, True)) -> str | None:
         """The town's whole graphs over `range_s` (a HISTORY_RANGES one), encoded,
-        once the bot has sent them.
+        once the bot has sent them, with only `parts` (see `_parts`).
 
         A history older than `history_stale` allows (the bot stopped refreshing
         it when nobody watched that range) is marked `stale`: the page shows it
@@ -274,11 +279,30 @@ class PlayerHub:
         self._advance_history(key)
         if key not in self._latest_history:
             return None
-        return self._history_whole(key, self._history_seq[key], proto >= SLIM_PROTOCOL)
+        slim = proto >= SLIM_PROTOCOL
+        return self._history_whole(key, self._history_seq[key], slim, parts if slim else (True, False))
 
-    def _history_whole(self, key: str, seq: int, slim: bool) -> str:
-        payload = self._latest_history[key]
-        body = self._whole_json("history", key, slim, seq, lambda: ws_history(payload) if slim else payload)
+    def history_frames(self, town: str, q: asyncio.Queue[Outgoing | None]) -> list[str]:
+        """The whole histories of each range a viewer watches, for its first messages."""
+        frames = []
+        for range_s in sorted({self.ranges.get(q, DEFAULT_RANGE), self.town_ranges.get(q, DEFAULT_RANGE)}):
+            parts = self._parts(q, range_s)
+            if range_s in HISTORY_RANGES and parts != (False, False):
+                frame = self.history_frame(town, range_s, self.protos.get(q, 1), parts)
+                if frame is not None:
+                    frames.append(frame)
+        return frames
+
+    def _parts(self, q: asyncio.Queue[Outgoing | None], range_s: int) -> Parts:
+        """What of the `range_s` history a viewer uses: (the players' rows, the
+        town's graphs). Pages before the slim format never get the town's."""
+        return (self.ranges.get(q) == range_s,
+                self._slim(q) and self.town_ranges.get(q) == range_s)
+
+    def _history_whole(self, key: str, seq: int, slim: bool, parts: Parts = (True, True)) -> str:
+        payload = _history_parts(self._latest_history[key], parts)
+        body = self._whole_json(_parts_kind("history", parts), key, slim, seq,
+                                lambda: ws_history(payload) if slim else payload)
         if history_stale(payload):
             return _frame("history", body, seq=seq, stale=True)
         return _frame("history", body, seq=seq)
@@ -296,29 +320,34 @@ class PlayerHub:
         self._history_seq[key] = seq
         town, _, range_text = key.partition("@")
         range_s = int(range_text) if range_text.isdigit() else 0
-        frames: dict[bool, str] = {}
+        frames: dict[tuple[bool, Parts], str] = {}
+        deltas: dict[bool, dict[str, Any] | None] = {}
         for q in self.viewers.get(town, ()):
-            if self.ranges.get(q) != range_s:
+            parts = self._parts(q, range_s)
+            if parts == (False, False):
                 continue
             slim = self._slim(q)
-            if slim not in frames:
-                delta = None
-                if base is not None:
-                    delta = (history_delta if slim else legacy_history_delta)(before, current)
+            if (slim, parts) not in frames:
+                if slim not in deltas:
+                    deltas[slim] = None if base is None else (
+                        history_delta if slim else legacy_history_delta)(before, current)
+                delta = deltas[slim]
                 if delta is not None:
-                    frames[slim] = encode("history_delta", {"payload": delta, "seq": seq, "base": base})
+                    frames[slim, parts] = encode("history_delta", {
+                        "payload": _history_parts(delta, parts), "seq": seq, "base": base})
                 else:
-                    frames[slim] = self._history_whole(key, seq, slim)
-            _offer(q, frames[slim])
+                    frames[slim, parts] = self._history_whole(key, seq, slim, parts)
+            _offer(q, frames[slim, parts])
 
     def subscribe(self, town: str, range_s: int = DEFAULT_RANGE,
-                  proto: int = 1) -> asyncio.Queue[Outgoing | None]:
+                  proto: int = 1, town_range: int = DEFAULT_RANGE) -> asyncio.Queue[Outgoing | None]:
         """Adds a viewer of `town`.
 
         Args:
             town: The town.
             range_s: Its graph range: `DEFAULT_RANGE` or one of `HISTORY_RANGES`.
             proto: Its page's protocol (`SLIM_PROTOCOL` or later reads the slim format).
+            town_range: Its town graphs' range, like `range_s`.
 
         Returns:
             The viewer's queue of messages.
@@ -327,21 +356,26 @@ class PlayerHub:
         # Take in what the bot sent before adding the viewer: the viewer gets it
         # whole from `snapshot_frame` and `history_frame`, not queued as well.
         self._advance(town)
-        if range_s in HISTORY_RANGES:
-            self._advance_history(f"{town}@{range_s}")
+        for r in {range_s, town_range}:
+            if r in HISTORY_RANGES:
+                self._advance_history(f"{town}@{r}")
         first = town not in self.viewers
         self.viewers.setdefault(town, set()).add(q)
         self.protos[q] = proto
         if range_s in HISTORY_RANGES:
             self.ranges[q] = range_s
+        if town_range in HISTORY_RANGES:
+            self.town_ranges[q] = town_range
         if first:
             self._states[town] = self.state(town)
             self._demand_changed()
         self._history_demand_changed()
         return q
 
-    def set_range(self, town: str, q: asyncio.Queue[Outgoing | None], range_s: int) -> str | None:
-        """Moves a viewer to another graph range, over its open connection.
+    def set_range(self, town: str, q: asyncio.Queue[Outgoing | None], range_s: int,
+                  graphs: str = "players") -> str | None:
+        """Moves a viewer's graphs (`graphs`: "players", or "town" for the town's
+        graphs) to another range, over its open connection.
 
         The range's whole history, when the bot has sent it, goes in the
         viewer's queue, so it reaches the viewer before any delta that follows
@@ -351,22 +385,24 @@ class PlayerHub:
             town: The viewer's town.
             q: The viewer's queue, from `subscribe`.
             range_s: `DEFAULT_RANGE` (the payload's own graphs) or one of `HISTORY_RANGES`.
+            graphs: Which graphs: "players" or "town".
 
         Returns:
             The history message queued, or None.
         """
         if q not in self.viewers.get(town, ()):
             return None
+        ranges = self.town_ranges if graphs == "town" else self.ranges
         if range_s in HISTORY_RANGES:
             # Take in what the bot sent before moving the viewer: it gets it whole below.
             self._advance_history(f"{town}@{range_s}")
-            self.ranges[q] = range_s
+            ranges[q] = range_s
         else:
-            __ = self.ranges.pop(q, None)
+            __ = ranges.pop(q, None)
         self._history_demand_changed()
         if range_s not in HISTORY_RANGES:
             return None
-        frame = self.history_frame(town, range_s, self.protos.get(q, 1))
+        frame = self.history_frame(town, range_s, self.protos.get(q, 1), self._parts(q, range_s))
         if frame is not None:
             _offer(q, frame)
         return frame
@@ -377,6 +413,7 @@ class PlayerHub:
             return
         queues.discard(q)
         __ = self.ranges.pop(q, None)
+        __ = self.town_ranges.pop(q, None)
         __ = self.protos.pop(q, None)
         if not queues:
             del self.viewers[town]
@@ -391,8 +428,9 @@ class PlayerHub:
 
     def _history_keys(self) -> set[str]:
         return {
-            f"{town}@{self.ranges[q]}"
-            for town, queues in self.viewers.items() for q in queues if q in self.ranges
+            f"{town}@{ranges[q]}"
+            for town, queues in self.viewers.items() for q in queues
+            for ranges in (self.ranges, self.town_ranges) if q in ranges
         }
 
     def _history_demand_changed(self) -> None:
@@ -431,6 +469,31 @@ class PlayerHub:
             frame = encode("status", state)
             for q in queues:
                 _offer(q, frame)
+
+
+# What of a history a viewer gets: (the players' rows, the town's graphs).
+Parts = tuple[bool, bool]
+
+
+def _parts_kind(kind: str, parts: Parts) -> str:
+    return kind if parts == (True, True) else f"{kind}:{int(parts[0])}{int(parts[1])}"
+
+
+def _history_parts(history: Any, parts: Parts) -> Any:
+    """A whole history or history delta with only `parts`: without the
+    players' rows it has none (and a delta no `gone`), without the town's
+    graphs no `town_graphs` or `town_graphs_delta`."""
+    if not isinstance(history, dict) or parts == (True, True):
+        return history
+    out = dict(history)
+    if not parts[0]:
+        out["rows"] = {}
+        if "gone" in out:
+            out["gone"] = []
+    if not parts[1]:
+        __ = out.pop("town_graphs", None)
+        __ = out.pop("town_graphs_delta", None)
+    return out
 
 
 def history_stale(history: dict[str, Any], now: datetime | None = None) -> bool:

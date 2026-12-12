@@ -208,6 +208,11 @@
     // own payload has one too, so connecting doesn't send it again.
     var lastSeq = typeof init.seq === "number" && wire ? init.seq : null;
     var lastHistorySeq = null;
+    // The same for the town's graphs' range: the same history when both
+    // ranges are the same.
+    var townHistory = null;
+    var lastTownHistory = null;
+    var lastTownHistorySeq = null;
     var sock = null;
     // The socket's state: "connecting", "open", "reconnecting" or "failed"
     // (refused for good: connInfo has the close code and reason).
@@ -277,6 +282,8 @@
             lvmax: params.get("lvmax") || "",
             act: params.get("act") === "1",
             range: (rangeOf(params.get("range")) || rangeOf(prefs.range) || RANGES[0]).s,
+            // The town's graphs have a range of their own.
+            townRange: (rangeOf(params.get("trange")) || rangeOf(prefs.townRange) || RANGES[0]).s,
         };
         FILTERS.forEach(function (f) { v[f] = params.get(f) || ""; });
         if (GROUPS.indexOf(v.group) < 0) {
@@ -326,6 +333,9 @@
         if (view.range !== DEFAULT_RANGE) {
             params.set("range", rangeOf(view.range).key);
         }
+        if (view.townRange !== DEFAULT_RANGE) {
+            params.set("trange", rangeOf(view.townRange).key);
+        }
         var qs = params.toString().replace(/%2C/g, ",").replace(/%2A/g, "*");
         try {
             window.history.replaceState(null, "", window.location.pathname + (qs ? "?" + qs : ""));
@@ -338,6 +348,7 @@
     function savePrefs() {
         save(VIEW_KEY, {
             sorts: view.sorts, group: view.group, cols: view.cols, noA: view.noA, range: view.range,
+            townRange: view.townRange,
         });
     }
 
@@ -682,15 +693,18 @@
     // history; none for the payload's 10 minutes). Until that range's history is
     // here and current (`loading`), `base` is what we have: its stale history
     // or the previous range's, if any.
-    function graphRange() {
-        if (view.range === DEFAULT_RANGE) {
+    // `town`: the town's graphs' range instead.
+    function graphRange(town) {
+        var seconds = town ? view.townRange : view.range;
+        if (seconds === DEFAULT_RANGE) {
             return { seconds: DEFAULT_RANGE, gap: GRAPH_MAX_GAP, base: null };
         }
-        var have = history && history.range === view.range ? history : null;
-        var base = have || lastHistory;
+        var latest = town ? townHistory : history;
+        var have = latest && latest.range === seconds ? latest : null;
+        var base = have || (town ? lastTownHistory : lastHistory);
         var step = base ? base.step || 0 : 0;
         return {
-            seconds: view.range,
+            seconds: seconds,
             gap: Math.max(GRAPH_MAX_GAP, 2.5 * step),
             base: base,
             loading: !have || !!have.stale,
@@ -2188,7 +2202,22 @@
 
     function buildTown() {
         townEl = el("section", "pl-town");
-        townEl.appendChild(el("h2", "pl-town-heading", "Town"));
+        var top = el("div", "pl-town-top");
+        top.appendChild(el("h2", "pl-town-heading", "Town"));
+        var range = el("select");
+        RANGES.forEach(function (r) {
+            var o = el("option", "", r.label);
+            o.value = String(r.s);
+            range.appendChild(o);
+        });
+        range.value = String(view.townRange);
+        range.addEventListener("change", function () {
+            setTownRange(Number(range.value));
+        });
+        var rangeLabel = control("Graphs", range);
+        rangeLabel.title = "Time range for the town's graphs";
+        top.appendChild(rangeLabel);
+        townEl.appendChild(top);
         var grid = el("div", "pl-town-grid");
         townEl.appendChild(grid);
         townCards = TOWN_CARDS.map(function (spec) {
@@ -2256,6 +2285,23 @@
     // A card's data over the range `r`: the times of all its layers' points
     // (`times`, seconds before the right edge) and each layer's value at
     // each (0 where it has none), the stack's top at each, and the events.
+    // Shows the town's graphs over another range: its history is asked for on
+    // the open socket (a reconnect asks with ?town_range=).
+    function setTownRange(seconds) {
+        view.townRange = seconds;
+        lastTownHistorySeq = null;
+        if (sock) {
+            sock.send({ type: "range", range: seconds, graphs: "town" });
+        }
+        // Kept to draw part of the new range until its history comes.
+        if (townHistory) {
+            lastTownHistory = townHistory;
+        }
+        townHistory = null;
+        syncUrl();
+        renderTown();
+    }
+
     function townData(spec, r) {
         var byLayer = spec.layers.map(function (layer) { return townSeries(layer[0], r); });
         var slots = {};
@@ -2296,8 +2342,7 @@
         if (!have) {
             return;
         }
-        var r = graphRange();
-        townEl.firstChild.textContent = "Town (" + rangeOf(r.seconds).label + ")";
+        var r = graphRange(true);
         townCards.forEach(function (rec) { drawTown(rec, townData(rec.spec, r)); });
         showTownCursor();
     }
@@ -3241,29 +3286,63 @@
     }
 
     var handlers = {
+        // A history goes to the table's graphs, the town's or both, by its range.
         history: function (d) {
-            lastHistorySeq = parseSeq(d);
             var h = decodeHistory(d.payload);
-            if (h) {
-                // An old history (nobody watched this range for a while): shown
-                // as loading until the bot's next one comes as a delta.
-                h.stale = !!d.stale;
-            }
-            receiveHistory(h);
-        },
-        history_delta: function (d) {
-            if (!d.payload || d.payload.range !== view.range) {
+            if (!h) {
                 return;
             }
-            if (lastHistorySeq !== null && d.seq <= lastHistorySeq) {
-                return; // Already in the whole history we got
+            // An old history (nobody watched this range for a while): shown
+            // as loading until the bot's next one comes as a delta.
+            h.stale = !!d.stale;
+            if (h.range === view.range) {
+                lastHistorySeq = parseSeq(d);
+                receiveHistory(h);
             }
-            if (lastHistorySeq === null || d.base !== lastHistorySeq || !history || history.range !== d.payload.range) {
+            if (h.range === view.townRange) {
+                lastTownHistorySeq = parseSeq(d);
+                townHistory = h;
+                renderTown();
+            }
+        },
+        history_delta: function (d) {
+            var p = d.payload;
+            if (!p) {
+                return;
+            }
+            var missed = false;
+            var merged = null;
+            // Each of ours it follows: null when it's already in ours, false when we missed one.
+            function follow(h, seq) {
+                if (seq !== null && d.seq <= seq) {
+                    return null; // Already in the whole history we got
+                }
+                if (seq === null || d.base !== seq || !h || h.range !== p.range) {
+                    missed = true;
+                    return null;
+                }
+                if (!merged || merged.from !== h) {
+                    merged = { from: h, to: mergeHistory(h, p) };
+                }
+                return merged.to;
+            }
+            var table = p.range === view.range ? follow(history, lastHistorySeq) : null;
+            var town = p.range === view.townRange ? follow(townHistory, lastTownHistorySeq) : null;
+            if (missed) {
                 resync();
                 return;
             }
-            lastHistorySeq = d.seq;
-            receiveHistory(mergeHistory(history, d.payload));
+            if (town) {
+                lastTownHistorySeq = d.seq;
+                townHistory = town;
+                if (!table) {
+                    renderTown();
+                }
+            }
+            if (table) {
+                lastHistorySeq = d.seq;
+                receiveHistory(table);
+            }
         },
         snapshot: function (d) {
             if (!d.payload) {
@@ -3304,6 +3383,9 @@
                     if (view.range !== DEFAULT_RANGE) {
                         params.push("range=" + view.range);
                     }
+                    if (view.townRange !== DEFAULT_RANGE) {
+                        params.push("town_range=" + view.townRange);
+                    }
                     if (lastSeq !== null && wire) {
                         params.push("seq=" + lastSeq);
                     }
@@ -3325,6 +3407,7 @@
                         // A connection's first history is whole; deltas follow from it.
                         // Its payload follows from ours (`seq` in the URL), or is whole.
                         lastHistorySeq = null;
+                        lastTownHistorySeq = null;
                     }
                     conn = s;
                     connInfo = info;

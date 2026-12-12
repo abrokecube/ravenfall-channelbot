@@ -626,7 +626,8 @@ class Site:
 
         The page picks its range with `?range=<seconds>` when it connects and then
         with `{"type": "range", "range": <seconds>}` messages, which don't send the
-        payload again. `?proto=<n>` is the page's protocol: `SLIM_PROTOCOL` or
+        payload again; the town's graphs' range likewise with `?town_range=` and
+        range messages with `"graphs": "town"`. `?proto=<n>` is the page's protocol: `SLIM_PROTOCOL` or
         later gets the slim format (`web/playerdelta.py`), and with it
         `?seq=<n>`, the number of the payload the page has, skips sending that
         payload again (or sends only the delta from the one before).
@@ -642,7 +643,8 @@ class Site:
         range_s = _graph_range(request.query.get("range")) or DEFAULT_RANGE
         proto = _query_int(request.query.get("proto")) or 1
         have = _query_int(request.query.get("seq"))
-        q = self.players.subscribe(town, range_s, proto)
+        town_range = _graph_range(request.query.get("town_range")) or DEFAULT_RANGE
+        q = self.players.subscribe(town, range_s, proto, town_range)
         sock: LiveSocket | None = None
         try:
             sock = await self._open_socket(request)
@@ -650,10 +652,8 @@ class Site:
             first = self.players.snapshot_frame(town, have, proto)
             if first is not None:
                 await sock.send_text(first)
-            if range_s != DEFAULT_RANGE:
-                history = self.players.history_frame(town, range_s, proto)
-                if history is not None:
-                    await sock.send_text(history)
+            for history in self.players.history_frames(town, q):
+                await sock.send_text(history)
 
             async def on_message(message: dict[str, Any]) -> None:
                 if message.get("type") != "range":
@@ -661,7 +661,8 @@ class Site:
                 new = _graph_range(message.get("range"))
                 if new is not None:
                     # Queued, so it goes out after what's queued before it and before what follows.
-                    __ = self.players.set_range(town, q, new)
+                    graphs = "town" if message.get("graphs") == "town" else "players"
+                    __ = self.players.set_range(town, q, new, graphs)
 
             if await sock.pump(q, on_message):
                 # The site is stopping: the page reconnects to the next one.

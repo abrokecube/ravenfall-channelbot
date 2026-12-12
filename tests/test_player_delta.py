@@ -599,6 +599,38 @@ class HubFrames(unittest.TestCase):
         (kind, delta), = self.drain(q)
         self.assertEqual((kind, delta["base"]), ("history_delta", data["seq"]))
 
+    def test_the_town_graphs_have_a_range_of_their_own(self):
+        now = datetime.now(timezone.utc).isoformat()
+
+        def hist(range_s, points):
+            return {"v": 2, "range": range_s, "step": 24, "at": now,
+                    "rows": {"amy": {"exp": pts(*points)}}, "town_graphs": {"exp": pts(*points)}}
+        self.store.put(HISTORY_TOPIC, "town1@3600", hist(3600, [(T0, 1)]))
+        self.store.put(HISTORY_TOPIC, "town1@86400", hist(86400, [(T0, 2)]))
+        q = self.hub.subscribe("town1", 3600, proto=3, town_range=86400)
+        self.assertEqual(self.hub._history_keys(), {"town1@3600", "town1@86400"})
+        first = [_decode(f)[1]["payload"] for f in self.hub.history_frames("town1", q)]
+        self.assertEqual([(h["range"], h["rows"], "town_graphs" in h) for h in first],
+                         [(3600, {"amy": {"exp": [[T0, 1]]}}, False), (86400, {}, True)],
+                         "each range with only what the page uses")
+
+        self.store.put(HISTORY_TOPIC, "town1@86400", hist(86400, [(T0, 2), (T0 + 24, 3)]))
+        (kind, data), = self.drain(q)
+        self.assertEqual(kind, "history_delta")
+        self.assertEqual(data["payload"]["rows"], {})
+        self.assertEqual(data["payload"]["town_graphs_delta"], {"exp": [T0 + 24, [[T0 + 24, 3]]]})
+
+        self.hub.set_range("town1", q, 3600, "town")
+        (kind, data), = self.drain(q)
+        self.assertEqual(kind, "history")
+        self.assertEqual(data["payload"]["rows"], {"amy": {"exp": [[T0, 1]]}}, "one range: both parts")
+        self.assertIn("town_graphs", data["payload"])
+        self.assertEqual(self.hub._history_keys(), {"town1@3600"})
+
+        old = self.hub.subscribe("town1", 3600, proto=1, town_range=86400)
+        self.assertEqual(self.hub._parts(old, 86400), (False, False), "older pages never get the town's")
+        self.assertNotIn("town_graphs", _decode(self.hub.history_frames("town1", old)[0])[1]["payload"])
+
     def test_an_old_history_is_stale(self):
         old = (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat()
         self.store.put(HISTORY_TOPIC, "town1@3600", {"v": 2, "range": 3600, "step": 24, "at": old, "rows": {}})

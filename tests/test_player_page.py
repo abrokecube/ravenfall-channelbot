@@ -796,6 +796,23 @@ class PageTest(PageCase):
         await ws.close()
         await _until(lambda: self.demand[-1] == ("players", set()))
 
+    async def test_the_town_graphs_range(self):
+        self.connect(town1=_fresh_payload())
+        self.store.put(HISTORY_TOPIC, "town1@3600", {"range": 3600, "rows": {"amy": {}}, "town_graphs": {}})
+        ws = await self.socket("/p/town1/events?proto=3&town_range=3600")
+        events = await self.events(ws, 3)
+        self.assertEqual([n for n, _ in events], ["status", "snapshot", "history"])
+        self.assertEqual(events[2][1]["payload"]["rows"], {}, "only the town's graphs")
+        self.assertEqual(self.demand[-1], ("players.history", {"town1@3600"}))
+        q = next(iter(self.site.players.viewers["town1"]))
+        self.assertEqual((self.site.players.ranges, self.site.players.town_ranges[q]), ({}, 3600))
+
+        await ws.send_json({"type": "range", "range": 86400, "graphs": "town"})
+        await _until(lambda: self.demand[-1] == ("players.history", {"town1@86400"}))
+        await ws.send_json({"type": "range", "range": 600, "graphs": "town"})
+        await _until(lambda: self.demand[-1] == ("players.history", set()))
+        await ws.close()
+
     async def test_a_silent_viewer_releases_its_demand(self):
         self.site.keepalive_s = 0.1
         self.site.pong_timeout_s = 0.4
