@@ -556,8 +556,9 @@ class SubagentManager:
             )
         else:
             note = (
-                "Background code check accepted. Write a short chat ack and END YOUR TURN — you "
-                "will be woken with the verified result when it finishes."
+                "Background code check accepted. Write one short plain-text sentence (<=140 chars, "
+                "saying what you're checking and that you'll ping them — no guesses or partial "
+                "answers) and END YOUR TURN; you will be woken with the verified result when it finishes."
             )
         out: dict[str, Any] = {
             "task_id": record.task_id,
@@ -827,8 +828,10 @@ class SubagentManager:
             out["position"] = ticket.position
         if mode == "wait":
             out["note"] = (
-                "Background code checks take minutes, so waiting here is capped. Write a short chat "
-                "ack and END YOUR TURN instead — you will be woken with the verified result."
+                "Background code checks take minutes, so waiting here is capped. Write one short "
+                "plain-text sentence (<=140 chars, saying what you're checking and that you'll ping "
+                "them — no guesses or partial answers) and END YOUR TURN; you will be woken with "
+                "the verified result."
             )
         return out
 
@@ -1197,8 +1200,10 @@ class SubagentManager:
             "title": record.title,
             "status": record.work_state(self._queue),
             "note": (
-                "Background code checks take minutes, so waiting here isn't useful. Write a "
-                "short chat ack and END YOUR TURN — you will be woken with the verified result."
+                "Background code checks take minutes, so waiting here isn't useful. Write one short "
+                "plain-text sentence (<=140 chars, saying what you're checking and that you'll ping "
+                "them — no guesses or partial answers) and END YOUR TURN; you will be woken with "
+                "the verified result."
             ),
         }
         if record.research_job_id:
