@@ -708,13 +708,75 @@ SKILL_COLUMNS: List[Skills] = [
 ]
 
 
+def permille(fraction: float) -> int:
+    """`fraction` in tenths of a percent, as `f"{fraction:.1%}"` shows it (0.4719 is 472).
+
+    Python formats `.1%` as `fraction * 100` to one decimal, so this reads that text back.
+    """
+    try:
+        text = f"{fraction * 100:.1f}"
+        return int(text.replace(".", ""))
+    except (ValueError, OverflowError):
+        return 0
+
+
+def permille_text(p: int) -> str:
+    """Tenths of a percent as `47.2%`: `f"{fraction:.1%}"` for `p = permille(fraction)`.
+    `players.js` has the same (`permilleText`)."""
+    sign = "-" if p < 0 else ""
+    p = abs(p)
+    return f"{sign}{p // 10}.{p % 10}%"
+
+
+def stat_permille(stat) -> int:
+    """How far a `CharacterStat` is into its level, in the tenths of a percent the
+    training cell shows (`training_text`)."""
+    return permille(stat.level_exp / stat.total_exp_for_level) if stat.total_exp_for_level else 0
+
+
 def skill_levels(c: Character) -> List[List[int]]:
-    """[level, level with bonus, experience into the level] of each of `SKILL_COLUMNS`."""
+    """[level, level with bonus, progress into the level in tenths of a percent
+    (`stat_permille`)] of each of `SKILL_COLUMNS`. The progress moves only when
+    the training cell's percent does, so a delta leaves most rows' skills alone."""
     out = []
     for skill in SKILL_COLUMNS:
         stat = c.get_skill(skill)
-        out.append([stat.level, stat.max_level, round(stat.level_exp)])
+        out.append([stat.level, stat.max_level, stat_permille(stat)])
     return out
+
+
+def training_indexes(c: Character) -> List[int] | None:
+    """The `SKILL_COLUMNS` index of each skill in the training cell (`training_text`),
+    in order, so the page can build the cell from `skills`; None when one isn't there."""
+    out = []
+    for stat in c.training_stats:
+        if stat.skill not in SKILL_COLUMNS:
+            return None
+        out.append(SKILL_COLUMNS.index(stat.skill))
+    return out
+
+
+def shown_seconds(seconds: float) -> int:
+    """`seconds` cut to what `format_seconds(seconds, SMALL, 2)` shows: whole hours
+    from a day on, whole minutes from an hour on, else whole seconds. A sort key
+    of it changes only when its cell does, and sorts the same."""
+    s = max(0, int(seconds))
+    return s - s % shown_unit(s)
+
+
+def shown_unit(seconds: float) -> int:
+    """The smallest unit `format_seconds(seconds, SMALL, 2)` shows, in seconds."""
+    return 3600 if seconds >= 86400 else 60 if seconds >= 3600 else 1
+
+
+def shown_number(text: str) -> float:
+    """The number a cell like `1,234`, `1.5` or `8,808,108 exp/h` shows, 0 for ""."""
+    m = re.match(r"\d[\d,]*(?:\.\d+)?", text)
+    return float(m.group(0).replace(",", "")) if m else 0.0
+
+
+def _whole(v: float) -> float | int:
+    return int(v) if v == int(v) else v
 
 
 # The sort (`sort_keys`) of each column that has one of its own.
@@ -984,8 +1046,10 @@ def build_player_payload(
     gained in the last day, by skill (`playerseries.query_levels_gained`).
 
     Every cell is the paste's own text, and each sortable column has the key of
-    `sort_keys`, so the page shows and sorts exactly like `!playerlist`. Rows
-    come sorted by name. Nothing beyond what the paste shows goes in: no
+    `sort_keys`, so the page shows and sorts like `!playerlist`, except that
+    number and time keys are what their cells show (`shown_seconds`, whole EXP/h,
+    tenths of a percent): they change only when the cell does, and players whose
+    cells are the same go by name. Rows come sorted by name. Nothing beyond what the paste shows goes in: no
     character ids or raw query rows. `dps_series` and `hps_series` are each
     character's DPS and HPS over the last 10 minutes, by id; each row's
     `series` has the graphs as points the page draws, with [] for a DPS or HPS
@@ -998,7 +1062,9 @@ def build_player_payload(
     Clan and the DPS and HPS graphs are off by default on the page.
 
     Each row's `skills` has the levels of the skills the payload's `skills`
-    names (see `SKILL_COLUMNS`); the page makes their columns.
+    names (see `SKILL_COLUMNS`, `skill_levels`); the page makes their columns.
+    `train` has the indexes in `skills` of the training cell's skills
+    (`training_indexes`), so the page can make that cell too.
     """
     now = now or datetime.now(timezone.utc)
     now_ts = now.timestamp()
@@ -1055,8 +1121,6 @@ def build_player_payload(
         notes = notes_for(c, exp_series.get(c.id))
         row_keys = {col: _json_key(keys[sort](c)) for col, sort in COLUMN_SORTS.items()}
         row_keys["title"] = [not c.title, c.title.lower(), c.user_name.lower()]
-        row_keys["dps"] = row_keys["dpsgraph"] = [-c.dps, c.user_name.lower()]
-        row_keys["hps"] = row_keys["hpsgraph"] = [-c.hps, c.user_name.lower()]
         row_keys["notes"] = [not notes, notes.lower(), c.user_name.lower()]
         lower = c.user_name.lower()
         coin_rate = series_mean(coin_series.get(c.id))
@@ -1064,17 +1128,31 @@ def build_player_payload(
         ttl = time_to_level(c, exp_series.get(c.id))
         progress = level_progress(c)
         gained = levels_gained.get(c.id) or {}
+        # Numbers as their cells show them, so a key changes only when its cell does
+        # (and the site can leave out the ones it can read from the cell, web/playerdelta.py).
+        exprate = -round(exp_rate(exp_series.get(c.id)))
+        rest = -shown_seconds(c.rested_time.total_seconds())
+        dps, hps = -round(c.dps), -round(c.hps)
+        coin_key = -round(coin_rate)
+        kill_key = -_whole(shown_number(kill_rate_text(kill_rate)))
         row_keys.update({
-            "coinrate": [-coin_rate, lower],
-            "coingraph": [-coin_rate, lower],
-            "killrate": [-kill_rate, lower],
-            "killgraph": [-kill_rate, lower],
-            "restgraph": row_keys["rest"],
+            "exprate": [exprate, lower],
+            "graph": [exprate, lower],
+            "rest": [rest, lower],
+            "restgraph": [rest, lower],
+            "dps": [dps, lower],
+            "dpsgraph": [dps, lower],
+            "hps": [hps, lower],
+            "hpsgraph": [hps, lower],
+            "coinrate": [coin_key, lower],
+            "coingraph": [coin_key, lower],
+            "killrate": [kill_key, lower],
+            "killgraph": [kill_key, lower],
             "levelgraph": [-sum(s.level for s in c.stats), lower],
-            "ttl": [ttl is None, ttl or 0, lower],
-            "lvlpct": [progress is None, -(progress or 0), lower],
+            "ttl": [ttl is None, 0 if ttl is None else shown_seconds(ttl), lower],
+            "lvlpct": [progress is None, -permille(progress or 0), lower],
             "levels": [-sum(gained.values()), lower],
-            "idle": [-(c.command_idle_time or 0), lower],
+            "idle": [-shown_seconds(c.command_idle_time or 0), lower],
             "bighit": [-c.biggest_hit, lower],
             "healed": [-c.total_healing, lower],
             "bigheal": [-c.biggest_heal, lower],
@@ -1110,6 +1188,9 @@ def build_player_payload(
             "notes": notes,
             "skills": skill_levels(c),
         })
+        train = training_indexes(c)
+        if train is not None:
+            rows[-1]["train"] = train
 
     return {
         "v": PAYLOAD_VERSION,

@@ -50,6 +50,13 @@ Protocol 4 (`COMPACT_PROTOCOL`) extends the slim format:
 - A changed graph in a delta (`compact_change`) is `[cut, packed]`, or just
   `packed` when `cut` is its first point's time (or the graph is new), or just
   a time `t` for one new point at `t` with the value of the point before it.
+- Number sort keys the page reads from their cells: `slim` lists in `num` the
+  columns where every row's key is `[-n]` for its cell's number `n` (`cell_number`:
+  `1,234`, `1.5`, `8,808,108 exp/h`), or `[0]` for an empty cell, and rows leave those keys out.
+- The training cell built on the page: a row with `train` (the `skills` indexes of
+  the skills it trains, see `bot/playerlist.py` `training_indexes`) leaves out
+  `cells.training` when `training_cell` makes the same text from its `skills`.
+  The slim format of protocol 3 leaves `train` out.
 
 `pack` sends a graph whose points sit on a regular grid as
 `{"t": first time, "s": step, "v": [values, null for a missing point]}`
@@ -62,6 +69,7 @@ delta needs; older ones always go whole.
 from __future__ import annotations
 
 import math
+import re
 from datetime import UTC, datetime
 from typing import Any, Sequence
 
@@ -96,6 +104,10 @@ PACK_MAX_SPARSITY = 2.0
 # gap starts a new one, and the shortest run of one value sent as `[value, count]`.
 PACK_MAX_GAP = 3
 PACK_MIN_RUN = 3
+
+# A cell the page reads a sort key from: a number with commas and decimals, and
+# maybe a word after it (`players.js` NUM_CELL is the same).
+NUM_CELL = re.compile(r"(-?(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+))(\.[0-9]+)?(?: [A-Za-z/]+)?")
 
 Points = Sequence[Sequence[float]]
 Change = list  # [cut or None, points]
@@ -413,13 +425,59 @@ def _versioned(payload: Any) -> bool:
     return isinstance(payload, dict) and isinstance(payload.get("v"), int) and payload["v"] >= DELTA_VERSION
 
 
-def _slim_meta(rows: list[dict[str, Any]]) -> dict[str, Any]:
+def cell_number(text: Any) -> float | None:
+    """The number a cell shows (`NUM_CELL`), 0 for an empty one, None for any other
+    text. `players.js` `cellNumber` reads it the same."""
+    if text == "":
+        return 0.0
+    m = NUM_CELL.fullmatch(text) if isinstance(text, str) else None
+    return float(m.group(1).replace(",", "") + (m.group(2) or "")) if m else None
+
+
+def permille_text(p: int) -> str:
+    """Tenths of a percent as text, `47.2%` (`bot/playerlist.py` `permille_text`, `players.js` `permilleText`)."""
+    sign = "-" if p < 0 else ""
+    p = abs(p)
+    return f"{sign}{p // 10}.{p % 10}%"
+
+
+def training_cell(names: Any, skills: Any, train: Any) -> str | None:
+    """The training cell `players.js` (`trainingCell`) builds from a row's `skills`
+    (each [level, level with bonus, progress in tenths of a percent]) and `train`,
+    like `Ranged 169 [+13] (99.4%), Health 821 (89.6%)`; None when it can't."""
+    if not isinstance(names, list) or not isinstance(skills, list) or not isinstance(train, list):
+        return None
+    parts = []
+    for i in train:
+        if isinstance(i, bool) or not isinstance(i, int) or not 0 <= i < min(len(names), len(skills)):
+            return None
+        s = skills[i]
+        if not (isinstance(s, list) and len(s) == 3 and all(isinstance(x, int) and not isinstance(x, bool) for x in s)):
+            return None
+        level, bonus, progress = s
+        extra = f" [+{bonus - level}]" if bonus > level else ""
+        parts.append(f"{names[i]} {level}{extra} ({permille_text(progress)})")
+    return ", ".join(parts)
+
+
+def _is_num_key(key: Any, cell: Any) -> bool:
+    if not (isinstance(key, list) and len(key) == 1):
+        return False
+    v, n = key[0], cell_number(cell)
+    return n is not None and isinstance(v, (int, float)) and not isinstance(v, bool) and v == -n
+
+
+def _slim_meta(rows: list[dict[str, Any]], proto: int = SLIM_PROTOCOL) -> dict[str, Any]:
     """Which sort keys every row can do without: `alias` (equal to another
     column's), `ties` (a list ending in the lowercased name) and `names` (the
     lowercased name itself). Only for ASCII names, which JavaScript lowercases
-    the same."""
+    the same. From `COMPACT_PROTOCOL` on also `num`: keys the page reads from
+    their cells (see `cell_number`; checked without the name, so only `ties` ones)."""
     if not rows or not all(isinstance(r.get("name"), str) and r["name"].isascii() for r in rows):
-        return {"alias": {}, "ties": [], "names": []}
+        empty: dict[str, Any] = {"alias": {}, "ties": [], "names": []}
+        if proto >= COMPACT_PROTOCOL:
+            empty["num"] = []
+        return empty
     keys = [r.get("keys") if isinstance(r.get("keys"), dict) else {} for r in rows]
     alias = {
         a: b for a, b in KEY_ALIASES.items()
@@ -433,36 +491,50 @@ def _slim_meta(rows: list[dict[str, Any]]) -> dict[str, Any]:
             names.append(key_id)
         elif all(isinstance(v, list) and v and v[-1] == name for v, name in lowered):
             ties.append(key_id)
-    return {"alias": alias, "ties": ties, "names": names}
+    meta: dict[str, Any] = {"alias": alias, "ties": ties, "names": names}
+    if proto >= COMPACT_PROTOCOL:
+        cells = [r.get("cells") if isinstance(r.get("cells"), dict) else {} for r in rows]
+        meta["num"] = [
+            key_id for key_id in ties
+            if key_id not in BRAILLE_CELLS
+            and all(_is_num_key(k[key_id][:-1], c.get(key_id)) for k, c in zip(keys, cells))
+        ]
+    return meta
 
 
-def _slim_row(row: dict[str, Any], meta: dict[str, Any]) -> dict[str, Any]:
+def _slim_row(row: dict[str, Any], meta: dict[str, Any], skill_names: Any = None) -> dict[str, Any]:
     out = {k: v for k, v in row.items() if k != "series"}
+    compact = "num" in meta
     cells = row.get("cells")
     if isinstance(cells, dict):
         out["cells"] = {k: v for k, v in cells.items() if k not in BRAILLE_CELLS}
+        if compact and "training" in cells and cells["training"] == training_cell(
+                skill_names, row.get("skills"), row.get("train")):
+            del out["cells"]["training"]
+    if not compact:
+        out.pop("train", None)
     keys = row.get("keys")
     if isinstance(keys, dict):
         slim: dict[str, Any] = {}
         for k, v in keys.items():
-            if k in meta["alias"] or k in meta["names"]:
+            if k in meta["alias"] or k in meta["names"] or k in meta.get("num", ()):
                 continue
             slim[k] = v[:-1] if k in meta["ties"] else v
         out["keys"] = slim
     return out
 
 
-def _slim(payload: dict[str, Any]) -> dict[str, Any] | None:
-    """The payload in the slim format without its graphs (rows keep `series`
-    trimmed but not packed), or None when it isn't one that can be slimmed."""
+def _slim(payload: dict[str, Any], proto: int = SLIM_PROTOCOL) -> dict[str, Any] | None:
+    """The payload in the slim format of protocol `proto` without its graphs (rows
+    keep `series` trimmed but not packed), or None when it isn't one that can be slimmed."""
     if not _versioned(payload) or not isinstance(payload.get("rows"), list):
         return None
     if not all(isinstance(r, dict) for r in payload["rows"]):
         return None
-    meta = _slim_meta(payload["rows"])
+    meta = _slim_meta(payload["rows"], proto)
     rows = []
     for r in payload["rows"]:
-        row = _slim_row(r, meta)
+        row = _slim_row(r, meta, payload.get("skills"))
         row["series"] = _trimmed(r.get("series"))
         rows.append(row)
     return {**payload, "slim": meta, "rows": rows}
@@ -475,7 +547,7 @@ def ws_snapshot(payload: Any, proto: int = SLIM_PROTOCOL) -> Any:
     A payload before version 2 (or not a table) goes as it is. The page
     without JavaScript (`web/players.py`'s table) uses the bot's payload, not this.
     """
-    slim = _slim(payload)
+    slim = _slim(payload, proto)
     if slim is None:
         return payload
     for row in slim["rows"]:
@@ -518,7 +590,7 @@ def payload_delta(old: Any, new: Any, proto: int = SLIM_PROTOCOL) -> dict[str, A
     since = live_window_start(new)
     if since is None:
         return None
-    before, after = _slim(old), _slim(new)
+    before, after = _slim(old, proto), _slim(new, proto)
     if before is None or after is None:
         return None
     old_names = [r.get("name") for r in before["rows"]]
