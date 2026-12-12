@@ -2313,6 +2313,9 @@
             if (lines) {
                 svg.appendChild(lines);
             }
+            // After the layers: caps over the clipped stretches of a spiky graph.
+            var caps = svgEl("path", "pl-spark-clip");
+            svg.appendChild(caps);
             var events = {};
             TOWN_EVENT_CLASSES.forEach(function (name) {
                 if (name) {
@@ -2331,7 +2334,7 @@
                 card.appendChild(legend);
             }
             grid.appendChild(card);
-            var rec = { spec: spec, svg: svg, paths: paths, lines: lines, events: events, now: now,
+            var rec = { spec: spec, svg: svg, paths: paths, lines: lines, caps: caps, events: events, now: now,
                 legend: legend, legendKey: null, cursor: line, data: null, sig: null };
             svg.addEventListener("pointermove", function (e) { townHover(rec, e); });
             svg.addEventListener("pointerdown", function (e) { townHover(rec, e); });
@@ -2470,6 +2473,24 @@
             d[layer[0]] = parts.join("");
             below = top;
         });
+        // A cap on each stretch whose total is clipped, so it reads as "goes higher".
+        var caps = "";
+        var capY = y(scale).toFixed(1);
+        runs.forEach(function (idx) {
+            var from = null;
+            idx.forEach(function (i, k) {
+                if (totals[i] > scale) {
+                    if (from === null) {
+                        from = x(times[i]);
+                    }
+                    if (k === idx.length - 1 || !(totals[idx[k + 1]] > scale)) {
+                        caps += "M" + Math.max(0, from - 6).toFixed(1) + " " + capY + "H"
+                            + Math.min(VIEW_W, x(times[i]) + 6).toFixed(1);
+                        from = null;
+                    }
+                }
+            });
+        });
         // The events: each point covers the step before it.
         var ev = {};
         var y0 = TOWN_VIEW_H + TOWN_STRIP_GAP;
@@ -2490,7 +2511,7 @@
         var latest = times.length ? totals[totals.length - 1] : null;
         var nowText = latest === null ? "No data" : formatTown(latest) + " " + spec.unit
             + ", peak " + formatTown(peak);
-        var sig = nowText + JSON.stringify(d) + line + JSON.stringify(ev);
+        var sig = nowText + JSON.stringify(d) + line + caps + JSON.stringify(ev);
         if (sig === rec.sig) {
             return;
         }
@@ -2501,6 +2522,7 @@
         if (rec.lines) {
             setPath(rec.lines, line);
         }
+        setPath(rec.caps, caps);
         Object.keys(rec.events).forEach(function (k) { setPath(rec.events[k], ev[k]); });
         if (rec.legend) {
             // The layers with anything to show, in stacking order, top first like the graph.
