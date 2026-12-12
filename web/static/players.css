@@ -469,6 +469,50 @@ body.pl-col-dragging * {
     vector-effect: non-scaling-stroke;
 }
 
+/* The player's state under each graph (players.js statePaths): a strip
+   along the bottom in one of three colors (events like gates, breaks and
+   the tower; sailing; resting), a faint band behind the events, and ticks
+   where the player moved island or changed skill, on the hovered row only. */
+.players-page {
+    --state-event: light-dark(#8250df, #c4a5ff);
+    --state-travel: light-dark(#9a6700, #e3b341);
+    --state-idle: light-dark(#8c959f, #6e7681);
+}
+
+.pl-st-event {
+    fill: var(--state-event);
+}
+
+.pl-st-travel {
+    fill: var(--state-travel);
+}
+
+.pl-st-idle {
+    fill: var(--state-idle);
+}
+
+.pl-st-band {
+    fill: var(--state-event);
+    opacity: 0.12;
+}
+
+.pl-st-tick {
+    stroke: var(--text);
+    stroke-width: 1;
+    opacity: 0.45;
+    vector-effect: non-scaling-stroke;
+    visibility: hidden;
+}
+
+.pl-table-wrap:not(.pl-split) tbody tr:hover .pl-st-tick,
+.pl-table tbody tr.pl-hover .pl-st-tick {
+    visibility: visible;
+}
+
+.pl-tip-state:empty {
+    display: none;
+}
+
 /* The time line, dot and tooltip (players.js showCursor). One line per graph
    column runs down the scrolling box (every graph in a column has the same
    left and width), and it, the dot and the tooltip move by transform only, so

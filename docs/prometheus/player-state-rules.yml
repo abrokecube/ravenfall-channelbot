@@ -1,0 +1,89 @@
+# The player state recording rule for the /p/<town> graphs' event strip.
+#
+# Copy this group into pc3-server's `C:\Users\borkedcube\stuff\prometheus\rules\ravenfall.yml`
+# (or add this file to `rule_files` in prometheus.yml) and reload Prometheus
+# (`curl -X POST http://pc3-server:9090/-/reload`, or restart it).
+#
+# Why a rule: `rf_player_info` has the player's state in its labels, but also
+# `coins` and `rested_time`, which change all the time, so it makes a new series
+# on every change (borkedcube alone: ~122k series a day for 123 players). This
+# keeps one series per player whose value changes only when the state does.
+#
+# The value is `activity * 1024 + island * 32 + training`. The bot reads it with
+# `max_over_time` over each graph step (bot/playerseries.py `state_query`), so
+# the activities are ordered from least to most worth seeing: a short gate
+# outweighs the sailing around it. The page decodes it with the same tables
+# (web/static/players.js `STATE_ACTIVITIES`, `STATE_ISLANDS`, `STATE_SKILLS`):
+# change all three together. A value missing here (a new island or skill) reads
+# as 0 (none).
+#
+#   activity: 0 on an island, 1 resting, 2 sailing, 3 arena or duel,
+#             4 tower town, 5 tower, 6 ravebridge, 7 raid (break), 8 dungeon (gate)
+#   island:   0 none (sailing), 1 Home, 2 Away, 3 Ironhill, 4 Kyo, 5 Heim,
+#             6 Atria, 7 Eldara, 8 Mangrove, 9 Ravebridge, 10 War, 11 Tower
+#   training: 0 none, else ravenpy Skills value + 1 (Attack 1 ... Taming 18),
+#             19 Melee, 20 All
+#
+# Labels: session, player_id (renamed from rf_player_info's `id`, like the EXP rule).
+# There's no backfill: the graphs show states from when the rule starts.
+
+groups:
+  - name: ravenfall-player-state
+    interval: 10s
+    rules:
+      - record: session_player:rf_player_place:code
+        expr: |
+          max without (id) (label_replace(
+            (
+                 max by (session, id) (rf_player_info{session=~"[a-zA-Z]+", in_dungeon="true"}) * 8192
+              or max by (session, id) (rf_player_info{session=~"[a-zA-Z]+", in_raid="true"}) * 7168
+              or max by (session, id) (rf_player_info{session=~"[a-zA-Z]+", in_ravebridge="true"}) * 6144
+              or max by (session, id) (rf_player_info{session=~"[a-zA-Z]+", in_tower="true"}) * 5120
+              or max by (session, id) (rf_player_info{session=~"[a-zA-Z]+", in_tower_town="true"}) * 4096
+              or max by (session, id) (rf_player_info{session=~"[a-zA-Z]+", in_arena="true"}) * 3072
+              or max by (session, id) (rf_player_info{session=~"[a-zA-Z]+", in_duel="true"}) * 3072
+              or max by (session, id) (rf_player_info{session=~"[a-zA-Z]+", sailing="true"}) * 2048
+              or max by (session, id) (rf_player_info{session=~"[a-zA-Z]+", resting="true"}) * 1024
+              or max by (session, id) (rf_player_info{session=~"[a-zA-Z]+"}) * 0
+            )
+            + on (session, id)
+            (
+                 max by (session, id) (rf_player_info{session=~"[a-zA-Z]+", island="Home"}) * 32
+              or max by (session, id) (rf_player_info{session=~"[a-zA-Z]+", island="Away"}) * 64
+              or max by (session, id) (rf_player_info{session=~"[a-zA-Z]+", island="Ironhill"}) * 96
+              or max by (session, id) (rf_player_info{session=~"[a-zA-Z]+", island="Kyo"}) * 128
+              or max by (session, id) (rf_player_info{session=~"[a-zA-Z]+", island="Heim"}) * 160
+              or max by (session, id) (rf_player_info{session=~"[a-zA-Z]+", island="Atria"}) * 192
+              or max by (session, id) (rf_player_info{session=~"[a-zA-Z]+", island="Eldara"}) * 224
+              or max by (session, id) (rf_player_info{session=~"[a-zA-Z]+", island="Mangrove"}) * 256
+              or max by (session, id) (rf_player_info{session=~"[a-zA-Z]+", island="Ravebridge"}) * 288
+              or max by (session, id) (rf_player_info{session=~"[a-zA-Z]+", island="War"}) * 320
+              or max by (session, id) (rf_player_info{session=~"[a-zA-Z]+", island="Tower"}) * 352
+              or max by (session, id) (rf_player_info{session=~"[a-zA-Z]+"}) * 0
+            )
+            + on (session, id)
+            (
+                 max by (session, id) (rf_player_info{session=~"[a-zA-Z]+", training="Attack"}) * 1
+              or max by (session, id) (rf_player_info{session=~"[a-zA-Z]+", training="Defense"}) * 2
+              or max by (session, id) (rf_player_info{session=~"[a-zA-Z]+", training="Strength"}) * 3
+              or max by (session, id) (rf_player_info{session=~"[a-zA-Z]+", training="Health"}) * 4
+              or max by (session, id) (rf_player_info{session=~"[a-zA-Z]+", training="Woodcutting"}) * 5
+              or max by (session, id) (rf_player_info{session=~"[a-zA-Z]+", training="Fishing"}) * 6
+              or max by (session, id) (rf_player_info{session=~"[a-zA-Z]+", training="Mining"}) * 7
+              or max by (session, id) (rf_player_info{session=~"[a-zA-Z]+", training="Crafting"}) * 8
+              or max by (session, id) (rf_player_info{session=~"[a-zA-Z]+", training="Cooking"}) * 9
+              or max by (session, id) (rf_player_info{session=~"[a-zA-Z]+", training="Farming"}) * 10
+              or max by (session, id) (rf_player_info{session=~"[a-zA-Z]+", training="Slayer"}) * 11
+              or max by (session, id) (rf_player_info{session=~"[a-zA-Z]+", training="Magic"}) * 12
+              or max by (session, id) (rf_player_info{session=~"[a-zA-Z]+", training="Ranged"}) * 13
+              or max by (session, id) (rf_player_info{session=~"[a-zA-Z]+", training="Sailing"}) * 14
+              or max by (session, id) (rf_player_info{session=~"[a-zA-Z]+", training="Healing"}) * 15
+              or max by (session, id) (rf_player_info{session=~"[a-zA-Z]+", training="Gathering"}) * 16
+              or max by (session, id) (rf_player_info{session=~"[a-zA-Z]+", training="Alchemy"}) * 17
+              or max by (session, id) (rf_player_info{session=~"[a-zA-Z]+", training="Taming"}) * 18
+              or max by (session, id) (rf_player_info{session=~"[a-zA-Z]+", training="Melee"}) * 19
+              or max by (session, id) (rf_player_info{session=~"[a-zA-Z]+", training="All"}) * 20
+              or max by (session, id) (rf_player_info{session=~"[a-zA-Z]+"}) * 0
+            ),
+            "player_id", "$1", "id", "(.*)"
+          ))

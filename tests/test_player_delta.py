@@ -131,7 +131,7 @@ def payload(rows, v=2, **over):
             "rows": rows, **over}
 
 
-def row(name, exp=(), dps=(), hps=(), cells=None, coins=0):
+def row(name, exp=(), dps=(), hps=(), cells=None, coins=0, state=()):
     lowered = name.lower()
     return {
         "name": name,
@@ -143,7 +143,8 @@ def row(name, exp=(), dps=(), hps=(), cells=None, coins=0):
         "group_keys": {"island": [0, "Kyo"]},
         "filters": {"island": "Kyo", "status": "none"},
         "level": 3,
-        "series": {"exp": [list(p) for p in exp], "dps": [list(p) for p in dps], "hps": [list(p) for p in hps]},
+        "series": {"exp": [list(p) for p in exp], "dps": [list(p) for p in dps], "hps": [list(p) for p in hps],
+                   "state": [list(p) for p in state]},
         "action": "",
         "notes": "",
         "skills": [[10, 12, 5], [20, 20, 9]],
@@ -286,6 +287,15 @@ class PayloadDelta(unittest.TestCase):
         self.assertEqual(d["same"], ["header", "columns", "skills", "slim"])
         self.assertNotIn("header", d)
         self.assertEqual((d["count"], d["at"], d["status"]), (4, AT, "ok"))
+
+    def test_states_are_a_graph(self):
+        T = 1_800_000_000 - 640
+        old = payload([row("amy", state=[(T + 20, 7), (T + 40, 7)])])
+        new = payload([row("amy", state=[(T + 20, 7), (T + 40, 7), (T + 60, 8192)])])
+        d = payload_delta(old, new)
+        self.assertEqual(d["rows"]["amy"], {"series_delta": {"state": [T + 60, [[T + 60, 8192]]]}})
+        self.assertEqual(ws_snapshot(new)["rows"][0]["series"]["state"], {"t": T + 20, "s": 20, "v": [7, 7, 8192]})
+        self.assertIsNone(payload_delta(new, new)["rows"].get("amy"), "unchanged states send nothing")
 
     def test_order_header_and_skills(self):
         old = payload([row("amy"), row("bob")])

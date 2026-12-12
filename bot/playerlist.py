@@ -694,6 +694,19 @@ def graph_points(
     return points
 
 
+def state_points(
+    series: ExpSeries | None, now_ts: float, seconds: int = GRAPH_SECONDS, slack: float = 30,
+) -> List[List[int]]:
+    """`graph_points` for a player's state codes (`playerseries.STATE_CODE`):
+    the same window, but each code whole and exact (`_graph_value` would round it)."""
+    points: List[List[int]] = []
+    oldest = math.floor(now_ts) - seconds - slack
+    for t, v in series or ():
+        if oldest <= float(t) <= now_ts + slack and math.isfinite(float(v)):
+            points.append([round(float(t)), int(v)])
+    return points
+
+
 def nonzero_points(points: List[List[float]]) -> List[List[float]]:
     """`points`, or [] when every value is 0: a DPS or HPS graph of zeros (a player who
     isn't fighting or healing) draws nothing and only makes the payload bigger."""
@@ -726,8 +739,10 @@ def build_history_payload(
     range_s: int,
     step: int,
     now: datetime | None = None,
+    state_series: Mapping[str, ExpSeries] | None = None,
 ) -> Dict[str, Any]:
-    """A town's longer graphs for the page: each player's EXP/hour, DPS and HPS over `range_s`, by name.
+    """A town's longer graphs for the page: each player's EXP/hour, DPS, HPS and
+    state codes (`state_points`) over `range_s`, by name.
 
     Players with no series are left out. DPS and HPS that stay at 0 come as []
     (`nonzero_points`); EXP keeps its zeros. Like the player payload, no ids.
@@ -735,14 +750,16 @@ def build_history_payload(
     now = now or datetime.now(timezone.utc)
     now_ts = now.timestamp()
     hps_series = hps_series or {}
+    state_series = state_series or {}
     slack = max(30, step)
     rows: Dict[str, Dict[str, List[List[float]]]] = {}
     for c in players:
         exp = graph_points(exp_series.get(c.id), now_ts, 3600.0, range_s, slack)
         dps = nonzero_points(graph_points(dps_series.get(c.id), now_ts, 1.0, range_s, slack))
         hps = nonzero_points(graph_points(hps_series.get(c.id), now_ts, 1.0, range_s, slack))
-        if exp or dps or hps:
-            rows[c.user_name] = {"exp": exp, "dps": dps, "hps": hps}
+        state = state_points(state_series.get(c.id), now_ts, range_s, slack)
+        if exp or dps or hps or state:
+            rows[c.user_name] = {"exp": exp, "dps": dps, "hps": hps, "state": state}
     return {"v": PAYLOAD_VERSION, "range": range_s, "step": step, "at": now.isoformat(), "rows": rows}
 
 
@@ -758,6 +775,7 @@ def build_player_payload(
     dps_series: Mapping[str, ExpSeries] | None = None,
     hps_series: Mapping[str, ExpSeries] | None = None,
     now: datetime | None = None,
+    state_series: Mapping[str, ExpSeries] | None = None,
 ) -> Dict[str, Any]:
     """The town's players for the site's live page (`/p/<town>`), as JSON.
 
@@ -767,7 +785,9 @@ def build_player_payload(
     character ids or raw query rows. `dps_series` and `hps_series` are each
     character's DPS and HPS over the last 10 minutes, by id; each row's
     `series` has the graphs as points the page draws, with [] for a DPS or HPS
-    graph that stays at 0 (EXP keeps its zeros).
+    graph that stays at 0 (EXP keeps its zeros), and `state` the player's
+    state codes (`state_series`, see `state_points`), which the page draws as
+    the graphs' event strip.
 
     Unlike the paste, whose DPS column shows healing when it's higher, the
     page has DPS (damage only) and HPS columns, each shown when anyone has it.
@@ -780,6 +800,7 @@ def build_player_payload(
     now_ts = now.timestamp()
     dps_series = dps_series or {}
     hps_series = hps_series or {}
+    state_series = state_series or {}
     has_dps = any(c.dps > 0 for c in players)
     has_hps = any(c.hps > 0 for c in players)
     paste_columns = _all_columns(exp_series)
@@ -836,6 +857,7 @@ def build_player_payload(
                 "exp": graph_points(exp_series.get(c.id), now_ts, 3600.0),
                 "dps": nonzero_points(graph_points(dps_series.get(c.id), now_ts)),
                 "hps": nonzero_points(graph_points(hps_series.get(c.id), now_ts)),
+                "state": state_points(state_series.get(c.id), now_ts),
             },
             "action": action_symbol(notes).strip(),
             "notes": notes,

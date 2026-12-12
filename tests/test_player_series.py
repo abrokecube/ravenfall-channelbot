@@ -267,6 +267,24 @@ class Recording(AsyncTestCase):
                          "sum by (player_id) (avg_over_time("
                          'session_player:rf_player_stat_experience:rate30s{session="town"}[60s]))')
 
+    async def test_state_codes_keep_the_highest_in_each_step(self):
+        self.assertEqual(
+            playerseries.state_query(["a", "b"], "town", 576),
+            'max by (player_id) (max_over_time(session_player:rf_player_place:code'
+            '{player_id=~"a|b",session="town"}[576s]))')
+        self.assertIn("[10s]", playerseries.state_query(["a"], "town", 5), "never under the rule's interval")
+        many = [str(i) for i in range(playerseries.ID_REGEX_MAX + 1)]
+        self.players = [*many, "999"]
+        got = await playerseries.query_state(many, "town", T0 - 600, T0, 20)
+        self.assertNotIn("player_id=", self.last_series_query())
+        self.assertEqual(set(got), set(many))
+        self.assertEqual(await playerseries.query_state([], "town", T0 - 600, T0, 20), {})
+
+        async def broken(*a, **k):
+            raise OSError("down")
+        with unittest.mock.patch.object(playerseries, "get_prometheus_series", broken),                 self.assertLogs("bot.playerseries", "WARNING"):
+            self.assertIsNone(await playerseries.query_state(["1"], "town", T0 - 600, T0, 20))
+
     async def test_timeouts_by_range(self):
         await playerseries.query_combat("rf_x", ["1"], "town", T0 - 600, T0, 20)
         await playerseries.query_combat("rf_x", ["1"], "town", T0 - 3600, T0, 24)

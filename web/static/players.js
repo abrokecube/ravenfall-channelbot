@@ -106,7 +106,8 @@
     // format (`PROTO`): payloads without what the page works out itself, and
     // deltas of only what changed. Graphs may come packed on a grid.
     var PROTO = 3;
-    var SERIES_KINDS = ["exp", "dps", "hps"];
+    // `state`: each player's state codes, drawn as the graphs' event strip.
+    var SERIES_KINDS = ["exp", "dps", "hps", "state"];
     // Row fields a delta sends as their changed keys.
     var ROW_DICTS = { cells: true, keys: true, groups: true, group_keys: true, filters: true };
 
@@ -659,6 +660,8 @@
     };
     // Points further apart than this (or 2.5 steps) are a gap, not a line.
     var GRAPH_MAX_GAP = 45;
+    // Seconds between the payload's own points (the bot's live graphs).
+    var LIVE_STEP = 20;
 
     // The range the graphs show now: always the chosen one, over `base` (its
     // history; none for the payload's 10 minutes). Until that range's history is
@@ -687,11 +690,20 @@
         return points.map(function (p) { return [p[0] - at, p[1]]; });
     }
 
-    // A row's graph over the range `r`, as seconds before the graph's right edge.
+    // A row's graph over the range `r`, as seconds before the graph's right
+    // edge, with the player's state codes (`state`) over the same range.
+    function graphData(row, graph, r) {
+        var out = seriesIn(row, graph.series, r);
+        out.state = seriesIn(row, "state", r).points;
+        out.step = r.base && r.seconds !== DEFAULT_RANGE ? r.base.step || LIVE_STEP : LIVE_STEP;
+        return out;
+    }
+
+    // One of a row's series over the range `r`, as seconds before the graph's right edge.
     // A longer range is its history with the payload's newer points after it,
     // so it moves on with every update between the history's refreshes.
-    function graphData(row, graph, r) {
-        var live = (row.series || {})[graph.series] || [];
+    function seriesIn(row, kind, r) {
+        var live = (row.series || {})[kind] || [];
         var at = payload ? serverTime(payload.at) : 0;
         var out = { seconds: r.seconds, gap: r.gap, end: at };
         if (r.seconds === DEFAULT_RANGE) {
@@ -699,7 +711,7 @@
             return out;
         }
         var base = r.base;
-        var old = base ? ((base.rows || {})[row.name] || {})[graph.series] || [] : [];
+        var old = base ? ((base.rows || {})[row.name] || {})[kind] || [] : [];
         if (!payload || !(payload.v >= 2) || (base && !(base.v >= 2))) {
             // Seconds before each one's own time: nothing to join.
             if (r.loading || !base) {
@@ -905,14 +917,210 @@
         return numberFormat ? numberFormat.format(Math.round(v)) : String(Math.round(v));
     }
 
+    // The player's state (where they are and what they do) under each graph,
+    // from the `state` series: each code is activity * 1024 + island * 32 +
+    // training, the highest in its step, decoded with the same tables as the
+    // bot's recording rule (docs/prometheus/player-state-rules.yml; change them
+    // together). Each point covers the step before it.
+    var STATE_ACTIVITIES = ["", "Resting", "Sailing", "Arena", "Tower town", "Tower", "Ravebridge",
+        "Break", "Gate"];
+    var STATE_ISLANDS = ["", "Home", "Away", "Ironhill", "Kyo", "Heim", "Atria", "Eldara", "Mangrove",
+        "Ravebridge", "War", "Tower"];
+    var STATE_SKILLS = ["", "Attack", "Defense", "Strength", "Health", "Woodcutting", "Fishing", "Mining",
+        "Crafting", "Cooking", "Farming", "Slayer", "Magic", "Ranged", "Sailing", "Healing", "Gathering",
+        "Alchemy", "Taming", "Melee", "All"];
+    // The strip has few colors: each activity's group, ordered by how much it's
+    // worth seeing (a narrow stretch folds into a neighbor of a group as high).
+    // 0 is plain work on an island, which has no color: its island and
+    // training changes are ticks, shown on the hovered row only.
+    var STATE_GROUP_NAMES = ["", "idle", "travel", "event"];
+    var STATE_GROUP_OF = [0, 1, 2, 3, 3, 3, 3, 3, 3];
+    var STATE_STRIP_H = 14;  // viewBox units: about 2 px of a 1.15em graph.
+    // Stretches and ticks closer than this many pixels are merged.
+    var STATE_MIN_PX = 2;
+    // A graph's width in pixels (measureSpans), for STATE_MIN_PX.
+    var sparkPx = 180;
+
+    function stateActivity(code) {
+        return code >> 10;
+    }
+
+    function stateGroup(code) {
+        return STATE_GROUP_OF[stateActivity(code)] || 0;
+    }
+
+    function stateIsland(code) {
+        return STATE_ISLANDS[(code >> 5) & 31] || "";
+    }
+
+    // A tick between two states: plain work on both sides, on another island or skill.
+    function stateTick(a, b) {
+        return stateActivity(a) === 0 && stateActivity(b) === 0 && a !== b;
+    }
+
+    // The strip's stretches ({x0, x1, g}, in viewBox units, by group) and the
+    // ticks' x of a graph's `state` points, with stretches and ticks under
+    // STATE_MIN_PX merged: a narrow stretch folds into its touching neighbor of
+    // the highest group if that's as high as its own, else it's widened (a short
+    // gate stays in sight).
+    function stateShapes(data) {
+        var pts = data.state || [];
+        var seconds = data.seconds;
+        var x = function (t) { return Math.max(0, Math.min(VIEW_W, (t + seconds) / seconds * VIEW_W)); };
+        var segs = [];
+        var ticks = [];
+        var i;
+        for (i = 0; i < pts.length; i++) {
+            var t = pts[i][0];
+            var prev = i ? pts[i - 1] : null;
+            var joined = prev && t - prev[0] <= data.gap;
+            var x0 = x(joined ? prev[0] : t - data.step);
+            var x1 = x(t);
+            if (joined && x0 > 0 && stateTick(prev[1], pts[i][1])) {
+                ticks.push(x0);
+            }
+            if (x1 <= x0) {
+                continue;
+            }
+            var g = stateGroup(pts[i][1]);
+            var last = segs[segs.length - 1];
+            if (last && last.g === g && x0 - last.x1 < 0.01) {
+                last.x1 = x1;
+            } else {
+                segs.push({ x0: x0, x1: x1, g: g });
+            }
+        }
+        var minW = STATE_MIN_PX * VIEW_W / Math.max(1, sparkPx);
+        var merged = true;
+        while (merged) {
+            merged = false;
+            for (i = 0; i < segs.length; i++) {
+                var sg = segs[i];
+                if (sg.x1 - sg.x0 >= minW) {
+                    continue;
+                }
+                var a = i > 0 && sg.x0 - segs[i - 1].x1 < 0.01 ? segs[i - 1] : null;
+                var b = i + 1 < segs.length && segs[i + 1].x0 - sg.x1 < 0.01 ? segs[i + 1] : null;
+                var into = a && (!b || a.g >= b.g) ? a : b;
+                if (!into || into.g < sg.g) {
+                    continue;
+                }
+                if (into === a) {
+                    a.x1 = sg.x1;
+                } else {
+                    b.x0 = sg.x0;
+                }
+                segs.splice(i, 1);
+                if (a && b && a.g === b.g) {
+                    a.x1 = b.x1;
+                    segs.splice(i, 1);
+                }
+                merged = true;
+                break;
+            }
+        }
+        segs.forEach(function (sg) {
+            if (sg.x1 - sg.x0 < minW) {
+                var mid = (sg.x0 + sg.x1) / 2;
+                sg.x0 = Math.max(0, mid - minW / 2);
+                sg.x1 = Math.min(VIEW_W, mid + minW / 2);
+            }
+        });
+        var kept = [];
+        ticks.forEach(function (tx) {
+            if (!kept.length || tx - kept[kept.length - 1] >= minW) {
+                kept.push(tx);
+            }
+        });
+        return { segs: segs, ticks: kept };
+    }
+
+    // The strip's paths: a fill per group, the events' faint band, and the ticks.
+    function statePaths(data) {
+        var shapes = stateShapes(data);
+        var out = { band: "", ticks: "" };
+        STATE_GROUP_NAMES.forEach(function (name) {
+            if (name) {
+                out[name] = "";
+            }
+        });
+        var top = (VIEW_H - STATE_STRIP_H).toFixed(1);
+        shapes.segs.forEach(function (sg) {
+            if (!sg.g) {
+                return;
+            }
+            var x0 = sg.x0.toFixed(1);
+            var x1 = sg.x1.toFixed(1);
+            out[STATE_GROUP_NAMES[sg.g]] += "M" + x0 + " " + top + "H" + x1 + "V" + VIEW_H + "H" + x0 + "Z";
+            if (sg.g === 3) {
+                out.band += "M" + x0 + " 0H" + x1 + "V" + VIEW_H + "H" + x0 + "Z";
+            }
+        });
+        shapes.ticks.forEach(function (tx) {
+            out.ticks += "M" + tx.toFixed(1) + " 0V" + VIEW_H;
+        });
+        return out;
+    }
+
+    // The state at `t` (seconds before the graph's edge) as the tooltip's text, or "".
+    function stateAt(data, t) {
+        var pts = data.state || [];
+        for (var i = 0; i < pts.length; i++) {
+            if (pts[i][0] < t) {
+                continue;
+            }
+            var prev = i ? pts[i - 1] : null;
+            var from = prev && pts[i][0] - prev[0] <= data.gap ? prev[0] : pts[i][0] - data.step;
+            if (t < from) {
+                return "";
+            }
+            var next = "";
+            if (stateActivity(pts[i][1]) === 2) {
+                for (var j = i + 1; j < pts.length && !next; j++) {
+                    if (stateActivity(pts[j][1]) !== 2) {
+                        next = stateIsland(pts[j][1]);
+                    }
+                }
+            }
+            return stateText(pts[i][1], next);
+        }
+        return "";
+    }
+
+    // "Eldara · Woodcutting", "Gate · Mangrove", "Sailing → Kyo".
+    function stateText(code, next) {
+        var activity = stateActivity(code);
+        if (activity === 2) {
+            return "Sailing" + (next ? " → " + next : "");
+        }
+        var parts = [];
+        if (activity) {
+            parts.push(STATE_ACTIVITIES[activity] || "");
+        }
+        var island = stateIsland(code);
+        if (island && island !== parts[0]) {
+            parts.push(island);
+        }
+        var skill = STATE_SKILLS[code & 31] || "";
+        if (skill && activity === 0) {
+            parts.push(skill);
+        }
+        return parts.join(" · ");
+    }
+
     // An empty graph; `drawSpark` draws in it. No <title>: hovering shows the
     // page's own tooltip (see the time line), and aria-label has the text.
+    // Behind the lines, the faint band of the player's events; over them, the
+    // state strip and the ticks (`statePaths`).
     function sparkline(graph) {
         var svg = document.createElementNS(SVG_NS, "svg");
         svg.setAttribute("viewBox", "0 0 " + VIEW_W + " " + VIEW_H);
         svg.setAttribute("preserveAspectRatio", "none");
         svg.setAttribute("class", "pl-spark pl-spark-" + graph.kind);
         svg.setAttribute("role", "img");
+        var band = document.createElementNS(SVG_NS, "path");
+        band.setAttribute("class", "pl-st-band");
+        svg.appendChild(band);
         var base = document.createElementNS(SVG_NS, "line");
         base.setAttribute("class", "pl-spark-base");
         base.setAttribute("x1", "0");
@@ -920,11 +1128,22 @@
         base.setAttribute("y1", String(VIEW_H - 1));
         base.setAttribute("y2", String(VIEW_H - 1));
         svg.appendChild(base);
-        // Always last: caps over the clipped stretches of a spiky graph.
+        // After the lines: caps over the clipped stretches of a spiky graph.
         var caps = document.createElementNS(SVG_NS, "path");
         caps.setAttribute("class", "pl-spark-clip");
         svg.appendChild(caps);
         svg.plCaps = caps;
+        svg.plRuns = [];  // [area, line] of each run of points, before the caps.
+        svg.plState = { band: band };
+        STATE_GROUP_NAMES.concat(["ticks"]).forEach(function (name) {
+            if (!name) {
+                return;
+            }
+            var path = document.createElementNS(SVG_NS, "path");
+            path.setAttribute("class", name === "ticks" ? "pl-st-tick" : "pl-st pl-st-" + name);
+            svg.appendChild(path);
+            svg.plState[name] = path;
+        });
         return svg;
     }
 
@@ -938,7 +1157,7 @@
         var scale = sparkScale(points, peak);
         // For the tooltip: what's drawn, in the graph's own time.
         svg.plSpark = { points: points, seconds: seconds, gap: data.gap, end: data.end,
-            peak: peak, scale: scale, unit: graph.unit };
+            peak: peak, scale: scale, unit: graph.unit, state: data.state || [], step: data.step || LIVE_STEP };
         var latest = points.length ? points[points.length - 1][1] : 0;
         var label = points.length
             ? "Now " + formatNumber(latest) + " " + graph.unit + ", peak " + formatNumber(peak)
@@ -990,38 +1209,56 @@
             var top = sparkY(scale, scale).toFixed(1);
             return "M" + Math.max(0, c[0]).toFixed(1) + " " + top + "H" + Math.min(VIEW_W, c[1]).toFixed(1);
         }).join("");
-        var sig = label + "\n" + lines.map(function (l) { return l.join(" "); }).join("\n") + "\n" + clipPath;
+        var st = statePaths(svg.plSpark);
+        var sig = label + "\n" + lines.map(function (l) { return l.join(" "); }).join("\n") + "\n" + clipPath
+            + "\n" + Object.keys(st).map(function (k) { return st[k]; }).join("\n");
         if (svg.plSig === sig) {
             return;
         }
         svg.plSig = sig;
         svg.setAttribute("aria-label", label);
         // After the base line: an area and a line per run, then the clip caps.
-        var kids = svg.childNodes;
+        var runs = svg.plRuns;
         var caps = svg.plCaps;
         lines.forEach(function (line, i) {
-            var area = kids[1 + 2 * i];
-            var stroke = kids[2 + 2 * i];
-            if (!area || area === caps) {
-                area = document.createElementNS(SVG_NS, "polygon");
-                area.setAttribute("class", "pl-spark-area");
-                svg.insertBefore(area, caps);
-                stroke = document.createElementNS(SVG_NS, "polyline");
-                stroke.setAttribute("class", "pl-spark-line");
-                svg.insertBefore(stroke, caps);
+            var run = runs[i];
+            if (!run) {
+                var madeArea = document.createElementNS(SVG_NS, "polygon");
+                madeArea.setAttribute("class", "pl-spark-area");
+                svg.insertBefore(madeArea, caps);
+                var madeLine = document.createElementNS(SVG_NS, "polyline");
+                madeLine.setAttribute("class", "pl-spark-line");
+                svg.insertBefore(madeLine, caps);
+                run = runs[i] = [madeArea, madeLine];
             }
+            var area = run[0];
+            var stroke = run[1];
             var first = line[0].split(",")[0];
             var last = line[line.length - 1].split(",")[0];
             area.setAttribute("points", first + "," + VIEW_H + " " + line.join(" ") + " " + last + "," + VIEW_H);
             stroke.setAttribute("points", line.join(" "));
         });
-        while (kids.length > 2 + 2 * lines.length) {
-            svg.removeChild(caps.previousSibling);
+        while (runs.length > lines.length) {
+            var gone = runs.pop();
+            svg.removeChild(gone[0]);
+            svg.removeChild(gone[1]);
         }
-        if (clipPath) {
-            caps.setAttribute("d", clipPath);
-        } else {
-            caps.removeAttribute("d");  // Draws nothing.
+        setPath(caps, clipPath);
+        Object.keys(st).forEach(function (k) {
+            if (svg.plState[k]) {
+                setPath(svg.plState[k], st[k]);
+            }
+        });
+    }
+
+    // A path's `d`, or none (it draws nothing).
+    function setPath(path, d) {
+        if (d) {
+            if (path.getAttribute("d") !== d) {
+                path.setAttribute("d", d);
+            }
+        } else if (path.hasAttribute("d")) {
+            path.removeAttribute("d");
         }
     }
 
@@ -1446,9 +1683,11 @@
     tipEl.setAttribute("aria-hidden", "true");
     var tipName = el("span", "pl-tip-name");
     var tipValue = el("span", "pl-tip-value");
+    var tipState = el("span", "pl-tip-state");
     var tipTime = el("span", "muted");
     tipEl.appendChild(tipName);
     tipEl.appendChild(tipValue);
+    tipEl.appendChild(tipState);
     tipEl.appendChild(tipTime);
     document.body.appendChild(tipEl);
     var dotEl = el("span", "pl-spark-dot");
@@ -1481,6 +1720,9 @@
             for (var col in graphs) {
                 var r = graphs[col].getBoundingClientRect();
                 dom.spans[col] = { left: r.left - origin, width: r.width };
+                if (r.width > 0) {
+                    sparkPx = r.width;
+                }
                 any = true;
             }
             if (any) {
@@ -1708,6 +1950,7 @@
             if (tipValue.className !== valueClass) {
                 tipValue.className = valueClass;
             }
+            resized = setText(tipState, stateAt(data, t)) || resized;
             resized = setText(tipTime, formatClock(when) + " (" + formatAge(ago) + " ago)") || resized;
         }
 

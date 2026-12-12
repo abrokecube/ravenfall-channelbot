@@ -234,6 +234,22 @@ class ZeroGraphsTest(unittest.TestCase):
         self.zeros = [[t - 40, 0.0], [t - 20, 0.0], [t, 0.0]]
         self.some = [[t - 40, 0.0], [t - 20, 5.0], [t, 0.0]]
 
+    def test_state_points_are_exact(self):
+        # Gate on Mangrove training Ranged: rounding to 3 figures would make it another state.
+        code = 8 * 1024 + 8 * 32 + 13
+        t = self.now
+        self.assertEqual(playerlist.state_points([[t - 700, 1.0], [t - 20, float(code)], [t, 0.0]], t),
+                         [[self.n - 20, code], [self.n, 0]], "the 10 minute window")
+        payload = playerlist.build_player_payload(
+            "town1", self.chars, {}, multiplier=MULT, village=VILLAGE, event_text="", now=NOW,
+            state_series={"a": [[t, float(code)]]})
+        rows = {r["name"]: r["series"]["state"] for r in payload["rows"]}
+        self.assertEqual(rows, {"a": [[self.n, code]], "b": []})
+        h = playerlist.build_history_payload(
+            self.chars, {}, {}, {}, range_s=3600, step=24, now=NOW, state_series={"b": [[t, float(code)]]})
+        self.assertEqual(h["rows"], {"b": {"exp": [], "dps": [], "hps": [], "state": [[self.n, code]]}},
+                         "a state alone makes a row")
+
     def test_nonzero_points(self):
         self.assertEqual(playerlist.nonzero_points([]), [])
         self.assertEqual(playerlist.nonzero_points([[1, 0], [2, 0]]), [])
@@ -249,8 +265,8 @@ class ZeroGraphsTest(unittest.TestCase):
         rows = {r["name"]: r["series"] for r in payload["rows"]}
         n = self.n
         zero_exp = [[n - 40, 0], [n - 20, 0], [n, 0]]
-        self.assertEqual(rows["a"], {"exp": zero_exp, "dps": [], "hps": []})
-        self.assertEqual(rows["b"], {"exp": zero_exp, "dps": [[n - 40, 0], [n - 20, 5], [n, 0]], "hps": []})
+        self.assertEqual(rows["a"], {"exp": zero_exp, "dps": [], "hps": [], "state": []})
+        self.assertEqual(rows["b"], {"exp": zero_exp, "dps": [[n - 40, 0], [n - 20, 5], [n, 0]], "hps": [], "state": []})
 
     def test_history_payload(self):
         h = playerlist.build_history_payload(
@@ -258,7 +274,7 @@ class ZeroGraphsTest(unittest.TestCase):
             range_s=3600, step=24, now=NOW)
         n = self.n
         self.assertEqual(h["rows"], {
-            "b": {"exp": [[n - 40, 0], [n - 20, 0], [n, 0]], "dps": [[n - 40, 0], [n - 20, 5], [n, 0]], "hps": []},
+            "b": {"exp": [[n - 40, 0], [n - 20, 0], [n, 0]], "dps": [[n - 40, 0], [n - 20, 5], [n, 0]], "hps": [], "state": []},
         }, "a has only zero DPS and HPS: no graphs, no row")
 
 

@@ -58,7 +58,7 @@ class Town:
 
 
 class FakePrometheus:
-    """Stands in for `playerseries.query_exp` and `query_combat`."""
+    """Stands in for `playerseries.query_exp`, `query_combat` and `query_state`."""
 
     def __init__(self):
         self.calls: list[tuple[str, tuple[str, ...]]] = []
@@ -79,6 +79,9 @@ class FakePrometheus:
     async def query_combat(self, metric, ids, session, start, end, step_s, **kwargs):
         return await self._answer(metric, ids, start, end)
 
+    async def query_state(self, ids, session, start, end, step_s, **kwargs):
+        return await self._answer("state", ids, start, end)
+
     def exp_calls(self) -> list[tuple[str, ...]]:
         return [ids for metric, ids in self.calls if metric == "exp"]
 
@@ -88,7 +91,7 @@ class FeedCase(AsyncTestCase):
         self.town = Town("amy", "bob")
         self.manager = SimpleNamespace(channels=[self.town], town_shutdown=SimpleNamespace(held=set()))
         self.prom = FakePrometheus()
-        for name in ("query_exp", "query_combat"):
+        for name in ("query_exp", "query_combat", "query_state"):
             patcher = unittest.mock.patch.object(playerseries, name, getattr(self.prom, name))
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -106,6 +109,8 @@ class Fetch(FeedCase):
         self.assertEqual(payload["status"], "ok")
         self.assertEqual([r["name"] for r in payload["rows"]], ["amy", "bob"])
         self.assertTrue(payload["rows"][0]["series"]["exp"])
+        self.assertTrue(payload["rows"][0]["series"]["state"], "the event strip's states")
+        self.assertIn("state", [m for m, _ in self.prom.calls])
         self.assertEqual(self.town.queries[0], ("players", {"max_age": playerfeed.PLAYERS_MAX_AGE_S}))
         self.assertEqual(payload["header"]["multiplier"].split(",")[0], "2x")
         self.assertEqual(payload["header"]["boosts"], "Mining 20%")
@@ -159,7 +164,7 @@ class Fetch(FeedCase):
         with self.assertLogs("bot.playerfeed", "WARNING"):
             payload = await self.feed.fetch(self.town)
         self.assertEqual(payload["status"], "ok")
-        self.assertEqual(payload["rows"][0]["series"], {"exp": [], "dps": [], "hps": []})
+        self.assertEqual(payload["rows"][0]["series"], {"exp": [], "dps": [], "hps": [], "state": []})
 
     async def test_failed_prometheus_keeps_the_graphs(self):
         first = await self.feed.fetch(self.town)

@@ -47,7 +47,8 @@ import math
 from datetime import UTC, datetime
 from typing import Any, Sequence
 
-KINDS = ("exp", "dps", "hps")
+# `state` is each player's state codes (`bot/playerseries.py` STATE_CODE), for the event strip.
+KINDS = ("exp", "dps", "hps", "state")
 # Graphs dropped when every value is zero: most players never fight or heal.
 ZERO_KINDS = ("dps", "hps")
 DELTA_VERSION = 2

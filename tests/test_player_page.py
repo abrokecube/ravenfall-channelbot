@@ -138,7 +138,7 @@ class PayloadTest(unittest.TestCase):
         payload = _payload(dps_series={"1": [[now - 30, 40.0], [now - 15, 60.0]]})
         zed = payload["rows"][-1]
         self.assertEqual(zed["series"]["dps"], [[n - 30, 40], [n - 15, 60]])
-        self.assertEqual(payload["rows"][0]["series"], {"exp": [], "dps": [], "hps": []})
+        self.assertEqual(payload["rows"][0]["series"], {"exp": [], "dps": [], "hps": [], "state": []})
         cols = {c["id"]: c for c in payload["columns"]}
         ids = [c["id"] for c in payload["columns"]]
         self.assertEqual(ids.index("dpsgraph"), ids.index("graph") + 1)
@@ -167,9 +167,9 @@ class PayloadTest(unittest.TestCase):
         self.assertEqual(h["range"], 3600)
         self.assertEqual(h["step"], 24)
         self.assertEqual(h["rows"], {
-            "zed": {"exp": [[n - 3600, 7200], [n - 576, 1800]], "dps": [], "hps": []},
-            "dan": {"exp": [], "dps": [[n - 1200, 80]], "hps": []},
-            "amy": {"exp": [], "dps": [], "hps": [[n - 60, 12]]},
+            "zed": {"exp": [[n - 3600, 7200], [n - 576, 1800]], "dps": [], "hps": [], "state": []},
+            "dan": {"exp": [], "dps": [[n - 1200, 80]], "hps": [], "state": []},
+            "amy": {"exp": [], "dps": [], "hps": [[n - 60, 12]], "state": []},
         })
         self.assertNotIn('"1"', json.dumps(h))
 

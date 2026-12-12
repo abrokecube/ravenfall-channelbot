@@ -3,7 +3,8 @@ someone watches it.
 
 The site tells the bot which towns its viewers have open (`sitepush.demand`).
 For each, `PlayerFeed` runs the same queries as `!playerlist` (players,
-multiplier, village, tower, and the EXP series from Prometheus), builds
+multiplier, village, tower, and the graphs from Prometheus: EXP, DPS, HPS
+and each player's state, for the graphs' event boundaries), builds
 `playerlist.build_player_payload`, and publishes it on the `players` topic. A
 town is polled at most once per `interval`, however many people watch it, and
 stops being polled `grace` seconds after its last viewer leaves. The queries go
@@ -70,8 +71,13 @@ HPS_METRIC = playerseries.HPS_METRIC
 # A graph cache nobody has used for this long is dropped.
 SERIES_IDLE_S = 30 * 60.0
 
-SeriesTriple = tuple[
-    Dict[str, playerlist.ExpSeries], Dict[str, playerlist.ExpSeries], Dict[str, playerlist.ExpSeries]]
+# The graphs by character id: EXP/second, DPS, HPS, and the state codes
+# (`playerseries.STATE_CODE`) that mark where each player was.
+GraphSeries = tuple[
+    Dict[str, playerlist.ExpSeries], Dict[str, playerlist.ExpSeries], Dict[str, playerlist.ExpSeries],
+    Dict[str, playerlist.ExpSeries]]
+# The state codes' cache (`PlayerFeed._cache`).
+STATE = "state"
 
 
 async def fetch_exp_series(
@@ -310,6 +316,9 @@ class PlayerFeed:
             if metric == "exp":
                 def fetch(i, a, b):
                     return playerseries.query_exp(i, session, a, b, step_s)
+            elif metric == STATE:
+                def fetch(i, a, b):
+                    return playerseries.query_state(i, session, a, b, step_s)
             else:
                 def fetch(i, a, b):
                     return playerseries.query_combat(metric, i, session, a, b, step_s)
@@ -323,24 +332,25 @@ class PlayerFeed:
     async def series(
         self, town: str, session: str, characters: Sequence[Character], range_s: int, step_s: int,
         *, reuse_s: float = 0.0,
-    ) -> SeriesTriple:
-        """The town's EXP/second, DPS and HPS by character id, from its caches.
+    ) -> GraphSeries:
+        """The town's EXP/second, DPS, HPS and state codes by character id, from its caches.
 
         DPS and HPS only on games that have them (v0.9.8.3a). Players fetched
         within `reuse_s` seconds aren't fetched again (`SeriesCache.get`).
         """
         ids = [c.id for c in characters]
         has_combat = any(c.has_tower_columns for c in characters)
-        exp, dps, hps = await asyncio.gather(
+        exp, dps, hps, state = await asyncio.gather(
             self._cache(town, session, "exp", range_s, step_s).get(ids, reuse_s=reuse_s),
             self._cache(town, session, DPS_METRIC, range_s, step_s).get(ids, reuse_s=reuse_s)
             if has_combat else _no_series(),
             self._cache(town, session, HPS_METRIC, range_s, step_s).get(ids, reuse_s=reuse_s)
             if has_combat else _no_series(),
+            self._cache(town, session, STATE, range_s, step_s).get(ids, reuse_s=reuse_s),
         )
-        return exp, dps, hps
+        return exp, dps, hps, state
 
-    def cached_series(self, town: str, characters: Sequence[Character], range_s: int) -> SeriesTriple:
+    def cached_series(self, town: str, characters: Sequence[Character], range_s: int) -> GraphSeries:
         """What the town's caches have for `characters` over `range_s`, without asking Prometheus."""
         ids = [c.id for c in characters]
         has_combat = any(c.has_tower_columns for c in characters)
@@ -353,29 +363,28 @@ class PlayerFeed:
             cached("exp"),
             cached(DPS_METRIC) if has_combat else {},
             cached(HPS_METRIC) if has_combat else {},
+            cached(STATE),
         )
 
     async def live_series(
         self, town: str, session: str, characters: Sequence[Character], *, reuse_s: float = 0.0,
-    ) -> tuple[Dict[str, playerlist.ExpSeries], Dict[str, playerlist.ExpSeries],
-               Dict[str, playerlist.ExpSeries], bool]:
+    ) -> tuple[GraphSeries, bool]:
         """The live 10 minute graphs, within `series_timeout`.
 
         Returns:
-            EXP/second, DPS and HPS by character id, and whether Prometheus
-            answered in time. When it didn't, the graphs are the cached ones.
+            The graphs (`GraphSeries`), and whether Prometheus answered in
+            time. When it didn't, the graphs are the cached ones.
         """
         try:
-            exp, dps, hps = await asyncio.wait_for(
+            graphs = await asyncio.wait_for(
                 self.series(town, session, characters, EXP_SERIES_S, 20, reuse_s=reuse_s), self.series_timeout)
         except TimeoutError:
             logger.warning("%s's live graphs took over %.0f s; sending the cached ones", town, self.series_timeout)
         except Exception:
             logger.warning("Couldn't get %s's live graphs; sending the cached ones", town, exc_info=True)
         else:
-            return exp, dps, hps, True
-        exp, dps, hps = self.cached_series(town, characters, EXP_SERIES_S)
-        return exp, dps, hps, False
+            return graphs, True
+        return self.cached_series(town, characters, EXP_SERIES_S), False
 
     def _tick_history(self, towns: dict[str, RFChannel], now: float) -> None:
         for hkey in set(self._history_demand()):
@@ -461,10 +470,10 @@ class PlayerFeed:
         if characters is None:
             return None
         step = playerlist.history_step(range_s)
-        exp_series, dps_series, hps_series = await self.series(
+        exp_series, dps_series, hps_series, state_series = await self.series(
             town, channel.channel_name, characters, range_s, step)
         return playerlist.build_history_payload(
-            characters, exp_series, dps_series, hps_series, range_s=range_s, step=step)
+            characters, exp_series, dps_series, hps_series, range_s=range_s, step=step, state_series=state_series)
 
     def offline_payload(self, key: str, channel: RFChannel) -> dict[str, Any]:
         """The last table (if any) marked offline, with why."""
@@ -532,20 +541,22 @@ class PlayerFeed:
         self._characters[town] = characters
         ids = {c.id for c in characters}
 
-        async def live() -> SeriesTriple:
+        async def live() -> GraphSeries:
             if early is not None and known is not None:
-                exp, dps, hps, answered = await early
+                graphs, answered = await early
                 if not answered or ids == {c.id for c in known}:
-                    return _only(exp, ids), _only(dps, ids), _only(hps, ids)
+                    exp, dps, hps, state = graphs
+                    return _only(exp, ids), _only(dps, ids), _only(hps, ids), _only(state, ids)
                 # Players came or went: the ones just fetched aren't asked for again.
-                exp, dps, hps, _ = await self.live_series(town, session, characters, reuse_s=SERIES_REUSE_S)
-                return exp, dps, hps
-            exp, dps, hps, _ = await self.live_series(town, session, characters)
-            return exp, dps, hps
+                graphs, _ = await self.live_series(town, session, characters, reuse_s=SERIES_REUSE_S)
+                return graphs
+            graphs, _ = await self.live_series(town, session, characters)
+            return graphs
 
-        (exp_series, dps_series, hps_series), tower = await asyncio.gather(live(), self._tower(channel, characters))
+        (exp_series, dps_series, hps_series, state_series), tower = await asyncio.gather(
+            live(), self._tower(channel, characters))
         return playerlist.build_player_payload(
             channel.channel_name, characters, exp_series,
             multiplier=multiplier, village=village, event_text=channel.event_text, tower=tower,
-            dps_series=dps_series, hps_series=hps_series,
+            dps_series=dps_series, hps_series=hps_series, state_series=state_series,
         )

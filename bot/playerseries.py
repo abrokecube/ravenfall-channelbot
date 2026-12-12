@@ -12,6 +12,10 @@ A query for a few players names them (`player_id=~"..."`); one for more than
 asked-for players from the result, since a regex of a few hundred ids makes a
 URL of several KB that Prometheus must match against every series.
 
+Each player's state (where they are and what they do, for the graphs'
+event boundaries) comes from the recording rule `STATE_CODE` (see
+`docs/prometheus/player-state-rules.yml` and `state_query`).
+
 Short ranges (the live 10 minutes) time out after `SHORT_TIMEOUT_S`, longer
 ones after `LONG_TIMEOUT_S`, so a slow Prometheus never holds up the player
 feed for aiohttp's default of 5 minutes.
@@ -42,6 +46,9 @@ HPS_METRIC = "rf_player_healing_per_second"
 # The recording rule in pc3-server's `rules/ravenfall.yml`, every 15 s:
 #   sum by (session, player_id) (rate(rf_player_stat_experience_total{stat!="health"}[30s]))
 RECORDED_EXP = "session_player:rf_player_stat_experience:rate30s"
+# The player state recording rule (`docs/prometheus/player-state-rules.yml`), every 10 s:
+# activity * 1024 + island * 32 + training, by session and player_id.
+STATE_CODE = "session_player:rf_player_place:code"
 RECORDING_CHECK_S = 600.0
 # How far back the recording check looks: the longest graph range and some.
 RECORDING_LOOKBACK_S = 25 * 3600
@@ -162,6 +169,17 @@ def combat_query(metric: str, ids: Sequence[str], session: str, step_s: int) -> 
     return "max by (player_id) (%s)" % selector
 
 
+def state_query(ids: Sequence[str], session: str, step_s: int) -> str:
+    """Each player's state code (`STATE_CODE`), the highest in each step: the
+    codes are ordered so that the highest is the activity most worth seeing
+    (a gate over sailing), so a short one isn't lost in a long step.
+
+    With more than `ID_REGEX_MAX` ids it is the whole session's: filter the result.
+    """
+    selector = "%s{%s}" % (STATE_CODE, _labels(ids, session))
+    return "max by (player_id) (max_over_time(%s[%ds]))" % (selector, max(10, step_s))
+
+
 def query_timeout(start: float, end: float) -> float:
     """How long a range query from `start` to `end` may take: `SHORT_TIMEOUT_S` or `LONG_TIMEOUT_S`."""
     return SHORT_TIMEOUT_S if end - start <= SHORT_RANGE_S else LONG_TIMEOUT_S
@@ -227,6 +245,32 @@ async def query_combat(
             timeout=query_timeout(start, end) if timeout is None else timeout)
     except Exception:
         logger.warning("Couldn't get %s for %s", metric, session, exc_info=True)
+        return None
+    return _by_player(result, ids)
+
+
+async def query_state(
+    ids: Sequence[str], session: str, start: float, end: float, step_s: int, *, timeout: float | None = None,
+) -> Dict[str, Series] | None:
+    """State codes (`STATE_CODE`) by player id from `start` to `end`; None when
+    Prometheus fails, {} for players before the rule recorded them.
+
+    Args:
+        ids: The players' ids.
+        session: The town's session (its channel name).
+        start: The range's start (unix time).
+        end: The range's end (unix time).
+        step_s: Seconds between points.
+        timeout: Seconds the query may take; `query_timeout()` by default.
+    """
+    if not ids:
+        return {}
+    try:
+        result = await get_prometheus_series(
+            state_query(ids, session, step_s), end - start, step_s, end=end,
+            timeout=query_timeout(start, end) if timeout is None else timeout)
+    except Exception:
+        logger.warning("Couldn't get the player states for %s", session, exc_info=True)
         return None
     return _by_player(result, ids)
 
