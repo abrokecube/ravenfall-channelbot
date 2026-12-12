@@ -1552,9 +1552,10 @@ class Orchestrator:
             wake_reason = None
             live = manager.live_records() if manager is not None else []
             if not live:
-                if nudge_turn and manager is not None and manager.has_new_completions():
-                    # The children finished during the nudge turn, whose text is
-                    # only a progress line: run a turn with their results.
+                if manager is not None and manager.has_new_completions():
+                    # The children finished during the turn, too late for it to see
+                    # their results (a nudge turn, or a turn that parked on a timed-out
+                    # wait): its text is only a progress line, so run a turn with them.
                     continue
                 break
         return raw_reply

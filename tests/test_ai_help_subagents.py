@@ -158,6 +158,27 @@ class DelegateTaskTests(OrchestratorBase):
         self.assertIn("Mining is 82.", notice)
         self.assertEqual(result.reply, "Your Mining is 82.")
 
+    async def test_child_finishing_during_the_parking_turn_still_answers(self) -> None:
+        blocker = asyncio.Event()
+        agent = StubDataAgent(blocker=blocker)
+
+        async def park_while_it_finishes(_messages: list[dict]) -> object:
+            # The wait timed out; the child finishes while the model writes its parking line.
+            blocker.set()
+            await asyncio.sleep(0.05)
+            return text("Still checking, back in a moment.")
+
+        client = ScriptedClient([
+            calls(("delegate_task", {"agent": "data", "title": "Slow lookup", "task": "slow lookup",
+                                     "mode": "wait", "timeout_s": 0.02})),
+            park_while_it_finishes,
+            text("Your Mining is 82."),
+        ])
+        orch = Orchestrator(client, "small", self.kb, data_agent=agent)
+        result = await orch.ask(CTX, "slow question", Transcript(None, "ask"))
+        self.assertIn("[Subagent t1 (data", client.requests[2]["messages"][-1]["content"])
+        self.assertEqual(result.reply, "Your Mining is 82.")
+
     async def test_parallel_data_fanout_wakes_with_both_results(self) -> None:
         release = asyncio.Event()
 
