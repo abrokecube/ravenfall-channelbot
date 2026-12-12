@@ -631,6 +631,10 @@ class Site:
         later gets the slim format (`web/playerdelta.py`), and with it
         `?seq=<n>`, the number of the payload the page has, skips sending that
         payload again (or sends only the delta from the one before).
+        `?range_seq=<n>` and `?town_range_seq=<n>` do the same for the history
+        the page has of its graphs' range and of its town graphs' range (see
+        `PlayerHub.history_frames`); a page that passes neither gets each
+        range's whole history.
         """
         town = self._town(request)
         refused = await self._check_live(request, town is not None)
@@ -644,6 +648,8 @@ class Site:
         proto = _query_int(request.query.get("proto")) or 1
         have = _query_int(request.query.get("seq"))
         town_range = _graph_range(request.query.get("town_range")) or DEFAULT_RANGE
+        have_history = _query_int(request.query.get("range_seq"))
+        have_town_history = _query_int(request.query.get("town_range_seq"))
         q = self.players.subscribe(town, range_s, proto, town_range)
         sock: LiveSocket | None = None
         try:
@@ -652,7 +658,7 @@ class Site:
             first = self.players.snapshot_frame(town, have, proto)
             if first is not None:
                 await sock.send_text(first)
-            for history in self.players.history_frames(town, q):
+            for history in self.players.history_frames(town, q, have_history, have_town_history):
                 await sock.send_text(history)
 
             async def on_message(message: dict[str, Any]) -> None:

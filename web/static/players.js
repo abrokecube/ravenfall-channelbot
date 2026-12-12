@@ -3374,6 +3374,26 @@
                 receiveHistory(table);
             }
         },
+        // The history we have (we passed its number when connecting) has gone
+        // stale since: shown as loading until the bot's next one, which comes
+        // as a delta.
+        history_stale: function (d) {
+            function mark(h, seq, range) {
+                if (!h || h.range !== d.range || range !== d.range || seq !== d.seq) {
+                    return false;
+                }
+                h.stale = true;
+                return true;
+            }
+            var table = mark(history, lastHistorySeq, view.range);
+            var town = mark(townHistory, lastTownHistorySeq, view.townRange);
+            if (town && !table) {
+                renderTown();
+            }
+            if (table) {
+                receiveHistory(history);
+            }
+        },
         snapshot: function (d) {
             if (!d.payload) {
                 return;
@@ -3406,15 +3426,22 @@
         }
         if (!sock) {
             sock = window.rfSocket({
-                // The payload we have (`seq`) isn't sent again: the site sends
-                // only what's newer, if anything.
+                // The payload we have (`seq`) and our ranges' histories
+                // (`range_seq`, `town_range_seq`) aren't sent again: the site
+                // sends only what's newer, if anything.
                 url: function () {
                     var params = ["proto=" + PROTO];
                     if (view.range !== DEFAULT_RANGE) {
                         params.push("range=" + view.range);
+                        if (lastHistorySeq !== null && history && history.range === view.range) {
+                            params.push("range_seq=" + lastHistorySeq);
+                        }
                     }
                     if (view.townRange !== DEFAULT_RANGE) {
                         params.push("town_range=" + view.townRange);
+                        if (lastTownHistorySeq !== null && townHistory && townHistory.range === view.townRange) {
+                            params.push("town_range_seq=" + lastTownHistorySeq);
+                        }
                     }
                     if (lastSeq !== null && wire) {
                         params.push("seq=" + lastSeq);
@@ -3433,12 +3460,8 @@
                     }
                 },
                 onState: function (s, info) {
-                    if (s === "open") {
-                        // A connection's first history is whole; deltas follow from it.
-                        // Its payload follows from ours (`seq` in the URL), or is whole.
-                        lastHistorySeq = null;
-                        lastTownHistorySeq = null;
-                    }
+                    // A connection's payload and histories follow from ours (the
+                    // numbers in the URL): nothing, a delta from ours, or whole.
                     conn = s;
                     connInfo = info;
                     showStatus();

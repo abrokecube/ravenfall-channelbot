@@ -998,6 +998,49 @@ class SlimPageTest(PageCase):
         self.assertEqual(delta["payload"]["gone"], [])
         await ws.close()
 
+    async def test_a_reconnect_isnt_sent_the_history_it_has(self):
+        T = round(time.time()) - 100
+        self.connect(town1=_fresh_payload())
+        self.store.put(HISTORY_TOPIC, "town1@3600", _history({"amy": {"exp": [[T, 1]], "dps": [], "hps": []}}))
+        ws = await self.socket("/p/town1/events?proto=4&range=3600&town_range=3600")
+        first = await self.events(ws, 3)
+        self.assertEqual([n for n, _ in first], ["status", "snapshot", "history"])
+        seq, hseq = first[1][1]["seq"], first[2][1]["seq"]
+        await ws.close()
+        await _until(lambda: self.demand[-1] == ("players.history", set()))
+
+        # It has both: only the status, then what's new.
+        ws = await self.socket(f"/p/town1/events?proto=4&range=3600&town_range=3600"
+                               f"&seq={seq}&range_seq={hseq}&town_range_seq={hseq}")
+        (kind, _), = await self.events(ws, 1)
+        self.assertEqual(kind, "status")
+        self.store.put(HISTORY_TOPIC, "town1@3600", _history({"amy": {"exp": [[T, 1], [T + 24, 2]], "dps": [], "hps": []}}))
+        (kind, delta), = await self.events(ws, 1)
+        self.assertEqual((kind, delta["base"]), ("history_delta", hseq))
+        await ws.close()
+
+        # The page that left last is current, so the one before went with it:
+        # with someone else watching, one behind gets the delta.
+        watcher = await self.socket("/p/town1/events?proto=4&range=3600")
+        self.assertEqual([n for n, _ in await self.events(watcher, 3)], ["status", "snapshot", "history"])
+        self.store.put(HISTORY_TOPIC, "town1@3600", _history({"amy": {"exp": [[T, 1], [T + 24, 2], [T + 48, 3]],
+                                                                       "dps": [], "hps": []}}))
+        hseq = delta["seq"]
+        (kind, delta), = await self.events(watcher, 1)
+        self.assertEqual((kind, delta["base"]), ("history_delta", hseq))
+        ws = await self.socket(f"/p/town1/events?proto=4&range=3600&town_range=3600"
+                               f"&seq={seq}&range_seq={hseq}&town_range_seq={hseq}")
+        (k1, _), (k2, again) = await self.events(ws, 2)
+        self.assertEqual((k1, k2, again["base"], again["seq"]), ("status", "history_delta", hseq, delta["seq"]))
+        await ws.close()
+        # Behind for one of its two graphs: the whole.
+        ws = await self.socket(f"/p/town1/events?proto=4&range=3600&town_range=3600"
+                               f"&seq={seq}&range_seq={delta['seq']}&town_range_seq={hseq}")
+        (k1, _), (k2, whole) = await self.events(ws, 2)
+        self.assertEqual((k1, k2, whole["seq"]), ("status", "history", delta["seq"]))
+        await ws.close()
+        await watcher.close()
+
 
 class FeedWakeupTest(PageCase):
     """The bot's feed and the site end to end: a viewer's demand wakes the feed at once."""
