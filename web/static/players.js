@@ -932,10 +932,13 @@
     // The strip has few colors: each activity's group, ordered by how much it's
     // worth seeing (a narrow stretch folds into a neighbor of a group as high).
     // 0 is plain work on an island, which has no color: its island and
-    // training changes are ticks, shown on the hovered row only.
-    var STATE_GROUP_NAMES = ["", "idle", "travel", "event"];
-    var STATE_GROUP_OF = [0, 1, 2, 3, 3, 3, 3, 3, 3];
-    var STATE_STRIP_H = 14;  // viewBox units: about 2 px of a 1.15em graph.
+    // training changes are ticks, shown on the hovered row only. Events
+    // (arena, ravebridge, break, gate) also get a faint band behind the graph;
+    // the tower (and its town) has a color of its own and no band.
+    var STATE_GROUP_NAMES = ["", "idle", "travel", "tower", "event"];
+    var STATE_GROUP_OF = [0, 1, 2, 4, 3, 3, 4, 4, 4];
+    var STATE_BAND_GROUP = 4;
+    var STATE_STRIP_H = 7;  // viewBox units: about 1 px of a 1.15em graph.
     // Stretches and ticks closer than this many pixels are merged.
     var STATE_MIN_PX = 2;
     // A graph's width in pixels (measureSpans), for STATE_MIN_PX.
@@ -1052,7 +1055,7 @@
             var x0 = sg.x0.toFixed(1);
             var x1 = sg.x1.toFixed(1);
             out[STATE_GROUP_NAMES[sg.g]] += "M" + x0 + " " + top + "H" + x1 + "V" + VIEW_H + "H" + x0 + "Z";
-            if (sg.g === 3) {
+            if (sg.g === STATE_BAND_GROUP) {
                 out.band += "M" + x0 + " 0H" + x1 + "V" + VIEW_H + "H" + x0 + "Z";
             }
         });

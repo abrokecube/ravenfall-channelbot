@@ -459,28 +459,35 @@ body.pl-col-dragging * {
     vector-effect: non-scaling-stroke;
 }
 
-/* A cap over a clipped spike (players.js sparkScale): brighter and thicker
-   than the line, so a flat top reads as "goes higher". */
+/* A cap over a clipped spike (players.js sparkScale): thicker than the line,
+   so a flat top reads as "goes higher", but dimmed so it doesn't stand out. */
 .pl-spark-clip {
     fill: none;
     stroke: var(--text);
-    stroke-width: 2.5;
+    stroke-width: 2;
+    opacity: 0.4;
     stroke-linecap: round;
     vector-effect: non-scaling-stroke;
 }
 
-/* The player's state under each graph (players.js statePaths): a strip
-   along the bottom in one of three colors (events like gates, breaks and
-   the tower; sailing; resting), a faint band behind the events, and ticks
-   where the player moved island or changed skill, on the hovered row only. */
+/* The player's state under each graph (players.js statePaths): a thin strip
+   along the bottom in one of four colors (events like gates and breaks; the
+   tower; sailing; resting), a faint band behind the events (not the tower),
+   and ticks where the player moved island or changed skill, on the hovered
+   row only. */
 .players-page {
     --state-event: light-dark(#8250df, #c4a5ff);
+    --state-tower: light-dark(#0c8599, #66d9e8);
     --state-travel: light-dark(#9a6700, #e3b341);
     --state-idle: light-dark(#8c959f, #6e7681);
 }
 
 .pl-st-event {
     fill: var(--state-event);
+}
+
+.pl-st-tower {
+    fill: var(--state-tower);
 }
 
 .pl-st-travel {
