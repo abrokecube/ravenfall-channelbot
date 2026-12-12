@@ -32,6 +32,10 @@ Slim (`SLIM_PROTOCOL`, today's `players.js`):
 - `ws_history` and `history_delta` likewise: packed graphs without all-zero DPS
   and HPS ones, and a delta lists only the players whose graphs changed, and
   in `gone` the ones that left.
+- The town's own graphs (`town_graphs`, by series name, see `bot/playerseries.py`
+  `town_series_ids`) go packed in snapshots and histories, and in deltas as
+  `town_graphs_delta`: each changed graph as `[cut, points]`, `[None, []]` for one gone.
+  The legacy format leaves them out (those pages don't draw them).
 
 `pack` sends a graph whose points sit on a regular grid as
 `{"t": first time, "s": step, "v": [values, null for a missing point]}`
@@ -205,6 +209,26 @@ def _packed(series: dict[str, list]) -> dict[str, Any]:
     return {kind: pack(points) for kind, points in series.items()}
 
 
+def _town(payload: Any) -> dict[str, list]:
+    town = payload.get("town_graphs") if isinstance(payload, dict) else None
+    return {k: v for k, v in town.items() if v} if isinstance(town, dict) else {}
+
+
+def _town_changes(old: Any, new: Any, since: float) -> dict[str, Change]:
+    """Each changed town graph from payload or history `old` to `new`, packed."""
+    had, has = _town(old), _town(new)
+    changes = {}
+    for name in [*has, *(n for n in had if n not in has)]:
+        change = series_change(had.get(name), has.get(name), since)
+        if change is not None:
+            changes[name] = [change[0], pack(change[1])]
+    return changes
+
+
+def _without_town(payload: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in payload.items() if k != "town_graphs"}
+
+
 def _changes(old: Any, new: Any, since: float) -> dict[str, Change]:
     """Each changed graph of a row (both sides `_trimmed` first), packed."""
     had, has = _trimmed(old), _trimmed(new)
@@ -289,6 +313,8 @@ def ws_snapshot(payload: Any) -> Any:
         return payload
     for row in slim["rows"]:
         row["series"] = _packed(row["series"])
+    if "town_graphs" in slim:
+        slim["town_graphs"] = _packed(_town(slim))
     return slim
 
 
@@ -351,8 +377,11 @@ def payload_delta(old: Any, new: Any) -> dict[str, Any] | None:
             rows[name] = patch
     out = {
         k: v for k, v in after.items()
-        if k != "rows" and not (k in BIG_FIELDS and k in before and before[k] == v)
+        if k not in ("rows", "town_graphs") and not (k in BIG_FIELDS and k in before and before[k] == v)
     }
+    town = _town_changes(old, new, since)
+    if town:
+        out["town_graphs_delta"] = town
     out["same"] = [k for k in BIG_FIELDS if k in after and k in before and before[k] == after[k]]
     if old_names != new_names:
         out["order"] = new_names
@@ -369,7 +398,10 @@ def ws_history(history: Any) -> Any:
     if not _versioned(history) or not isinstance(history.get("rows"), dict):
         return history
     rows = {name: _packed(_trimmed(series)) for name, series in history["rows"].items()}
-    return {**history, "rows": rows}
+    out = {**history, "rows": rows}
+    if "town_graphs" in out:
+        out["town_graphs"] = _packed(_town(history))
+    return out
 
 
 def _comparable(old: Any, new: Any) -> bool:
@@ -394,7 +426,11 @@ def history_delta(old: Any, new: Any) -> dict[str, Any] | None:
         if changes:
             rows[name] = changes
     gone = [name for name in old_rows if name not in new_rows]
-    return {**new, "rows": rows, "gone": gone}
+    out = {**_without_town(new), "rows": rows, "gone": gone}
+    town = _town_changes(old, new, since)
+    if town:
+        out["town_graphs_delta"] = town
+    return out
 
 
 # The legacy format, for pages from before the slim one
@@ -426,7 +462,7 @@ def legacy_payload_delta(old: Any, new: Any) -> dict[str, Any] | None:
         row = {k: v for k, v in r.items() if k != "series"}
         row["series_delta"] = changes
         rows.append(row)
-    return {**new, "rows": rows}
+    return {**_without_town(new), "rows": rows}
 
 
 def legacy_history_delta(old: Any, new: Any) -> dict[str, Any] | None:
@@ -448,4 +484,4 @@ def legacy_history_delta(old: Any, new: Any) -> dict[str, Any] | None:
             if change is not None:
                 changes[kind] = change
         rows[name] = changes
-    return {**new, "rows": rows}
+    return {**_without_town(new), "rows": rows}

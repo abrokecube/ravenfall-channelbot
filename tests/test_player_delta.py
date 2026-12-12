@@ -265,6 +265,30 @@ class Snapshot(unittest.TestCase):
         delta = payload_delta(payload([amy, bob]), later)
         self.assertEqual(delta["rows"], {"Amy": {"series_delta": {"level": [T0 + 60, [[T0 + 60, 902]]]}}})
 
+    def test_town_graphs(self):
+        town = {"players": pts((T0, 3), (T0 + 20, 4), (T0 + 40, 4)), "events": pts((T0, 0)), "exp": []}
+        slim = ws_snapshot(payload([row("amy")], town_graphs=town))
+        self.assertEqual(slim["town"], "town1", "the town's name stays")
+        self.assertEqual(slim["town_graphs"], {"players": {"t": T0, "s": 20, "v": [3, 4, 4]},
+                                               "events": [[T0, 0]]}, "packed, empty ones left out")
+
+        later = copy.deepcopy(town)
+        later["players"].append([T0 + 60, 5])
+        later["skill:mining"] = pts((T0 + 60, 100))
+        del later["events"]
+        delta = payload_delta(payload([row("amy")], town_graphs=town), payload([row("amy")], town_graphs=later))
+        self.assertNotIn("town_graphs", delta)
+        self.assertEqual(delta["town_graphs_delta"], {
+            "players": [T0 + 60, [[T0 + 60, 5]]],
+            "skill:mining": [None, [[T0 + 60, 100]]],
+            "events": [None, []],
+        })
+        same = payload_delta(payload([row("amy")], town_graphs=town), payload([row("amy")], town_graphs=town))
+        self.assertNotIn("town_graphs_delta", same, "nothing changed")
+        self.assertNotIn("town_graphs", legacy_payload_delta(payload([row("amy")], town_graphs=town),
+                                                             payload([row("amy")], town_graphs=later)),
+                         "the legacy pages don't draw them")
+
     def test_ties_only_when_every_row_has_them(self):
         a, b = row("amy"), row("bob")
         b["keys"]["coins"] = [0, "zzz"]
@@ -413,6 +437,16 @@ class HistoryDelta(unittest.TestCase):
                                         "bob": {"dps": [[T, 3]]}})
         old = {"range": 3600, "rows": {"x": {}}}
         self.assertIs(ws_history(old), old, "an old history goes as it is")
+
+    def test_town_graphs(self):
+        T = T0
+        old = {**self.hist({"amy": {}}), "town_graphs": {"exp": pts((T, 1), (T + 24, 2), (T + 48, 3))}}
+        self.assertEqual(ws_history(old)["town_graphs"], {"exp": {"t": T, "s": 24, "v": [1, 2, 3]}})
+        new = {**self.hist({"amy": {}}), "town_graphs": {"exp": pts((T, 1), (T + 24, 2), (T + 48, 5))}}
+        d = history_delta(old, new)
+        self.assertNotIn("town_graphs", d)
+        self.assertEqual(d["town_graphs_delta"], {"exp": [T + 48, [[T + 48, 5]]]})
+        self.assertNotIn("town_graphs", legacy_history_delta(old, new))
 
     def test_only_changed_players_and_the_gone(self):
         T = T0

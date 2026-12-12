@@ -853,6 +853,48 @@ def nonzero_points(points: List[List[float]]) -> List[List[float]]:
     return points if any(v != 0 for _, v in points) else []
 
 
+# The players on no island and not sailing (in a dungeon or the tower), the top
+# layer of the town's "where players are" graph.
+ELSEWHERE = "place:Elsewhere"
+
+
+def town_points(
+    series: Mapping[str, ExpSeries] | None, now_ts: float, seconds: int | None = None, slack: float = 30,
+) -> Dict[str, List[List[float]]]:
+    """The town's graphs for the page (`playerseries.query_town`'s series by name)
+    over the last `seconds` (`GRAPH_SECONDS`): `players`, `exp` (EXP/hour),
+    `events` (codes, exact), `place:<island>`, `place:Sailing`, `place:Elsewhere`
+    (the players less those on an island or sailing) and `skill:<stat>` (EXP/hour).
+
+    Places and skills that stay at 0 are left out, and so are empty series.
+    """
+    seconds = GRAPH_SECONDS if seconds is None else seconds
+    series = series or {}
+    out: Dict[str, List[List[float]]] = {}
+    for name, points in series.items():
+        if name == "events":
+            found = state_points(points, now_ts, seconds, slack)
+        else:
+            found = graph_points(points, now_ts, 1.0, seconds, slack)
+            if name.startswith(("place:", "skill:")):
+                found = nonzero_points(found)
+        if found:
+            out[name] = found
+    # Elsewhere: at each of the players' times with any place counted.
+    placed: Dict[float, float] = defaultdict(float)
+    counted: set[float] = set()
+    for name, points in series.items():
+        if name.startswith("place:"):
+            for t, v in points:
+                placed[t] += float(v)
+                counted.add(t)
+    elsewhere = [[t, max(0.0, float(v) - placed[t])] for t, v in series.get("players") or () if t in counted]
+    found = nonzero_points(graph_points(elsewhere, now_ts, 1.0, seconds, slack))
+    if found:
+        out[ELSEWHERE] = found
+    return out
+
+
 # The graph ranges the page offers, in seconds. Every payload has the first;
 # the others come as history (`build_history_payload`), only while someone
 # watches that range.
@@ -881,8 +923,10 @@ def build_history_payload(
     now: datetime | None = None,
     state_series: Mapping[str, ExpSeries] | None = None,
     extra_series: Mapping[str, Mapping[str, ExpSeries]] | None = None,
+    town_series: Mapping[str, ExpSeries] | None = None,
 ) -> Dict[str, Any]:
-    """A town's longer graphs for the page: each player's EXP/hour, DPS, HPS,
+    """A town's longer graphs for the page: the town's own (`town`, see
+    `town_points`; from `town_series`, by name), and each player's EXP/hour, DPS, HPS,
     state codes (`state_points`) and the `EXTRA_GRAPHS` kinds (`extra_series`,
     by kind, then id) over `range_s`, by name.
 
@@ -908,7 +952,8 @@ def build_history_payload(
             graphs[kind] = extra_points(kind, (extra_series.get(kind) or {}).get(c.id), now_ts, range_s, slack)
         if any(graphs.values()):
             rows[c.user_name] = graphs
-    return {"v": PAYLOAD_VERSION, "range": range_s, "step": step, "at": now.isoformat(), "rows": rows}
+    return {"v": PAYLOAD_VERSION, "range": range_s, "step": step, "at": now.isoformat(), "rows": rows,
+            "town_graphs": town_points(town_series, now_ts, range_s, slack)}
 
 
 def build_player_payload(
@@ -926,8 +971,12 @@ def build_player_payload(
     state_series: Mapping[str, ExpSeries] | None = None,
     extra_series: Mapping[str, Mapping[str, ExpSeries]] | None = None,
     levels_gained: Mapping[str, Mapping[str, int]] | None = None,
+    town_series: Mapping[str, ExpSeries] | None = None,
 ) -> Dict[str, Any]:
     """The town's players for the site's live page (`/p/<town>`), as JSON.
+
+    `town` has the town's own graphs over the last 10 minutes (`town_points`,
+    from `town_series`, `playerseries.query_town`'s series by name).
 
     `extra_series` has the `EXTRA_GRAPHS` kinds' last 10 minutes (by kind, then
     character id): coins/hour (also the COINS/H column, their average), kills/minute,
@@ -1074,6 +1123,7 @@ def build_player_payload(
             "tower": tower_summary(tower),
         },
         "count": len(rows),
+        "town_graphs": town_points(town_series, now_ts),
         "columns": columns,
         "skills": [skill.name for skill in SKILL_COLUMNS],
         "rows": rows,

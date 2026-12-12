@@ -283,6 +283,142 @@ async def query_levels_gained(session: str) -> Dict[str, Dict[str, int]] | None:
     return out
 
 
+# The town's own graphs (`town_query`), by kind. Each kind's series have names
+# of their own: the town's `players` and `exp`, `events` (`TOWN_EVENTS` codes),
+# `place:<island>` (and `place:Sailing`) and `skill:<stat>`.
+TOWN_PLAYERS = "players"
+TOWN_EXP = "exp"
+TOWN_EVENTS_KIND = "events"
+TOWN_PLACES = "places"
+TOWN_SKILLS = "skills"
+TOWN_KINDS = (TOWN_PLAYERS, TOWN_EXP, TOWN_EVENTS_KIND, TOWN_PLACES, TOWN_SKILLS)
+# The islands `rf_island_players_total` counts, in the game's order. The page
+# stacks them in this order, then Sailing, then Elsewhere (the players on none:
+# in a dungeon or the tower, which the page works out).
+TOWN_ISLANDS = ("Home", "Away", "Ironhill", "Kyo", "Heim", "Atria", "Eldara", "Mangrove", "Ravebridge", "War",
+                "Tower")
+SAILING = "Sailing"
+# The skills `rf_session_experience_by_skill_total` counts (its `stat` label).
+TOWN_SKILLS_STATS = ("attack", "defense", "strength", "health", "magic", "ranged", "healing", "woodcutting",
+                     "fishing", "mining", "crafting", "cooking", "farming", "slayer", "sailing", "gathering",
+                     "alchemy", "taming")
+# The town's event codes, from least to most worth seeing (the highest in a step
+# wins). `web/static/players.js` has the same list (TOWN_EVENTS): change both.
+TOWN_EVENTS = ("", "tower", "ravebridge", "raid", "break", "dungeon", "gate")
+
+
+def town_series_ids(kind: str) -> List[str]:
+    """The names of a town kind's series."""
+    if kind == TOWN_PLACES:
+        return [f"place:{i}" for i in (*TOWN_ISLANDS, SAILING)]
+    if kind == TOWN_SKILLS:
+        return [f"skill:{s}" for s in TOWN_SKILLS_STATS]
+    return [kind]
+
+
+def _town(metric: str, session: str) -> str:
+    return '%s{session="%s"}' % (metric, session)
+
+
+def town_query(kind: str, session: str, step_s: int) -> str:
+    """A town kind's query (see `TOWN_KINDS`). Its series carry `name` (the
+    series name without the kind's prefix: an island, a skill, an event flag),
+    except the town's players and EXP, which are one series each."""
+    window = max(60, step_s)
+    if kind == TOWN_PLAYERS:
+        selector = _town("rf_players_in_session", session)
+        if step_s > 20:
+            return "max(avg_over_time(%s[%ds]))" % (selector, step_s)
+        return "max(%s)" % selector
+    if kind == TOWN_EXP:
+        return "sum(rate(%s[%ds])) * 3600" % (_town("rf_session_experience_total", session), window)
+    if kind == TOWN_SKILLS:
+        return ('label_replace(sum by (stat) (rate(%s[%ds])) * 3600, "name", "$1", "stat", "(.*)")'
+                % (_town("rf_session_experience_by_skill_total", session), window))
+
+    def over(metric: str) -> str:
+        selector = _town(metric, session)
+        return "avg_over_time(%s[%ds])" % (selector, step_s) if step_s > 20 else selector
+
+    if kind == TOWN_PLACES:
+        return ('label_replace(max by (island) (%s), "name", "$1", "island", "(.*)")'
+                ' or label_replace(max(%s), "name", "%s", "", "")'
+                % (over("rf_island_players_total"), over("rf_ferry_players_total"), SAILING))
+    if kind == TOWN_EVENTS_KIND:
+        # Each flag's highest in the step, so a short raid isn't lost; `town_events` makes the codes.
+        flags = {
+            "tower": "rf_tower_players_on_floors_total",
+            "ravebridge": "rf_ravebridge_active",
+            "raid": "rf_raid_started",
+            "break": "rf_raid_is_break",
+            "dungeon": "rf_dungeon_started",
+            "gate": "rf_dungeon_is_gate",
+        }
+        w = max(20, step_s)
+        return " or ".join(
+            'label_replace(max(max_over_time(%s[%ds])), "name", "%s", "", "")' % (_town(m, session), w, flag)
+            for flag, m in flags.items())
+    raise ValueError(f"no such town graph: {kind}")
+
+
+def town_events(flags: Dict[str, Series]) -> Series:
+    """The town's event codes (`TOWN_EVENTS` indexes) from each flag's series:
+    at each time, the most worth seeing of the events going on. A break is a
+    raid's, a gate a dungeon's, so each counts only with its event."""
+    values: Dict[float, Dict[str, float]] = {}
+    for flag, series in flags.items():
+        for t, v in series:
+            values.setdefault(t, {})[flag] = v
+    out: Series = []
+    for t in sorted(values):
+        on = {f for f, v in values[t].items() if v > 0}
+        code = 0
+        if "tower" in on:
+            code = 1
+        if "ravebridge" in on:
+            code = 2
+        if "raid" in on:
+            code = 4 if "break" in on else 3
+        if "dungeon" in on:
+            code = 6 if "gate" in on else 5
+        out.append([t, float(code)])
+    return out
+
+
+async def query_town(
+    kind: str, session: str, start: float, end: float, step_s: int, *, timeout: float | None = None,
+) -> Dict[str, Series] | None:
+    """A town kind's series by name (`town_series_ids`) from `start` to `end`;
+    None when Prometheus fails.
+
+    Args:
+        kind: One of `TOWN_KINDS`.
+        session: The town's session (its channel name).
+        start: The range's start (unix time).
+        end: The range's end (unix time).
+        step_s: Seconds between points.
+        timeout: Seconds the query may take; `query_timeout()` by default.
+    """
+    try:
+        result = await get_prometheus_series(
+            town_query(kind, session, step_s), end - start, step_s, end=end,
+            timeout=query_timeout(start, end) if timeout is None else timeout)
+    except Exception:
+        logger.warning("Couldn't get the town's %s graph for %s", kind, session, exc_info=True)
+        return None
+    found = {
+        s.get("metric", {}).get("name", kind): [[float(x), float(y)] for x, y in s["values"]]
+        for s in result
+    }
+    if kind in (TOWN_PLAYERS, TOWN_EXP):
+        return {kind: found[kind]} if kind in found else {}
+    if kind == TOWN_EVENTS_KIND:
+        return {kind: town_events(found)} if found else {}
+    prefix = "place:" if kind == TOWN_PLACES else "skill:"
+    wanted = set(town_series_ids(kind))
+    return {prefix + name: s for name, s in found.items() if prefix + name in wanted}
+
+
 def query_timeout(start: float, end: float) -> float:
     """How long a range query from `start` to `end` may take: `SHORT_TIMEOUT_S` or `LONG_TIMEOUT_S`."""
     return SHORT_TIMEOUT_S if end - start <= SHORT_RANGE_S else LONG_TIMEOUT_S

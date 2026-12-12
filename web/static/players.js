@@ -143,6 +143,13 @@
         return out;
     }
 
+    // The town's own graphs (`town`), by series name: every one it has.
+    function unpackTown(town) {
+        var out = {};
+        Object.keys(town || {}).forEach(function (k) { out[k] = unpack(town[k]); });
+        return out;
+    }
+
     // A whole payload as sent, with its graphs as points.
     function decodePayload(p) {
         if (!p || !Array.isArray(p.rows)) {
@@ -154,6 +161,7 @@
             row.series = unpackSeries(r.series);
             return row;
         });
+        out.town_graphs = unpackTown(p.town_graphs);
         return out;
     }
 
@@ -710,7 +718,21 @@
     // A longer range is its history with the payload's newer points after it,
     // so it moves on with every update between the history's refreshes.
     function seriesIn(row, kind, r) {
-        var live = (row.series || {})[kind] || [];
+        var base = r.base;
+        return joined((row.series || {})[kind] || [],
+            base ? ((base.rows || {})[row.name] || {})[kind] || [] : [], r);
+    }
+
+    // One of the town's graphs (by series name) over the range `r`, like `seriesIn`.
+    function townSeries(name, r) {
+        var base = r.base;
+        return joined(((payload && payload.town_graphs) || {})[name] || [],
+            base ? (base.town_graphs || {})[name] || [] : [], r);
+    }
+
+    // The payload's points of a graph (`live`) joined to its history's (`old`)
+    // over the range `r`, as seconds before the graph's right edge.
+    function joined(live, old, r) {
         var at = payload ? serverTime(payload.at) : 0;
         var out = { seconds: r.seconds, gap: r.gap, end: at };
         if (r.seconds === DEFAULT_RANGE) {
@@ -718,7 +740,6 @@
             return out;
         }
         var base = r.base;
-        var old = base ? ((base.rows || {})[row.name] || {})[kind] || [] : [];
         if (!payload || !(payload.v >= 2) || (base && !(base.v >= 2))) {
             // Seconds before each one's own time: nothing to join.
             if (r.loading || !base) {
@@ -771,6 +792,25 @@
         return points.filter(function (p) { return p[0] >= minT; });
     }
 
+    // The town's graphs with a delta's `town_graphs_delta` applied: a graph that
+    // ends up empty is gone.
+    function mergeTown(old, changes, minT) {
+        var out = {};
+        var names = Object.keys(old || {});
+        Object.keys(changes || {}).forEach(function (k) {
+            if (names.indexOf(k) < 0) {
+                names.push(k);
+            }
+        });
+        names.forEach(function (k) {
+            var points = mergeSeries((old || {})[k], (changes || {})[k], minT);
+            if (points.length) {
+                out[k] = points;
+            }
+        });
+        return out;
+    }
+
     // A slim delta: changed fields of changed rows, `order` when the players
     // changed, and the big fields that didn't change named in `same`.
     function applyDelta(w, d) {
@@ -811,7 +851,7 @@
         });
         var out = {};
         Object.keys(d).forEach(function (k) {
-            if (k !== "rows" && k !== "order" && k !== "same") {
+            if (k !== "rows" && k !== "order" && k !== "same" && k !== "town_graphs_delta") {
                 out[k] = d[k];
             }
         });
@@ -821,6 +861,7 @@
             }
         });
         out.rows = rows;
+        out.town_graphs = mergeTown(w.town_graphs, d.town_graphs_delta, minT);
         return out;
     }
 
@@ -850,6 +891,7 @@
         var out = shallow(h);
         out.rows = {};
         Object.keys(h.rows).forEach(function (name) { out.rows[name] = unpackSeries(h.rows[name]); });
+        out.town_graphs = unpackTown(h.town_graphs);
         return out;
     }
 
@@ -882,7 +924,9 @@
         });
         var merged = shallow(d);
         delete merged.gone;
+        delete merged.town_graphs_delta;
         merged.rows = rows;
+        merged.town_graphs = mergeTown(old.town_graphs, d.town_graphs_delta, minT);
         return merged;
     }
 
@@ -2079,6 +2123,404 @@
         });
     }
 
+    // The town's graphs, at the bottom of the page: its players, its EXP/hour,
+    // where its players are and its EXP by skill, each over the chosen range
+    // with the town's events (`events`, codes from the bot's
+    // playerseries.TOWN_EVENTS: keep them the same) on a strip below.
+    var TOWN_EVENTS = ["", "Tower", "Ravebridge", "Raid", "Raid break", "Dungeon", "Gate"];
+    var TOWN_EVENT_CLASSES = ["", "tower", "ravebridge", "raid", "break", "dungeon", "gate"];
+    var TOWN_ISLANDS = ["Home", "Away", "Ironhill", "Kyo", "Heim", "Atria", "Eldara", "Mangrove",
+        "Ravebridge", "War", "Tower", "Sailing", "Elsewhere"];
+    // The skills by family: each family is one hue (players.css .pl-tl-*), its
+    // skills steps of it, so 18 layers stay readable.
+    var TOWN_SKILL_FAMILIES = [
+        ["melee", ["attack", "defense", "strength", "health"]],
+        ["magic", ["magic", "ranged", "healing"]],
+        ["gather", ["woodcutting", "fishing", "mining", "farming", "gathering"]],
+        ["make", ["crafting", "cooking", "alchemy"]],
+        ["other", ["slayer", "sailing", "taming"]],
+    ];
+    var TOWN_VIEW_H = 100;
+    var TOWN_STRIP_GAP = 8;
+    var TOWN_STRIP_H = 8;
+    var TOWN_VIEW_TOTAL = TOWN_VIEW_H + TOWN_STRIP_GAP + TOWN_STRIP_H;
+
+    // Town numbers run to billions: compact from 100,000 up (1.07B).
+    var compactFormat = window.Intl ? new Intl.NumberFormat("en-US",
+        { notation: "compact", maximumFractionDigits: 2 }) : null;
+
+    function formatTown(v) {
+        return compactFormat && Math.abs(v) >= 100000 ? compactFormat.format(v) : formatNumber(v);
+    }
+
+    function capital(s) {
+        return s.charAt(0).toUpperCase() + s.slice(1);
+    }
+
+    // Each card's layers: [series name, label, class], bottom first.
+    var TOWN_CARDS = [
+        { id: "players", title: "Players", unit: "players", layers: [["players", "Players", "pl-tl-one pl-tl-players"]] },
+        { id: "exp", title: "Town EXP", unit: "exp/h", spiky: true, layers: [["exp", "EXP/h", "pl-tl-one pl-tl-exp"]] },
+        { id: "places", title: "Where players are", unit: "players", stacked: true,
+            layers: TOWN_ISLANDS.map(function (name, i) {
+                return ["place:" + name, name, "pl-tl pl-tl-place-" + i];
+            }) },
+        { id: "skills", title: "EXP by skill", unit: "exp/h", stacked: true, spiky: true,
+            layers: [].concat.apply([], TOWN_SKILL_FAMILIES.map(function (fam) {
+                return fam[1].map(function (skill, i) {
+                    return ["skill:" + skill, capital(skill), "pl-tl pl-tl-" + fam[0] + " pl-tl-step-" + i];
+                });
+            })) },
+    ];
+
+    var townEl = null;
+    var townCards = [];
+    var townTip = null;
+    var townPointer = null;  // { card, frac, x, y } while the pointer is over a graph.
+
+    function svgEl(tag, cls) {
+        var node = document.createElementNS(SVG_NS, tag);
+        if (cls) {
+            node.setAttribute("class", cls);
+        }
+        return node;
+    }
+
+    function buildTown() {
+        townEl = el("section", "pl-town");
+        townEl.appendChild(el("h2", "pl-town-heading", "Town"));
+        var grid = el("div", "pl-town-grid");
+        townEl.appendChild(grid);
+        townCards = TOWN_CARDS.map(function (spec) {
+            var card = el("div", "pl-town-card");
+            var head = el("div", "pl-town-card-head");
+            head.appendChild(el("span", "pl-town-title", spec.title));
+            var now = el("span", "pl-town-now muted");
+            head.appendChild(now);
+            card.appendChild(head);
+            var box = el("div", "pl-town-box");
+            var svg = svgEl("svg", "pl-town-svg");
+            svg.setAttribute("viewBox", "0 0 " + VIEW_W + " " + TOWN_VIEW_TOTAL);
+            svg.setAttribute("preserveAspectRatio", "none");
+            svg.setAttribute("role", "img");
+            var base = svgEl("line", "pl-spark-base");
+            base.setAttribute("x1", "0");
+            base.setAttribute("x2", String(VIEW_W));
+            base.setAttribute("y1", String(TOWN_VIEW_H - 1));
+            base.setAttribute("y2", String(TOWN_VIEW_H - 1));
+            svg.appendChild(base);
+            var paths = {};
+            spec.layers.forEach(function (layer) {
+                var path = svgEl("path", layer[2]);
+                svg.appendChild(path);
+                paths[layer[0]] = path;
+            });
+            var lines = spec.stacked ? null : svgEl("path", "pl-spark-line");
+            if (lines) {
+                svg.appendChild(lines);
+            }
+            var events = {};
+            TOWN_EVENT_CLASSES.forEach(function (name) {
+                if (name) {
+                    events[name] = svgEl("path", "pl-te pl-te-" + name);
+                    svg.appendChild(events[name]);
+                }
+            });
+            box.appendChild(svg);
+            var line = el("div", "pl-town-cursor");
+            line.hidden = true;
+            box.appendChild(line);
+            card.appendChild(box);
+            var legend = null;
+            if (spec.stacked) {
+                legend = el("div", "pl-town-legend");
+                card.appendChild(legend);
+            }
+            grid.appendChild(card);
+            var rec = { spec: spec, svg: svg, paths: paths, lines: lines, events: events, now: now,
+                legend: legend, legendKey: null, cursor: line, data: null, sig: null };
+            svg.addEventListener("pointermove", function (e) { townHover(rec, e); });
+            svg.addEventListener("pointerdown", function (e) { townHover(rec, e); });
+            svg.addEventListener("pointerleave", function () {
+                townPointer = null;
+                showTownCursor();
+            });
+            return rec;
+        });
+        townTip = el("div", "pl-spark-tip pl-town-tip");
+        townTip.hidden = true;
+        document.body.appendChild(townTip);
+        countEl.parentNode.insertBefore(townEl, countEl.nextSibling);
+    }
+
+    // A card's data over the range `r`: the times of all its layers' points
+    // (`times`, seconds before the right edge) and each layer's value at
+    // each (0 where it has none), the stack's top at each, and the events.
+    function townData(spec, r) {
+        var byLayer = spec.layers.map(function (layer) { return townSeries(layer[0], r); });
+        var slots = {};
+        byLayer.forEach(function (s) {
+            s.points.forEach(function (p) { slots[p[0]] = true; });
+        });
+        var times = Object.keys(slots).map(Number).sort(function (a, b) { return a - b; });
+        var index = {};
+        times.forEach(function (t, i) { index[t] = i; });
+        var values = byLayer.map(function (s) {
+            var v = times.map(function () { return 0; });
+            s.points.forEach(function (p) { v[index[p[0]]] = p[1]; });
+            return v;
+        });
+        var has = byLayer.map(function (s) { return s.points.length > 0; });
+        var totals = times.map(function (_, i) {
+            var sum = 0;
+            values.forEach(function (v) { sum += v[i]; });
+            return sum;
+        });
+        var events = townSeries("events", r);
+        return { times: times, values: values, has: has, totals: totals, seconds: r.seconds, gap: r.gap,
+            end: (byLayer[0] || events).end, events: events.points,
+            step: r.base && r.seconds !== DEFAULT_RANGE ? r.base.step || LIVE_STEP : LIVE_STEP };
+    }
+
+    // The town's graphs over the chosen range.
+    function renderTown() {
+        var town = payload && payload.town_graphs;
+        var have = !!town && Object.keys(town).length > 0;
+        if (!townEl) {
+            if (!have) {
+                return;
+            }
+            buildTown();
+        }
+        setHidden(townEl, !have);
+        if (!have) {
+            return;
+        }
+        var r = graphRange();
+        townEl.firstChild.textContent = "Town (" + rangeOf(r.seconds).label + ")";
+        townCards.forEach(function (rec) { drawTown(rec, townData(rec.spec, r)); });
+        showTownCursor();
+    }
+
+    function drawTown(rec, data) {
+        rec.data = data;
+        var spec = rec.spec;
+        var times = data.times;
+        var totals = data.totals;
+        var peak = 0;
+        totals.forEach(function (v) { peak = Math.max(peak, v); });
+        var scale = spec.spiky ? sparkScale(times.map(function (t, i) { return [t, totals[i]]; }), peak)
+            : Math.max(peak, 1);
+        data.scale = scale;
+        var seconds = data.seconds;
+        var x = function (t) { return Math.max(0, Math.min(VIEW_W, (t + seconds) / seconds * VIEW_W)); };
+        var y = function (v) {
+            return TOWN_VIEW_H - 1 - Math.min(1, Math.max(0, v) / scale) * (TOWN_VIEW_H - 6);
+        };
+        // Runs of times without gaps.
+        var runs = [];
+        var run = [];
+        times.forEach(function (t, i) {
+            if (i && t - times[i - 1] > data.gap) {
+                runs.push(run);
+                run = [];
+            }
+            run.push(i);
+        });
+        if (run.length) {
+            runs.push(run);
+        }
+        // Each layer's band: from the layers below it to its own top.
+        var below = times.map(function () { return 0; });
+        var d = {};
+        var line = "";
+        spec.layers.forEach(function (layer, li) {
+            var v = data.values[li];
+            var top = times.map(function (_, i) { return below[i] + v[i]; });
+            var parts = [];
+            if (data.has[li]) {
+                runs.forEach(function (idx) {
+                    var up = idx.map(function (i) { return x(times[i]).toFixed(1) + " " + y(top[i]).toFixed(1); });
+                    var down = idx.slice().reverse().map(function (i) {
+                        return x(times[i]).toFixed(1) + " " + y(below[i]).toFixed(1);
+                    });
+                    if (idx.length === 1) {
+                        var px = x(times[idx[0]]);
+                        up = [(px - 3).toFixed(1) + " " + y(top[idx[0]]).toFixed(1),
+                            (px + 3).toFixed(1) + " " + y(top[idx[0]]).toFixed(1)];
+                        down = [(px + 3).toFixed(1) + " " + y(below[idx[0]]).toFixed(1),
+                            (px - 3).toFixed(1) + " " + y(below[idx[0]]).toFixed(1)];
+                    }
+                    parts.push("M" + up.concat(down).join("L") + "Z");
+                    if (!spec.stacked) {
+                        line += "M" + up.join("L");
+                    }
+                });
+            }
+            d[layer[0]] = parts.join("");
+            below = top;
+        });
+        // The events: each point covers the step before it.
+        var ev = {};
+        var y0 = TOWN_VIEW_H + TOWN_STRIP_GAP;
+        var step = data.step;
+        var pts = data.events;
+        pts.forEach(function (p, i) {
+            var code = p[1];
+            var name = TOWN_EVENT_CLASSES[code];
+            if (!name) {
+                return;
+            }
+            var from = i && p[0] - pts[i - 1][0] <= data.gap ? pts[i - 1][0] : p[0] - step;
+            var x0 = x(from);
+            var x1 = Math.max(x(p[0]), x0 + 1);
+            ev[name] = (ev[name] || "") + "M" + x0.toFixed(1) + " " + y0 + "H" + x1.toFixed(1)
+                + "V" + (y0 + TOWN_STRIP_H) + "H" + x0.toFixed(1) + "Z";
+        });
+        var latest = times.length ? totals[totals.length - 1] : null;
+        var nowText = latest === null ? "No data" : formatTown(latest) + " " + spec.unit
+            + ", peak " + formatTown(peak);
+        var sig = nowText + JSON.stringify(d) + line + JSON.stringify(ev);
+        if (sig === rec.sig) {
+            return;
+        }
+        rec.sig = sig;
+        setText(rec.now, nowText);
+        rec.svg.setAttribute("aria-label", spec.title + ": " + nowText);
+        Object.keys(rec.paths).forEach(function (k) { setPath(rec.paths[k], d[k]); });
+        if (rec.lines) {
+            setPath(rec.lines, line);
+        }
+        Object.keys(rec.events).forEach(function (k) { setPath(rec.events[k], ev[k]); });
+        if (rec.legend) {
+            // The layers with anything to show, in stacking order, top first like the graph.
+            var shown = spec.layers.filter(function (_, li) { return data.has[li]; }).reverse();
+            var key = shown.map(function (l) { return l[0]; }).join(",");
+            if (key !== rec.legendKey) {
+                rec.legendKey = key;
+                rec.legend.textContent = "";
+                shown.forEach(function (layer) {
+                    var item = el("span", "pl-town-key");
+                    var sw = svgEl("svg", "pl-town-swatch");
+                    sw.setAttribute("viewBox", "0 0 10 10");
+                    var rect = svgEl("rect", layer[2]);
+                    rect.setAttribute("width", "10");
+                    rect.setAttribute("height", "10");
+                    rect.setAttribute("rx", "2");
+                    sw.appendChild(rect);
+                    item.appendChild(sw);
+                    item.appendChild(document.createTextNode(layer[1]));
+                    rec.legend.appendChild(item);
+                });
+            }
+        }
+    }
+
+    function townHover(rec, e) {
+        var box = rec.svg.getBoundingClientRect();
+        if (!box.width) {
+            return;
+        }
+        townPointer = { card: rec, frac: Math.max(0, Math.min(1, (e.clientX - box.left) / box.width)),
+            x: e.clientX, y: e.clientY };
+        showTownCursor();
+    }
+
+    // The index of the time nearest `t` in `times`, or -1 when none is within `gap`.
+    function nearestTime(times, t, gap) {
+        var best = -1;
+        var dist = Infinity;
+        for (var i = 0; i < times.length; i++) {
+            var dd = Math.abs(times[i] - t);
+            if (dd < dist) {
+                dist = dd;
+                best = i;
+            }
+        }
+        return dist <= gap ? best : -1;
+    }
+
+    // The town's event at `t`: the point whose step covers it.
+    function townEventAt(data, t) {
+        var pts = data.events;
+        for (var i = 0; i < pts.length; i++) {
+            if (pts[i][0] >= t) {
+                return pts[i][0] - t <= data.step ? TOWN_EVENTS[pts[i][1]] || "" : "";
+            }
+        }
+        return "";
+    }
+
+    // A line at the pointer's time across every card, and the hovered card's values.
+    function showTownCursor() {
+        var p = townPointer;
+        townCards.forEach(function (rec) {
+            setHidden(rec.cursor, !p);
+            if (p) {
+                rec.cursor.style.transform = "translateX(" + (p.frac * rec.svg.getBoundingClientRect().width).toFixed(1) + "px)";
+            }
+        });
+        if (!p || !p.card.data) {
+            setHidden(townTip, true);
+            return;
+        }
+        var rec = p.card;
+        var data = rec.data;
+        var t = -data.seconds + p.frac * data.seconds;
+        var i = nearestTime(data.times, t, data.gap);
+        townTip.textContent = "";
+        var head = el("span", "pl-tip-name", rec.spec.title);
+        townTip.appendChild(head);
+        if (i < 0) {
+            townTip.appendChild(el("span", "muted", "No data"));
+        } else {
+            var layers = rec.spec.layers;
+            if (rec.spec.stacked) {
+                townTip.appendChild(el("span", "pl-tip-value",
+                    formatTown(data.totals[i]) + " " + rec.spec.unit));
+                // The layers there, biggest first.
+                var here = [];
+                layers.forEach(function (layer, li) {
+                    if (data.values[li][i] > 0) {
+                        here.push([layer, data.values[li][i]]);
+                    }
+                });
+                here.sort(function (a, b) { return b[1] - a[1]; });
+                here.forEach(function (h) {
+                    var line = el("span", "pl-town-tip-row");
+                    var sw = svgEl("svg", "pl-town-swatch");
+                    sw.setAttribute("viewBox", "0 0 10 10");
+                    var rect = svgEl("rect", h[0][2]);
+                    rect.setAttribute("width", "10");
+                    rect.setAttribute("height", "10");
+                    rect.setAttribute("rx", "2");
+                    sw.appendChild(rect);
+                    line.appendChild(sw);
+                    line.appendChild(document.createTextNode(h[0][1] + " " + formatTown(h[1])));
+                    townTip.appendChild(line);
+                });
+            } else {
+                townTip.appendChild(el("span", "pl-tip-value",
+                    formatTown(data.values[0][i]) + " " + rec.spec.unit));
+            }
+            t = data.times[i];
+        }
+        var event = townEventAt(data, t);
+        if (event) {
+            townTip.appendChild(el("span", "pl-tip-state", event));
+        }
+        townTip.appendChild(el("span", "muted", formatClock(data.end + t)));
+        setHidden(townTip, false);
+        var w = townTip.offsetWidth;
+        var h = townTip.offsetHeight;
+        var tx = p.x + 14;
+        if (tx + w > window.innerWidth - 4) {
+            tx = p.x - 14 - w;
+        }
+        var ty = Math.max(4, Math.min(window.innerHeight - h - 4, p.y - h / 2));
+        translate(townTip, Math.max(4, tx), ty);
+    }
+
     var headKey = null;
     function renderHead() {
         var h = (payload && payload.header) || {};
@@ -2112,6 +2554,7 @@
     // the same, and builds it again otherwise unless `holdStructure`.
     function render(force) {
         renderHead();
+        renderTown();
         refreshFilterOptions();
         var cols = shownCols();
         if (!payload || !cols.length) {

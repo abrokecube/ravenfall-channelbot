@@ -341,6 +341,64 @@ class Recording(AsyncTestCase):
                 self.assertLogs("bot.playerseries", "WARNING"):
             self.assertIsNone(await playerseries.query_levels_gained("town"))
 
+    def test_town_queries(self):
+        q = playerseries.town_query
+        self.assertEqual(q("players", "town", 20), 'max(rf_players_in_session{session="town"})')
+        self.assertEqual(q("players", "town", 60), 'max(avg_over_time(rf_players_in_session{session="town"}[60s]))')
+        self.assertEqual(q("exp", "town", 20), 'sum(rate(rf_session_experience_total{session="town"}[60s])) * 3600')
+        self.assertIn("[576s]", q("exp", "town", 576), "a long step is its own window")
+        self.assertIn('sum by (stat)', q("skills", "town", 20))
+        self.assertIn('"name", "Sailing"', q("places", "town", 20))
+        self.assertIn("rf_dungeon_is_gate", q("events", "town", 20))
+        self.assertEqual(len(playerseries.town_series_ids("skills")), 18)
+        self.assertEqual(playerseries.town_series_ids("places")[-1], "place:Sailing")
+        self.assertEqual(playerseries.town_series_ids("exp"), ["exp"])
+
+    def test_town_events(self):
+        flags = {
+            "tower": [[0, 1], [20, 1], [40, 1], [60, 1], [80, 0]],
+            "raid": [[0, 0], [20, 1], [40, 1], [60, 0], [80, 0]],
+            "break": [[0, 0], [20, 0], [40, 1], [60, 0], [80, 1]],
+            "dungeon": [[0, 0], [20, 0], [40, 0], [60, 1], [80, 0]],
+            "gate": [[60, 1]],
+        }
+        self.assertEqual(playerseries.town_events(flags),
+                         [[0, 1.0], [20, 3.0], [40, 4.0], [60, 6.0], [80, 0.0]],
+                         "the tower, a raid, its break, a gate; a break without a raid is nothing")
+        self.assertEqual(playerseries.TOWN_EVENTS[6], "gate")
+
+    async def test_query_town(self):
+        answers = {
+            "places": [
+                {"metric": {"island": "Home", "name": "Home"}, "values": [[T0, "3"]]},
+                {"metric": {"name": "Sailing"}, "values": [[T0, "1"]]},
+                {"metric": {"island": "Nowhere", "name": "Nowhere"}, "values": [[T0, "9"]]},
+            ],
+            "players": [{"metric": {}, "values": [[T0 - 20, "4"], [T0, "5"]]}],
+            "events": [
+                {"metric": {"name": "raid"}, "values": [[T0, "1"]]},
+                {"metric": {"name": "break"}, "values": [[T0, "0"]]},
+            ],
+        }
+        asked = []
+
+        async def series(query, range_s, step_s, *, end=None, timeout=None):
+            asked.append(query)
+            return answers[next(k for k in answers if (k == "places") == ("island" in query)
+                                and (k == "events") == ("rf_raid" in query))]
+        with unittest.mock.patch.object(playerseries, "get_prometheus_series", series):
+            self.assertEqual(await playerseries.query_town("places", "town", T0 - 600, T0, 20),
+                             {"place:Home": [[T0, 3.0]], "place:Sailing": [[T0, 1.0]]})
+            self.assertEqual(await playerseries.query_town("players", "town", T0 - 600, T0, 20),
+                             {"players": [[T0 - 20, 4.0], [T0, 5.0]]})
+            self.assertEqual(await playerseries.query_town("events", "town", T0 - 600, T0, 20),
+                             {"events": [[T0, 3.0]]})
+
+        async def broken(*a, **k):
+            raise OSError("down")
+        with unittest.mock.patch.object(playerseries, "get_prometheus_series", broken),                 self.assertLogs("bot.playerseries", "WARNING"):
+            self.assertIsNone(await playerseries.query_town("exp", "town", T0 - 600, T0, 20))
+
     async def test_timeouts_by_range(self):
         await playerseries.query_combat("rf_x", ["1"], "town", T0 - 600, T0, 20)
         await playerseries.query_combat("rf_x", ["1"], "town", T0 - 3600, T0, 24)

@@ -281,5 +281,39 @@ class ZeroGraphsTest(unittest.TestCase):
         }, "a has only zero DPS and HPS: no graphs, no row")
 
 
+
+class TownGraphsTest(unittest.TestCase):
+    def test_town_points(self):
+        now = 1_800_000_000
+        t = [now - 40, now - 20, now]
+        got = playerlist.town_points({
+            "players": [[t[0], 10], [t[1], 12], [t[2], 12]],
+            "place:Home": [[t[0], 6], [t[1], 6], [t[2], 7]],
+            "place:Sailing": [[t[1], 2], [t[2], 2]],
+            "place:Kyo": [[t[0], 0], [t[1], 0]],
+            "skill:mining": [[t[2], 0]],
+            "exp": [[now - 3600, 5], [t[2], 900]],
+            "events": [[t[1], 0], [t[2], 3]],
+        }, now)
+        self.assertNotIn("place:Kyo", got, "a place at 0 throughout is left out")
+        self.assertNotIn("skill:mining", got)
+        self.assertEqual(got["exp"], [[t[2], 900.0]], "only the last 10 minutes")
+        self.assertEqual(got["events"], [[t[1], 0], [t[2], 3]])
+        self.assertEqual(got["place:Elsewhere"], [[t[0], 4.0], [t[1], 4.0], [t[2], 3.0]],
+                         "the players on no island and not sailing")
+        self.assertEqual(playerlist.town_points(None, now), {})
+
+    def test_in_both_payloads(self):
+        now = datetime.fromtimestamp(1_800_000_000, timezone.utc)
+        town = {"players": [[1_800_000_000, 3]]}
+        chars = [Character(_v0983_row(name="amy", id="a"))]
+        page = playerlist.build_player_payload("town", chars, {}, multiplier={}, village={}, event_text="",
+                                               town_series=town, now=now)
+        self.assertEqual(page["town"], "town")
+        self.assertEqual(page["town_graphs"], {"players": [[1_800_000_000, 3.0]]})
+        history = playerlist.build_history_payload(chars, {}, {}, {}, range_s=3600, step=24, town_series=town,
+                                                   now=now)
+        self.assertEqual(history["town_graphs"], {"players": [[1_800_000_000, 3.0]]})
+
 if __name__ == "__main__":
     unittest.main()

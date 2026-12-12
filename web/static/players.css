@@ -613,6 +613,186 @@ body.pl-col-dragging * {
     font-weight: bold;
 }
 
+/* The town's graphs (players.js renderTown): a section below the table, a card
+   per graph, with the town's events on a strip under each. Stacked layers
+   are split by a hairline in the page's background. */
+
+.players-page {
+    --town-1: light-dark(#2a78d6, #3987e5);
+    --town-2: light-dark(#eb6834, #d95926);
+    --town-3: light-dark(#1baf7a, #199e70);
+    --town-4: light-dark(#eda100, #c98500);
+    --town-5: light-dark(#e87ba4, #d55181);
+    --town-6: light-dark(#008300, #008300);
+    --town-7: light-dark(#6250d6, #9085e9);
+    --town-8: light-dark(#e34948, #e66767);
+}
+
+.pl-town {
+    margin: 1.5rem 0 0;
+}
+
+.pl-town[hidden] {
+    display: none;
+}
+
+.pl-main .pl-town-heading {
+    margin: 0 0 0.5rem;
+}
+
+.pl-town-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.6rem 1.2rem;
+}
+
+@media (max-width: 900px) {
+    .pl-town-grid {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
+
+.pl-town-card {
+    min-width: 0;
+    padding: 0.4rem 0.6rem 0.5rem;
+    border: 1px solid var(--line);
+    background: var(--field-bg);
+}
+
+.pl-town-card-head {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 0 0.8em;
+    margin-bottom: 0.25rem;
+}
+
+.pl-town-title {
+    font-weight: bold;
+}
+
+.pl-town-box {
+    position: relative;
+}
+
+/* 100 units of graph, then the event strip: players.js TOWN_VIEW_TOTAL / TOWN_VIEW_H. */
+.pl-town-svg {
+    display: block;
+    width: 100%;
+    height: calc(6rem * 116 / 100);
+    touch-action: pan-y;
+}
+
+.pl-town-cursor {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    width: 1px;
+    background: var(--text);
+    opacity: 0.3;
+    pointer-events: none;
+    will-change: transform;
+}
+
+.pl-town-cursor[hidden] {
+    display: none;
+}
+
+.pl-tl-one {
+    fill: currentColor;
+    fill-opacity: 0.18;
+}
+
+.pl-town-card .pl-spark-line {
+    stroke: currentColor;
+}
+
+.pl-town-card:nth-child(1) {
+    color: var(--graph-level);
+}
+
+.pl-town-card:nth-child(2) {
+    color: var(--graph-exp);
+}
+
+.pl-town-card .pl-town-card-head,
+.pl-town-card .pl-town-legend {
+    color: var(--text);
+}
+
+.pl-tl {
+    --tl-mix: 100%;
+    --tl-to: var(--field-bg);
+    fill: color-mix(in oklab, var(--tl-base) var(--tl-mix), var(--tl-to));
+    stroke: var(--bg);
+    stroke-width: 1;
+    stroke-linejoin: round;
+    vector-effect: non-scaling-stroke;
+}
+
+/* Where players are: the islands in the eight series colors, then the
+   strip's own colors for the events, the tower, sailing and the rest. */
+.pl-tl-place-0 { --tl-base: var(--town-1); }
+.pl-tl-place-1 { --tl-base: var(--town-2); }
+.pl-tl-place-2 { --tl-base: var(--town-3); }
+.pl-tl-place-3 { --tl-base: var(--town-4); }
+.pl-tl-place-4 { --tl-base: var(--town-5); }
+.pl-tl-place-5 { --tl-base: var(--town-6); }
+.pl-tl-place-6 { --tl-base: var(--town-7); }
+.pl-tl-place-7 { --tl-base: var(--town-8); }
+.pl-tl-place-8 { --tl-base: var(--state-event); }
+.pl-tl-place-9 { --tl-base: var(--state-event); --tl-mix: 55%; }
+.pl-tl-place-10 { --tl-base: var(--state-tower); }
+.pl-tl-place-11 { --tl-base: var(--state-travel); }
+.pl-tl-place-12 { --tl-base: var(--state-idle); }
+
+/* EXP by skill: a hue per family, its skills steps of it (toward the
+   background, then toward the text). */
+.pl-tl-melee { --tl-base: var(--town-2); }
+.pl-tl-magic { --tl-base: var(--town-7); }
+.pl-tl-gather { --tl-base: var(--town-6); }
+.pl-tl-make { --tl-base: var(--town-1); }
+.pl-tl-other { --tl-base: var(--town-4); }
+.pl-tl-step-1 { --tl-mix: 60%; }
+.pl-tl-step-2 { --tl-mix: 65%; --tl-to: var(--text); }
+.pl-tl-step-3 { --tl-mix: 35%; }
+.pl-tl-step-4 { --tl-mix: 45%; --tl-to: var(--text); }
+
+/* Some towns are in the tower all day: dimmed, so the events stand out. */
+.pl-te-tower { fill: var(--state-tower); opacity: 0.4; }
+.pl-te-ravebridge { fill: var(--town-4); }
+.pl-te-raid { fill: var(--town-8); }
+.pl-te-break { fill: color-mix(in oklab, var(--town-8) 50%, var(--field-bg)); }
+.pl-te-dungeon { fill: var(--state-event); }
+.pl-te-gate { fill: color-mix(in oklab, var(--state-event) 50%, var(--field-bg)); }
+
+.pl-town-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.1rem 0.8em;
+    margin-top: 0.35rem;
+    font-size: 0.85em;
+}
+
+.pl-town-key,
+.pl-town-tip-row {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35em;
+    white-space: nowrap;
+}
+
+.pl-town-swatch {
+    width: 0.8em;
+    height: 0.8em;
+    flex: none;
+}
+
+.pl-town-swatch .pl-tl {
+    stroke: none;
+}
+
 #pl-count {
     margin-top: 0.75rem;
 }

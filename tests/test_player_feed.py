@@ -89,6 +89,18 @@ class FakePrometheus:
     async def query_player(self, kind, ids, session, start, end, step_s, **kwargs):
         return await self._answer(kind, ids, start, end)
 
+    async def query_town(self, kind, session, start, end, step_s, **kwargs):
+        self.calls.append(("town:" + kind, ()))
+        if self.fail:
+            return None
+        return {
+            "players": {"players": [[end, 3.0]]},
+            "exp": {"exp": [[end, 100.0]]},
+            "places": {"place:Home": [[end, 2.0]]},
+            "skills": {"skill:mining": [[end, 50.0]]},
+            "events": {"events": [[end, 3.0]]},
+        }[kind]
+
     async def query_levels_gained(self, session):
         self.calls.append(("levels", ()))
         return None if self.fail else {"amy": {"mining": 2}}
@@ -102,7 +114,8 @@ class FeedCase(AsyncTestCase):
         self.town = Town("amy", "bob")
         self.manager = SimpleNamespace(channels=[self.town], town_shutdown=SimpleNamespace(held=set()))
         self.prom = FakePrometheus()
-        for name in ("query_exp", "query_combat", "query_state", "query_player", "query_levels_gained"):
+        for name in ("query_exp", "query_combat", "query_state", "query_player", "query_levels_gained",
+                     "query_town"):
             patcher = unittest.mock.patch.object(playerseries, name, getattr(self.prom, name))
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -134,6 +147,14 @@ class Fetch(FeedCase):
         payload = await self.feed.fetch(self.town)
         self.assertEqual(payload["rows"][0]["cells"]["levels"], "+2 Mining")
         self.assertEqual([m for m, _ in self.prom.calls].count("levels"), 1, "once per LEVELS_REFRESH_S")
+
+    async def test_the_town_graphs(self):
+        payload = await self.feed.fetch(self.town)
+        graphs = payload["town_graphs"]
+        self.assertEqual(set(graphs), {"players", "exp", "place:Home", "place:Elsewhere", "skill:mining", "events"})
+        self.assertEqual(graphs["place:Elsewhere"][-1][1], 1.0, "the players less those on an island")
+        history = await self.feed.fetch_history("town1", self.town, 3600)
+        self.assertIn("players", history["town_graphs"])
 
     async def test_failed_levels_are_retried_sooner(self):
         now = [0.0]
