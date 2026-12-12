@@ -2141,7 +2141,7 @@
     // where its players are and its EXP by skill, each over the chosen range
     // with the town's events (`events`, codes from the bot's
     // playerseries.TOWN_EVENTS: keep them the same) on a strip below.
-    var TOWN_EVENTS = ["", "Tower", "Ravebridge", "Raid", "Raid break", "Dungeon", "Gate"];
+    var TOWN_EVENTS = ["", "Tower", "Ravebridge", "Raid", "Break", "Dungeon", "Gate"];
     var TOWN_EVENT_CLASSES = ["", "tower", "ravebridge", "raid", "break", "dungeon", "gate"];
     var TOWN_ISLANDS = ["Home", "Away", "Ironhill", "Kyo", "Heim", "Atria", "Eldara", "Mangrove",
         "Ravebridge", "War", "Tower", "Sailing", "Elsewhere"];

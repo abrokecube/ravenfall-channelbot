@@ -363,8 +363,8 @@ def town_query(kind: str, session: str, step_s: int) -> str:
 
 def town_events(flags: Dict[str, Series]) -> Series:
     """The town's event codes (`TOWN_EVENTS` indexes) from each flag's series:
-    at each time, the most worth seeing of the events going on. A break is a
-    raid's, a gate a dungeon's, so each counts only with its event."""
+    at each time, the most worth seeing of the events going on. The game runs a
+    break as a raid and a gate as a dungeon, so their flags count only with that event."""
     values: Dict[float, Dict[str, float]] = {}
     for flag, series in flags.items():
         for t, v in series:
