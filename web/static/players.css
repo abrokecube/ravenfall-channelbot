@@ -459,6 +459,16 @@ body.pl-col-dragging * {
     vector-effect: non-scaling-stroke;
 }
 
+/* A cap over a clipped spike (players.js sparkScale): brighter and thicker
+   than the line, so a flat top reads as "goes higher". */
+.pl-spark-clip {
+    fill: none;
+    stroke: var(--text);
+    stroke-width: 2.5;
+    stroke-linecap: round;
+    vector-effect: non-scaling-stroke;
+}
+
 /* The time line, dot and tooltip (players.js showCursor). One line per graph
    column runs down the scrolling box (every graph in a column has the same
    left and width), and it, the dot and the tooltip move by transform only, so

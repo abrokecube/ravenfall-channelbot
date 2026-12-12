@@ -871,8 +871,33 @@
     var VIEW_H = 100;
 
     // A value's height in a graph whose top is `scale`, in viewBox units.
+    // Values over the top are clipped to it.
     function sparkY(v, scale) {
-        return VIEW_H - 2 - (Math.max(0, v) / scale) * (VIEW_H - 8);
+        return VIEW_H - 2 - Math.min(1, Math.max(0, v) / scale) * (VIEW_H - 8);
+    }
+
+    // A graph's top. Usually its peak, but a spike far above the rest (a lump
+    // of EXP from a reward shows as one 30 s spike) would flatten everything
+    // else, so when the peak is over SPIKE_RATIO times the 90th percentile the
+    // top is SPIKE_HEADROOM times that percentile and the spike is clipped.
+    // At most a tenth of the points can be over it, so a real step up stays
+    // inside. Few points, or a percentile of 0 (idle but for the spike), keep
+    // the peak: then the spike is all there is to see.
+    var SPIKE_RATIO = 4;
+    var SPIKE_HEADROOM = 1.5;
+    var SPIKE_MIN_POINTS = 8;
+
+    function sparkScale(points, peak) {
+        var top = Math.max(peak, 1);
+        if (points.length < SPIKE_MIN_POINTS) {
+            return top;
+        }
+        var values = points.map(function (p) { return p[1]; }).sort(function (a, b) { return a - b; });
+        var p90 = values[Math.floor(0.9 * (values.length - 1))];
+        if (p90 <= 0 || peak <= SPIKE_RATIO * p90) {
+            return top;
+        }
+        return Math.max(SPIKE_HEADROOM * p90, 1);
     }
     var numberFormat = window.Intl ? new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 }) : null;
 
@@ -895,6 +920,11 @@
         base.setAttribute("y1", String(VIEW_H - 1));
         base.setAttribute("y2", String(VIEW_H - 1));
         svg.appendChild(base);
+        // Always last: caps over the clipped stretches of a spiky graph.
+        var caps = document.createElementNS(SVG_NS, "path");
+        caps.setAttribute("class", "pl-spark-clip");
+        svg.appendChild(caps);
+        svg.plCaps = caps;
         return svg;
     }
 
@@ -905,17 +935,18 @@
         var seconds = data.seconds;
         var peak = 0;
         points.forEach(function (p) { peak = Math.max(peak, p[1]); });
+        var scale = sparkScale(points, peak);
         // For the tooltip: what's drawn, in the graph's own time.
         svg.plSpark = { points: points, seconds: seconds, gap: data.gap, end: data.end,
-            peak: peak, unit: graph.unit };
+            peak: peak, scale: scale, unit: graph.unit };
         var latest = points.length ? points[points.length - 1][1] : 0;
         var label = points.length
             ? "Now " + formatNumber(latest) + " " + graph.unit + ", peak " + formatNumber(peak)
                 + " (" + rangeOf(seconds).label + ")"
             : "No data";
         var lines = [];
+        var clips = [];  // [left, right] of each stretch of clipped points.
         if (points.length && peak > 0) {
-            var scale = Math.max(peak, 1);
             var x = function (p) {
                 return Math.max(0, Math.min(VIEW_W, (p[0] + seconds) / seconds * VIEW_W));
             };
@@ -930,6 +961,21 @@
                 run.push(p);
             });
             lines.push(run);
+            // A cap on each clipped stretch, so it reads as "goes higher".
+            lines.forEach(function (r) {
+                var from = null;
+                r.forEach(function (p, i) {
+                    if (p[1] > scale) {
+                        if (from === null) {
+                            from = x(p);
+                        }
+                        if (i === r.length - 1 || !(r[i + 1][1] > scale)) {
+                            clips.push([from - 6, x(p) + 6]);
+                            from = null;
+                        }
+                    }
+                });
+            });
             lines = lines.map(function (r) {
                 if (r.length === 1) {
                     // A lone point: a short tick so it shows.
@@ -940,32 +986,42 @@
                 return r.map(function (p) { return x(p).toFixed(1) + "," + y(p).toFixed(1); });
             });
         }
-        var sig = label + "\n" + lines.map(function (l) { return l.join(" "); }).join("\n");
+        var clipPath = clips.map(function (c) {
+            var top = sparkY(scale, scale).toFixed(1);
+            return "M" + Math.max(0, c[0]).toFixed(1) + " " + top + "H" + Math.min(VIEW_W, c[1]).toFixed(1);
+        }).join("");
+        var sig = label + "\n" + lines.map(function (l) { return l.join(" "); }).join("\n") + "\n" + clipPath;
         if (svg.plSig === sig) {
             return;
         }
         svg.plSig = sig;
         svg.setAttribute("aria-label", label);
-        // After the base line: an area and a line per run.
+        // After the base line: an area and a line per run, then the clip caps.
         var kids = svg.childNodes;
+        var caps = svg.plCaps;
         lines.forEach(function (line, i) {
             var area = kids[1 + 2 * i];
             var stroke = kids[2 + 2 * i];
-            if (!area) {
+            if (!area || area === caps) {
                 area = document.createElementNS(SVG_NS, "polygon");
                 area.setAttribute("class", "pl-spark-area");
-                svg.appendChild(area);
+                svg.insertBefore(area, caps);
                 stroke = document.createElementNS(SVG_NS, "polyline");
                 stroke.setAttribute("class", "pl-spark-line");
-                svg.appendChild(stroke);
+                svg.insertBefore(stroke, caps);
             }
             var first = line[0].split(",")[0];
             var last = line[line.length - 1].split(",")[0];
             area.setAttribute("points", first + "," + VIEW_H + " " + line.join(" ") + " " + last + "," + VIEW_H);
             stroke.setAttribute("points", line.join(" "));
         });
-        while (kids.length > 1 + 2 * lines.length) {
-            svg.removeChild(svg.lastChild);
+        while (kids.length > 2 + 2 * lines.length) {
+            svg.removeChild(caps.previousSibling);
+        }
+        if (clipPath) {
+            caps.setAttribute("d", clipPath);
+        } else {
+            caps.removeAttribute("d");  // Draws nothing.
         }
     }
 
@@ -1638,7 +1694,7 @@
                 drawn.gen = layoutGen;
                 if (p) {
                     var x = Math.max(0, Math.min(1, (p[0] + data.seconds) / data.seconds));
-                    var y = sparkY(p[1], Math.max(data.peak, 1)) / VIEW_H;
+                    var y = sparkY(p[1], data.scale) / VIEW_H;
                     translate(dotEl, span.left + x * span.width, rec.spanTop + y * rec.spanH);
                 }
                 setHidden(dotEl, !p);
