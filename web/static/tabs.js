@@ -22,9 +22,15 @@
         return strip.querySelector('.agent-tab[data-key="' + key + '"]');
     }
 
+    // A follow-up run's old tab id is now the id of its line in its subagent's tab.
+    function owner(key) {
+        var el = key ? document.getElementById(key) : null;
+        var p = el && el.closest ? el.closest(".agent-panel") : null;
+        return p ? p.id : null;
+    }
+
     function fromHash() {
-        var key = window.location.hash.slice(1);
-        return panel(key) ? key : MAIN;
+        return owner(window.location.hash.slice(1)) || MAIN;
     }
 
     function show(key) {
@@ -113,7 +119,12 @@
     show(fromHash());
     if (active !== MAIN) {
         // The browser scrolled to the panel before the others were hidden.
-        window.scrollTo(0, 0);
-        toStrip();
+        var line = document.getElementById(window.location.hash.slice(1));
+        if (line && line.id !== active) {
+            line.scrollIntoView();
+        } else {
+            window.scrollTo(0, 0);
+            toStrip();
+        }
     }
 })();

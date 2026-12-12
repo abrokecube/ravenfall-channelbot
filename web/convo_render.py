@@ -194,6 +194,46 @@ class Steps:
             if f.parent_session_id:
                 self._kids.setdefault(f.parent_session_id, []).append(f)
         self._attached: dict[str, dict[int, list[SessionFile]]] = {}
+        self._first, self._runs = self._chain_runs(conv.children)
+
+    def _chain_runs(self, children: Sequence[SessionFile]) -> tuple[dict[str, SessionFile], dict[str, list[SessionFile]]]:
+        """Each subagent run's first run, and each first run's runs in order.
+
+        A `task_message` to a finished subagent starts a new run (its own transcript, naming the
+        run it continues in `resumed_from`), possibly in a later turn of the thread. Transcripts
+        without `resumed_from` fall back to an earlier run of the same task in the same session.
+        """
+        first: dict[str, SessionFile] = {}
+        last_of_task: dict[tuple[str, str], SessionFile] = {}
+        for f in sorted(children, key=lambda f: f.started):
+            prev = self.files.get(f.resumed_from or "")
+            if prev is None and f.parent_session_id and f.task_id:
+                prev = last_of_task.get((f.parent_session_id, f.task_id))
+            first[f.session_id] = first.get(prev.session_id, prev) if prev is not None and prev is not f else f
+            if f.parent_session_id and f.task_id:
+                last_of_task[(f.parent_session_id, f.task_id)] = f
+        runs: dict[str, list[SessionFile]] = {}
+        for f in sorted(children, key=lambda f: f.started):
+            runs.setdefault(first[f.session_id].session_id, []).append(f)
+        return first, runs
+
+    def first_run(self, f: SessionFile) -> SessionFile:
+        """The run that started `f`'s subagent: whose tab `f` shows in."""
+        return self._first.get(f.session_id, f)
+
+    def runs(self, f: SessionFile) -> list[SessionFile]:
+        """Every run of `f`'s subagent, in order (just `f` for a subagent never followed up)."""
+        return self._runs.get(self.first_run(f).session_id, [f])
+
+    def turn_runs(self, f: SessionFile) -> list[SessionFile]:
+        """`f` and the later runs of its subagent started by the same session (the same turn)."""
+        return [r for r in self.runs(f)
+                if r is f or (r.started >= f.started and r.parent_session_id == f.parent_session_id)]
+
+    def _leads(self, f: SessionFile) -> bool:
+        """Whether `f` is its subagent's first run in its parent's session (later ones go with it)."""
+        return not any(r.parent_session_id == f.parent_session_id and r.started < f.started
+                       for r in self.runs(f) if r is not f)
 
     def calls_of(self, f: SessionFile) -> list[ToolCall]:
         return sorted((c for c in f.calls if c.tool not in SKIPPED_TOOLS), key=lambda c: c.start)
@@ -213,6 +253,8 @@ class Steps:
             return out
         calls = self.calls_of(parent)
         for kid in kids:
+            if not self._leads(kid):
+                continue
             call = next((c for c in calls if c.tool == "delegate_task" and kid.task_id and c.task_id == kid.task_id),
                         None)
             if call is None:
@@ -295,24 +337,31 @@ def _agent_state(f: SessionFile, steps: Steps) -> str:
     return f.outcome or "done"
 
 
-def _agent_head(f: SessionFile, steps: Steps, linker: Linker) -> str:
-    """Kind, title, step count, duration and outcome: a link card's and a tab heading's text."""
+def _agent_head(runs: Sequence[SessionFile], steps: Steps, linker: Linker) -> str:
+    """Kind, title, step count, duration and outcome of a subagent's runs (the last run's outcome):
+    a link card's and a tab heading's text."""
+    f, last = runs[0], runs[-1]
     label = AGENT_LABELS.get(f.trigger, "Subagent")
-    title = steps.title_of(f)
-    calls = steps.calls_of(f)
-    meta = [f"{len(calls)} step{'s' if len(calls) != 1 else ''}"]
-    if f.duration_s is not None:
-        meta.append(span_text(f.duration_s))
+    title = steps.title_of(steps.first_run(f))
+    n = sum(len(steps.calls_of(r)) for r in runs)
+    meta = [f"{n} step{'s' if n != 1 else ''}"]
+    if len(runs) > 1:
+        meta.append(f"{len(runs) - 1} follow-up{'s' if len(runs) != 2 else ''}")
+    durations = [r.duration_s for r in runs if r.duration_s is not None]
+    if durations:
+        meta.append(span_text(sum(durations)))
     return (f'<span class="child-kind">{html.escape(label)}</span>'
             f'{" " + linker.text(chr(34) + _plain(title) + chr(34)) if title else ""} '
-            f'<span class="step-meta">{" · ".join(meta)}</span> {outcome_html(_agent_state(f, steps))}')
+            f'<span class="step-meta">{" · ".join(meta)}</span> {outcome_html(_agent_state(last, steps))}')
 
 
 def agent_link_html(f: SessionFile, steps: Steps, linker: Linker) -> str:
-    """A subagent in its parent's steps: one line linking to its tab."""
-    href = f"{steps.agent_base or ''}#{agent_key(f)}"
-    return (f'<a class="agent-link" href="{html.escape(href)}" data-agent="{agent_key(f)}">'
-            f'<span class="agent-arrow" aria-hidden="true">→</span> {_agent_head(f, steps, linker)}</a>')
+    """A subagent in its parent's steps: one line linking to its tab (a follow-up's goes to its first run's)."""
+    key = agent_key(steps.first_run(f))
+    href = f"{steps.agent_base or ''}#{key}"
+    return (f'<a class="agent-link" href="{html.escape(href)}" data-agent="{key}">'
+            f'<span class="agent-arrow" aria-hidden="true">→</span> '
+            f'{_agent_head(steps.turn_runs(f), steps, linker)}</a>')
 
 
 @dataclass
@@ -330,15 +379,17 @@ class AgentTab:
 
 
 def _agent_tree(steps: Steps) -> list[tuple[SessionFile, SessionFile | None, int]]:
-    """Every subagent with a tab, with its parent subagent (None for the conversation's) and depth."""
+    """Every subagent with a tab (its first run), with its parent run (None for the conversation's) and depth."""
     out: list[tuple[SessionFile, SessionFile | None, int]] = []
 
     def walk(f: SessionFile, depth: int) -> None:
         for call in steps.calls_of(f):
             for kid in steps.children_of(call):
-                out.append((kid, f if depth else None, depth + 1))
+                if steps.first_run(kid) is kid:
+                    out.append((kid, f if depth else None, depth + 1))
                 if depth + 1 < MAX_DEPTH:
-                    walk(kid, depth + 1)
+                    for run in steps.turn_runs(kid):
+                        walk(run, depth + 1)
 
     for session in steps.conv.sessions:
         walk(session, 0)
@@ -404,8 +455,11 @@ class ParentMessage(AgentNote):
     """
 
 
-def _ask_line(who: str, text: str, at: float, key: str, linker: Linker) -> str:
-    """A line of what a subagent was told: its prompt, or a follow-up from its parent. Long ones fold."""
+def _ask_line(who: str, text: str, at: float, key: str, linker: Linker, anchor: str = "") -> str:
+    """A line of what a subagent was told: its prompt, or a follow-up from its parent. Long ones fold.
+
+    `anchor` is the line's id: a follow-up run's old tab id, so links to it still land here.
+    """
     text = redact(text)
     if len(text) <= 280 and "\n" not in text.strip():
         body = f'<span class="msg-text child-text">{linker.text(text)}</span>'
@@ -414,7 +468,8 @@ def _ask_line(who: str, text: str, at: float, key: str, linker: Linker) -> str:
         body = (f'<details class="agent-prompt" data-k="{key}"><summary>'
                 f'<span class="msg-text">{linker.text(preview)}…</span></summary>'
                 f'<div class="child-text">{linker.text(text)}</div></details>')
-    return (f'<li class="msg msg-ask"><span class="msg-time">{time_html(at)}</span>'
+    ident = f' id="{anchor}"' if anchor else ""
+    return (f'<li class="msg msg-ask"{ident}><span class="msg-time">{time_html(at)}</span>'
             f'<span class="msg-body"><span class="msg-who">{html.escape(who)}</span> {body}</span></li>')
 
 
@@ -488,6 +543,9 @@ def _parent_messages(f: SessionFile, steps: Steps) -> list[tuple[str, AgentNote]
             continue
         if f.finished is not None and m.at > f.finished:
             continue
+        if m.text.strip() == f.question.strip() and abs(m.at - f.started) < 2.0:
+            # The message that resumed the task: this run's prompt, logged as it started.
+            continue
         out.append((parent.session_id, ParentMessage(at=m.at, text=m.text, line=m.line)))
     return out
 
@@ -501,31 +559,41 @@ def _agent_step_lines(f: SessionFile, steps: Steps, linker: Linker, depth: int) 
     return _noted_run_lines(steps.calls_of(f), marks, steps, linker, depth)
 
 
+def _answer_line(f: SessionFile, linker: Linker) -> str:
+    when = time_html(f.finished) if f.finished is not None else ""
+    return (f'<li class="msg msg-bot"><span class="msg-time">{when}</span>'
+            f'<span class="msg-body"><span class="msg-who">answer</span> '
+            f'<span class="msg-text child-text">{linker.line(redact(f.final_reply or ""))}</span></span></li>')
+
+
 def agent_tabs(steps: Steps, linker: Linker) -> list[AgentTab]:
-    """Each subagent's tab, in the order they started: what it was asked, its notes and step runs, and its answer."""
+    """Each subagent's tab, in the order they started: what it was asked, its notes and step runs, and its answer.
+
+    A follow-up after it finished (a new run) continues the same tab: the follow-up, then that run's steps and answer.
+    """
     tabs: list[AgentTab] = []
     for f, parent, depth in _agent_tree(steps):
+        runs = steps.runs(f)
         key = agent_key(f)
         label = AGENT_LABELS.get(f.trigger, "Subagent")
         title = _plain(steps.title_of(f))
-        state = OUTCOME_CLASSES.get(_agent_state(f, steps), "muted")
+        state = OUTCOME_CLASSES.get(_agent_state(runs[-1], steps), "muted")
         nested = '<span class="tab-nested" aria-hidden="true">↳</span> ' if depth > 1 else ""
         tab = f'{nested}<span class="tab-kind">{html.escape(label)}</span>'
         if title:
             tab += f' <span class="tab-title">{linker.text(title)}</span>'
-        back_key = agent_key(parent) if parent is not None else MAIN_KEY
+        back_key = agent_key(steps.first_run(parent)) if parent is not None else MAIN_KEY
         back_label = AGENT_LABELS.get(parent.trigger, "Subagent") if parent is not None else "Conversation"
         head = (f'<a class="agent-back" href="#{back_key}">← {html.escape(back_label)}</a> '
-                f'{_agent_head(f, steps, linker)}')
+                f'{_agent_head(runs, steps, linker)}')
         lines: list[str] = []
-        if f.question:
-            lines.append(_ask_line("prompt", f.question, f.started, f"t-{file_key(f.path)}", linker))
-        lines.extend(_agent_step_lines(f, steps, linker, depth))
-        if f.final_reply:
-            when = time_html(f.finished) if f.finished is not None else ""
-            lines.append(f'<li class="msg msg-bot"><span class="msg-time">{when}</span>'
-                         f'<span class="msg-body"><span class="msg-who">answer</span> '
-                         f'<span class="msg-text child-text">{linker.line(redact(f.final_reply))}</span></span></li>')
+        for i, run in enumerate(runs):
+            if run.question:
+                who, anchor = ("follow-up", agent_key(run)) if i else ("prompt", "")
+                lines.append(_ask_line(who, run.question, run.started, f"t-{file_key(run.path)}", linker, anchor))
+            lines.extend(_agent_step_lines(run, steps, linker, depth))
+            if run.final_reply:
+                lines.append(_answer_line(run, linker))
         tabs.append(AgentTab(key=key, state=state, tab=tab, head=head, lines=lines))
     return tabs
 
@@ -535,20 +603,24 @@ def child_html(f: SessionFile, steps: Steps, linker: Linker, depth: int) -> str:
 
     For pages without tabs (a conversation without a real thread id).
     """
-    calls = steps.calls_of(f)
+    runs = steps.turn_runs(f)
     key = f"c-{file_key(f.path)}"
-    head = _agent_head(f, steps, linker)
-    task = ""
-    if f.question:
-        task = (f'<details class="child-task" data-k="t-{file_key(f.path)}"><summary>Prompt</summary>'
-                f'<div class="child-text">{linker.text(redact(f.question))}</div></details>')
-    items = "".join(step_html(c, steps, linker, depth) for c in calls) if depth < MAX_DEPTH else ""
-    answer = ""
-    if f.final_reply:
-        answer = (f'<div class="child-answer"><span class="msg-who">answer</span> '
-                  f'<span class="child-text">{linker.line(redact(f.final_reply))}</span></div>')
+    head = _agent_head(runs, steps, linker)
+    body = ""
+    for i, run in enumerate(runs):
+        if run.question:
+            body += (f'<details class="child-task" data-k="t-{file_key(run.path)}">'
+                     f'<summary>{"Follow-up" if i or run is not steps.first_run(run) else "Prompt"}</summary>'
+                     f'<div class="child-text">{linker.text(redact(run.question))}</div></details>')
+        calls = steps.calls_of(run)
+        items = "".join(step_html(c, steps, linker, depth) for c in calls) if depth < MAX_DEPTH else ""
+        if items:
+            body += f'<ol class="steps">{items}</ol>'
+        if run.final_reply:
+            body += (f'<div class="child-answer"><span class="msg-who">answer</span> '
+                     f'<span class="child-text">{linker.line(redact(run.final_reply))}</span></div>')
     return (f'<details class="child" data-k="{key}"><summary>{head}</summary><div class="child-body">'
-            f'{task}{f"<ol class={chr(34)}steps{chr(34)}>{items}</ol>" if items else ""}{answer}</div></details>')
+            f'{body}</div></details>')
 
 
 def run_html(line: ChatLine, steps: Steps, linker: Linker) -> str:

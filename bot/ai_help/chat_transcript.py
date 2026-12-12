@@ -397,6 +397,8 @@ class SessionFile:
     # A subagent's task in its parent's turn (`t1`), and the title its header gives, if any.
     task_id: str | None = None
     title: str = ""
+    # The run of the same subagent this one continues (a `task_message` after it finished).
+    resumed_from: str | None = None
     queue_wait_s: float = 0.0
     finished: float | None = None
     duration_s: float | None = None
@@ -487,6 +489,7 @@ def parse_session_file(path: Path, *, steps: bool = False) -> SessionFile | None
         parent_session_id=str(header["parent_session_id"]) if header.get("parent_session_id") else None,
         task_id=str(header["task_id"]) if header.get("task_id") else None,
         title=str(header.get("title") or "").strip(),
+        resumed_from=str(header["resumed_from"]) if header.get("resumed_from") else None,
         queue_wait_s=float(header.get("queue_wait_s") or 0.0),
     )
     open_starts: list[tuple[str, str, float, int, str]] = []

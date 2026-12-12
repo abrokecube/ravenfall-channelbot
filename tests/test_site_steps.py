@@ -146,6 +146,50 @@ class Parsing(unittest.TestCase):
         self.assertIn("Double-checking", text[follow[0] + 1], "before the next note")
         self.assertNotIn(SECRET, "".join(tab.lines))
 
+    def test_resumed_run_continues_the_subagent_tab(self):
+        import json
+        from web.convo_render import Linker, Steps, agent_tabs, lines_html
+
+        lines = self.paths["ask"].read_text(encoding="utf-8").splitlines()
+        message = "Now count the bots."
+        lines[4:4] = [json.dumps({
+            "t": 8.8, "kind": "tool_call", "agent": "orchestrator", "tool": "task_message",
+            "arguments": {"task_id": "t1", "message": message}, "duration_s": 0.0,
+            "effects": [{"t": 8.8, "kind": "subagent_message", "task_id": "t1", "agent": "data", "text": message}],
+        })]
+        self.paths["ask"].write_text("\n".join(lines) + "\n", encoding="utf-8")
+        # The message resumed the finished task as a new run, which names the run it continues.
+        rerun = Transcripts(Path(self.tmp.name)).write("data", "ffffffffffff", START + timedelta(seconds=8.8), {
+            "question": message, "parent_session_id": ASK, "task_id": "t1", "follow_up": 1,
+            "resumed_from": DATA,
+        }, [
+            {"t": 0.1, "kind": "tool_call", "agent": "data", "tool": "game_query", "at": at(8.9),
+             "arguments": {"query": "bots"}, "duration_s": 0.1, "result": "3"},
+        ], {"finished_at": at(9.5), "duration_s": 0.7, "outcome": "answered", "final_reply": "3 bots."})
+        files = [parse_session_file(p, steps=True) for p in [*self.paths.values(), rerun]]
+        self.assertEqual(files[-1].resumed_from, DATA)
+        conv = build_conversations(files)[0]
+        steps = Steps(conv, f"/s/{ASK}", agent_base="")
+        tabs = agent_tabs(steps, Linker())
+        data_key, rerun_key = "a-" + file_key(str(self.paths["data"])), "a-" + file_key(str(rerun))
+        self.assertEqual([a.key for a in tabs], [data_key, "a-" + file_key(str(self.paths["audit"]))])
+        tab = tabs[0]
+        text = [" ".join(re.sub(r"<[^>]+>", " ", html.unescape(line)).split()) for line in tab.lines]
+        follow = [i for i, line in enumerate(text) if "follow-up" in line]
+        self.assertEqual(len(follow), 1, text)
+        self.assertIn(message, text[follow[0]])
+        self.assertIn(f'id="{rerun_key}"', tab.lines[follow[0]], "old links to the run land on its follow-up")
+        self.assertIn("There are 42 players", text[follow[0] - 1])
+        self.assertIn("3 bots.", text[-1])
+        self.assertIn("1 follow-up", tab.head)
+        self.assertIn("4 steps", tab.head)
+        page = "".join(lines_html(conv, Linker(), steps))
+        self.assertEqual(page.count('class="agent-link"'), 1, "one link for both runs")
+        self.assertNotIn(f'"#{rerun_key}"', page)
+        inline = "".join(lines_html(conv, Linker(), Steps(conv, None)))
+        self.assertEqual(inline.count('<details class="child" data-k="c-'), 2, "the data lookup and its audit")
+        self.assertIn("<summary>Follow-up</summary>", inline)
+
     def test_redact(self):
         self.assertEqual(redact(f"a {SECRET} b x{SECRET} {SECRET}0"), f"a … b x{SECRET} {SECRET}0")
         detail = step_detail_html({"kind": "tool_call", "arguments": {"id": SECRET}, "result": "<b>"})
