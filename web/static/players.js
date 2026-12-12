@@ -879,8 +879,14 @@
         return merged;
     }
 
+    // A graph's viewBox: the graph itself is VIEW_H tall, and the player's
+    // state strip (`statePaths`) is a line of its own STATE_GAP below it, to
+    // VIEW_TOTAL. players.css's .pl-spark height is 1.15em * VIEW_TOTAL / VIEW_H.
     var VIEW_W = 600;
     var VIEW_H = 100;
+    var STATE_GAP = 12;
+    var STATE_STRIP_H = 7;  // viewBox units: about 1 px.
+    var VIEW_TOTAL = VIEW_H + STATE_GAP + STATE_STRIP_H;
 
     // A value's height in a graph whose top is `scale`, in viewBox units.
     // Values over the top are clipped to it.
@@ -929,7 +935,7 @@
     var STATE_SKILLS = ["", "Attack", "Defense", "Strength", "Health", "Woodcutting", "Fishing", "Mining",
         "Crafting", "Cooking", "Farming", "Slayer", "Magic", "Ranged", "Sailing", "Healing", "Gathering",
         "Alchemy", "Taming", "Melee", "All"];
-    // The strip has few colors: each activity's group, ordered by how much it's
+    // The strip, under the graph, has few colors: each activity's group, ordered by how much it's
     // worth seeing (a narrow stretch folds into a neighbor of a group as high).
     // 0 is plain work on an island, which has no color: its island and
     // training changes are ticks, shown on the hovered row only. Events
@@ -938,7 +944,6 @@
     var STATE_GROUP_NAMES = ["", "idle", "travel", "tower", "event"];
     var STATE_GROUP_OF = [0, 1, 2, 4, 3, 3, 4, 4, 4];
     var STATE_BAND_GROUP = 4;
-    var STATE_STRIP_H = 7;  // viewBox units: about 1 px of a 1.15em graph.
     // Stretches and ticks closer than this many pixels are merged.
     var STATE_MIN_PX = 2;
     // A graph's width in pixels (measureSpans), for STATE_MIN_PX.
@@ -1047,14 +1052,14 @@
                 out[name] = "";
             }
         });
-        var top = (VIEW_H - STATE_STRIP_H).toFixed(1);
+        var top = (VIEW_H + STATE_GAP).toFixed(1);
         shapes.segs.forEach(function (sg) {
             if (!sg.g) {
                 return;
             }
             var x0 = sg.x0.toFixed(1);
             var x1 = sg.x1.toFixed(1);
-            out[STATE_GROUP_NAMES[sg.g]] += "M" + x0 + " " + top + "H" + x1 + "V" + VIEW_H + "H" + x0 + "Z";
+            out[STATE_GROUP_NAMES[sg.g]] += "M" + x0 + " " + top + "H" + x1 + "V" + VIEW_TOTAL + "H" + x0 + "Z";
             if (sg.g === STATE_BAND_GROUP) {
                 out.band += "M" + x0 + " 0H" + x1 + "V" + VIEW_H + "H" + x0 + "Z";
             }
@@ -1117,7 +1122,7 @@
     // state strip and the ticks (`statePaths`).
     function sparkline(graph) {
         var svg = document.createElementNS(SVG_NS, "svg");
-        svg.setAttribute("viewBox", "0 0 " + VIEW_W + " " + VIEW_H);
+        svg.setAttribute("viewBox", "0 0 " + VIEW_W + " " + VIEW_TOTAL);
         svg.setAttribute("preserveAspectRatio", "none");
         svg.setAttribute("class", "pl-spark pl-spark-" + graph.kind);
         svg.setAttribute("role", "img");
@@ -1939,7 +1944,7 @@
                 drawn.gen = layoutGen;
                 if (p) {
                     var x = Math.max(0, Math.min(1, (p[0] + data.seconds) / data.seconds));
-                    var y = sparkY(p[1], data.scale) / VIEW_H;
+                    var y = sparkY(p[1], data.scale) / VIEW_TOTAL;
                     translate(dotEl, span.left + x * span.width, rec.spanTop + y * rec.spanH);
                 }
                 setHidden(dotEl, !p);

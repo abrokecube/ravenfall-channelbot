@@ -420,10 +420,11 @@ body.pl-col-dragging * {
     vertical-align: middle;
 }
 
+/* 1.15em of graph, and below it the state strip: players.js VIEW_TOTAL / VIEW_H. */
 .pl-spark {
     display: block;
     width: 13em;
-    height: 1.15em;
+    height: calc(1.15em * 119 / 100);
     overflow: visible;
 }
 
@@ -471,7 +472,7 @@ body.pl-col-dragging * {
 }
 
 /* The player's state under each graph (players.js statePaths): a thin strip
-   along the bottom in one of four colors (events like gates and breaks; the
+   on a line of its own below the graph, in one of four colors (events like gates and breaks; the
    tower; sailing; resting), a faint band behind the events (not the tower),
    and ticks where the player moved island or changed skill, on the hovered
    row only. */
