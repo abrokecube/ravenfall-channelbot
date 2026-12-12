@@ -122,10 +122,14 @@
     z-index: 50;
     top: calc(100% + 4px);
     left: 0;
+    /* As wide as its rows plus the scrollbar: inside the narrow button its width
+       would otherwise shrink to min-width and the rows' down arrows run under
+       the scrollbar. */
+    width: max-content;
     min-width: 15em;
+    max-width: calc(100vw - 32px);
     max-height: 70vh;
     overflow-y: auto;
-    /* Reserve the scrollbar's width so it doesn't cover the rows' down arrows. */
     scrollbar-gutter: stable;
     padding: 6px 8px;
     border: 1px solid var(--line);
@@ -609,7 +613,9 @@ body.pl-col-dragging * {
         left: 16px;
         right: 16px;
         bottom: 16px;
+        width: auto;
         min-width: 0;
+        max-width: none;
         max-height: 70vh;
         overflow-x: hidden;
         overscroll-behavior: contain;
