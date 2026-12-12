@@ -19,6 +19,11 @@ The town's graphs have a range of their own (`?town_range=`, or a range
 message with `"graphs": "town"`): a history goes to a viewer with only the
 parts its ranges use (the players' rows, the town's graphs or both).
 
+Payloads and histories are numbered. A reconnecting page passes back the
+numbers it has (`?seq=`, and `?range_seq=` and `?town_range_seq=` for its
+ranges' histories) and is sent only what's newer: nothing when it has the
+latest, a delta when it has the one before, else the whole of it.
+
 The page is rendered here with the bot's default columns sorted by name, so it
 reads without JavaScript. `static/players.js` then does the sorting, filters,
 grouping, column choice, pins (kept in the viewer's browser only) and the live
@@ -62,6 +67,11 @@ TOWN_RE = re.compile(r"^[a-z0-9_]{1,25}$")
 QUEUE_SIZE = 16
 # A history this old (or two of its steps, if longer) shows as loading: see `history_stale`.
 STALE_HISTORY_S = 120
+# How long a range's latest history (and its number) is kept after its last
+# viewer leaves, so a page that comes back with it (a reconnect, a tab shown
+# again) isn't sent it again. The push store has the same history until the
+# bot sends the next, so keeping it costs little.
+HISTORY_KEEP_S = 600
 # Bump when the HTML output changes.
 PLAYERS_RENDER_VERSION = 4
 STATIC_DIR = Path(__file__).parent / "static"
@@ -121,6 +131,15 @@ class PlayerHub:
         # `<town>@<seconds>` -> the history last sent to its viewers, and its number
         self._latest_history: dict[str, Any] = {}
         self._history_seq: dict[str, int] = {}
+        # `<town>@<seconds>` -> the number and history before the latest, while
+        # watched: a page one behind gets a delta
+        self._previous_history: dict[str, tuple[int, Any]] = {}
+        # `<town>@<seconds>` -> (wire format, parts) -> the latest history as a
+        # delta from the previous (None: only the whole will do), as sent
+        self._history_deltas: dict[str, dict[tuple[int, Parts], str | None]] = {}
+        # `<town>@<seconds>` nobody watches now -> when its last viewer left
+        self._history_left: dict[str, float] = {}
+        self.clock: Callable[[], float] = time.monotonic
         self._towns: frozenset[str] | None = None
         # town -> the payload last sent to its viewers (kept while the bot is away),
         # and its number: a delta goes from one number to the next
@@ -287,16 +306,86 @@ class PlayerHub:
         return self._history_whole(key, self._history_seq[key], fmt,
                                    parts if fmt >= SLIM_PROTOCOL else (True, False))
 
-    def history_frames(self, town: str, q: asyncio.Queue[Outgoing | None]) -> list[str]:
-        """The whole histories of each range a viewer watches, for its first messages."""
+    def history_frames(self, town: str, q: asyncio.Queue[Outgoing | None],
+                       have: int | None = None, town_have: int | None = None) -> list[str]:
+        """What a new viewer needs of each range it watches, for its first messages.
+
+        Args:
+            town: The viewer's town.
+            q: The viewer's queue, from `subscribe`.
+            have: The number of the history the page has for its players' range
+                (`?range_seq=`), if any. Only pages on `SLIM_PROTOCOL` or later
+                pass one.
+            town_have: The same for its town graphs' range (`?town_range_seq=`).
+
+        Returns:
+            For each range: nothing when the page has its latest history, a
+            `history_delta` when it has the one before, else the whole history.
+            When the latest is stale, the first two are followed by a
+            `history_stale`. When both ranges are the same, the page must have
+            the same history for both.
+        """
         frames = []
         for range_s in sorted({self.ranges.get(q, DEFAULT_RANGE), self.town_ranges.get(q, DEFAULT_RANGE)}):
             parts = self._parts(q, range_s)
-            if range_s in HISTORY_RANGES and parts != (False, False):
-                frame = self.history_frame(town, range_s, self.protos.get(q, 1), parts)
-                if frame is not None:
-                    frames.append(frame)
+            if range_s not in HISTORY_RANGES or parts == (False, False):
+                continue
+            used = [h for h, wanted in ((have, parts[0]), (town_have, parts[1])) if wanted]
+            known = used[0] if used and all(h == used[0] for h in used) else None
+            resumed = self._history_resume(town, range_s, self._format(q), parts, known)
+            if resumed is not None:
+                frames.extend(resumed)
+                continue
+            frame = self.history_frame(town, range_s, self.protos.get(q, 1), parts)
+            if frame is not None:
+                frames.append(frame)
         return frames
+
+    def _history_resume(self, town: str, range_s: int, fmt: int, parts: Parts,
+                        have: int | None) -> list[str] | None:
+        """What a page that has history number `have` of `range_s` needs: none
+        when it's the latest, its delta when it's the one before, then a
+        `history_stale` if the latest is stale. None when only the whole will do."""
+        if have is None or fmt < SLIM_PROTOCOL:
+            return None
+        key = f"{town}@{range_s}"
+        self._advance_history(key)
+        seq = self._history_seq.get(key)
+        if seq is None:
+            return None
+        frames = []
+        if have != seq:
+            previous = self._previous_history.get(key)
+            frame = self._history_delta_frame(key, fmt, parts) if previous and previous[0] == have else None
+            if frame is None:
+                return None
+            frames.append(frame)
+        if history_stale(self._latest_history[key]):
+            # Loading until the bot's next one, like a whole stale history.
+            frames.append(encode("history_stale", {"range": range_s, "seq": seq}))
+        return frames
+
+    def _history_delta_frame(self, key: str, fmt: int, parts: Parts,
+                             deltas: dict[int, Any] | None = None) -> str | None:
+        """The latest history of `key` as a `history_delta` from the previous one,
+        encoded once per format and parts until the next (`deltas`: the deltas
+        already made, by format). None when there's no previous or only the
+        whole will do."""
+        previous = self._previous_history.get(key)
+        if previous is None:
+            return None
+        cache = self._history_deltas.setdefault(key, {})
+        if (fmt, parts) not in cache:
+            deltas = {} if deltas is None else deltas
+            base, before = previous
+            if fmt not in deltas:
+                current = self._latest_history[key]
+                deltas[fmt] = (history_delta(before, current, fmt) if fmt >= SLIM_PROTOCOL
+                               else legacy_history_delta(before, current))
+            delta = deltas[fmt]
+            cache[fmt, parts] = None if delta is None else encode("history_delta", {
+                "payload": _history_parts(delta, parts), "seq": self._history_seq[key], "base": base})
+        return cache[fmt, parts]
 
     def _parts(self, q: asyncio.Queue[Outgoing | None], range_s: int) -> Parts:
         """What of the `range_s` history a viewer uses: (the players' rows, the
@@ -323,26 +412,23 @@ class PlayerHub:
         seq = self._number()
         self._latest_history[key] = current
         self._history_seq[key] = seq
+        if before is not None and base is not None:
+            self._previous_history[key] = (base, before)
+        else:
+            __ = self._previous_history.pop(key, None)
+        __ = self._history_deltas.pop(key, None)
         town, _, range_text = key.partition("@")
         range_s = int(range_text) if range_text.isdigit() else 0
         frames: dict[tuple[int, Parts], str] = {}
-        deltas: dict[int, dict[str, Any] | None] = {}
+        deltas: dict[int, Any] = {}
         for q in self.viewers.get(town, ()):
             parts = self._parts(q, range_s)
             if parts == (False, False):
                 continue
             fmt = self._format(q)
             if (fmt, parts) not in frames:
-                if fmt not in deltas:
-                    deltas[fmt] = None if base is None else (
-                        history_delta(before, current, fmt) if fmt >= SLIM_PROTOCOL
-                        else legacy_history_delta(before, current))
-                delta = deltas[fmt]
-                if delta is not None:
-                    frames[fmt, parts] = encode("history_delta", {
-                        "payload": _history_parts(delta, parts), "seq": seq, "base": base})
-                else:
-                    frames[fmt, parts] = self._history_whole(key, seq, fmt, parts)
+                frames[fmt, parts] = (self._history_delta_frame(key, fmt, parts, deltas)
+                                      or self._history_whole(key, seq, fmt, parts))
             _offer(q, frames[fmt, parts])
 
     def subscribe(self, town: str, range_s: int = DEFAULT_RANGE,
@@ -442,20 +528,37 @@ class PlayerHub:
 
     def _history_demand_changed(self) -> None:
         keys = self._history_keys()
+        self._forget_histories(keys)
         if keys == self._history_demand:
             return
         self._history_demand = keys
-        for key in list(self._latest_history):
-            if key not in keys:
-                del self._latest_history[key]
-                __ = self._history_seq.pop(key, None)
-                self._forget_json(key)
         if self.set_demand is not None:
             self.set_demand(HISTORY_TOPIC, set(keys))
+
+    def _forget_histories(self, watched: set[str]) -> None:
+        """Of a range nobody watches, keeps only the latest history and its
+        number, for `HISTORY_KEEP_S` after its last viewer left."""
+        now = self.clock()
+        for key in watched:
+            __ = self._history_left.pop(key, None)
+        for key in list(self._latest_history):
+            if key in watched:
+                continue
+            __ = self._previous_history.pop(key, None)
+            __ = self._history_deltas.pop(key, None)
+            left = self._history_left.get(key)
+            if left is None:
+                self._history_left[key] = now
+                self._forget_json(key)
+            elif now - left > HISTORY_KEEP_S:
+                del self._latest_history[key]
+                del self._history_left[key]
+                __ = self._history_seq.pop(key, None)
 
     def _on_history(self) -> None:
         for key in list(self._history_demand):
             self._advance_history(key)
+        self._forget_histories(self._history_demand)
 
     def _on_push(self, topic: str) -> None:
         if topic in (HISTORY_TOPIC, "*"):

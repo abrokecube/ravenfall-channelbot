@@ -661,6 +661,176 @@ class HubFrames(unittest.TestCase):
         self.assertFalse(history_stale({"at": None}, now))
 
 
+class HubReconnects(unittest.TestCase):
+    """A reconnecting page passes the numbers of the histories it has
+    (`history_frames`'s `have` and `town_have`) and is sent only what's newer."""
+
+    def setUp(self):
+        self.store = PushStore()
+        self.hub = PlayerHub(self.store)
+        self.now = 1000.0
+        self.hub.clock = lambda: self.now
+        self.hub.start()
+        self.store.begin_sync()
+        self.store.put(TOWNS_TOPIC, "all", ["town1"])
+        self.store.put(TOPIC, "town1", _fresh([row("amy"), row("bob")]))
+        self.store.synced()
+        self.points = [(T0, 1)]
+
+    def put(self, *points, key="town1@3600", age=0):
+        """The bot's next history of `key`, with `points` more."""
+        self.points += points
+        at = (datetime.now(timezone.utc) - timedelta(seconds=age)).isoformat()
+        self.store.put(HISTORY_TOPIC, key, {
+            "v": 2, "range": int(key.partition("@")[2]), "step": 24, "at": at,
+            "rows": {"amy": {"exp": pts(*self.points)}}, "town_graphs": {"exp": pts(*self.points)}})
+
+    def first(self, q, have=None, town_have=None):
+        return [_decode(f) for f in self.hub.history_frames("town1", q, have, town_have)]
+
+    def seq(self, q):
+        (kind, data), = self.first(q)
+        self.assertEqual(kind, "history")
+        return data["seq"]
+
+    def test_the_latest_isnt_sent_again(self):
+        self.put()
+        q = self.hub.subscribe("town1", 3600, proto=4)
+        seq = self.seq(q)
+        self.assertEqual(self.first(q, have=seq), [])
+        self.assertEqual(self.first(q, have=seq + 1000)[0][0], "history", "a number it never sent")
+
+    def test_one_behind_gets_the_delta_its_viewers_got(self):
+        self.put()
+        watching = self.hub.subscribe("town1", 3600, proto=4)
+        seq = self.seq(watching)
+        self.put((T0 + 24, 2))
+        sent = watching.get_nowait()
+        q = self.hub.subscribe("town1", 3600, proto=4)
+        frames = self.hub.history_frames("town1", q, seq)
+        self.assertEqual(len(frames), 1)
+        self.assertIs(frames[0], sent, "encoded once")
+        kind, data = _decode(frames[0])
+        self.assertEqual((kind, data["base"]), ("history_delta", seq))
+        self.assertEqual(set(data["payload"]["rows"]), {"amy"})
+
+        # Two behind: the whole history.
+        self.put((T0 + 48, 3))
+        (kind, data), = self.first(q, have=seq)
+        self.assertEqual(kind, "history")
+        self.assertNotIn("stale", data)
+
+    def test_without_numbers_as_before(self):
+        self.put()
+        q = self.hub.subscribe("town1", 3600, proto=4)
+        seq = self.seq(q)
+        self.assertEqual(self.first(q)[0][0], "history", "a page that passes none gets the whole")
+        old = self.hub.subscribe("town1", 3600, proto=2)
+        (kind, data), = self.first(old, have=seq)
+        self.assertEqual(kind, "history", "a page from before the slim format always gets the whole")
+        self.assertNotIn("town_graphs", data["payload"])
+
+    def test_both_ranges_the_same(self):
+        self.put()
+        q = self.hub.subscribe("town1", 3600, proto=4, town_range=3600)
+        seq = self.seq(q)
+        self.assertEqual(self.first(q, seq, seq), [])
+        for have, town_have in ((seq, None), (None, seq), (seq, seq - 1)):
+            (kind, data), = self.first(q, have, town_have)
+            self.assertEqual(kind, "history", "the page has another (or no) history for one of them")
+            self.assertIn("town_graphs", data["payload"])
+            self.assertIn("amy", data["payload"]["rows"])
+
+        self.put((T0 + 24, 2))
+        (kind, data), = self.first(q, seq, seq)
+        self.assertEqual(kind, "history_delta")
+        self.assertIn("amy", data["payload"]["rows"])
+        self.assertIn("town_graphs_delta", data["payload"])
+
+    def test_each_range_its_own_number(self):
+        self.put()
+        self.put(key="town1@86400")
+        q = self.hub.subscribe("town1", 3600, proto=4, town_range=86400)
+        (k1, players), (k2, town) = self.first(q)
+        self.put((T0 + 24, 2))
+        first = self.first(q, players["seq"], town["seq"])
+        self.assertEqual([k for k, _ in first], ["history_delta"], "the town's range is current")
+        self.assertEqual(first[0][1]["payload"]["range"], 3600)
+        self.assertNotIn("town_graphs_delta", first[0][1]["payload"], "only the part the page uses")
+        (kind, data), = self.first(q, town_have=town["seq"])
+        self.assertEqual((kind, data["payload"]["range"]), ("history", 3600),
+                         "the players' range whole, the town's not sent")
+
+    def test_a_history_gone_stale_since_is_marked(self):
+        self.put(age=600)
+        q = self.hub.subscribe("town1", 3600, proto=4)
+        (kind, data), = self.first(q)
+        self.assertTrue(data["stale"])
+        seq = data["seq"]
+        self.assertEqual(self.first(q, have=seq), [("history_stale", {"range": 3600, "seq": seq})])
+
+        # One behind a stale one: the delta (which would show it current) and the mark.
+        self.put((T0 + 24, 2), age=600)
+        first = self.first(q, have=seq)
+        self.assertEqual([k for k, _ in first], ["history_delta", "history_stale"])
+        self.assertEqual(first[1][1]["seq"], first[0][1]["seq"])
+
+        # A fresh one isn't marked; the bot's next comes as a delta from it.
+        latest = first[0][1]["seq"]
+        self.put((T0 + 48, 3))
+        (kind, data), = self.first(q, have=latest)
+        self.assertEqual((kind, data["base"]), ("history_delta", latest))
+        self.assertNotIn("stale", data)
+
+    def test_kept_a_while_after_its_last_viewer(self):
+        self.put()
+        q = self.hub.subscribe("town1", 3600, proto=4)
+        seq = self.seq(q)
+        self.put((T0 + 24, 2))
+        latest = _decode(q.get_nowait())[1]["seq"]
+        self.hub.unsubscribe("town1", q)
+        self.assertNotIn("town1@3600", self.hub._previous_history, "only the latest is kept")
+        self.assertNotIn("town1@3600", self.hub._history_deltas)
+        self.assertFalse([k for k in self.hub._json if k[1] == "town1@3600"])
+
+        # A reconnect: the page has the latest.
+        q = self.hub.subscribe("town1", 3600, proto=4)
+        self.assertEqual(self.first(q, have=latest), [])
+        self.hub.unsubscribe("town1", q)
+
+        # The bot sent one more after the page left: a delta from the kept one.
+        self.put((T0 + 48, 3))
+        q = self.hub.subscribe("town1", 3600, proto=4)
+        (kind, data), = self.first(q, have=latest)
+        self.assertEqual((kind, data["base"]), ("history_delta", latest))
+        self.assertEqual(self.first(q, have=seq)[0][0], "history")
+        latest = data["seq"]
+        self.hub.unsubscribe("town1", q)
+
+        # Long gone: forgotten (at the bot's next push or a viewer's coming or
+        # going), and numbered anew.
+        self.now += 601
+        self.put((T0 + 72, 4))
+        self.assertNotIn("town1@3600", self.hub._latest_history)
+        self.assertNotIn("town1@3600", self.hub._history_left)
+        q = self.hub.subscribe("town1", 3600, proto=4)
+        (kind, data), = self.first(q, have=latest)
+        self.assertEqual(kind, "history")
+        self.assertNotEqual(data["seq"], latest)
+
+    def test_a_lone_viewer_back_after_its_town_went_unwatched_gets_a_delta(self):
+        # The hub takes in a town's payloads only while it has viewers, so
+        # the page that left last is at most one behind when it comes back.
+        q = self.hub.subscribe("town1", proto=4)
+        seq = self.hub.snapshot_seq("town1")
+        self.hub.unsubscribe("town1", q)
+        for coins in (1, 2, 3):
+            self.store.put(TOPIC, "town1", _fresh([row("amy", coins=coins), row("bob")]))
+        q = self.hub.subscribe("town1", proto=4)
+        kind, data = _decode(self.hub.snapshot_frame("town1", seq, proto=4))
+        self.assertEqual((kind, data["base"]), ("delta", seq))
+
+
 class SendText(unittest.IsolatedAsyncioTestCase):
     async def test_queued_text_goes_as_it_is(self):
         from web.livesocket import LiveSocket
