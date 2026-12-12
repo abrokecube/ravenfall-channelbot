@@ -659,7 +659,7 @@ _PAGE_ONLY_COLUMNS: Dict[str, tuple[str, bool, Callable[[Character], str]]] = {
     'lvlpct': ("LVL %", True, lambda c: "" if level_progress(c) is None else f"{level_progress(c):.1%}"),
     'idle': ("IDLE", True, idle_text),
     'bighit': ("BIG HIT", True, lambda c: _count(c.biggest_hit)),
-    'healing': ("HEALED", True, lambda c: _count(c.total_healing)),
+    'healed': ("HEALED", True, lambda c: _count(c.total_healing)),
     'bigheal': ("BIG HEAL", True, lambda c: _count(c.biggest_heal)),
     'hp': ("HP", True, lambda c: _count(c.hp)),
     'target': ("TARGET", False, target_text),
@@ -743,7 +743,7 @@ PAGE_COLUMN_ORDER = [
     'dps', 'hps', 'hp', 'clan', 'pet', 'petlv', 'pets', 'title',
     'exprate', 'graph', 'dpsgraph', 'hpsgraph', 'killgraph', 'levelgraph',
     'training', 'lvlpct', 'ttl', 'levels', 'target',
-    'damage', 'kills', 'killrate', 'bighit', 'healing', 'bigheal', 'idle', 'notes',
+    'damage', 'kills', 'killrate', 'bighit', 'healed', 'bigheal', 'idle', 'notes',
 ]
 # Each column's full name, shown when hovering its header on the page.
 COLUMN_TITLES: Dict[str, str] = {
@@ -781,7 +781,7 @@ COLUMN_TITLES: Dict[str, str] = {
     'petlv': "Pet level",
     'pets': "Pets owned",
     'bighit': "Biggest hit this session",
-    'healing': "Total healing this session",
+    'healed': "Total healing this session",
     'bigheal': "Biggest heal this session",
     'idle': "Time since the player's last command",
 }
@@ -1027,7 +1027,7 @@ def build_player_payload(
             "levels": [-sum(gained.values()), lower],
             "idle": [-(c.command_idle_time or 0), lower],
             "bighit": [-c.biggest_hit, lower],
-            "healing": [-c.total_healing, lower],
+            "healed": [-c.total_healing, lower],
             "bigheal": [-c.biggest_heal, lower],
             "hp": [-c.hp, lower],
             "target": [not target_text(c), target_text(c).lower(), lower],

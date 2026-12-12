@@ -225,7 +225,7 @@ class PayloadTest(unittest.TestCase):
         )
         cols = {c["id"]: c for c in payload["columns"]}
         for col in ("coinrate", "killrate", "coingraph", "killgraph", "restgraph", "levelgraph", "ttl", "lvlpct", "levels",
-                    "idle", "bighit", "healing", "bigheal", "hp", "target", "floor", "petlv", "pets"):
+                    "idle", "bighit", "healed", "bigheal", "hp", "target", "floor", "petlv", "pets"):
             self.assertIn(col, cols)
             self.assertFalse(cols[col]["default"], col)
             self.assertNotEqual(cols[col]["title"], cols[col]["label"], f"{col} has a full name")
@@ -239,7 +239,7 @@ class PayloadTest(unittest.TestCase):
         self.assertEqual(zed["cells"]["bighit"], "1,200")
         self.assertEqual(zed["cells"]["hp"], "640")
         self.assertEqual(zed["cells"]["target"], "Iron Ore")
-        self.assertEqual(dan["cells"]["healing"], "5,000")
+        self.assertEqual(dan["cells"]["healed"], "5,000")
         self.assertEqual(dan["cells"]["bigheal"], "300")
         self.assertEqual(amy["cells"]["pets"], "4")
         self.assertEqual(amy["cells"]["petlv"], "3")
@@ -273,6 +273,13 @@ class PayloadTest(unittest.TestCase):
         self.assertEqual(h["rows"], {"zed": {
             "exp": [], "dps": [], "hps": [], "state": [], **NO_EXTRA, "level": [[n - 24, 1999], [n, 2000]]}},
             "levels exactly, past 3 figures")
+
+    def test_no_column_shares_a_skill_columns_id(self):
+        # players.js makes each skill's columns, `<skill>` and `<skill>_b`, by its lowercased name.
+        skill_ids = {s.name.lower() for s in playerlist.SKILL_COLUMNS}
+        skill_ids |= {f"{i}_b" for i in skill_ids}
+        ids = {c["id"] for c in _payload()["columns"]}
+        self.assertEqual(ids & skill_ids, set())
 
     def test_time_to_level(self):
         rows = _rows()
