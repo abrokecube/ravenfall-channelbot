@@ -833,8 +833,6 @@ body.pl-col-dragging * {
 
 .pl-st-tick.pl-st-mult {
     stroke: var(--state-mult);
-    stroke-width: 2;
-    stroke-dasharray: 2 2;
     opacity: 0.5;
 }
 
