@@ -200,22 +200,31 @@ ol.chat {
     font-size: 0.88em;
 }
 
+.msg-truncated {
+    color: var(--warning);
+    font-size: 0.88em;
+    border-left-color: var(--warning) !important;
+}
+
 .hide-tools .msg-tools {
     display: none;
 }
 
-/* Tool runs, their steps, and subagents, all collapsible */
+/* Tool runs, their steps, truncated backups, and subagents, all collapsible */
 
-.msg-tools details > summary {
+.msg-tools details > summary,
+.msg-truncated details > summary {
     cursor: pointer;
     list-style: none;
 }
 
-.msg-tools details > summary::-webkit-details-marker {
+.msg-tools details > summary::-webkit-details-marker,
+.msg-truncated details > summary::-webkit-details-marker {
     display: none;
 }
 
-.msg-tools details > summary::before {
+.msg-tools details > summary::before,
+.msg-truncated details > summary::before {
     content: "▸";
     display: inline-block;
     width: 1em;
@@ -223,11 +232,13 @@ ol.chat {
     transition: transform 0.12s;
 }
 
-.msg-tools details[open] > summary::before {
+.msg-tools details[open] > summary::before,
+.msg-truncated details[open] > summary::before {
     transform: rotate(90deg);
 }
 
-.msg-tools details > summary:hover {
+.msg-tools details > summary:hover,
+.msg-truncated details > summary:hover {
     color: var(--text);
 }
 

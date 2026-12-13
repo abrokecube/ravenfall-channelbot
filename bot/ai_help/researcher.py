@@ -287,7 +287,16 @@ async def _post_research_answer(
     budget = reply_budget(username)
     parts = split_for_chat(text, budget, max_parts=2)
     if parts is None:
-        parts = [sanitize(text, budget)]
+        truncated = sanitize(text, budget)
+        if job is not None and job.transcript is not None and truncated:
+            job.transcript.record_truncated(
+                full_text=text,
+                sent_text=truncated,
+                source="research",
+                budget=budget,
+                parent_session_id=requester.parent_session_id or None,
+            )
+        parts = [truncated]
     for i, part in enumerate(parts):
         if i == 0 and not requester.context.message_id:
             part = with_mention(username, text) if len(parts) == 1 else f"@{username} {part}".rstrip()

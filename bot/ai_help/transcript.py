@@ -58,6 +58,7 @@ logger = logging.getLogger(__name__)
 
 RESULT_PREVIEW_CHARS = 600
 AGENT_NOTE_MAX_CHARS = 500
+TRUNCATED_FULL_MAX_CHARS = 20_000
 
 
 def new_session_id() -> str:
@@ -202,7 +203,9 @@ class ToolCallScope:
 CURRENT_TOOL_CALL: ContextVar[ToolCallScope | None] = ContextVar("ai_help_current_tool_call", default=None)
 
 # Kinds that are always lines of their own, even inside a tool call.
-UNFOLDED_KINDS = frozenset({"tool_call", "tool_start", "session_digest", "chat_sent", "llm_usage", "agent_note"})
+UNFOLDED_KINDS = frozenset({
+    "tool_call", "tool_start", "session_digest", "chat_sent", "chat_truncated", "llm_usage", "agent_note",
+})
 # Kinds written to the JSONL only: one line per completion would double the
 # Markdown timeline, and its footer already has the totals.
 JSONL_ONLY_KINDS = frozenset({"llm_usage"})
@@ -541,6 +544,52 @@ class Transcript:
         with self._lock:
             self.errors.append(message)
         self.event("error", message=message)
+
+    def record_truncated(
+        self,
+        *,
+        full_text: str,
+        sent_text: str,
+        source: str,
+        budget: int | None = None,
+        parent_session_id: str | None = None,
+    ) -> None:
+        """Records a truncated chat message so the session page can show the full text as a backup.
+
+        Args:
+            full_text: The full untruncated message before trimming.
+            sent_text: The shortened message that was sent to chat.
+            source: Where truncation happened (e.g. `park`, `steer`, `final`,
+                `document_headline`, `research`).
+            budget: UTF-16 budget that forced truncation, if known.
+            parent_session_id: Parent `!ask` session id when recorded from a
+                research/audit job.
+        """
+        full = full_text.strip()
+        sent = sent_text.strip()
+        if not full:
+            return
+        stored_full = (
+            full
+            if len(full) <= TRUNCATED_FULL_MAX_CHARS
+            else full[:TRUNCATED_FULL_MAX_CHARS] + f"\n… (+{len(full) - TRUNCATED_FULL_MAX_CHARS} chars)"
+        )
+        data: dict[str, Any] = {
+            "source": source,
+            "full_chars": len(full),
+            "sent_chars": len(sent),
+            "full_text": stored_full,
+            "sent_text": sent,
+        }
+        if budget is not None:
+            data["budget"] = budget
+        if parent_session_id:
+            data["parent_session_id"] = parent_session_id
+        logger.warning(
+            "Chat message truncated (%s: %d -> %d chars, budget=%s)",
+            source, len(full), len(sent), budget,
+        )
+        self.event("chat_truncated", **data)
 
     def _footer(self) -> dict[str, Any]:
         return {

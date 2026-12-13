@@ -55,7 +55,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
-from bot.ai_help.client import OpenCodeClient, ToolError, run_agent_loop
+from bot.ai_help.client import OpenCodeClient, ToolError, run_agent_loop, summarize_overflow_reply
 from bot.ai_help.compaction import (
     DEFAULT_CONTEXT_LIMIT_TOKENS,
     ORCHESTRATOR_COMPACTION_PROMPT,
@@ -72,6 +72,7 @@ from bot.ai_help.document import (
     AUTO_PASTE_MAX_CHARS,
     BORKEDBIN_MARKDOWN_GUIDE,
     DOCUMENT_PUBLISH_FAILED_NOTICE,
+    DocumentPublication,
     DocumentPublisher,
     DOCUMENT_URL_PLACEHOLDER,
     PLAYER_TERMS_GUIDE,
@@ -80,7 +81,9 @@ from bot.ai_help.document import (
     fit_published_reply,
     make_document_tools,
     markdown_guide,
+    normalize_title,
     publish_draft_if_ready,
+    strip_document_placeholder,
 )
 from bot.ai_help.help_store import BotHelpStore
 from bot.ai_help.history import ChatEntry, format_history
@@ -103,6 +106,7 @@ from bot.ai_help.subagents import (
 from bot.ai_help.transcript import Transcript
 from bot.ai_help.types import AskContext, AskSession, ResearchTicket, Tool, make_time_tool
 from bot.ai_help.wiki.store import WikiStore
+from bot.ai_help.writer import fit_reply_with_url
 
 if TYPE_CHECKING:
     from bot.ai_help.researcher import ResearchQueue
@@ -514,6 +518,48 @@ class ChatUpdates:
         if self._session is not None:
             self._session.research_hint_sent = True
 
+    def pending_hint(self) -> str:
+        """The live-session hint due on the next posted update, or `""`."""
+        return sessions_hint(transcript_thread(self._transcript)) if self._hint_due() else ""
+
+    async def post_parts(self, parts: Sequence[str], kind: UpdateKind) -> str | None:
+        """Post one or more already-sanitized message parts for one update.
+
+        The first update sent while a code check is live appends `sessions_hint()`
+        to its last part, so callers must reserve `utf16_len(pending_hint())` out
+        of that part's budget.
+
+        Args:
+            parts: Already-sanitized Twitch message parts to post in order.
+            kind: Which update slot produced these parts.
+
+        Returns:
+            The joined posted text, or None if no non-empty parts were given.
+        """
+        cleaned_parts = [p for p in parts if p]
+        if not cleaned_parts:
+            return None
+        hint_text = self.pending_hint()
+        joined = " ".join(cleaned_parts)
+        self.last_sent_turn = self.turn
+        if kind == "park":
+            self.budget = 0
+            self.nudged = True
+        self._transcript.event("chat_update", via=kind, text=joined)
+        self._result.interim_replies.append(joined)
+        reply_fn = self._reply_fn()
+        if reply_fn is not None:
+            for idx, part in enumerate(cleaned_parts):
+                # The fallback line is canned; every other update is the model's own text.
+                message = part if kind == "fallback" else with_ai_prefix(part)
+                if hint_text and idx == len(cleaned_parts) - 1:
+                    message += hint_text
+                    self._mark_hint_sent()
+                await reply_fn(message)
+            if self._on_posted is not None:
+                self._on_posted()
+        return joined
+
     async def post(self, text: str, kind: UpdateKind) -> str | None:
         """Sanitize and post one update; returns the posted text, or None if empty.
 
@@ -521,28 +567,17 @@ class ChatUpdates:
         (the conversation's live link), which is kept out of the text's budget so the
         message still fits.
         """
-        hint_text = sessions_hint(transcript_thread(self._transcript)) if self._hint_due() else ""
+        raw = str(text or "").strip()
+        hint_text = self.pending_hint()
         budget = self._budget_chars - utf16_len(hint_text)
-        cleaned = sanitize(str(text or "").strip(), budget)
+        cleaned = sanitize(raw, budget)
         if not cleaned:
             return None
-        self.last_sent_turn = self.turn
-        if kind == "park":
-            self.budget = 0
-            self.nudged = True
-        self._transcript.event("chat_update", via=kind, text=cleaned)
-        self._result.interim_replies.append(cleaned)
-        reply_fn = self._reply_fn()
-        if reply_fn is not None:
-            # The fallback line is canned; every other update is the model's own text.
-            message = cleaned if kind == "fallback" else with_ai_prefix(cleaned)
-            if hint_text:
-                message += hint_text
-                self._mark_hint_sent()
-            await reply_fn(message)
-            if self._on_posted is not None:
-                self._on_posted()
-        return cleaned
+        if split_for_chat(raw, budget, max_parts=1) is None:
+            self._transcript.record_truncated(
+                full_text=raw, sent_text=cleaned, source=kind, budget=budget,
+            )
+        return await self.post_parts([cleaned], kind)
 
 
 def user_message(question: str, history: list[ChatEntry] | None, now: float) -> str:
@@ -1181,6 +1216,25 @@ class Orchestrator:
         def on_steer_delivered(_steers: list[str]) -> None:
             updates.grant_steer()
 
+        async def post_park_reply(raw: str, kind: UpdateKind) -> str | None:
+            return await self._post_park_reply(
+                raw_reply=raw,
+                kind=kind,
+                updates=updates,
+                ctx=ctx,
+                question=question,
+                session=session,
+                history=history,
+                now_ts=now_ts,
+                previous_reply=resume.last_reply if resume is not None else None,
+                budget=budget,
+                messages=messages,
+                tools=tools,
+                cache_key=cache_key,
+                transcript=transcript,
+                tracker=tracker,
+            )
+
         try:
             if resume is not None:
                 await self._append_follow_up(
@@ -1197,6 +1251,7 @@ class Orchestrator:
                 cache_key=cache_key, tracker=tracker, resumed=resume is not None,
                 acked_research_ids=acked_research_ids,
                 steer_notes=take_steer_notes if session is not None else None,
+                post_park=post_park_reply,
             )
             if self.writer is None:
                 final_reply, paste_url = await finalize_document_reply(
@@ -1262,6 +1317,258 @@ class Orchestrator:
             logger.warning("Couldn't load always memories for writer (%s)", ctx.channel_id, exc_info=True)
             return ""
         return format_always_for_writer(entries)
+
+    async def _load_player_terms_for_writer(self) -> str | None:
+        """Load player-facing game terminology text for `ChatWriter`, swallowing KB errors."""
+        try:
+            return await self.kb.player_terms_text()
+        except Exception:
+            logger.warning("Couldn't load the player terms list for writer", exc_info=True)
+            return None
+
+    async def _upload_standalone_overflow(
+        self,
+        *,
+        title: str,
+        content: str,
+        transcript: Transcript,
+    ) -> str | None:
+        """Publish an oversized interim reply as a standalone document/paste without touching `doc`.
+
+        Args:
+            title: Normalized title for the published document or paste.
+            content: Full Markdown or plain-text content to publish.
+            transcript: Session transcript for recording the `paste` side effect.
+
+        Returns:
+            The published URL, or None if publishing failed or is unconfigured.
+        """
+        url: str | None = None
+        try:
+            if self.publish_document is not None:
+                published = await self.publish_document(
+                    DocumentPublication(title=title, markdown=content, widgets=(), doc_id=None, version=1),
+                )
+                if published is not None:
+                    url = published[0]
+            elif self.paste is not None:
+                url = await self.paste(title, content, True)
+        except Exception:
+            logger.warning("Standalone overflow upload failed for interim park reply", exc_info=True)
+            url = None
+        if url:
+            transcript.side_effect(
+                "paste",
+                title=title,
+                url=url,
+                bytes=len(content.encode("utf-8")),
+                auto_overflow=True,
+                agent="orchestrator",
+            )
+        return url
+
+    async def _summarize_standalone_overflow(
+        self,
+        *,
+        url: str,
+        title: str,
+        content: str,
+        fallback_text: str,
+        budget: int,
+        question: str,
+        steers: Sequence[str],
+        history: list[ChatEntry] | None,
+        now_ts: float,
+        previous_reply: str | None,
+        ctx: AskContext,
+        messages: list[dict[str, Any]],
+        tools: list[Tool],
+        cache_key: str,
+        transcript: Transcript,
+        tracker: ContextTracker,
+    ) -> str:
+        """Produce a single-message chat headline containing `url` within `budget` UTF-16 units.
+
+        Args:
+            url: Published document or paste URL that must appear intact.
+            title: Title of the published document or paste.
+            content: Full text of the oversized interim reply.
+            fallback_text: Fallback text used if summarization fails.
+            budget: Maximum UTF-16 code units available for the summary line.
+            question: Original `!ask` question.
+            steers: Any steered follow-up messages in the session.
+            history: Recent channel chat entries.
+            now_ts: Wall-clock timestamp for chat history ages.
+            previous_reply: Previous bot reply in a resumed thread, if any.
+            ctx: Latest caller context.
+            messages: Orchestrator conversation history (used only without a writer).
+            tools: Orchestrator tool definitions (used only without a writer).
+            cache_key: Session cache routing key.
+            transcript: Session transcript.
+            tracker: Orchestrator context tracker.
+
+        Returns:
+            A single-message summary containing `url` verbatim.
+        """
+        if self.writer is not None:
+            player_terms = await self._load_player_terms_for_writer()
+            always_memories = await self._writer_always_memories(ctx)
+            writer_result = await self.writer.write(
+                question=question,
+                brief=content,
+                budget=budget,
+                steers=steers,
+                history=history,
+                now=now_ts,
+                previous_reply=previous_reply,
+                always_memories=always_memories,
+                player_terms=player_terms,
+                document_url=url,
+                document_title=title,
+                transcript=transcript,
+            )
+            if writer_result.text:
+                return writer_result.text
+            return fit_reply_with_url(fallback_text, url, budget)
+        try:
+            summary = await summarize_overflow_reply(
+                self.client,
+                model=self.model,
+                messages=messages,
+                url=url,
+                tools=tools,
+                session_id=cache_key,
+                transcript=transcript,
+                agent="orchestrator",
+                context=tracker,
+            )
+        except Exception:
+            logger.warning("Interim overflow summary failed; fitting fallback text around URL", exc_info=True)
+            summary = fallback_text
+        return fit_reply_with_url(summary, url, budget)
+
+    async def _post_park_reply(
+        self,
+        *,
+        raw_reply: str,
+        kind: UpdateKind,
+        updates: ChatUpdates,
+        ctx: AskContext,
+        question: str,
+        session: AskSession | None,
+        history: list[ChatEntry] | None,
+        now_ts: float,
+        previous_reply: str | None,
+        budget: int,
+        messages: list[dict[str, Any]],
+        tools: list[Tool],
+        cache_key: str,
+        transcript: Transcript,
+        tracker: ContextTracker,
+    ) -> str | None:
+        """Post an end-of-turn reply before parking on live children without hard-truncating answers.
+
+        Short plain-text status/park acks that fit cleanly in one message go straight
+        through `updates.post()` with zero extra LLM calls. When the model writes a
+        longer substantive answer before parking (for example answering a steered
+        question in brief mode while a background code check is still running), this
+        runs `ChatWriter` when configured, splits cleanly across up to 2 Twitch
+        messages, or publishes a standalone overflow document/paste without touching
+        the session's shared `DraftDocument`.
+
+        Args:
+            raw_reply: The model's end-of-turn text before parking.
+            kind: Which update slot this reply belongs to (`park`, `steer`, `opening`).
+            updates: The session's `ChatUpdates` coordinator.
+            ctx: Initial caller context.
+            question: Original `!ask` question.
+            session: Active `AskSession`, if any.
+            history: Recent channel chat entries.
+            now_ts: Wall-clock timestamp for chat history ages.
+            previous_reply: Previous bot reply in a resumed thread, if any.
+            budget: Single-message UTF-16 budget for the caller.
+            messages: Orchestrator conversation history.
+            tools: Orchestrator tool definitions.
+            cache_key: Session cache routing key.
+            transcript: Session transcript.
+            tracker: Orchestrator context tracker.
+
+        Returns:
+            The posted text (joined if split across 2 messages), or None if empty.
+        """
+        plain_source = strip_document_placeholder(str(raw_reply or "").strip())
+        if not plain_source:
+            return None
+        hint_text = updates.pending_hint()
+        single_budget = budget - utf16_len(hint_text)
+        # Fast path: short status/park ack fits cleanly in one Twitch message without truncation.
+        if split_for_chat(plain_source, single_budget, max_parts=1) is not None:
+            return await updates.post(plain_source, kind)
+
+        latest_ctx = session.latest_context() if session is not None else ctx
+        steers = session.steered_texts() if session is not None else ()
+        candidate = plain_source
+        if self.writer is not None:
+            player_terms = await self._load_player_terms_for_writer()
+            always_memories = await self._writer_always_memories(latest_ctx)
+            writer_result = await self.writer.write(
+                question=question,
+                brief=plain_source,
+                budget=single_budget,
+                steers=steers,
+                history=history,
+                now=now_ts,
+                previous_reply=previous_reply,
+                always_memories=always_memories,
+                player_terms=player_terms,
+                transcript=transcript,
+            )
+            if writer_result.text:
+                candidate = writer_result.text
+
+        parts = split_for_chat(
+            candidate, single_budget, continuation_budget=single_budget, max_parts=2,
+        )
+        can_overflow = self.publish_document is not None or self.paste is not None
+        oversized_for_chat = parts is None or (
+            can_overflow and utf16_len(" ".join(candidate.split())) > AUTO_PASTE_MAX_CHARS
+        )
+        if not oversized_for_chat and parts:
+            return await updates.post_parts(parts, kind)
+
+        if can_overflow:
+            overflow_title = normalize_title(f"!ask: {steers[-1]}" if steers else f"!ask: {question}") or "Answer"
+            url = await self._upload_standalone_overflow(
+                title=overflow_title,
+                content=plain_source,
+                transcript=transcript,
+            )
+            if url:
+                summary = await self._summarize_standalone_overflow(
+                    url=url,
+                    title=overflow_title,
+                    content=plain_source,
+                    fallback_text=candidate,
+                    budget=single_budget,
+                    question=question,
+                    steers=steers,
+                    history=history,
+                    now_ts=now_ts,
+                    previous_reply=previous_reply,
+                    ctx=latest_ctx,
+                    messages=messages,
+                    tools=tools,
+                    cache_key=cache_key,
+                    transcript=transcript,
+                    tracker=tracker,
+                )
+                summary_parts = split_for_chat(summary, single_budget, max_parts=1)
+                if summary_parts:
+                    return await updates.post_parts(summary_parts, kind)
+
+        if parts:
+            return await updates.post_parts(parts, kind)
+        return await updates.post(candidate, kind)
 
     async def _finalize_with_writer(
         self,
@@ -1335,11 +1642,7 @@ class Orchestrator:
             transcript=transcript,
             agent="orchestrator",
         )
-        try:
-            player_terms = await self.kb.player_terms_text()
-        except Exception:
-            logger.warning("Couldn't load the player terms list for writer", exc_info=True)
-            player_terms = None
+        player_terms = await self._load_player_terms_for_writer()
         always_memories = await self._writer_always_memories(ctx)
 
         writer_result = await self.writer.write(
@@ -1568,6 +1871,7 @@ class Orchestrator:
         resumed: bool = False,
         acked_research_ids: set[str] | None = None,
         steer_notes: Callable[[], str | None] | None = None,
+        post_park: Callable[[str, UpdateKind], Awaitable[str | None]] | None = None,
     ) -> str:
         """Run orchestrator turns until the answer is ready, parking on subagents.
 
@@ -1639,6 +1943,7 @@ class Orchestrator:
         wake_reason: str | None = None
         # Monotonic time the current park gives up; reset by every real wake.
         park_deadline: float | None = None
+        poster = post_park if post_park is not None else updates.post
         while True:
             live = manager.live_records() if manager is not None else []
             pending = manager.drain_new_completions() if manager is not None else []
@@ -1666,7 +1971,7 @@ class Orchestrator:
                     child_labels = [f"{r.task_id} [{r.agent}]: {r.title}" for r in long_running]
                     if on_park is not None:
                         on_park(child_labels)
-                    posted = await updates.post(raw_reply, "park")
+                    posted = await poster(raw_reply, "park")
                     if not posted:
                         __ = await updates.post_fallback(research=True)
                 elif (
@@ -1678,7 +1983,7 @@ class Orchestrator:
                     # The model acknowledged a steer (or answered a nudge, or ended
                     # its first turn) in its turn text and parked without calling
                     # send_chat_update.
-                    __ = await updates.post(raw_reply, updates.kind)
+                    __ = await poster(raw_reply, updates.kind)
                 last_turn_nudged = False
                 if owe_first_update and not updates.has_posted:
                     if not first_turn_nudged and not long_running:

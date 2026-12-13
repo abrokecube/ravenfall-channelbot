@@ -656,7 +656,36 @@ def writer_html(line: ChatLine, steps: Steps, linker: Linker) -> str:
             f'data-src="{html.escape(src)}"><summary>{summary}</summary><div class="step-body"></div></details>')
 
 
-STEP_KINDS = frozenset({"tool_call", "tool_start", "subagent_complete", "chat_writer"})
+def truncated_html(line: ChatLine, steps: Steps, linker: Linker) -> str:
+    """A truncated chat message's backup line: opens to the full untruncated text.
+
+    Args:
+        line: The conversation's `truncated` line.
+        steps: Conversation step index for resolving the step detail endpoint.
+        linker: Text linker for escaping and linkifying URLs.
+
+    Returns:
+        HTML for the collapsible truncated-message backup.
+    """
+    icon = '<span class="tools-icon" aria-hidden="true">✂</span> '
+    text = f'<span class="step-text">{linker.text(redact(_plain(line.text)))}</span>'
+    if not line.calls:
+        return f"{icon}{text}"
+    call = line.calls[0]
+    meta = [f'<code class="tool-name">{html.escape(call.tool)}</code>']
+    source = call.arguments.get("source")
+    if isinstance(source, str) and source:
+        meta.append(html.escape(source))
+    summary = f'{icon}{text} <span class="step-meta">· {" · ".join(meta)}</span>'
+    f = steps.files.get(call.origin)
+    src = steps.src(call)
+    if src is None or f is None:
+        return f'<span class="step-summary">{summary}</span>'
+    return (f'<details class="step-details truncated-step" data-k="x-{file_key(f.path)}-{call.line}" '
+            f'data-src="{html.escape(src)}"><summary>{summary}</summary><div class="step-body"></div></details>')
+
+
+STEP_KINDS = frozenset({"tool_call", "tool_start", "subagent_complete", "chat_writer", "chat_truncated"})
 MAX_STEP_LINE_BYTES = 4 * 1024 * 1024
 
 
@@ -682,6 +711,8 @@ def step_detail_html(record: dict[str, Any]) -> str:
     parts: list[str] = []
     if record.get("kind") == "chat_writer":
         return _writer_detail_html(record)
+    if record.get("kind") == "chat_truncated":
+        return _truncated_detail_html(record)
     if record.get("kind") == "subagent_complete":
         state = str(record.get("state") or "")
         summary = str(record.get("summary") or "")
@@ -731,6 +762,27 @@ def _writer_detail_html(record: dict[str, Any]) -> str:
     return "".join(parts)
 
 
+def _truncated_detail_html(record: dict[str, Any]) -> str:
+    """A `chat_truncated` backup's full untruncated message and truncation metadata."""
+    parts: list[str] = []
+    full_text = record.get("full_text")
+    if isinstance(full_text, str) and full_text:
+        parts.append(_block("full message", full_text, "step-result"))
+    else:
+        parts.append('<p class="muted">No full message recorded.</p>')
+    facts: list[str] = []
+    if record.get("source"):
+        facts.append(f"source: {record['source']}")
+    for key, label in (("full_chars", "full"), ("sent_chars", "sent")):
+        if isinstance(record.get(key), int):
+            facts.append(f"{label}: {record[key]:,} characters")
+    if isinstance(record.get("budget"), int):
+        facts.append(f"budget: {record['budget']:,} UTF-16 units")
+    if facts:
+        parts.append(_block("truncation", "\n".join(facts), "step-args"))
+    return "".join(parts)
+
+
 def _pretty(value: Any) -> str:
     if isinstance(value, str):
         try:
@@ -753,8 +805,12 @@ def line_html(conv: Conversation, line: ChatLine, linker: Linker, steps: Steps |
     """One `<li>` of a conversation."""
     stamp = time_html(line.at)
     where = ""
-    if conv.spans_channels and line.role not in ("tools", "writer") and line.channel:
+    if conv.spans_channels and line.role not in ("tools", "writer", "truncated") and line.channel:
         where = f' <span class="chip chip-small">{html.escape(channel_tag(line.channel))}</span>'
+    if line.role == "truncated":
+        steps = steps or Steps(conv, page_link(conv))
+        return (f'<li class="msg msg-truncated"><span class="msg-time">{stamp}</span>'
+                f'<span class="msg-body">{truncated_html(line, steps, linker)}</span></li>')
     if line.role == "writer":
         steps = steps or Steps(conv, page_link(conv))
         failed = " step-failed" if any(c.failed for c in line.calls) else ""

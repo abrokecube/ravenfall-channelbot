@@ -541,3 +541,108 @@ class WriterPage(SiteCase):
         card = card_html(conv, START.timestamp() + 60, Linker(), base="https://rf.example")
         self.assertIn(f'data-src="/s/{ASK}/step/{file_key(str(self.paths["ok"]))}/3"', card)
         self.assertIn("msg-writer", card)
+
+
+def write_truncated_threads(t: Transcripts) -> dict[str, Path]:
+    """An `!ask` with a truncated chat reply and a child research session with a routed truncation."""
+    full_msg = f"Full break mechanics:\n- Line one\n- <b>Line</b> two ({SECRET})"
+    sent_msg = "Full break mechanics: Line one…"
+    ask = t.write("ask", ASK, START, {"question": "what happens on a break?", "thread_id": ASK}, [
+        {"t": 2.0, "kind": "chat_truncated", "source": "park", "full_chars": len(full_msg),
+         "sent_chars": len(sent_msg), "budget": 400, "full_text": full_msg, "sent_text": sent_msg},
+        sent(2.1, "[AI] " + sent_msg),
+    ], footer(START, 4))
+    res = t.write("research", DATA, START + timedelta(seconds=1.0), {
+        "question": "check code", "parent_session_id": ASK, "task_id": "t1",
+    }, [
+        {"t": 5.0, "kind": "chat_truncated", "source": "research", "full_chars": 900,
+         "sent_chars": 450, "budget": 450, "full_text": "Full research answer here.",
+         "sent_text": "Full research…", "parent_session_id": ASK},
+        {"t": 5.1, "kind": "chat_sent", "text": "[AI] Full research…", "at": at(6.1),
+         "parent_session_id": ASK},
+    ], {"finished_at": at(6.5), "duration_s": 5.5, "outcome": "answered", "final_reply": "Full research answer here."})
+    return {"ask": ask, "research": res}
+
+
+class TruncatedParsing(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        self.paths = write_truncated_threads(Transcripts(Path(self.tmp.name)))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_truncated_events_appear_in_conversation_and_route_from_children(self):
+        files = [parse_session_file(p, steps=True) for p in self.paths.values()]
+        convs = build_conversations(files)
+        self.assertEqual(len(convs), 1)
+        conv = convs[0]
+        self.assertEqual(
+            [line.role for line in conv.lines],
+            ["question", "truncated", "bot", "truncated", "bot"],
+        )
+        first_trunc = conv.lines[1]
+        self.assertEqual(first_trunc.calls[0].tool, "chat_truncated")
+        self.assertEqual(first_trunc.calls[0].line, 1)
+        self.assertEqual(first_trunc.calls[0].arguments["source"], "park")
+        self.assertIn("Truncated in chat — full message saved", first_trunc.text)
+        second_trunc = conv.lines[3]
+        self.assertEqual(second_trunc.calls[0].origin, DATA)
+        self.assertIn("(900 → 450 characters)", second_trunc.text)
+        # BorkedBin paste leaves truncated backup steps out.
+        _title, paste = render_single(conv, START.timestamp() + 60, live_links=False)
+        self.assertNotIn("Truncated in chat", paste)
+        self.assertIn("Full break mechanics: Line one…", paste)
+
+    def test_truncated_detail_html_and_redaction(self):
+        from web.convo_render import read_step
+        record = read_step(str(self.paths["ask"]), 1)
+        self.assertIsNotNone(record)
+        detail = step_detail_html(record)
+        self.assertIn("full message", detail)
+        self.assertIn("Full break mechanics:\n- Line one\n", detail)
+        self.assertIn("&lt;b&gt;Line&lt;/b&gt;", detail)
+        self.assertNotIn(SECRET, detail)
+        self.assertIn("source: park", detail)
+        self.assertIn("budget: 400 UTF-16 units", detail)
+        # Missing full_text degrades gracefully.
+        self.assertIn("No full message recorded.", step_detail_html({"kind": "chat_truncated"}))
+
+
+class TruncatedPage(SiteCase):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.paths = write_truncated_threads(self.t)
+        await self.refreshed()
+
+    async def test_truncated_backup_is_collapsible_and_not_hidden_with_tools(self):
+        resp = await self.client.get("/s/" + ASK)
+        self.assertEqual(resp.status, 200)
+        page = await resp.text()
+        main = page.split('id="a-main">')[1].split("</section>")[0]
+        ask_key = file_key(str(self.paths["ask"]))
+        res_key = file_key(str(self.paths["research"]))
+        # Uses msg-truncated (NOT msg-tools) so hiding bot steps keeps the backup visible.
+        self.assertIn('<li class="msg msg-truncated">', main)
+        self.assertNotIn("msg-tools msg-truncated", main)
+        self.assertIn(f'data-k="x-{ask_key}-1" data-src="/s/{ASK}/step/{ask_key}/1"', main)
+        self.assertIn(f'data-k="x-{res_key}-1" data-src="/s/{ASK}/step/{res_key}/1"', main)
+        self.assertIn('<code class="tool-name">chat_truncated</code> · park', main)
+        self.assertNotIn(SECRET, page)
+        step = await self.client.get(f"/s/{ASK}/step/{ask_key}/1")
+        self.assertEqual(step.status, 200)
+        body = await step.text()
+        self.assertIn("Full break mechanics:", body)
+        self.assertNotIn(SECRET, body)
+        child_step = await self.client.get(f"/s/{ASK}/step/{res_key}/1")
+        self.assertEqual(child_step.status, 200)
+        self.assertIn("Full research answer here.", await child_step.text())
+
+    async def test_history_card_shows_truncated_backup(self):
+        from web.convo_render import Linker, card_html
+        files = [parse_session_file(p, steps=True) for p in self.paths.values()]
+        conv = build_conversations(files)[0]
+        card = card_html(conv, START.timestamp() + 60, Linker(), base="https://rf.example")
+        self.assertIn("msg-truncated", card)
+        self.assertIn(f'data-src="/s/{ASK}/step/{file_key(str(self.paths["ask"]))}/1"', card)

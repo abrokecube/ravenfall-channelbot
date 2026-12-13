@@ -37,6 +37,7 @@ WRITER_BRIEF_MAX_CHARS = 20_000
 
 _FENCE_RE = re.compile(r"<{3,}|>{3,}")
 _DOC_PLACEHOLDER_RE = re.compile(r"\{\{?\s*document_url\s*\}\}?", re.IGNORECASE)
+_SENTENCE_END_RE = re.compile(r"[.!?](?:\s+|$)")
 
 WRITER_SYSTEM_PROMPT = """You write the final Twitch chat reply for this Ravenfall Twitch channel bot (`!ask`).
 You are given a viewer's question, optional recent chat context, optional stream memories, and a trusted factual brief from the bot's lookup.
@@ -195,6 +196,17 @@ def fit_reply_with_url(text: str, url: str, budget: int) -> str:
     headline_budget = budget - url_len - 1
     if headline_budget <= 1 or not headline:
         return url
+    best_sentence = ""
+    for match in _SENTENCE_END_RE.finditer(headline):
+        candidate = headline[: match.end()].strip()
+        if not candidate or candidate == headline:
+            continue
+        fitted_parts = split_for_chat(candidate, headline_budget, max_parts=1)
+        if fitted_parts is None:
+            break
+        best_sentence = fitted_parts[0]
+    if best_sentence and utf16_len(best_sentence) >= headline_budget // 3:
+        return f"{best_sentence} {url}"
     trimmed = sanitize(headline, headline_budget)
     if not trimmed:
         return url
@@ -389,7 +401,24 @@ class ChatWriter:
             return WriterResult(text=None, model=used_model, usage=completion.usage, fallback=True, error="empty_response")
 
         if document_url:
-            written = fit_reply_with_url(written, document_url, min(budget, DOCUMENT_REPLY_MAX_CHARS))
+            # Prompt asks for a concise <= DOCUMENT_REPLY_MAX_CHARS headline, but enforce the
+            # real single-message Twitch budget here so a slightly longer complete sentence
+            # isn't truncated mid-thought when it still fits cleanly in one message.
+            resolved_before = _DOC_PLACEHOLDER_RE.sub(document_url, written).strip()
+            if resolved_before and document_url not in resolved_before:
+                resolved_before = f"{resolved_before} {document_url}".strip()
+            written = fit_reply_with_url(written, document_url, budget)
+            if (
+                transcript is not None
+                and resolved_before
+                and split_for_chat(resolved_before, budget, max_parts=1) is None
+            ):
+                transcript.record_truncated(
+                    full_text=resolved_before,
+                    sent_text=written,
+                    source="document_headline",
+                    budget=budget,
+                )
         else:
             written = strip_document_placeholder(written)
 

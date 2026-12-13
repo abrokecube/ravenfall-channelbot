@@ -5,6 +5,7 @@ Run with: uv run python -m unittest tests.test_ai_help_writer
 
 from __future__ import annotations
 
+import asyncio
 import tempfile
 import time
 import unittest
@@ -19,16 +20,18 @@ from bot.ai_help.history import ChatEntry
 from bot.ai_help.kb import KBStore
 from bot.ai_help.memory import MemoryEntry, MemoryStore, format_always_for_writer
 from bot.ai_help.orchestrator import Orchestrator, orchestrator_prompt
+from bot.ai_help.researcher import ResearchJob, ResearchQueue
 from bot.ai_help.resumable import ResumableSession
 from bot.ai_help.sanitize import reply_budget, split_for_chat
 from bot.ai_help.service import AiHelpService, stream_policies
 from bot.ai_help.transcript import Transcript
-from bot.ai_help.types import AskContext, AskSession
+from bot.ai_help.types import AskContext, AskSession, Requester
 from bot.ai_help.writer import WRITER_CACHE_KEY, ChatWriter, fit_reply_with_url
 from bot.config import Settings
 from datetime import UTC, datetime
 from tests.ai_help_fakes import ScriptedClient, calls, text
 from tests.async_case import AsyncTestCase
+from tests.test_channel_bugfixes import set_env
 
 
 def _ctx(
@@ -202,6 +205,97 @@ class ChatWriterUnitTests(AsyncTestCase):
         self.assertIn(url, fitted)
         self.assertTrue(fitted.endswith(url))
         self.assertIsNotNone(split_for_chat(fitted, DOCUMENT_REPLY_MAX_CHARS, max_parts=1))
+
+    def test_fit_reply_with_url_prefers_complete_sentences_over_ellipsis(self) -> None:
+        url = "https://rf.borkedcube.moe/d/e4232253d67ff8ff"
+        multi = (
+            "The line is gateBreaks: false in game-settings.json, edited with the game closed. "
+            "With it off, ignored gates just close and raids spawn classic raid bosses. "
+            "This extra trailing sentence pushes the total well past the single message budget "
+            "so it should drop cleanly at the sentence boundary."
+        )
+        fitted = fit_reply_with_url(f"{multi} {url}", url, 240)
+        self.assertNotIn("…", fitted)
+        self.assertTrue(fitted.endswith(url))
+        self.assertIn("classic raid bosses.", fitted)
+        self.assertNotIn("extra trailing sentence", fitted)
+        self.assertIsNotNone(split_for_chat(fitted, 240, max_parts=1))
+
+    async def test_writer_document_reply_within_twitch_budget_not_truncated_at_300(self) -> None:
+        url = "https://rf.borkedcube.moe/d/a01ec0f758fee519"
+        # ~345 chars total: above DOCUMENT_REPLY_MAX_CHARS (300), well below reply_budget("abrokecube") (483).
+        reply_345 = (
+            'The line is "gateBreaks": false in game-settings.json in the game folder next to the exe, edited while '
+            "the game is closed. With it off, ignored gates just close instead of breaking out, and raids fire the "
+            f"classic raid boss (1.5-15 min) with classic rewards: {url}"
+        )
+        self.assertGreater(len(reply_345), DOCUMENT_REPLY_MAX_CHARS)
+        self.assertLess(len(reply_345), reply_budget("abrokecube"))
+        client = ScriptedClient({"writer": [text(reply_345)]})
+        writer = ChatWriter(client, "writer")
+        res = await writer.write(
+            question="what config line changes breaks into regular raids",
+            brief="Set gateBreaks: false in game-settings.json.",
+            budget=reply_budget("abrokecube"),
+            document_url=url,
+            document_title="Turning breaks off",
+        )
+        self.assertFalse(res.fallback)
+        self.assertEqual(res.text, reply_345)
+        self.assertNotIn("…", res.text or "")
+
+    async def test_writer_records_chat_truncated_when_document_reply_exceeds_budget(self) -> None:
+        url = "https://rf.borkedcube.moe/d/a01ec0f758fee519"
+        oversized = " ".join(f"word{i}" for i in range(120)) + f" {url}"
+        client = ScriptedClient({"writer": [text(oversized)]})
+        writer = ChatWriter(client, "writer")
+        transcript = Transcript(None, "ask", "trunc1")
+        res = await writer.write(
+            question="explain breaks",
+            brief="Long brief.",
+            budget=200,
+            document_url=url,
+            document_title="Breaks",
+            transcript=transcript,
+        )
+        self.assertFalse(res.fallback)
+        self.assertIn(url, res.text or "")
+        truncated = [e for e in transcript.events if e["kind"] == "chat_truncated"]
+        self.assertEqual(len(truncated), 1)
+        self.assertEqual(truncated[0]["source"], "document_headline")
+        self.assertEqual(truncated[0]["full_text"], oversized)
+        self.assertEqual(truncated[0]["sent_text"], res.text)
+        self.assertEqual(truncated[0]["budget"], 200)
+
+    async def test_chat_updates_post_records_chat_truncated_only_when_truncated(self) -> None:
+        from bot.ai_help.orchestrator import AskResult, ChatUpdates
+
+        sent: list[str] = []
+
+        async def reply_fn(msg: str) -> None:
+            sent.append(msg)
+
+        transcript = Transcript(None, "ask", "trunc2")
+        updates = ChatUpdates(
+            result=AskResult(reply=""),
+            transcript=transcript,
+            budget=120,
+            reply_fn=lambda: reply_fn,
+            research_live=lambda: False,
+        )
+        __ = await updates.post("Short update that fits.", "opening")
+        self.assertEqual([e for e in transcript.events if e["kind"] == "chat_truncated"], [])
+
+        long_update = " ".join(f"chunk{i}" for i in range(40))
+        posted = await updates.post(long_update, "park")
+        self.assertIsNotNone(posted)
+        self.assertIn("…", posted or "")
+        truncated = [e for e in transcript.events if e["kind"] == "chat_truncated"]
+        self.assertEqual(len(truncated), 1)
+        self.assertEqual(truncated[0]["source"], "park")
+        self.assertEqual(truncated[0]["full_text"], long_update)
+        self.assertEqual(truncated[0]["sent_text"], posted)
+        self.assertEqual(truncated[0]["budget"], 120)
 
     def test_format_always_for_writer(self) -> None:
         now = datetime.now(UTC)
@@ -542,6 +636,311 @@ class OrchestratorWithWriterTests(AsyncTestCase):
             self.assertEqual(len(paste_calls), 1)
             self.assertEqual(res.paste_url, "https://bin.example/auto2")
             self.assertIn("https://bin.example/auto2", res.reply)
+
+    async def test_long_parked_reply_runs_writer_and_splits_without_truncating(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            kb = await self._make_kb(Path(tmp) / "kb")
+            sent: list[str] = []
+
+            async def reply_fn(msg: str) -> None:
+                sent.append(msg)
+
+            gate = asyncio.Event()
+
+            async def runner(job: ResearchJob) -> str:
+                await gate.wait()
+                return 'In game-settings.json, set "gateBreaks": false.'
+
+            queue = ResearchQueue(runner)
+            long_park_brief = (
+                "A break that breaks out works like this:\n\n"
+                "- **What comes out:** a guardian plus a horde of monsters, spawned out on an island.\n"
+                "- **The clock is a flat 20 minutes** whatever its level. If the guardian is still standing "
+                "when that runs out it goes back through its gate and the raid is lost with no loot.\n"
+                "- **It gets worse every 5 minutes** while at least one player is outside the tower: the guardian "
+                "swings 10% faster and hits 15% harder, four more horde monsters come out, and at 10 minutes a "
+                "second horde breaks out on another island. It also takes the village's bonus.\n"
+                "- **Fighting it:** join with `!raid`; raiders fight at the break's level and need 20%+ to roll drops.\n\n"
+                "Still waiting on the exact saved-settings key behind Gate breaks — I'll ping you once it lands."
+            )
+            writer_park_reply = (
+                "When a break breaks out, a guardian and monster horde spawn on an island for a flat 20 minutes "
+                "(join with !raid, no loot if time runs out).\n\n"
+                "Every 5 minutes it gets stronger (+10% speed, +15% damage, 4 more monsters, second horde at 10m) "
+                "unless everyone is in the tower. Still checking the exact config key for you."
+            )
+            client = ScriptedClient({
+                "orch": [
+                    calls(("delegate_task", {
+                        "agent": "researcher",
+                        "title": "Gate breaks toggle config key",
+                        "task": "Find the saved setting key for Gate breaks.",
+                    })),
+                    text(long_park_brief),
+                    text('Confirmed: `"gateBreaks": false` in `game-settings.json`.'),
+                ],
+                "writer": [
+                    text(writer_park_reply),
+                    text('Set "gateBreaks": false in game-settings.json (with the game closed) to turn breaks off.'),
+                ],
+            })
+            session = AskSession(_ctx(username="abrokecube"), initial_question="config line?", reply_fn=reply_fn)
+            queue.start()
+
+            async def release_after_park() -> None:
+                while session.state != "waiting_for_children":
+                    await asyncio.sleep(0.01)
+                gate.set()
+
+            releaser = asyncio.create_task(release_after_park())
+            try:
+                orch = Orchestrator(
+                    client, "orch", kb,
+                    research=lambda topic, reason, existing, ctx, question, parent, requester=None, **_kw: queue.submit(
+                        topic, reason, existing, requester or Requester(ctx, question, None, parent),
+                    ),
+                    research_queue=queue,
+                    writer=ChatWriter(client, "writer"),
+                )
+                res = await orch.ask(
+                    _ctx(username="abrokecube"),
+                    "what config line changes breaks into regular raids",
+                    Transcript(None, "ask", "park1"),
+                    session=session,
+                )
+            finally:
+                await releaser
+                await queue.stop()
+
+            self.assertEqual(len(sent), 2)
+            self.assertTrue(all(msg.startswith("[AI] ") for msg in sent))
+            self.assertTrue(all("…" not in msg for msg in sent))
+            self.assertIn("flat 20 minutes", sent[0])
+            self.assertIn("Still checking the exact config key", sent[1])
+            self.assertIn("gateBreaks", res.reply)
+            writer_reqs = [r for r in client.requests if r["model"] == "writer"]
+            self.assertEqual(len(writer_reqs), 2)
+
+    async def test_long_parked_reply_overflows_to_standalone_doc_without_touching_session_draft(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            kb = await self._make_kb(Path(tmp) / "kb")
+            sent: list[str] = []
+
+            async def reply_fn(msg: str) -> None:
+                sent.append(msg)
+
+            published: list[tuple[str, str]] = []
+
+            async def fake_publish(pub: Any) -> tuple[str, str]:
+                doc_id = f"doc{len(published) + 1}"
+                published.append((pub.title, pub.markdown))
+                return f"https://site.example/d/{doc_id}", doc_id
+
+            gate = asyncio.Event()
+
+            async def runner(job: ResearchJob) -> str:
+                await gate.wait()
+                return 'In game-settings.json, set "gateBreaks": false.'
+
+            queue = ResearchQueue(runner)
+            huge_park_brief = " ".join(f"detail{i} explains break mechanics." for i in range(45))
+            client = ScriptedClient({
+                "orch": [
+                    calls(("delegate_task", {
+                        "agent": "researcher",
+                        "title": "Gate breaks toggle config key",
+                        "task": "Find the saved setting key for Gate breaks.",
+                    })),
+                    text(huge_park_brief),
+                    # After researcher wakes, orchestrator writes its OWN session draft document.
+                    calls(("document", {
+                        "action": "write",
+                        "title": "Turning breaks off",
+                        "content": '# Turning breaks off\n\nSet `"gateBreaks": false`.',
+                    })),
+                    text('Confirmed: `"gateBreaks": false` in `game-settings.json`. {{document_url}}'),
+                ],
+                "writer": [
+                    # First writer call (no doc): still oversized (> AUTO_PASTE_MAX_CHARS), triggers standalone doc.
+                    text(huge_park_brief),
+                    # Second writer call (with standalone overflow URL): crisp headline.
+                    text("Breaks spawn a guardian and horde on an island for 20 minutes; still checking the config key: https://site.example/d/doc1"),
+                    # Third writer call (final answer with session draft doc): crisp headline.
+                    text('Set "gateBreaks": false in game-settings.json (game closed): https://site.example/d/doc2'),
+                ],
+            })
+            session = AskSession(_ctx(username="abrokecube"), initial_question="config line?", reply_fn=reply_fn)
+            queue.start()
+
+            async def release_after_park() -> None:
+                while session.state != "waiting_for_children":
+                    await asyncio.sleep(0.01)
+                gate.set()
+
+            releaser = asyncio.create_task(release_after_park())
+            try:
+                orch = Orchestrator(
+                    client, "orch", kb,
+                    research=lambda topic, reason, existing, ctx, question, parent, requester=None, **_kw: queue.submit(
+                        topic, reason, existing, requester or Requester(ctx, question, None, parent),
+                    ),
+                    research_queue=queue,
+                    publish_document=fake_publish,
+                    writer=ChatWriter(client, "writer"),
+                )
+                res = await orch.ask(
+                    _ctx(username="abrokecube"),
+                    "what config line changes breaks into regular raids",
+                    Transcript(None, "ask", "park2"),
+                    session=session,
+                )
+            finally:
+                await releaser
+                await queue.stop()
+
+            self.assertEqual(len(published), 2)
+            self.assertEqual(published[1][0], "Turning breaks off")
+            self.assertEqual(len(sent), 1)
+            self.assertIn("https://site.example/d/doc1", sent[0])
+            self.assertNotIn("…", sent[0])
+            self.assertEqual(res.paste_url, "https://site.example/d/doc2")
+            self.assertIn("https://site.example/d/doc2", res.reply)
+
+    async def test_short_park_ack_skips_writer(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            kb = await self._make_kb(Path(tmp) / "kb")
+            sent: list[str] = []
+
+            async def reply_fn(msg: str) -> None:
+                sent.append(msg)
+
+            gate = asyncio.Event()
+
+            async def runner(job: ResearchJob) -> str:
+                await gate.wait()
+                return 'Set "gateBreaks": false.'
+
+            queue = ResearchQueue(runner)
+            client = ScriptedClient({
+                "orch": [
+                    calls(("delegate_task", {
+                        "agent": "researcher",
+                        "title": "Gate breaks toggle config key",
+                        "task": "Find the key.",
+                    })),
+                    text("Checking game-settings.json for the Gate breaks key — I'll ping you once confirmed."),
+                    text('Confirmed: `"gateBreaks": false`.'),
+                ],
+                "writer": [
+                    text('Set "gateBreaks": false in game-settings.json.'),
+                ],
+            })
+            session = AskSession(_ctx(username="abrokecube"), initial_question="config line?", reply_fn=reply_fn)
+            queue.start()
+
+            async def release_after_park() -> None:
+                while session.state != "waiting_for_children":
+                    await asyncio.sleep(0.01)
+                gate.set()
+
+            releaser = asyncio.create_task(release_after_park())
+            try:
+                orch = Orchestrator(
+                    client, "orch", kb,
+                    research=lambda topic, reason, existing, ctx, question, parent, requester=None, **_kw: queue.submit(
+                        topic, reason, existing, requester or Requester(ctx, question, None, parent),
+                    ),
+                    research_queue=queue,
+                    writer=ChatWriter(client, "writer"),
+                )
+                __ = await orch.ask(
+                    _ctx(username="abrokecube"),
+                    "what config line changes breaks into regular raids",
+                    Transcript(None, "ask", "park3"),
+                    session=session,
+                )
+            finally:
+                await releaser
+                await queue.stop()
+
+            self.assertEqual(len(sent), 1)
+            self.assertIn("Checking game-settings.json", sent[0])
+            # Writer ran ONLY once (for the final reply), NOT for the short park ack.
+            writer_reqs = [r for r in client.requests if r["model"] == "writer"]
+            self.assertEqual(len(writer_reqs), 1)
+
+    async def test_long_parked_reply_without_writer_overflows_cleanly_with_live_link(self) -> None:
+        set_env(self, SITE_PUBLIC_URL="https://rf.example")
+        with tempfile.TemporaryDirectory() as tmp:
+            kb = await self._make_kb(Path(tmp) / "kb")
+            sent: list[str] = []
+
+            async def reply_fn(msg: str) -> None:
+                sent.append(msg)
+
+            published: list[tuple[str, str]] = []
+
+            async def fake_publish(pub: Any) -> tuple[str, str]:
+                doc_id = f"doc{len(published) + 1}"
+                published.append((pub.title, pub.markdown))
+                return f"https://rf.example/d/{doc_id}", doc_id
+
+            gate = asyncio.Event()
+
+            async def runner(job: ResearchJob) -> str:
+                await gate.wait()
+                return 'In game-settings.json, set "gateBreaks": false.'
+
+            queue = ResearchQueue(runner)
+            huge_park_text = " ".join(f"segment{i} explains break mechanics." for i in range(45))
+            client = ScriptedClient({
+                "orch": [
+                    calls(("delegate_task", {
+                        "agent": "researcher",
+                        "title": "Gate breaks toggle config key",
+                        "task": "Find the saved setting key.",
+                    })),
+                    text(huge_park_text),
+                    # summarize_overflow_reply call on the standalone overflow doc:
+                    text("Breaks spawn a guardian and horde for 20 minutes; still checking the config key: https://rf.example/d/doc1"),
+                    # Wake turn after researcher completes:
+                    text('Confirmed: set "gateBreaks": false in game-settings.json.'),
+                ],
+            })
+            session = AskSession(_ctx(username="abrokecube"), initial_question="config line?", reply_fn=reply_fn)
+            queue.start()
+
+            async def release_after_park() -> None:
+                while session.state != "waiting_for_children":
+                    await asyncio.sleep(0.01)
+                gate.set()
+
+            releaser = asyncio.create_task(release_after_park())
+            try:
+                orch = Orchestrator(
+                    client, "orch", kb,
+                    research=lambda topic, reason, existing, ctx, question, parent, requester=None, **_kw: queue.submit(
+                        topic, reason, existing, requester or Requester(ctx, question, None, parent),
+                    ),
+                    research_queue=queue,
+                    publish_document=fake_publish,
+                )
+                res = await orch.ask(
+                    _ctx(username="abrokecube"),
+                    "what config line changes breaks into regular raids",
+                    Transcript(None, "ask", "park4", thread_id="a1b2c3d4e5f6"),
+                    session=session,
+                )
+            finally:
+                await releaser
+                await queue.stop()
+
+            self.assertEqual(len(published), 1)
+            self.assertEqual(len(sent), 1)
+            self.assertIn("https://rf.example/d/doc1", sent[0])
+            self.assertTrue(sent[0].endswith(" • Live: https://rf.example/s/a1b2c3d4e5f6"))
+            self.assertNotIn("…", sent[0])
+            self.assertIn("gateBreaks", res.reply)
 
 
 class ServiceWriterWiringTests(AsyncTestCase):

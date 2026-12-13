@@ -311,12 +311,14 @@ class ChatLine:
     """One line of a conversation.
 
     `role` is `question` (the line that opened the conversation or a turn),
-    `follow_up`, `bot`, `tools` (a described run of tool calls) or `writer` (the
+    `follow_up`, `bot`, `tools` (a described run of tool calls), `writer` (the
     chat writer rewriting the orchestrator's brief into the reply; only the site
-    shows it). `channel` is the channel it was posted in (a conversation can move
-    between channels), empty for tool runs, writer steps and when unknown. A
-    `tools` line keeps its run's calls in `calls` (the site lists them; the paste
-    shows only `text`), and a `writer` line its one `chat_writer` step.
+    shows it), or `truncated` (the full untruncated backup of a message trimmed
+    for Twitch chat; only the site shows it). `channel` is the channel it was
+    posted in (a conversation can move between channels), empty for tool runs,
+    writer/truncated steps and when unknown. A `tools` line keeps its run's calls
+    in `calls` (the site lists them; the paste shows only `text`), and a `writer`
+    or `truncated` line its single step.
     """
 
     at: float
@@ -418,6 +420,8 @@ class SessionFile:
     task_messages: list[TaskMessage] = field(default_factory=list)
     # Each `chat_writer` event as a step (tool `chat_writer`), in order.
     writes: list[ToolCall] = field(default_factory=list)
+    # Each `chat_truncated` event as `(step, parent_session_id)`, in order.
+    truncations: list[tuple[ToolCall, str | None]] = field(default_factory=list)
 
     @property
     def thread(self) -> str:
@@ -448,6 +452,7 @@ def _failed(record: dict[str, Any]) -> bool:
 
 
 WRITER_TOOL = "chat_writer"
+TRUNCATED_TOOL = "chat_truncated"
 
 
 def _writer_step(record: dict[str, Any], at: float, line: int, origin: str) -> ToolCall:
@@ -478,6 +483,33 @@ def _writer_step(record: dict[str, Any], at: float, line: int, origin: str) -> T
     )
 
 
+def _truncated_step(record: dict[str, Any], at: float, line: int, origin: str) -> ToolCall:
+    """A `chat_truncated` event as a step: its sizes and source in `arguments`, full text left in the file.
+
+    Args:
+        record: The event.
+        at: When the truncation occurred.
+        line: Its 0-based line in the transcript.
+        origin: The session it's in.
+    """
+    arguments: dict[str, Any] = {}
+    if record.get("source"):
+        arguments["source"] = str(record["source"])
+    for key in ("full_chars", "sent_chars", "budget"):
+        if isinstance(record.get(key), int):
+            arguments[key] = record[key]
+    return ToolCall(
+        tool=TRUNCATED_TOOL,
+        arguments=arguments,
+        start=at,
+        failed=False,
+        duration=None,
+        line=line,
+        origin=origin,
+        agent="chat",
+    )
+
+
 def describe_writer(call: ToolCall) -> str:
     """A `chat_writer` step as a sentence, like "Wrote the chat reply from the brief (1,234 → 210 characters)"."""
     if call.arguments.get("fallback"):
@@ -486,6 +518,14 @@ def describe_writer(call: ToolCall) -> str:
     if isinstance(brief, int) and isinstance(reply, int):
         return f"Wrote the chat reply from the brief ({brief:,} → {reply:,} characters)"
     return "Wrote the chat reply from the brief"
+
+
+def describe_truncated(call: ToolCall) -> str:
+    """A `chat_truncated` step as a sentence, like "Truncated in chat — full message saved (1,648 → 433 characters)"."""
+    full, sent = call.arguments.get("full_chars"), call.arguments.get("sent_chars")
+    if isinstance(full, int) and isinstance(sent, int):
+        return f"Truncated in chat — full message saved ({full:,} → {sent:,} characters)"
+    return "Truncated in chat — full message saved"
 
 
 def parse_session_file(path: Path, *, steps: bool = False) -> SessionFile | None:
@@ -641,6 +681,12 @@ def parse_session_file(path: Path, *, steps: bool = False) -> SessionFile | None
                     out.notes.append(AgentNote(at=at, text=text, line=numbers.get(id(record), -1)))
         elif kind == "chat_writer":
             out.writes.append(_writer_step(record, at_of(record), numbers.get(id(record), -1), out.session_id))
+        elif kind == "chat_truncated":
+            parent = str(record["parent_session_id"]) if record.get("parent_session_id") else None
+            out.truncations.append((
+                _truncated_step(record, at_of(record), numbers.get(id(record), -1), out.session_id),
+                parent,
+            ))
         elif kind == "posted":
             out.posted.append(at_of(record))
         elif kind == "footer":
@@ -870,6 +916,13 @@ def build_conversations(files: Iterable[SessionFile], live: LiveState | None = N
                 own_lines.append(line)
             elif target is not None:
                 routed.setdefault(target.key, []).append(line)
+        for step, parent in f.truncations:
+            tline = ChatLine(step.start, "truncated", "", describe_truncated(step), calls=(step,))
+            target = by_session.get(parent) if parent else None
+            if target is None and parent is None and parent_conv is None:
+                own_lines.append(tline)
+            elif target is not None:
+                routed.setdefault(target.key, []).append(tline)
         if not f.sent and f.posted and f.final_reply:
             # Older transcripts: a direct post of the answer, without its text.
             answer = " ".join(f.final_reply.split())
@@ -944,6 +997,10 @@ def _ask_lines(conv: Conversation) -> None:
         ))
         conv.lines.extend(f.steers)
         conv.lines.extend(ChatLine(c.start, "writer", "", describe_writer(c), calls=(c,)) for c in f.writes)
+        conv.lines.extend(
+            ChatLine(c.start, "truncated", "", describe_truncated(c), calls=(c,))
+            for c, _parent in f.truncations
+        )
         if f.sent:
             conv.lines.extend(line for line, _parent in f.sent)
         else:
@@ -1408,8 +1465,8 @@ def render_conversation(conv: Conversation, now: float, *, live_links: bool = Tr
     if url:
         lines += [f"{'Live' if conv.running else 'Page'}: <{url}>", ""]
     for line in conv.lines:
-        if line.role == "writer":
-            # The site shows the writer step; the paste keeps to chat and tool runs.
+        if line.role in ("writer", "truncated"):
+            # The site shows writer and truncated-backup steps; the paste keeps to chat and tool runs.
             continue
         stamp = f"`{clock(line.at, seconds=True)}`"
         # A conversation that moved between channels labels each chat line with its channel.
@@ -1430,7 +1487,11 @@ def matches_search(conv: Conversation, needle: str | None) -> bool:
     clean = _flat(needle).lower()
     if not clean:
         return True
-    return any(clean in _plain(line.text).lower() for line in conv.lines if line.role != "writer")
+    return any(
+        clean in _plain(line.text).lower()
+        for line in conv.lines
+        if line.role not in ("writer", "truncated")
+    )
 
 
 def select(

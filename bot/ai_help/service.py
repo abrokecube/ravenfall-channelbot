@@ -1660,11 +1660,17 @@ class AiHelpService:
             hint = self._final_hint_due(session, result.research)
             hint_text = sessions_hint(thread_id) if hint else ""
             room = utf16_len(hint_text)
+            full_reply = text or ERROR_REPLY
             parts = split_for_chat(
-                text or ERROR_REPLY, budget - room, continuation_budget=AI_MAX_MESSAGE - room, max_parts=2,
+                full_reply, budget - room, continuation_budget=AI_MAX_MESSAGE - room, max_parts=2,
             )
             if parts is None:
-                parts = [sanitize(text or ERROR_REPLY, budget - room)]
+                truncated = sanitize(full_reply, budget - room)
+                if truncated:
+                    transcript.record_truncated(
+                        full_text=full_reply, sent_text=truncated, source="final", budget=budget - room,
+                    )
+                parts = [truncated]
             parts = [p for p in parts if p]
             if hint and parts:
                 parts[-1] += hint_text
