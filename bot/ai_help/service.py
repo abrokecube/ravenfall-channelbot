@@ -314,6 +314,8 @@ class AiHelpService:
         self.breaker = CircuitBreaker()
         self._tasks: list[asyncio.Task] = []
         self._sync_lock: asyncio.Lock | None = None
+        # The game updater whose installs trigger a source sync (see `_attach_updater`)
+        self._updater: Any = None
         self._sessions_lock = threading.Lock()
         # Keyed by caller only: a chatter's conversations follow them across channels.
         self._active_sessions: dict[str, list[tuple[AskSession, Transcript | None]]] = {}
@@ -589,14 +591,29 @@ class AiHelpService:
             self._tasks.append(asyncio.create_task(self._publish_live_loop(), name="ai-help-site-push"))
         if self.chat_log_buffer is not None:
             self._tasks.append(asyncio.create_task(self._chat_log_writer(), name="ai-help-chat-log-writer"))
-        updater = getattr(self.global_context.ravenfall_manager, "game_updater", None)
-        if updater is not None and hasattr(updater, "add_on_updated"):
-            updater.add_on_updated(self._on_game_updated)
+        self._attach_updater()
+
+    def _attach_updater(self) -> None:
+        """Hooks `_on_game_updated` into the game updater once there is one.
+
+        The cog starts before `main.py` makes the `RFChannelManager`, so this is
+        tried again on each background pass until the manager exists.
+        """
+        manager = getattr(self.global_context, "ravenfall_manager", None)
+        updater = getattr(manager, "game_updater", None)
+        if updater is None or updater is self._updater or not hasattr(updater, "add_on_updated"):
+            return
+        self._detach_updater()
+        updater.add_on_updated(self._on_game_updated)
+        self._updater = updater
+
+    def _detach_updater(self) -> None:
+        if self._updater is not None and hasattr(self._updater, "remove_on_updated"):
+            self._updater.remove_on_updated(self._on_game_updated)
+        self._updater = None
 
     async def stop(self) -> None:
-        updater = getattr(self.global_context.ravenfall_manager, "game_updater", None)
-        if updater is not None and hasattr(updater, "remove_on_updated"):
-            updater.remove_on_updated(self._on_game_updated)
+        self._detach_updater()
         for task in self._tasks:
             task.cancel()
         for task in self._tasks:
@@ -653,6 +670,7 @@ class AiHelpService:
         last_chat_prune = 0.0
         while True:
             try:
+                self._attach_updater()
                 if self.transcripts_dir and time.monotonic() - last_cleanup >= CLEANUP_INTERVAL_SECONDS:
                     last_cleanup = time.monotonic()
                     __ = await asyncio.to_thread(

@@ -329,6 +329,50 @@ class ServiceSyncTests(AsyncTestCase):
 
             self.assertEqual(updater._on_updated, [])
 
+    async def test_game_updater_hooked_when_manager_comes_after_start(self):
+        # main.py starts the cogs before it makes the RFChannelManager
+        from types import SimpleNamespace
+        from bot.ravenfallupdater import RFGameUpdater
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            syncer = SourceSyncer([
+                SourceRepoConfig("ravenfall_legacy", str(base / "legacy"), "", "release_tag", interval_minutes=9999),
+                SourceRepoConfig("ravenbot", str(base / "bot"), "", "release_date", interval_minutes=9999,
+                                 follows="ravenfall_legacy"),
+            ])
+            ctx = GlobalContext()
+            settings = Settings(
+                ai_help_enabled=True, opencode_api_key="k", ai_help_orchestrator_model="small",
+                ai_help_kb_dir=str(base / "kb"), ai_help_transcripts_dir=str(base / "logs"),
+                ai_help_chat_log_enabled=False,
+            )
+            service = AiHelpService(settings, ctx, channelbot_root=base,
+                                    client=ScriptedClient([]), syncer=syncer)
+            synced: list[list[str] | None] = []
+            done = asyncio.Event()
+
+            async def fake_sync(names=None):
+                synced.append(names)
+                if names == ["ravenfall_legacy", "ravenbot"]:
+                    done.set()
+                return []
+
+            service.sync_and_invalidate = fake_sync
+            await service.start()
+            try:
+                updater = RFGameUpdater(SimpleNamespace(channels=[]))
+                ctx.ravenfall_manager = SimpleNamespace(game_updater=updater, channels=[])
+                service._attach_updater()
+                service._attach_updater()
+                self.assertEqual(len(updater._on_updated), 1)
+                await updater._notify_updated("0.9.8.4a")
+                await asyncio.wait_for(done.wait(), timeout=5)
+            finally:
+                await service.stop()
+
+            self.assertEqual(updater._on_updated, [])
+
 
 if __name__ == "__main__":
     unittest.main()
