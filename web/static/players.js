@@ -872,10 +872,12 @@
     }
 
     // A row's graph over the range `r`, as seconds before the graph's right
-    // edge, with the player's state codes (`state`) over the same range.
+    // edge, with the player's state codes (`state`) and the town's multiplier
+    // (`mult`) over the same range.
     function graphData(row, graph, r) {
         var out = seriesIn(row, graph.series, r);
         out.state = seriesIn(row, "state", r).points;
+        out.mult = townSeries("mult", r).points;
         out.step = r.base && r.seconds !== DEFAULT_RANGE ? r.base.step || LIVE_STEP : LIVE_STEP;
         return out;
     }
@@ -1200,6 +1202,46 @@
         return stateActivity(a) === 0 && stateActivity(b) === 0 && a !== b;
     }
 
+    // The global multiplier's changes, from the town's `mult` graph (the
+    // multiplier in each step, bot/playerseries.py TOWN_MULT): the x (viewBox
+    // units) of each change between two joined points, where the step of the
+    // new value starts, like a training tick. A change within `gap` of the
+    // one before is part of it (the multiplier climbs to 100x over a minute
+    // as viewers add to it), and changes closer than `minW` are merged.
+    function multTicks(pts, seconds, gap, minW) {
+        var kept = [];
+        var last = -Infinity;
+        for (var i = 1; i < pts.length; i++) {
+            var prev = pts[i - 1];
+            if (pts[i][0] - prev[0] > gap || pts[i][1] === prev[1]) {
+                continue;
+            }
+            var climbing = prev[0] - last <= gap;
+            last = prev[0];
+            var tx = (prev[0] + seconds) / seconds * VIEW_W;
+            if (!climbing && tx > 0 && tx <= VIEW_W && (!kept.length || tx - kept[kept.length - 1] >= minW)) {
+                kept.push(tx);
+            }
+        }
+        return kept;
+    }
+
+    // "100x multiplier" at `t` (seconds before the graph's edge) from the
+    // `mult` points over a graph of `seconds`, or "" with none there or no
+    // change in the graph (a multiplier that never changes isn't worth a line
+    // in the tooltip).
+    function multAt(pts, t, seconds, step, gap) {
+        if (!multTicks(pts, seconds, gap, 0).length) {
+            return "";
+        }
+        for (var i = 0; i < pts.length; i++) {
+            if (pts[i][0] >= t) {
+                return pts[i][0] - t <= step ? formatNumber(pts[i][1]) + "x multiplier" : "";
+            }
+        }
+        return "";
+    }
+
     // The strip's stretches ({x0, x1, g}, in viewBox units, by group) and the
     // ticks' x of a graph's `state` points, with stretches and ticks under
     // STATE_MIN_PX merged: a narrow stretch folds into its touching neighbor of
@@ -1274,13 +1316,14 @@
                 kept.push(tx);
             }
         });
-        return { segs: segs, ticks: kept };
+        return { segs: segs, ticks: kept, mult: multTicks(data.mult || [], seconds, data.gap, minW) };
     }
 
-    // The strip's paths: a fill per group, the events' faint band, and the ticks.
+    // The strip's paths: a fill per group, the events' faint band, and the
+    // ticks: the player's (`ticks`) and the multiplier's (`mult`).
     function statePaths(data) {
         var shapes = stateShapes(data);
-        var out = { band: "", ticks: "" };
+        var out = { band: "", ticks: "", mult: "" };
         STATE_GROUP_NAMES.forEach(function (name) {
             if (name) {
                 out[name] = "";
@@ -1300,6 +1343,9 @@
         });
         shapes.ticks.forEach(function (tx) {
             out.ticks += "M" + tx.toFixed(1) + " 0V" + VIEW_H;
+        });
+        shapes.mult.forEach(function (tx) {
+            out.mult += "M" + tx.toFixed(1) + " 0V" + VIEW_H;
         });
         return out;
     }
@@ -1353,7 +1399,8 @@
     // An empty graph; `drawSpark` draws in it. No <title>: hovering shows the
     // page's own tooltip (see the time line), and aria-label has the text.
     // Behind the lines, the faint band of the player's events; over them, the
-    // state strip and the ticks (`statePaths`).
+    // state strip and the ticks of the player's moves and the multiplier's
+    // changes (`statePaths`).
     function sparkline(graph) {
         var svg = document.createElementNS(SVG_NS, "svg");
         svg.setAttribute("viewBox", "0 0 " + VIEW_W + " " + VIEW_TOTAL);
@@ -1377,12 +1424,13 @@
         svg.plCaps = caps;
         svg.plRuns = [];  // [area, line] of each run of points, before the caps.
         svg.plState = { band: band };
-        STATE_GROUP_NAMES.concat(["ticks"]).forEach(function (name) {
+        STATE_GROUP_NAMES.concat(["ticks", "mult"]).forEach(function (name) {
             if (!name) {
                 return;
             }
             var path = document.createElementNS(SVG_NS, "path");
-            path.setAttribute("class", name === "ticks" ? "pl-st-tick" : "pl-st pl-st-" + name);
+            path.setAttribute("class", name === "ticks" ? "pl-st-tick"
+                : name === "mult" ? "pl-st-tick pl-st-mult" : "pl-st pl-st-" + name);
             svg.appendChild(path);
             svg.plState[name] = path;
         });
@@ -1411,7 +1459,8 @@
         }
         // For the tooltip: what's drawn, in the graph's own time.
         svg.plSpark = { points: points, seconds: seconds, gap: data.gap, end: data.end, floor: floor,
-            peak: peak, scale: scale, unit: graph.unit, state: data.state || [], step: data.step || LIVE_STEP };
+            peak: peak, scale: scale, unit: graph.unit, state: data.state || [], mult: data.mult || [],
+            step: data.step || LIVE_STEP };
         var latest = points.length ? points[points.length - 1][1] : 0;
         var label = points.length
             ? "Now " + formatNumber(latest) + " " + graph.unit + ", peak " + formatNumber(peak)
@@ -2228,7 +2277,8 @@
             if (tipValue.className !== valueClass) {
                 tipValue.className = valueClass;
             }
-            resized = setText(tipState, stateAt(data, t)) || resized;
+            resized = setText(tipState, [stateAt(data, t), multAt(data.mult, t, data.seconds, data.step, data.gap)]
+                .filter(Boolean).join(" · ")) || resized;
             resized = setText(tipTime, formatClock(when) + " (" + formatAge(ago) + " ago)") || resized;
         }
 
@@ -2327,7 +2377,8 @@
     // The town's graphs, at the bottom of the page: its players, its EXP/hour,
     // where its players are and its EXP by skill, each over the chosen range
     // with the town's events (`events`, codes from the bot's
-    // playerseries.TOWN_EVENTS: keep them the same) on a strip below.
+    // playerseries.TOWN_EVENTS: keep them the same) on a strip below. The EXP
+    // graphs (`mult`) have a line at each change of the global multiplier.
     var TOWN_EVENTS = ["", "Tower", "Ravebridge", "Raid", "Break", "Dungeon", "Gate"];
     var TOWN_EVENT_CLASSES = ["", "tower", "ravebridge", "raid", "break", "dungeon", "gate"];
     var TOWN_ISLANDS = ["Home", "Away", "Ironhill", "Kyo", "Heim", "Atria", "Eldara", "Mangrove",
@@ -2345,6 +2396,8 @@
     var TOWN_STRIP_GAP = 8;
     var TOWN_STRIP_H = 8;
     var TOWN_VIEW_TOTAL = TOWN_VIEW_H + TOWN_STRIP_GAP + TOWN_STRIP_H;
+    // The multiplier's lines closer than this (viewBox units) are merged.
+    var TOWN_MULT_MIN = 2;
 
     // Town numbers run to billions: compact from 100,000 up (1.07B).
     var compactFormat = window.Intl ? new Intl.NumberFormat("en-US",
@@ -2361,12 +2414,12 @@
     // Each card's layers: [series name, label, class], bottom first.
     var TOWN_CARDS = [
         { id: "players", title: "Players", unit: "players", layers: [["players", "Players", "pl-tl-one pl-tl-players"]] },
-        { id: "exp", title: "Town EXP", unit: "exp/h", spiky: true, layers: [["exp", "EXP/h", "pl-tl-one pl-tl-exp"]] },
+        { id: "exp", title: "Town EXP", unit: "exp/h", spiky: true, mult: true, layers: [["exp", "EXP/h", "pl-tl-one pl-tl-exp"]] },
         { id: "places", title: "Where players are", unit: "players", stacked: true,
             layers: TOWN_ISLANDS.map(function (name, i) {
                 return ["place:" + name, name, "pl-tl pl-tl-place-" + i];
             }) },
-        { id: "skills", title: "EXP by skill", unit: "exp/h", stacked: true, spiky: true,
+        { id: "skills", title: "EXP by skill", unit: "exp/h", stacked: true, spiky: true, mult: true,
             layers: [].concat.apply([], TOWN_SKILL_FAMILIES.map(function (fam) {
                 return fam[1].map(function (skill, i) {
                     return ["skill:" + skill, capital(skill), "pl-tl pl-tl-" + fam[0] + " pl-tl-step-" + i];
@@ -2438,6 +2491,10 @@
             // After the layers: caps over the clipped stretches of a spiky graph.
             var caps = svgEl("path", "pl-spark-clip");
             svg.appendChild(caps);
+            var mult = spec.mult ? svgEl("path", "pl-town-mult") : null;
+            if (mult) {
+                svg.appendChild(mult);
+            }
             var events = {};
             TOWN_EVENT_CLASSES.forEach(function (name) {
                 if (name) {
@@ -2456,7 +2513,8 @@
                 card.appendChild(legend);
             }
             grid.appendChild(card);
-            var rec = { spec: spec, svg: svg, paths: paths, lines: lines, caps: caps, events: events, now: now,
+            var rec = { spec: spec, svg: svg, paths: paths, lines: lines, caps: caps, mult: mult, events: events,
+                now: now,
                 legend: legend, legendKey: null, cursor: line, data: null, sig: null };
             svg.addEventListener("pointermove", function (e) { townHover(rec, e); });
             svg.addEventListener("pointerdown", function (e) { townHover(rec, e); });
@@ -2515,6 +2573,7 @@
         var events = townSeries("events", r);
         return { times: times, values: values, has: has, totals: totals, seconds: r.seconds, gap: r.gap,
             end: (byLayer[0] || events).end, events: events.points,
+            mult: spec.mult ? townSeries("mult", r).points : [],
             step: r.base && r.seconds !== DEFAULT_RANGE ? r.base.step || LIVE_STEP : LIVE_STEP };
     }
 
@@ -2630,10 +2689,15 @@
             ev[name] = (ev[name] || "") + "M" + x0.toFixed(1) + " " + y0 + "H" + x1.toFixed(1)
                 + "V" + (y0 + TOWN_STRIP_H) + "H" + x0.toFixed(1) + "Z";
         });
+        // The multiplier's changes: a line across the graph at each.
+        var mult = "";
+        multTicks(data.mult, seconds, data.gap, TOWN_MULT_MIN).forEach(function (tx) {
+            mult += "M" + tx.toFixed(1) + " 0V" + TOWN_VIEW_H;
+        });
         var latest = times.length ? totals[totals.length - 1] : null;
         var nowText = latest === null ? "No data" : formatTown(latest) + " " + spec.unit
             + ", peak " + formatTown(peak);
-        var sig = nowText + JSON.stringify(d) + line + caps + JSON.stringify(ev);
+        var sig = nowText + JSON.stringify(d) + line + caps + mult + JSON.stringify(ev);
         if (sig === rec.sig) {
             return;
         }
@@ -2645,6 +2709,9 @@
             setPath(rec.lines, line);
         }
         setPath(rec.caps, caps);
+        if (rec.mult) {
+            setPath(rec.mult, mult);
+        }
         Object.keys(rec.events).forEach(function (k) { setPath(rec.events[k], ev[k]); });
         if (rec.legend) {
             // The layers with anything to show, in stacking order, top first like the graph.
@@ -2798,6 +2865,10 @@
         var event = townEventAt(data, t);
         if (event) {
             townTip.appendChild(el("span", "pl-tip-state", event));
+        }
+        var multText = multAt(data.mult, t, data.seconds, data.step, data.gap);
+        if (multText) {
+            townTip.appendChild(el("span", "pl-tip-state", multText));
         }
         townTip.appendChild(el("span", "muted", formatClock(data.end + t)));
         setHidden(townTip, false);

@@ -99,6 +99,7 @@ class FakePrometheus:
             "places": {"place:Home": [[end, 2.0]]},
             "skills": {"skill:mining": [[end, 50.0]]},
             "events": {"events": [[end, 3.0]]},
+            "mult": {"mult": [[end - 20, 1.0], [end, 100.0]]},
         }[kind]
 
     async def query_levels_gained(self, session):
@@ -151,7 +152,9 @@ class Fetch(FeedCase):
     async def test_the_town_graphs(self):
         payload = await self.feed.fetch(self.town)
         graphs = payload["town_graphs"]
-        self.assertEqual(set(graphs), {"players", "exp", "place:Home", "place:Elsewhere", "skill:mining", "events"})
+        self.assertEqual(set(graphs), {"players", "exp", "place:Home", "place:Elsewhere", "skill:mining", "events",
+                                       "mult"})
+        self.assertEqual(graphs["mult"][-1][1], 100, "the multiplier, exact")
         self.assertEqual(graphs["place:Elsewhere"][-1][1], 1.0, "the players less those on an island")
         history = await self.feed.fetch_history("town1", self.town, 3600)
         self.assertIn("players", history["town_graphs"])

@@ -285,13 +285,15 @@ async def query_levels_gained(session: str) -> Dict[str, Dict[str, int]] | None:
 
 # The town's own graphs (`town_query`), by kind. Each kind's series have names
 # of their own: the town's `players` and `exp`, `events` (`TOWN_EVENTS` codes),
-# `place:<island>` (and `place:Sailing`) and `skill:<stat>`.
+# `mult` (the global multiplier, whose changes the page marks on the EXP
+# graphs), `place:<island>` (and `place:Sailing`) and `skill:<stat>`.
 TOWN_PLAYERS = "players"
 TOWN_EXP = "exp"
 TOWN_EVENTS_KIND = "events"
 TOWN_PLACES = "places"
 TOWN_SKILLS = "skills"
-TOWN_KINDS = (TOWN_PLAYERS, TOWN_EXP, TOWN_EVENTS_KIND, TOWN_PLACES, TOWN_SKILLS)
+TOWN_MULT = "mult"
+TOWN_KINDS = (TOWN_PLAYERS, TOWN_EXP, TOWN_EVENTS_KIND, TOWN_MULT, TOWN_PLACES, TOWN_SKILLS)
 # The islands `rf_island_players_total` counts, in the game's order. The page
 # stacks them in this order, then Sailing, then Elsewhere (the players on none:
 # in a dungeon or the tower, which the page works out).
@@ -323,7 +325,7 @@ def _town(metric: str, session: str) -> str:
 def town_query(kind: str, session: str, step_s: int) -> str:
     """A town kind's query (see `TOWN_KINDS`). Its series carry `name` (the
     series name without the kind's prefix: an island, a skill, an event flag),
-    except the town's players and EXP, which are one series each."""
+    except the town's players, EXP and multiplier, which are one series each."""
     window = max(60, step_s)
     if kind == TOWN_PLAYERS:
         selector = _town("rf_players_in_session", session)
@@ -332,6 +334,9 @@ def town_query(kind: str, session: str, step_s: int) -> str:
         return "max(%s)" % selector
     if kind == TOWN_EXP:
         return "sum(rate(%s[%ds])) * 3600" % (_town("rf_session_experience_total", session), window)
+    if kind == TOWN_MULT:
+        # The last value in each step, so a change lands in the step it happened in.
+        return "max(last_over_time(%s[%ds]))" % (_town("rf_multiplier_value", session), max(20, step_s))
     if kind == TOWN_SKILLS:
         return ('label_replace(sum by (stat) (rate(%s[%ds])) * 3600, "name", "$1", "stat", "(.*)")'
                 % (_town("rf_session_experience_by_skill_total", session), window))
@@ -410,7 +415,7 @@ async def query_town(
         s.get("metric", {}).get("name", kind): [[float(x), float(y)] for x, y in s["values"]]
         for s in result
     }
-    if kind in (TOWN_PLAYERS, TOWN_EXP):
+    if kind in (TOWN_PLAYERS, TOWN_EXP, TOWN_MULT):
         return {kind: found[kind]} if kind in found else {}
     if kind == TOWN_EVENTS_KIND:
         return {kind: town_events(found)} if found else {}

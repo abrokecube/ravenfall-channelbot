@@ -589,10 +589,16 @@ def _parts_kind(kind: str, parts: Parts) -> str:
     return kind if parts == (True, True) else f"{kind}:{int(parts[0])}{int(parts[1])}"
 
 
+# The town's graphs the players' graphs use too (the multiplier's changes are
+# marked on them), kept in a history sent without the town's graphs.
+PLAYER_TOWN_GRAPHS = ("mult",)
+
+
 def _history_parts(history: Any, parts: Parts) -> Any:
     """A whole history or history delta with only `parts`: without the
     players' rows it has none (and a delta no `gone`), without the town's
-    graphs no `town_graphs` or `town_graphs_delta`."""
+    graphs only their `PLAYER_TOWN_GRAPHS` in `town_graphs` and
+    `town_graphs_delta` (none of them without the rows either)."""
     if not isinstance(history, dict) or parts == (True, True):
         return history
     out = dict(history)
@@ -601,8 +607,12 @@ def _history_parts(history: Any, parts: Parts) -> Any:
         if "gone" in out:
             out["gone"] = []
     if not parts[1]:
-        __ = out.pop("town_graphs", None)
-        __ = out.pop("town_graphs_delta", None)
+        for key in ("town_graphs", "town_graphs_delta"):
+            graphs = out.pop(key, None)
+            kept = ({k: v for k, v in graphs.items() if k in PLAYER_TOWN_GRAPHS}
+                    if parts[0] and isinstance(graphs, dict) else {})
+            if kept:
+                out[key] = kept
     return out
 
 

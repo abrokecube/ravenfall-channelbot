@@ -360,6 +360,9 @@ class Recording(AsyncTestCase):
         self.assertIn('sum by (stat)', q("skills", "town", 20))
         self.assertIn('"name", "Sailing"', q("places", "town", 20))
         self.assertIn("rf_dungeon_is_gate", q("events", "town", 20))
+        self.assertEqual(q("mult", "town", 20), 'max(last_over_time(rf_multiplier_value{session="town"}[20s]))')
+        self.assertIn("[576s]", q("mult", "town", 576))
+        self.assertEqual(playerseries.town_series_ids("mult"), ["mult"])
         self.assertEqual(len(playerseries.town_series_ids("skills")), 18)
         self.assertEqual(playerseries.town_series_ids("places")[-1], "place:Sailing")
         self.assertEqual(playerseries.town_series_ids("exp"), ["exp"])
@@ -403,6 +406,8 @@ class Recording(AsyncTestCase):
                              {"players": [[T0 - 20, 4.0], [T0, 5.0]]})
             self.assertEqual(await playerseries.query_town("events", "town", T0 - 600, T0, 20),
                              {"events": [[T0, 3.0]]})
+            self.assertEqual(await playerseries.query_town("mult", "town", T0 - 600, T0, 20),
+                             {"mult": [[T0 - 20, 4.0], [T0, 5.0]]}, "one series without a name")
 
         async def broken(*a, **k):
             raise OSError("down")

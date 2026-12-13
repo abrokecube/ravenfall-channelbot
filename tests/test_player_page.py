@@ -29,7 +29,7 @@ from bot.ravenfall import Character
 from bot.sitepush import SitePublisher
 from test_query_players import _row, _v0983_row
 from web.app import Limits, Site, SiteConfig
-from web.players import PlayerHub, payload_age, players_not_found_page, players_page
+from web.players import PlayerHub, _history_parts, payload_age, players_not_found_page, players_page
 from web.push import PushListener, PushStore
 
 # The graphs beyond EXP, DPS, HPS and state, all empty (`playerlist.EXTRA_SERIES_POINTS`).
@@ -1180,6 +1180,22 @@ class HubTest(unittest.TestCase):
         store.disconnected()
         self.assertEqual(hub.payload("town1"), {"status": "ok", "at": None})
         self.assertEqual(hub.state("town1")["state"], "disconnected")
+
+
+class HistoryPartsTest(unittest.TestCase):
+    def test_the_multiplier_goes_with_the_players_graphs(self):
+        town = {"exp": [[1, 5]], "mult": [[1, 100]]}
+        history = {"range": 3600, "rows": {"amy": {}}, "gone": ["bob"], "town_graphs": town,
+                   "town_graphs_delta": {"exp": [None, []], "mult": [1, [[1, 100]]]}}
+        self.assertIs(_history_parts(history, (True, True)), history)
+        players = _history_parts(history, (True, False))
+        self.assertEqual(players["town_graphs"], {"mult": [[1, 100]]},
+                         "the players' graphs mark the multiplier's changes")
+        self.assertEqual(players["town_graphs_delta"], {"mult": [1, [[1, 100]]]})
+        self.assertNotIn("town_graphs", _history_parts({"range": 3600, "rows": {}, "town_graphs": {"exp": []}},
+                                                       (True, False)), "none left")
+        only_town = _history_parts(history, (False, True))
+        self.assertEqual((only_town["rows"], only_town["gone"], only_town["town_graphs"]), ({}, [], town))
 
 
 if __name__ == "__main__":

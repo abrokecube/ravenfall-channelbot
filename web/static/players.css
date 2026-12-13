@@ -792,9 +792,10 @@ body.pl-col-dragging * {
 /* The player's state under each graph (players.js statePaths): a thin strip
    on a line of its own below the graph, in one of four colors (events like gates and breaks; the
    tower; sailing; resting), a faint band behind the events (not the tower),
-   and ticks where the player moved island or changed skill, on the hovered
-   row only. */
+   and ticks where the player moved island or changed skill, and green ones
+   where the global multiplier changed, on the hovered row only. */
 .players-page {
+    --state-mult: light-dark(#2b7a3d, #7fd08f);
     --state-event: light-dark(#8250df, #c4a5ff);
     --state-tower: light-dark(#3d97a5, #2f8794);
     --state-travel: light-dark(#a7822f, #9c7a2c);
@@ -830,9 +831,22 @@ body.pl-col-dragging * {
     visibility: hidden;
 }
 
+.pl-st-tick.pl-st-mult {
+    stroke: var(--state-mult);
+    opacity: 0.8;
+}
+
 .pl-table-wrap:not(.pl-split) tbody tr:hover .pl-st-tick,
 .pl-table tbody tr.pl-hover .pl-st-tick {
     visibility: visible;
+}
+
+/* The global multiplier's changes on the town's EXP graphs (players.js drawTown), always shown. */
+.pl-town-mult {
+    stroke: var(--state-mult);
+    stroke-width: 1;
+    opacity: 0.8;
+    vector-effect: non-scaling-stroke;
 }
 
 .pl-tip-state:empty {

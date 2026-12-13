@@ -335,11 +335,13 @@ class TownGraphsTest(unittest.TestCase):
             "skill:mining": [[t[2], 0]],
             "exp": [[now - 3600, 5], [t[2], 900]],
             "events": [[t[1], 0], [t[2], 3]],
+            "mult": [[t[0], 1.0], [t[1], 100.0], [t[2], 100.0]],
         }, now)
         self.assertNotIn("place:Kyo", got, "a place at 0 throughout is left out")
         self.assertNotIn("skill:mining", got)
         self.assertEqual(got["exp"], [[t[2], 900.0]], "only the last 10 minutes")
         self.assertEqual(got["events"], [[t[1], 0], [t[2], 3]])
+        self.assertEqual(got["mult"], [[t[0], 1], [t[1], 100], [t[2], 100]], "whole, like the events")
         self.assertEqual(got["place:Elsewhere"], [[t[0], 4.0], [t[1], 4.0], [t[2], 3.0]],
                          "the players on no island and not sailing")
         self.assertEqual(playerlist.town_points(None, now), {})

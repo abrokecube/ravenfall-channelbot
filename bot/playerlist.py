@@ -1014,7 +1014,7 @@ def town_points(
 ) -> Dict[str, List[List[float]]]:
     """The town's graphs for the page (`playerseries.query_town`'s series by name)
     over the last `seconds` (`GRAPH_SECONDS`): `players`, `exp` (EXP/hour),
-    `events` (codes, exact), `place:<island>`, `place:Sailing`, `place:Elsewhere`
+    `events` (codes, exact), `mult` (the global multiplier, exact), `place:<island>`, `place:Sailing`, `place:Elsewhere`
     (the players less those on an island or sailing) and `skill:<stat>` (EXP/hour).
 
     Places and skills that stay at 0 are left out, and so are empty series.
@@ -1023,7 +1023,7 @@ def town_points(
     series = series or {}
     out: Dict[str, List[List[float]]] = {}
     for name, points in series.items():
-        if name == "events":
+        if name in ("events", "mult"):
             found = state_points(points, now_ts, seconds, slack)
         else:
             found = graph_points(points, now_ts, 1.0, seconds, slack)
