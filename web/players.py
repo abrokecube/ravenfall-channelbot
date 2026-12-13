@@ -676,7 +676,8 @@ def _head(title: str) -> str:
 def _header_lines(payload: dict[str, Any]) -> str:
     header = payload.get("header") or {}
     lines = []
-    if header.get("multiplier"):
+    if header.get("multiplier") and not isinstance(header.get("mult"), dict):
+        # From a bot without `header.mult`: no bar, so the line stays.
         lines.append(("Global multiplier", header["multiplier"]))
     if header.get("boosts"):
         lines.append(("Boosts", header["boosts"]))
@@ -722,6 +723,25 @@ def _rank_bar(payload: dict[str, Any]) -> str:
     return (f'<div class="pl-rank-text">{_esc(text)}</div>'
             f'<div class="pl-rank-bar" role="img" aria-label="{_esc(text)}">{"".join(segs)}{svg}</div>'
             f'<div class="pl-rank-floors" aria-hidden="true">{"".join(labels)}</div>')
+
+
+def _mult_bar(payload: dict[str, Any]) -> str:
+    """The global multiplier beside the rank bar: a green bar of the time it has
+    left (`header.mult`, see `playerlist.multiplier_summary`), or ""."""
+    mult = (payload.get("header") or {}).get("mult")
+    if not isinstance(mult, dict):
+        return ""
+    fill = max(0.0, min(1.0, float(mult.get("fill") or 0)))
+    text = mult.get("text") or f"Global multiplier {mult.get('multiplier', 1)}x"
+    left = mult.get("left") or ""
+    label = f"{text}, {left}" if left else text
+    svg = (f'<svg class="pl-mult-fill" viewBox="0 0 1000 10" preserveAspectRatio="none" aria-hidden="true">'
+           f'<rect class="pl-mult-progress" x="0" y="0" width="{round(fill * 1000)}" height="10"/>'
+           f'</svg>')
+    return (f'<div class="pl-rank-text">{_esc(text)}</div>'
+            f'<div class="pl-mult-bar{" is-on" if fill > 0 else ""}" role="img" aria-label="{_esc(label)}">'
+            f'{svg}<span class="pl-mult-left">{_esc(left)}</span></div>'
+            f'<div class="pl-rank-floors pl-mult-of" aria-hidden="true"><span>{_esc(mult.get("of") or "")}</span></div>')
 
 
 def _table(payload: dict[str, Any]) -> str:
@@ -803,6 +823,7 @@ def players_page(town: str, payload: dict[str, Any] | None, state: dict[str, Any
     body = _table(payload) if has_rows else ""
     header = _header_lines(payload) if payload else ""
     rank_bar = _rank_bar(payload) if payload else ""
+    mult_bar = _mult_bar(payload) if payload else ""
     count = len((payload or {}).get("rows") or [])
     count_text = f"{count} {'player' if count == 1 else 'players'} total" if has_rows else ""
     data = _json_script({"payload": ws_snapshot(payload, LATEST_PROTOCOL), "age": payload_age(payload),
@@ -824,7 +845,10 @@ def players_page(town: str, payload: dict[str, Any] | None, state: dict[str, Any
         {_town_nav(town, towns)}
         <div class="pl-head" id="pl-head">{header}</div>
         <p class="live-status" id="pl-status" data-state="{_esc(state['state'])}">{_esc(_status_text(state, payload))}</p>
-        <div class="pl-rank" id="pl-rank"{"" if rank_bar else " hidden"}>{rank_bar}</div>
+        <div class="pl-gauges">
+            <div class="pl-mult" id="pl-mult"{"" if mult_bar else " hidden"}>{mult_bar}</div>
+            <div class="pl-rank" id="pl-rank"{"" if rank_bar else " hidden"}>{rank_bar}</div>
+        </div>
         <div class="pl-controls" id="pl-controls" hidden></div>
         <div class="pl-table-wrap" id="pl-wrap">{body}</div>
         <p class="muted" id="pl-empty" hidden>No matching players.</p>

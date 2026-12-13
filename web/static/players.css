@@ -68,16 +68,82 @@
    ranks, each rank as wide as its levels (players.js sets the widths from the
    payload's floors; these are the game's, E 1 to S 600, up to 999). */
 
+/* The rank bar and the multiplier's bar side by side, stacked when narrow. */
+.pl-gauges {
+    display: flex;
+    flex-wrap: wrap;
+    /* Bottoms level: the rank's line above its bar can wrap where this one doesn't. */
+    align-items: flex-end;
+    gap: 0.6rem 1.5rem;
+    margin: 0 0 0.75rem;
+}
+
 .pl-rank {
     --rank-current: light-dark(rgb(31 111 184 / 0.12), rgb(127 180 236 / 0.12));
     --rank-progress: light-dark(rgb(31 111 184 / 0.22), rgb(127 180 236 / 0.22));
     --rank-marker: light-dark(#1f6fb8, #7fb4ec);
-    margin: 0 0 0.75rem;
+    flex: 1 1 30em;
+    min-width: 0;
     max-width: 900px;
 }
 
-.pl-rank[hidden] {
+.pl-rank[hidden],
+.pl-mult[hidden] {
     display: none;
+}
+
+/* The global multiplier (players.js renderMult): green for the share of its
+   duration left. */
+.pl-mult {
+    --mult-progress: light-dark(rgb(43 122 61 / 0.35), rgb(127 208 143 / 0.32));
+    --mult-edge: light-dark(#2b7a3d, #7fd08f);
+    flex: 0 1 18em;
+    min-width: 12em;
+}
+
+.pl-mult-bar {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    height: 1.6em;
+    border: 1px solid var(--line);
+    background: var(--field-bg);
+    color: var(--muted);
+    font-size: 1em;
+}
+
+.pl-mult-bar.is-on {
+    border-color: var(--mult-edge);
+    color: var(--text);
+}
+
+.pl-mult-fill {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+}
+
+.pl-mult-progress {
+    fill: var(--mult-progress);
+}
+
+.pl-mult-left {
+    position: relative;
+    font-size: 0.85em;
+    white-space: nowrap;
+}
+
+.pl-rank-floors.pl-mult-of {
+    display: block;
+    text-align: right;
+}
+
+/* An empty line still takes its height, so the two bars stay level. */
+.pl-mult-of > span::after {
+    content: "\200b";
 }
 
 .pl-rank-text {
@@ -996,6 +1062,20 @@ body.pl-col-dragging * {
 
     .pl-controls input[type="text"] {
         width: 9em;
+    }
+
+    /* The table runs edge to edge, out of the page's side gutters. */
+    .pl-table-wrap {
+        width: auto;
+        max-width: none;
+        margin-left: -16px;
+        margin-right: -16px;
+        border-left: none;
+        border-right: none;
+    }
+
+    .pl-mult {
+        flex-basis: 100%;
     }
 
     /* The columns list as a sheet along the bottom, with finger-sized rows. */

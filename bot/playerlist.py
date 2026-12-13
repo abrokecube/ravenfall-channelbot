@@ -443,6 +443,31 @@ def multiplier_text(multiplier: Mapping[str, Any]) -> str:
     )
 
 
+def multiplier_summary(multiplier: Mapping[str, Any]) -> Dict[str, Any]:
+    """The global multiplier for the page's green bar (`header.mult`): `fill` is
+    the share of its duration left (0 to 1), and the times are text, so the page
+    needn't format them. Old games without `duration` get a full bar while it's
+    on."""
+    mult = int(multiplier.get('multiplier') or 1)
+    active = mult > 1
+    left = max(0, int(multiplier.get('timeleft') or 0)) if active else 0
+    duration = max(0, int(multiplier.get('duration') or 0)) if active else 0
+    if duration:
+        fill = max(0.0, min(1.0, left / duration))
+    else:
+        fill = 1.0 if active else 0.0
+    event = str(multiplier.get('eventname') or '') if active else ''
+    text = f"Global multiplier {mult}x" + (f" · {event}" if event else "")
+    return {
+        "multiplier": mult,
+        "fill": round(fill, 4),
+        "left": format_seconds(left, TimeSize.SMALL_SPACES, max_terms=2, include_zero=False) + " left" if active else "inactive",
+        "of": f"{round(fill * 100)}% of {format_seconds(duration, TimeSize.SMALL_SPACES, max_terms=2, include_zero=False)}"
+              if duration else "",
+        "text": text,
+    }
+
+
 def action_symbol(notes: str) -> str:
     """The first column: x not earning, * should sail, - skill maxed."""
     if "Not earning exp" in notes:
@@ -1263,6 +1288,7 @@ def build_player_payload(
         "at": now.isoformat(),
         "header": {
             "multiplier": multiplier_text(multiplier),
+            "mult": multiplier_summary(multiplier),
             "boosts": str(village.get('boost') or 'none'),
             "event": event_text,
             "tower": tower_summary(tower),

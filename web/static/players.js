@@ -12,6 +12,7 @@
     }
     var headEl = document.getElementById("pl-head");
     var rankEl = document.getElementById("pl-rank");
+    var multEl = document.getElementById("pl-mult");
     var statusEl = document.getElementById("pl-status");
     var controlsEl = document.getElementById("pl-controls");
     var wrapEl = document.getElementById("pl-wrap");
@@ -2680,7 +2681,39 @@
         return "";
     }
 
-    // A line at the pointer's time across every card, and the hovered card's values.
+    // The time line over the player graphs at the town cursor's moment (unix
+    // seconds; null hides it), in each graph column whose range has it. The
+    // players' own cursor wins: while it's on, this draws nothing.
+    function townLinesAt(when) {
+        if (!dom || !dom.lines || cursor) {
+            return;
+        }
+        dom.lineFrac = null;  // So the players' cursor places the lines again.
+        for (var col in dom.lines) {
+            var line = dom.lines[col];
+            var span = dom.spans && dom.spans[col];
+            var data = null;
+            if (when !== null && span && span.width) {
+                for (var name in dom.rows) {
+                    var svg = dom.rows[name].graphs[col];
+                    if (svg && svg.plSpark && svg.plSpark.seconds) {
+                        data = svg.plSpark;
+                        break;
+                    }
+                }
+            }
+            var frac = data ? (when - data.end + data.seconds) / data.seconds : -1;
+            if (frac >= 0 && frac <= 1) {
+                translate(line, span.left + frac * span.width - 0.5, 0);
+                setHidden(line, false);
+            } else {
+                setHidden(line, true);
+            }
+        }
+    }
+
+    // A line at the pointer's time across every card and the player graphs,
+    // and the hovered card's values.
     function showTownCursor() {
         var p = townPointer;
         townCards.forEach(function (rec) {
@@ -2689,6 +2722,7 @@
                 rec.cursor.style.transform = "translateX(" + (p.frac * rec.svg.getBoundingClientRect().width).toFixed(1) + "px)";
             }
         });
+        townLinesAt(p && p.card.data ? p.card.data.end - p.card.data.seconds + p.frac * p.card.data.seconds : null);
         if (!p || !p.card.data) {
             setHidden(townTip, true);
             return;
@@ -2753,8 +2787,10 @@
     var headKey = null;
     function renderHead() {
         var h = (payload && payload.header) || {};
-        var lines = [["Global multiplier", h.multiplier], ["Boosts", h.boosts], ["Current event", h.event],
-            ["Tower", h.tower]].filter(function (pair) { return pair[1]; });
+        // The multiplier is a bar beside the rank (renderMult); the line is
+        // only for a bot that doesn't send `header.mult`.
+        var lines = [["Global multiplier", h.mult ? null : h.multiplier], ["Boosts", h.boosts],
+            ["Current event", h.event], ["Tower", h.tower]].filter(function (pair) { return pair[1]; });
         var key = JSON.stringify(lines);
         if (key === headKey) {
             return;
@@ -2842,6 +2878,44 @@
         rankEl.appendChild(labels);
     }
 
+    // The global multiplier beside the rank bar (`header.mult`, see
+    // web/players.py's _mult_bar): a green bar of the time it has left.
+    var multKey = null;
+    function renderMult() {
+        if (!multEl) {
+            return;
+        }
+        var m = payload && payload.header && payload.header.mult;
+        var key = m ? JSON.stringify(m) : "";
+        if (key === multKey) {
+            return;
+        }
+        multKey = key;
+        multEl.textContent = "";
+        if (!m) {
+            multEl.hidden = true;
+            return;
+        }
+        multEl.hidden = false;
+        var fill = Math.max(0, Math.min(1, Number(m.fill) || 0));
+        var text = m.text || ("Global multiplier " + (m.multiplier || 1) + "x");
+        multEl.appendChild(el("div", "pl-rank-text", text));
+        var bar = el("div", "pl-mult-bar" + (fill > 0 ? " is-on" : ""));
+        bar.setAttribute("role", "img");
+        bar.setAttribute("aria-label", m.left ? text + ", " + m.left : text);
+        var svg = svgEl("svg", "pl-mult-fill", {
+            viewBox: "0 0 1000 10", preserveAspectRatio: "none", "aria-hidden": "true",
+        });
+        svg.appendChild(svgEl("rect", "pl-mult-progress", { x: 0, y: 0, width: Math.round(fill * 1000), height: 10 }));
+        bar.appendChild(svg);
+        bar.appendChild(el("span", "pl-mult-left", m.left || ""));
+        multEl.appendChild(bar);
+        var of = el("div", "pl-rank-floors pl-mult-of");
+        of.setAttribute("aria-hidden", "true");
+        of.appendChild(el("span", null, m.of || ""));
+        multEl.appendChild(of);
+    }
+
     // Whether a live update that moves rows waits (see STRUCT_HOLD_MS). A column
     // drag or the columns panel holds it until they're done.
     function holdStructure() {
@@ -2857,6 +2931,7 @@
     function render(force) {
         renderHead();
         renderRank();
+        renderMult();
         renderTown();
         refreshFilterOptions();
         var cols = shownCols();

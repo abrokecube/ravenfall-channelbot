@@ -157,6 +157,38 @@ class PayloadTest(unittest.TestCase):
         page = players_page("town1", payload, state)
         self.assertIn('<div class="pl-rank" id="pl-rank" hidden></div>', page)
 
+    def test_multiplier_summary(self):
+        off = playerlist.multiplier_summary(MULT)
+        self.assertEqual((off["multiplier"], off["fill"], off["left"], off["of"]), (1, 0.0, "inactive", ""))
+        on = playerlist.multiplier_summary({"multiplier": 50, "timeleft": 900, "duration": 3600, "eventname": "abc"})
+        self.assertEqual(on["fill"], 0.25)
+        self.assertEqual(on["left"], "15m left")
+        self.assertEqual(on["of"], "25% of 1h")
+        self.assertEqual(on["text"], "Global multiplier 50x · abc")
+        # Old games without a duration: a full bar.
+        self.assertEqual(playerlist.multiplier_summary({"multiplier": 2, "timeleft": 60})["fill"], 1.0)
+
+    def test_multiplier_bar_on_the_page(self):
+        state = {"state": "live", "reason": ""}
+        payload = _payload()
+        payload["header"]["mult"] = playerlist.multiplier_summary(
+            {"multiplier": 50, "timeleft": 900, "duration": 3600, "eventname": "abc"})
+        page = players_page("town1", payload, state)
+        bar = page.index('id="pl-mult"')
+        self.assertLess(page.index('id="pl-status"'), bar)
+        self.assertLess(bar, page.index('id="pl-rank"'))  # before the rank bar
+        self.assertLess(bar, page.index('id="pl-controls"'))
+        self.assertIn('<rect class="pl-mult-progress" x="0" y="0" width="250" height="10"/>', page)
+        self.assertIn("15m left", page)
+        self.assertNotIn("Global multiplier:", page)
+        self.assertNotIn(' style="', page[bar:page.index('id="pl-controls"')])
+
+        # A bot without `header.mult` keeps the line.
+        del payload["header"]["mult"]
+        page = players_page("town1", payload, state)
+        self.assertIn('<div class="pl-mult" id="pl-mult" hidden></div>', page)
+        self.assertIn("Global multiplier:", page)
+
     def test_town_links(self):
         state = {"state": "live", "reason": ""}
         payload = _payload()
