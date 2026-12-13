@@ -34,7 +34,10 @@ class Town:
         self.restarting = False
         self.queries: list[tuple[str, dict]] = []
         self.players_gate: asyncio.Event | None = None
-        self.answers: dict[str, dict | None] = {"multiplier": MULT, "village": {"boost": "Mining 20%"}, "tower": None}
+        self.answers: dict[str, dict | None] = {"multiplier": MULT, "village": {"boost": "Mining 20%"}, "tower": None,
+                                                "mangrove": None}
+        # v0.9.8.4a games have the `mangrove` table.
+        self.has_mangrove_table = False
 
     def join(self, name: str) -> None:
         assert self.rows is not None
@@ -55,6 +58,11 @@ class Town:
 
     async def get_tower(self):
         return await self.get_one_row("tower")
+
+    async def get_mangrove(self, **freshness):
+        if not self.has_mangrove_table:
+            return None
+        return await self.get_one_row("mangrove", **freshness)
 
     def tables(self) -> list[str]:
         return [t for t, _ in self.queries]
@@ -191,6 +199,18 @@ class Fetch(FeedCase):
     async def test_queries_the_tower_only_when_the_town_has_none(self):
         await self.feed.fetch(self.town)
         self.assertIn("tower", self.town.tables())
+
+    async def test_banana_island_events_in_the_header(self):
+        payload = await self.feed.fetch(self.town)
+        self.assertNotIn("mangrove", self.town.tables(), "older games have no mangrove table")
+        self.assertEqual(payload["header"]["mangrove"], [])
+        self.town.has_mangrove_table = True
+        self.town.answers["mangrove"] = {"treasure": {"running": True, "finder": "amy", "diggers": 2,
+                                                      "digging": 2, "progress": 0.5}}
+        payload = await self.feed.fetch(self.town)
+        self.assertIn(("mangrove", {"max_age": playerfeed.MANGROVE_MAX_AGE_S}), self.town.queries)
+        self.assertEqual(payload["header"]["mangrove"],
+                         ["TREASURE HUNT – Map found by amy – Diggers: 2 – Dug: 50% – !dig to help"])
 
     async def test_a_missed_multiplier_or_village_keeps_the_last(self):
         await self.feed.fetch(self.town)

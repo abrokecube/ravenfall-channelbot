@@ -1216,7 +1216,8 @@ class RFChannel:
     async def mangrove_event(self) -> str:
         """A pirate raid or treasure hunt on the banana island, which a restart would lose, else "".
 
-        Read when asked (while a restart counts down, and for `!event`), not polled.
+        Read when asked (while a restart counts down, and for `!event`); the
+        routines don't poll it, though `/p/<town>` reads it while someone watches.
         """
         if self.is_restarting():
             return ""

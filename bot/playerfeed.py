@@ -3,7 +3,7 @@ someone watches it.
 
 The site tells the bot which towns its viewers have open (`sitepush.demand`).
 For each, `PlayerFeed` runs the same queries as `!playerlist` (players,
-multiplier, village, tower, and the graphs from Prometheus: EXP, DPS, HPS,
+multiplier, village, tower, mangrove, and the graphs from Prometheus: EXP, DPS, HPS,
 coins, kills, rested time, total level, and each player's state, for the
 graphs' event boundaries, and the town's own: players, EXP, where the players
 are, EXP by skill and its events), builds
@@ -63,6 +63,9 @@ POLL_TIMEOUT_S = 30.0
 MIN_GAP_S = 5.0
 # A `players` answer this old will do (`TownQuery` shares it with other callers).
 PLAYERS_MAX_AGE_S = 7.0
+# A `mangrove` answer (v0.9.8.4a) this old will do for the header's banana island
+# line, so `!event` and the restart checks share it.
+MANGROVE_MAX_AGE_S = 10.0
 # The live graphs' longest wait for Prometheus; after it, the cached graphs go out.
 SERIES_TIMEOUT_S = 8.0
 # Players whose graphs were fetched this recently aren't fetched again in the same poll.
@@ -560,6 +563,10 @@ class PlayerFeed:
             return tower
         return await fetch_tower(channel, characters)
 
+    async def _mangrove(self, channel: RFChannel) -> Mapping[str, Any] | None:
+        """The banana island (v0.9.8.4a): None on older games or when the town doesn't answer."""
+        return await channel.get_mangrove(max_age=MANGROVE_MAX_AGE_S)
+
     async def fetch(self, channel: RFChannel) -> dict[str, Any] | None:
         """The town's payload, or None while it restarts, is shut down or doesn't answer `players`."""
         if channel.is_restarting() or channel in getattr(self.manager.town_shutdown, "held", ()):
@@ -599,11 +606,13 @@ class PlayerFeed:
             return graphs
 
         self._refresh_levels(town, session)
-        graphs, tower = await asyncio.gather(live(), self._tower(channel, characters))
+        graphs, tower, mangrove = await asyncio.gather(
+            live(), self._tower(channel, characters), self._mangrove(channel))
         levels = self._levels.get(town)
         return playerlist.build_player_payload(
             channel.channel_name, characters, graphs["exp"],
             multiplier=multiplier, village=village, event_text=channel.event_text, tower=tower,
+            mangrove=mangrove,
             dps_series=graphs["dps"], hps_series=graphs["hps"], state_series=graphs["state"],
             extra_series=_extra(graphs), levels_gained=levels[1] if levels else None,
             town_series=graphs.get(TOWN),

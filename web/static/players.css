@@ -790,9 +790,9 @@ body.pl-col-dragging * {
 }
 
 /* The player's state under each graph (players.js statePaths): a thin strip
-   on a line of its own below the graph, in one of four colors (events like gates and breaks; the
-   tower; sailing; resting), a faint band behind the events (not the tower),
-   and ticks where the player moved island or changed skill, and green ones
+   on a line of its own below the graph, in one of three colors (events like gates, breaks and
+   pirate raids; sailing; resting), a faint band behind the events, and ticks where the player
+   moved (between islands, the tower and its towns) or changed skill, and green ones
    where the global multiplier changed, on the hovered row only. */
 .players-page {
     --state-mult: light-dark(#2b7a3d, #7fd08f);
@@ -804,10 +804,6 @@ body.pl-col-dragging * {
 
 .pl-st-event {
     fill: var(--state-event);
-}
-
-.pl-st-tower {
-    fill: var(--state-tower);
 }
 
 .pl-st-travel {
@@ -1093,9 +1089,10 @@ body.pl-col-dragging * {
 .pl-tl-step-3 { --tl-mix: 35%; }
 .pl-tl-step-4 { --tl-mix: 45%; --tl-to: var(--text); }
 
-/* Some towns are in the tower all day: dimmed, so the events stand out. */
-.pl-te-tower { fill: var(--state-tower); opacity: 0.4; }
 .pl-te-ravebridge { fill: var(--town-4); }
+.pl-te-pirates { fill: var(--town-5); }
+/* A tower boss countdown or fight (not players on the floors, which some towns have all day). */
+.pl-te-towerboss { fill: var(--state-tower); }
 .pl-te-raid { fill: var(--town-8); }
 .pl-te-break { fill: color-mix(in oklab, var(--town-8) 50%, var(--field-bg)); }
 .pl-te-dungeon { fill: var(--state-event); }

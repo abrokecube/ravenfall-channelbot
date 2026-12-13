@@ -306,7 +306,19 @@ TOWN_SKILLS_STATS = ("attack", "defense", "strength", "health", "magic", "ranged
                      "alchemy", "taming")
 # The town's event codes, from least to most worth seeing (the highest in a step
 # wins). `web/static/players.js` has the same list (TOWN_EVENTS): change both.
-TOWN_EVENTS = ("", "tower", "ravebridge", "raid", "break", "dungeon", "gate")
+# "towerboss" is a tower boss countdown or fight, not players on the floors,
+# which some towns have all day; "pirates" a pirate raid on the banana island (v0.9.8.4a).
+TOWN_EVENTS = ("", "ravebridge", "pirates", "towerboss", "raid", "break", "dungeon", "gate")
+# Each event flag's series, from the town's metrics (`town_query`).
+TOWN_EVENT_FLAGS = {
+    "ravebridge": "rf_ravebridge_active",
+    "pirates": "rf_mangrove_pirates_running",
+    "towerboss": 'rf_tower_info{phase=~"Countdown|Fight"}',
+    "raid": "rf_raid_started",
+    "break": "rf_raid_is_break",
+    "dungeon": "rf_dungeon_started",
+    "gate": "rf_dungeon_is_gate",
+}
 
 
 def town_series_ids(kind: str) -> List[str]:
@@ -319,6 +331,9 @@ def town_series_ids(kind: str) -> List[str]:
 
 
 def _town(metric: str, session: str) -> str:
+    """`metric` (which may have matchers of its own, `name{a="b"}`) for the town's session."""
+    if metric.endswith("}"):
+        return '%s,session="%s"}' % (metric[:-1], session)
     return '%s{session="%s"}' % (metric, session)
 
 
@@ -351,18 +366,10 @@ def town_query(kind: str, session: str, step_s: int) -> str:
                 % (over("rf_island_players_total"), over("rf_ferry_players_total"), SAILING))
     if kind == TOWN_EVENTS_KIND:
         # Each flag's highest in the step, so a short raid isn't lost; `town_events` makes the codes.
-        flags = {
-            "tower": "rf_tower_players_on_floors_total",
-            "ravebridge": "rf_ravebridge_active",
-            "raid": "rf_raid_started",
-            "break": "rf_raid_is_break",
-            "dungeon": "rf_dungeon_started",
-            "gate": "rf_dungeon_is_gate",
-        }
         w = max(20, step_s)
         return " or ".join(
             'label_replace(max(max_over_time(%s[%ds])), "name", "%s", "", "")' % (_town(m, session), w, flag)
-            for flag, m in flags.items())
+            for flag, m in TOWN_EVENT_FLAGS.items())
     raise ValueError(f"no such town graph: {kind}")
 
 
@@ -377,15 +384,12 @@ def town_events(flags: Dict[str, Series]) -> Series:
     out: Series = []
     for t in sorted(values):
         on = {f for f, v in values[t].items() if v > 0}
-        code = 0
-        if "tower" in on:
-            code = 1
-        if "ravebridge" in on:
-            code = 2
-        if "raid" in on:
-            code = 4 if "break" in on else 3
-        if "dungeon" in on:
-            code = 6 if "gate" in on else 5
+        # A break is a raid and a gate a dungeon: their flags alone mean nothing.
+        if "raid" not in on:
+            on.discard("break")
+        if "dungeon" not in on:
+            on.discard("gate")
+        code = max((TOWN_EVENTS.index(f) for f in on if f in TOWN_EVENTS), default=0)
         out.append([t, float(code)])
     return out
 

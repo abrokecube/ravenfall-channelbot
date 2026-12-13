@@ -1165,7 +1165,7 @@
     // bot's recording rule (docs/prometheus/player-state-rules.yml; change them
     // together). Each point covers the step before it.
     var STATE_ACTIVITIES = ["", "Resting", "Sailing", "Arena", "Tower town", "Tower", "Ravebridge",
-        "Break", "Gate"];
+        "Break", "Gate", "Pirates"];
     var STATE_ISLANDS = ["", "Home", "Away", "Ironhill", "Kyo", "Heim", "Atria", "Eldara", "Mangrove",
         "Ravebridge", "War", "Tower"];
     var STATE_SKILLS = ["", "Attack", "Defense", "Strength", "Health", "Woodcutting", "Fishing", "Mining",
@@ -1173,13 +1173,13 @@
         "Alchemy", "Taming", "Melee", "All"];
     // The strip, under the graph, has few colors: each activity's group, ordered by how much it's
     // worth seeing (a narrow stretch folds into a neighbor of a group as high).
-    // 0 is plain work on an island, which has no color: its island and
-    // training changes are ticks, shown on the hovered row only. Events
-    // (arena, ravebridge, break, gate) also get a faint band behind the graph;
-    // the tower (and its town) has a color of its own and no band.
-    var STATE_GROUP_NAMES = ["", "idle", "travel", "tower", "event"];
-    var STATE_GROUP_OF = [0, 1, 2, 4, 3, 3, 4, 4, 4];
-    var STATE_BAND_GROUP = 4;
+    // 0 is plain work on an island or in the tower (and its towns), which has
+    // no color: moving between islands, the tower and its towns, and changing
+    // skill, are ticks, shown on the hovered row only. Events (arena,
+    // ravebridge, break, gate, pirates) also get a faint band behind the graph.
+    var STATE_GROUP_NAMES = ["", "idle", "travel", "event"];
+    var STATE_GROUP_OF = [0, 1, 2, 3, 0, 0, 3, 3, 3, 3];
+    var STATE_BAND_GROUP = 3;
     // Stretches and ticks closer than this many pixels are merged.
     var STATE_MIN_PX = 2;
     // A graph's width in pixels (measureSpans), for STATE_MIN_PX.
@@ -1197,9 +1197,10 @@
         return STATE_ISLANDS[(code >> 5) & 31] || "";
     }
 
-    // A tick between two states: plain work on both sides, on another island or skill.
+    // A tick between two states: plain work on both sides, somewhere else (an
+    // island, the tower, a tower town) or on another skill.
     function stateTick(a, b) {
-        return stateActivity(a) === 0 && stateActivity(b) === 0 && a !== b;
+        return stateGroup(a) === 0 && stateGroup(b) === 0 && a !== b;
     }
 
     // The global multiplier's changes, from the town's `mult` graph (the
@@ -1406,7 +1407,7 @@
             parts.push(island);
         }
         var skill = STATE_SKILLS[code & 31] || "";
-        if (skill && activity === 0) {
+        if (skill && stateGroup(code) === 0) {
             parts.push(skill);
         }
         return parts.join(" · ");
@@ -2395,8 +2396,8 @@
     // with the town's events (`events`, codes from the bot's
     // playerseries.TOWN_EVENTS: keep them the same) on a strip below. The EXP
     // graphs (`mult`) have a line at each change of the global multiplier.
-    var TOWN_EVENTS = ["", "Tower", "Ravebridge", "Raid", "Break", "Dungeon", "Gate"];
-    var TOWN_EVENT_CLASSES = ["", "tower", "ravebridge", "raid", "break", "dungeon", "gate"];
+    var TOWN_EVENTS = ["", "Ravebridge", "Pirates", "Tower boss", "Raid", "Break", "Dungeon", "Gate"];
+    var TOWN_EVENT_CLASSES = ["", "ravebridge", "pirates", "towerboss", "raid", "break", "dungeon", "gate"];
     var TOWN_ISLANDS = ["Home", "Away", "Ironhill", "Kyo", "Heim", "Atria", "Eldara", "Mangrove",
         "Ravebridge", "War", "Tower", "Sailing", "Elsewhere"];
     // The skills by family: each family is one hue (players.css .pl-tl-*), its
@@ -2940,7 +2941,12 @@
         // The multiplier is a bar beside the rank (renderMult); the line is
         // only for a bot that doesn't send `header.mult`.
         var lines = [["Global multiplier", h.mult ? null : h.multiplier], ["Boosts", h.boosts],
-            ["Current event", h.event], ["Tower", h.tower]].filter(function (pair) { return pair[1]; });
+            ["Current event", h.event], ["Tower", h.tower]];
+        // A pirate raid or treasure hunt on the banana island (v0.9.8.4a), a line each.
+        (Array.isArray(h.mangrove) ? h.mangrove : []).forEach(function (text) {
+            lines.push(["Banana island", text]);
+        });
+        lines = lines.filter(function (pair) { return pair[1]; });
         var key = JSON.stringify(lines);
         if (key === headKey) {
             return;

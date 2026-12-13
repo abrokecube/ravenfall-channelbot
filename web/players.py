@@ -695,6 +695,11 @@ def _header_lines(payload: dict[str, Any]) -> str:
         lines.append(("Current event", header["event"]))
     if header.get("tower"):
         lines.append(("Tower", header["tower"]))
+    # A pirate raid or treasure hunt on the banana island (v0.9.8.4a), a line each.
+    mangrove = header.get("mangrove")
+    for text in mangrove if isinstance(mangrove, list) else []:
+        if text and isinstance(text, str):
+            lines.append(("Banana island", text))
     return "".join(f'<div><span class="muted">{_esc(k)}:</span> {_esc(v)}</div>' for k, v in lines)
 
 

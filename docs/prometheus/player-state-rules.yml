@@ -18,7 +18,10 @@
 # as 0 (none).
 #
 #   activity: 0 on an island, 1 resting, 2 sailing, 3 arena or duel,
-#             4 tower town, 5 tower, 6 ravebridge, 7 raid (break), 8 dungeon (gate)
+#             4 tower town, 5 tower, 6 ravebridge, 7 raid (break), 8 dungeon (gate),
+#             9 pirates (on Mangrove while the town's pirate raid runs, v0.9.8.4a;
+#             added last so the codes recorded before it keep their meaning, though
+#             it outweighs a gate in a step that has both)
 #   island:   0 none (sailing), 1 Home, 2 Away, 3 Ironhill, 4 Kyo, 5 Heim,
 #             6 Atria, 7 Eldara, 8 Mangrove, 9 Ravebridge, 10 War, 11 Tower
 #   training: 0 none, else ravenpy Skills value + 1 (Attack 1 ... Taming 18),
@@ -44,6 +47,11 @@ groups:
               or max by (session, id) (rf_player_info{session=~"[a-zA-Z]+", in_duel="true"}) * 3072
               or max by (session, id) (rf_player_info{session=~"[a-zA-Z]+", sailing="true"}) * 2048
               or max by (session, id) (rf_player_info{session=~"[a-zA-Z]+", resting="true"}) * 1024
+              or (
+                   max by (session, id) (rf_player_info{session=~"[a-zA-Z]+", island="Mangrove"})
+                   * on (session) group_left ()
+                   (max by (session) (rf_mangrove_pirates_running{session=~"[a-zA-Z]+"}) == 1)
+                 ) * 9216
               or max by (session, id) (rf_player_info{session=~"[a-zA-Z]+"}) * 0
             )
             + on (session, id)

@@ -138,7 +138,18 @@ class Character:
         self.tower_floor: int = int(_num(data.get('towerfloor')))
         # v0.9.8.4a; older games have no part (0) or town name ("").
         self.tower_part: int = int(_num(data.get('towerpart')))
+        # The part's number counted through the whole tower (0 off the floors).
+        self.tower_step: int = int(_num(data.get('towerstep')))
         self.tower_town: str = data.get('towertown') or ''
+        # The band of floors the tower town opens (0 outside a tower town).
+        self.tower_town_band: int = int(_num(data.get('towertownfloor')))
+        # v0.9.8.4a auto joins: raids and dungeons left to join (-1 always, 0 off),
+        # and whether the tower and auto rest are on. Missing columns read as off.
+        autojoin = data.get('autojoin') if isinstance(data.get('autojoin'), dict) else {}
+        self.auto_raid: int = int(_num(autojoin.get('raid')))
+        self.auto_dungeon: int = int(_num(autojoin.get('dungeon')))
+        self.auto_tower: bool = autojoin.get('tower') is True
+        self.auto_rest: bool = autojoin.get('rest') is True
         self.in_ravebridge: bool = bool(data.get('inravebridge'))
         self.title: str = data.get('title') or ''
         self.clan: str = data.get('clan') or ''

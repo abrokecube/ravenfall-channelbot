@@ -369,16 +369,30 @@ class Recording(AsyncTestCase):
 
     def test_town_events(self):
         flags = {
-            "tower": [[0, 1], [20, 1], [40, 1], [60, 1], [80, 0]],
+            "towerboss": [[0, 1], [20, 1], [40, 1], [60, 1], [80, 0]],
             "raid": [[0, 0], [20, 1], [40, 1], [60, 0], [80, 0]],
             "break": [[0, 0], [20, 0], [40, 1], [60, 0], [80, 1]],
             "dungeon": [[0, 0], [20, 0], [40, 0], [60, 1], [80, 0]],
             "gate": [[60, 1]],
         }
+        code = playerseries.TOWN_EVENTS.index
         self.assertEqual(playerseries.town_events(flags),
-                         [[0, 1.0], [20, 3.0], [40, 4.0], [60, 6.0], [80, 0.0]],
-                         "the tower, a raid, its break, a gate; a break without a raid is nothing")
-        self.assertEqual(playerseries.TOWN_EVENTS[6], "gate")
+                         [[0, code("towerboss")], [20, code("raid")], [40, code("break")], [60, code("gate")],
+                          [80, 0.0]],
+                         "a tower boss, a raid, its break, a gate; a break without a raid is nothing")
+
+    def test_town_event_order(self):
+        self.assertEqual(playerseries.TOWN_EVENTS,
+                         ("", "ravebridge", "pirates", "towerboss", "raid", "break", "dungeon", "gate"))
+        flags = {"ravebridge": [[0, 1], [20, 1]], "pirates": [[0, 1], [20, 1]], "towerboss": [[20, 1]]}
+        self.assertEqual(playerseries.town_events(flags), [[0, 2.0], [20, 3.0]],
+                         "pirates over Ravebridge, a tower boss over both")
+
+    def test_town_event_query(self):
+        query = playerseries.town_query("events", "town1", 20)
+        self.assertIn('rf_tower_info{phase=~"Countdown|Fight",session="town1"}[20s]', query)
+        self.assertIn('rf_mangrove_pirates_running{session="town1"}', query)
+        self.assertNotIn("rf_tower_players_on_floors_total", query, "players on the floors is no event")
 
     async def test_query_town(self):
         answers = {
@@ -405,7 +419,7 @@ class Recording(AsyncTestCase):
             self.assertEqual(await playerseries.query_town("players", "town", T0 - 600, T0, 20),
                              {"players": [[T0 - 20, 4.0], [T0, 5.0]]})
             self.assertEqual(await playerseries.query_town("events", "town", T0 - 600, T0, 20),
-                             {"events": [[T0, 3.0]]})
+                             {"events": [[T0, float(playerseries.TOWN_EVENTS.index("raid"))]]})
             self.assertEqual(await playerseries.query_town("mult", "town", T0 - 600, T0, 20),
                              {"mult": [[T0 - 20, 4.0], [T0, 5.0]]}, "one series without a name")
 

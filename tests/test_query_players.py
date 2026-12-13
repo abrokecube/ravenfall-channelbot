@@ -101,6 +101,21 @@ class QueryPlayerV0983Test(unittest.TestCase):
         self.assertFalse(char.has_tower_columns)
         self.assertEqual((char.tower_floor, char.clan, char.pet_species, char.dps), (0, "", "", 0.0))
 
+    def test_v0984_tower_and_auto_join_columns(self):
+        char = Character(_v0983_row(
+            island="", away="Tower", intower=True, towerfloor=2, towerpart=4, towerstep=9,
+            autojoin={"dungeon": 3, "raid": -1, "tower": True, "rest": False},
+        ))
+        self.assertEqual((char.tower_floor, char.tower_part, char.tower_step), (2, 4, 9))
+        self.assertEqual((char.auto_raid, char.auto_dungeon, char.auto_tower, char.auto_rest), (-1, 3, True, False))
+        town = Character(_v0983_row(island="", away="Tower", intower=True, intowertown=True,
+                                    towertown="Mossgate", towertownfloor=2))
+        self.assertEqual((town.tower_town, town.tower_town_band), ("Mossgate", 2))
+
+    def test_rows_without_auto_join_columns_read_as_off(self):
+        char = Character(_v0983_row())
+        self.assertEqual((char.auto_raid, char.auto_dungeon, char.auto_tower, char.auto_rest), (0, 0, False, False))
+
     def test_tower_column_wins_over_the_guess(self):
         # Off every island but the game says not in the tower: a dungeon.
         char = Character(_v0983_row(island="", away="Dungeon", indungeon=False))

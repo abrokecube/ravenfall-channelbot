@@ -87,7 +87,7 @@ class PayloadTest(unittest.TestCase):
         self.assertEqual(zed["cells"]["kills"], "3")
         self.assertEqual(zed["filters"], {"island": "Kyo", "training": "Mining", "status": "none", "clan": "Ravens"})
         bob = payload["rows"][1]
-        self.assertEqual(bob["filters"]["status"], "tower")
+        self.assertEqual(bob["filters"]["status"], "none", "the tower is in ISLAND, not STATUS")
         self.assertEqual(bob["groups"]["island"], "Tower floor 2")
         self.assertEqual(bob["action"], "x")
         self.assertIn("Not earning exp", bob["notes"])
@@ -156,6 +156,44 @@ class PayloadTest(unittest.TestCase):
         payload["header"]["rank"] = None
         page = players_page("town1", payload, state)
         self.assertIn('<div class="pl-rank" id="pl-rank" hidden></div>', page)
+
+    def test_auto_join_columns(self):
+        rows = _rows()
+        rows[0]["autojoin"] = {"raid": -1, "dungeon": 0, "tower": True, "rest": False}
+        rows[1]["autojoin"] = {"raid": 3, "dungeon": 5, "tower": False, "rest": True}
+        payload = _payload(rows)
+        cols = {c["id"]: c for c in payload["columns"]}
+        self.assertEqual([cols[c]["label"] for c in ("autoraid", "autodungeon", "autotower", "autorest")],
+                         ["A.RAID", "A.DUNG", "A.TWR", "A.REST"])
+        order = [c["id"] for c in payload["columns"]]
+        self.assertEqual(order[order.index("rest") + 1:order.index("rest") + 5],
+                         ["autoraid", "autodungeon", "autotower", "autorest"])
+        by_name = {r["name"]: r for r in payload["rows"]}
+        zed, amy, bob = by_name["zed"], by_name["amy"], by_name["bob"]
+        self.assertEqual([zed["cells"][c] for c in ("autoraid", "autodungeon", "autotower", "autorest")],
+                         ["∞", "", "on", ""])
+        self.assertEqual([amy["cells"][c] for c in ("autoraid", "autodungeon", "autotower", "autorest")],
+                         ["3", "5", "", "on"])
+        self.assertEqual([bob["cells"][c] for c in ("autoraid", "autodungeon", "autotower", "autorest")],
+                         ["", "", "", ""], "no auto join columns: off")
+        by = lambda col: [r["name"] for r in sorted(payload["rows"], key=lambda r: r["keys"][col])]
+        self.assertEqual(by("autoraid")[:2], ["zed", "amy"], "always, then the most joins left")
+        self.assertEqual(by("autodungeon")[0], "amy")
+        self.assertEqual(by("autotower")[0], "zed")
+        self.assertEqual(by("autorest")[0], "amy")
+
+    def test_banana_island_lines(self):
+        mangrove = {"pirates": {"running": True, "phase": "Fight", "wave": 2, "waves": 5, "left": 7},
+                    "treasure": {"running": True, "diggers": 1, "digging": 1, "progress": 0.25}}
+        payload = _payload(mangrove=mangrove)
+        lines = payload["header"]["mangrove"]
+        self.assertEqual(len(lines), 2)
+        self.assertTrue(lines[0].startswith("PIRATES: wave 2/5"))
+        page = players_page("town1", payload, {"state": "live", "reason": ""})
+        for text in lines:
+            self.assertIn(f'<span class="muted">Banana island:</span> {html.escape(text)}', page)
+        self.assertEqual(_payload()["header"]["mangrove"], [])
+        self.assertNotIn("Banana island", players_page("town1", _payload(), {"state": "live", "reason": ""}))
 
     def test_multiplier_summary(self):
         off = playerlist.multiplier_summary(MULT)
@@ -300,7 +338,8 @@ class PayloadTest(unittest.TestCase):
         )
         cols = {c["id"]: c for c in payload["columns"]}
         for col in ("coinrate", "killrate", "coingraph", "killgraph", "restgraph", "levelgraph", "ttl", "lvlpct", "levels",
-                    "idle", "bighit", "healed", "bigheal", "hp", "target", "floor", "petlv", "pets"):
+                    "idle", "bighit", "healed", "bigheal", "hp", "target", "petlv", "pets",
+                    "autoraid", "autodungeon", "autotower", "autorest"):
             self.assertIn(col, cols)
             self.assertFalse(cols[col]["default"], col)
             self.assertNotEqual(cols[col]["title"], cols[col]["label"], f"{col} has a full name")
@@ -318,7 +357,9 @@ class PayloadTest(unittest.TestCase):
         self.assertEqual(dan["cells"]["bigheal"], "300")
         self.assertEqual(amy["cells"]["pets"], "4")
         self.assertEqual(amy["cells"]["petlv"], "3")
-        self.assertEqual(bob["cells"]["floor"], "2")
+        self.assertNotIn("floor", cols, "tower floors are in ISLAND")
+        self.assertEqual(bob["cells"]["island"], "Tower 2")
+        self.assertEqual(bob["cells"]["status"], "")
         self.assertEqual(amy["cells"]["ttl"], "", "not training")
         self.assertEqual(dan["cells"]["ttl"], "", "no EXP rate")
         self.assertEqual(amy["cells"]["target"], "")
@@ -339,7 +380,7 @@ class PayloadTest(unittest.TestCase):
         self.assertEqual(by("levels")[0], "zed")
         self.assertEqual(by("killgraph")[0], "dan")
         self.assertEqual(by("killrate"), by("killgraph"))
-        self.assertEqual(by("floor")[0], "bob")
+        self.assertEqual(by("island")[-1], "bob", "the tower after the islands")
         self.assertEqual(by("restgraph"), by("rest"))
 
         h = playerlist.build_history_payload(

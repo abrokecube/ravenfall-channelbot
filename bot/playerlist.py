@@ -64,18 +64,6 @@ GRAPH_WIDTH = 26
 
 # --- [ one player ] ---------------------------------------------------------
 
-def tower_place(c: Character) -> str:
-    """Where in the tower: `tower town`, `tower 2-4`, `tower F2`, or `tower` on games
-    that don't say."""
-    if c.in_tower_town:
-        return "tower town"
-    if c.tower_floor and c.tower_part:
-        return f"tower {c.tower_floor}-{c.tower_part}"
-    if c.tower_floor:
-        return f"tower F{c.tower_floor}"
-    return "tower"
-
-
 def status_text(c: Character) -> str:
     # Later checks win, as in !character.
     where = ""
@@ -89,8 +77,7 @@ def status_text(c: Character) -> str:
         where = "Ravebridge"
     if c.in_dungeon:
         where = "dungeon"
-    if c.in_tower:
-        where = tower_place(c)
+    # The tower is a place, shown in the ISLAND column (island_text).
     if c.in_onsen:
         where = "resting"
     return where
@@ -98,14 +85,30 @@ def status_text(c: Character) -> str:
 
 def status_rank(c: Character) -> int:
     # The precedence of status_text, most important first.
-    flags = (c.in_onsen, c.in_tower, c.in_dungeon, c.in_ravebridge, c.in_duel, c.in_arena, c.in_raid)
+    flags = (c.in_onsen, c.in_dungeon, c.in_ravebridge, c.in_duel, c.in_arena, c.in_raid)
     for rank, flag in enumerate(flags):
         if flag:
             return rank
     return len(flags)
 
 
+def tower_text(c: Character) -> str:
+    """Where in the tower: `Tower 2-4` (floor 2, part 4), the tower town's name, or ""."""
+    if c.in_tower_town:
+        return c.tower_town or "Tower town"
+    if not c.in_tower:
+        return ""
+    if c.tower_floor and c.tower_part:
+        return f"Tower {c.tower_floor}-{c.tower_part}"
+    if c.tower_floor:
+        return f"Tower {c.tower_floor}"
+    return "Tower"
+
+
 def island_text(c: Character) -> str:
+    """The island, `Sailing`, or where in the tower (`tower_text`)."""
+    if tower := tower_text(c):
+        return tower
     if c.island == Islands.Sea:
         return "Sea"
     if c.island:
@@ -255,9 +258,12 @@ def sort_keys(exp_series: Mapping[str, ExpSeries]) -> Dict[str, Callable[[Charac
             return (0, c.island.value, 0)
         if c.is_sailing:
             return (1, 0, 0)
+        # The tower's floors by step through the tower, then its towns by band.
+        if c.in_tower_town:
+            return (3, c.tower_town_band, 0)
         if c.in_tower:
-            return (2, 0 if c.in_tower_town else 1, c.tower_floor)
-        return (3, 0, 0)
+            return (2, c.tower_step, c.tower_floor)
+        return (4, 0, 0)
 
     return {
         'name': lambda c: name(c),
@@ -267,7 +273,7 @@ def sort_keys(exp_series: Mapping[str, ExpSeries]) -> Dict[str, Callable[[Charac
         'resttime': lambda c: (-c.rested_time.total_seconds(), name(c)),
         'island': lambda c: (island_key(c), name(c)),
         'training': lambda c: (training_key(c), name(c)),
-        'status': lambda c: (status_rank(c), c.tower_floor, name(c)),
+        'status': lambda c: (status_rank(c), name(c)),
         'dps': lambda c: (-combat_rate(c), name(c)),
         'damage': lambda c: (-c.total_damage, name(c)),
         'kills': lambda c: (-c.kills, name(c)),
@@ -730,13 +736,22 @@ def levels_gained_text(gained: Mapping[str, int] | None) -> str:
     return ", ".join(f"+{n} {stat.capitalize()}" for stat, n in ordered)
 
 
+def auto_count_text(count: int) -> str:
+    """An `AutoJoin.Raid` or `AutoJoin.Dungeon` count (v0.9.8.4a): `∞` for always (-1),
+    the joins left, or "" when off."""
+    if count < 0:
+        return "∞"
+    return f"{count:,}" if count else ""
+
+
+def auto_count_key(count: int) -> int:
+    """An auto join count's sort key: always first, then the most joins left, off last."""
+    return -(1 << 31) if count < 0 else -count
+
+
 def target_text(c: Character) -> str:
     item = c.target_item.item if c.target_item is not None else None
     return getattr(item, "name", "") or ""
-
-
-def floor_text(c: Character) -> str:
-    return f"{c.tower_floor:,}" if c.in_tower and c.tower_floor else ""
 
 
 # The page's columns after USER NAME: the paste's, then the ones only the page has.
@@ -752,9 +767,12 @@ _PAGE_ONLY_COLUMNS: Dict[str, tuple[str, bool, Callable[[Character], str]]] = {
     'bigheal': ("BIG HEAL", True, lambda c: _count(c.biggest_heal)),
     'hp': ("HP", True, lambda c: _count(c.hp)),
     'target': ("TARGET", False, target_text),
-    'floor': ("FLOOR", True, floor_text),
     'petlv': ("PET LV", True, lambda c: _count(c.pet_level)),
     'pets': ("PETS", True, lambda c: _count(c.pet_count)),
+    'autoraid': ("A.RAID", True, lambda c: auto_count_text(c.auto_raid)),
+    'autodungeon': ("A.DUNG", True, lambda c: auto_count_text(c.auto_dungeon)),
+    'autotower': ("A.TWR", False, lambda c: "on" if c.auto_tower else ""),
+    'autorest': ("A.REST", False, lambda c: "on" if c.auto_rest else ""),
 }
 
 # The page's graphs beyond EXP, DPS and HPS: column id -> (series kind, header).
@@ -890,7 +908,8 @@ COLUMN_SORTS: Dict[str, str] = {
 # The page's columns in order (the paste's order, with HPS after DPS and the
 # DPS and HPS graphs after the EXP one).
 PAGE_COLUMN_ORDER = [
-    'name', 'level', 'status', 'island', 'floor', 'rest', 'restgraph', 'coins', 'coinrate', 'coingraph',
+    'name', 'level', 'status', 'island', 'rest', 'autoraid', 'autodungeon', 'autotower', 'autorest',
+    'restgraph', 'coins', 'coinrate', 'coingraph',
     'dps', 'hps', 'hp', 'clan', 'pet', 'petlv', 'pets', 'title',
     'exprate', 'graph', 'dpsgraph', 'hpsgraph', 'killgraph', 'levelgraph',
     'training', 'lvlpct', 'ttl', 'levels', 'target',
@@ -900,8 +919,8 @@ PAGE_COLUMN_ORDER = [
 COLUMN_TITLES: Dict[str, str] = {
     'name': "User name",
     'level': "Combat level",
-    'status': "Status (raid, dungeon, arena, duel, tower...)",
-    'island': "Island",
+    'status': "Status (raid, dungeon, arena, duel, resting...)",
+    'island': "Island, or where in the tower (floor-part, or the tower town)",
     'rest': "Rested time left",
     'coins': "Coins",
     'dps': "Damage per second",
@@ -927,7 +946,6 @@ COLUMN_TITLES: Dict[str, str] = {
     'ttl': "Estimated time to next level (based on 10-min EXP rate)",
     'levels': "Levels gained in the last 24 hours",
     'target': "Item the player is gathering or crafting",
-    'floor': "Tower floor",
     'hp': "Current health",
     'petlv': "Pet level",
     'pets': "Pets owned",
@@ -935,6 +953,10 @@ COLUMN_TITLES: Dict[str, str] = {
     'healed': "Total healing this session",
     'bigheal': "Biggest heal this session",
     'idle': "Time since last command",
+    'autoraid': "Raids left to auto join (∞: always)",
+    'autodungeon': "Dungeons left to auto join (∞: always)",
+    'autotower': "Auto joins the tower",
+    'autorest': "Auto rest is on",
 }
 # The points of a graph the page draws: [seconds before the payload's time, value].
 GRAPH_SECONDS = 10 * 60
@@ -946,9 +968,8 @@ SORT_TO_COLUMN: Dict[str, str] = {
 
 
 def status_group(c: Character) -> str:
-    """`status_text` without the tower's floor, for the page's status filter."""
-    text = status_text(c)
-    return "tower" if text.startswith("tower") else (text or "none")
+    """`status_text`, or `none`, for the page's status filter."""
+    return status_text(c) or "none"
 
 
 def _json_key(value: Any) -> Any:
@@ -1116,6 +1137,7 @@ def build_player_payload(
     village: Mapping[str, Any],
     event_text: str,
     tower: Mapping[str, Any] | None = None,
+    mangrove: Mapping[str, Any] | None = None,
     dps_series: Mapping[str, ExpSeries] | None = None,
     hps_series: Mapping[str, ExpSeries] | None = None,
     now: datetime | None = None,
@@ -1128,6 +1150,9 @@ def build_player_payload(
 
     `header.rank` is the town's average combat level and the gate and break
     rank it opens (`gate_rank_summary`), for the page's rank bar.
+    `header.mangrove` has a line for each banana island event going on, a pirate
+    raid or a treasure hunt (`eventinfo.mangrove_texts`, from the v0.9.8.4a
+    `mangrove` row), the same text as `!event`.
 
     `town` has the town's own graphs over the last 10 minutes (`town_points`,
     from `town_series`, `playerseries.query_town`'s series by name).
@@ -1250,9 +1275,12 @@ def build_player_payload(
             "bigheal": [-c.biggest_heal, lower],
             "hp": [-c.hp, lower],
             "target": [not target_text(c), target_text(c).lower(), lower],
-            "floor": [not floor_text(c), -c.tower_floor, lower],
             "petlv": [-c.pet_level, lower],
             "pets": [-c.pet_count, lower],
+            "autoraid": [auto_count_key(c.auto_raid), lower],
+            "autodungeon": [auto_count_key(c.auto_dungeon), lower],
+            "autotower": [not c.auto_tower, lower],
+            "autorest": [not c.auto_rest, lower],
         })
         groups = {name: group_of(c) for name, (group_of, _) in GROUPINGS.items()}
         rows.append({
@@ -1296,6 +1324,7 @@ def build_player_payload(
             "event": event_text,
             "tower": tower_summary(tower),
             "rank": gate_rank_summary(players, tower),
+            "mangrove": eventinfo.mangrove_texts(mangrove),
         },
         "count": len(rows),
         "town_graphs": town_points(town_series, now_ts),

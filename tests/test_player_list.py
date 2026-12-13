@@ -60,19 +60,33 @@ class MarkdownTest(unittest.TestCase):
 
 
 class TowerPlaceTest(unittest.TestCase):
-    def test_formats(self):
+    def test_island_says_where_in_the_tower(self):
         cases = [
-            (dict(intower=True, intowertown=True), "tower town"),
-            (dict(intower=True, towerfloor=2), "tower F2"),
-            (dict(intower=True, towerfloor=2, towerpart=4), "tower 2-4"),
+            (dict(intower=True, intowertown=True, towertown="Mossgate"), "Mossgate"),
+            (dict(intower=True, intowertown=True), "Tower town"),
+            (dict(intower=True, towerfloor=2), "Tower 2"),
+            (dict(intower=True, towerfloor=2, towerpart=4), "Tower 2-4"),
         ]
         for over, expected in cases:
             with self.subTest(expected):
                 char = Character(_v0983_row(island="", away="Tower", **over))
-                self.assertEqual(playerlist.status_text(char), expected)
+                self.assertEqual(playerlist.island_text(char), expected)
+                self.assertEqual(playerlist.status_text(char), "", "the tower is a place, not a status")
 
-    def test_old_game_guess(self):
-        self.assertEqual(playerlist.status_text(Character(_row(island=""))), "tower")
+    def test_resting_in_the_tower_town_is_still_resting(self):
+        char = Character(_v0983_row(island="", away="Tower", intower=True, intowertown=True, resting=True))
+        self.assertEqual(playerlist.status_text(char), "resting")
+
+    def test_island_sort_puts_floors_by_step_then_towns_by_band(self):
+        rows = [
+            _v0983_row(name="town2", id="1", island="", intower=True, intowertown=True, towertownfloor=2),
+            _v0983_row(name="f2p1", id="2", island="", intower=True, towerfloor=2, towerpart=1, towerstep=6),
+            _v0983_row(name="home", id="3", island="Home"),
+            _v0983_row(name="town1", id="4", island="", intower=True, intowertown=True, towertownfloor=1),
+            _v0983_row(name="f1p3", id="5", island="", intower=True, towerfloor=1, towerpart=3, towerstep=3),
+        ]
+        chars = playerlist.sort_players([Character(r) for r in rows], "island", {})
+        self.assertEqual([c.user_name for c in chars], ["home", "f1p3", "f2p1", "town1", "town2"])
 
 
 def _fighter(level: int) -> Character:
@@ -234,7 +248,7 @@ class RenderTest(unittest.TestCase):
             _v0983_row(name="d", id="4", island="", away="Tower", intower=True, towerfloor=1),
         ], group_by="island")
         self.assertEqual(_groups(paste), ["Home (1)", "Tower town (1)", "Tower floor 1 (1)", "Tower floor 3 (1)"])
-        self.assertIn("tower F3", paste)
+        self.assertIn("Tower 3", paste)
 
     def test_group_by_clan(self):
         paste = _render([
