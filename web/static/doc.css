@@ -421,7 +421,7 @@ dialog.mermaid-modal::backdrop {
 /* Sections: `#k3fa` links highlight the heading's section for a moment */
 
 .doc [id] {
-    scroll-margin-top: 3rem;
+    scroll-margin-top: var(--doc-top, 3rem);
 }
 
 .doc .heading-link {
@@ -512,6 +512,14 @@ dialog.mermaid-modal::backdrop {
     border: 1px solid var(--line);
     border-left: 3px solid var(--changed);
     background: var(--field-bg);
+}
+
+/* With a [next ↓] button it stays in view below the fixed top bar. */
+.doc-banner.sticky {
+    position: sticky;
+    top: var(--bar-h, 2rem);
+    z-index: 50;
+    background: linear-gradient(var(--field-bg), var(--field-bg)), var(--bg);
 }
 
 .doc-banner[hidden] {
