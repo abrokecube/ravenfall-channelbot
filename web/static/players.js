@@ -2126,6 +2126,29 @@
         setHidden(dotEl, true);
         drawn.svg = null;
         drawn.p = null;
+        townLinesFromPlayers(null);
+    }
+
+    // The players' cursor's moment (unix seconds; null: none) as the line on
+    // each town graph whose range has it. The town's own cursor wins.
+    var playerWhen = null;
+    function townLinesFromPlayers(when) {
+        playerWhen = when;
+        if (townPointer || !townCards || !townCards.length) {
+            return;
+        }
+        // Every width read first, then every line moved.
+        var xs = townCards.map(function (rec) {
+            var d = rec.data;
+            var frac = d && d.seconds && when !== null ? (when - d.end + d.seconds) / d.seconds : -1;
+            return frac >= 0 && frac <= 1 ? frac * rec.svg.getBoundingClientRect().width : null;
+        });
+        townCards.forEach(function (rec, i) {
+            setHidden(rec.cursor, xs[i] === null);
+            if (xs[i] !== null) {
+                rec.cursor.style.transform = "translateX(" + xs[i].toFixed(1) + "px)";
+            }
+        });
     }
 
     // Draws the cursor where `cursor` (or a pointer noted since) says, or hides
@@ -2197,6 +2220,7 @@
             }
 
             var when = data.end + t;
+            townLinesFromPlayers(when);
             var ago = Math.max(0, Date.now() / 1000 - when);
             resized = setText(tipName, cursor.name) || resized;
             resized = setText(tipValue, p ? formatNumber(p[1]) + " " + data.unit : "no data") || resized;
@@ -2723,6 +2747,9 @@
             }
         });
         townLinesAt(p && p.card.data ? p.card.data.end - p.card.data.seconds + p.frac * p.card.data.seconds : null);
+        if (!p && playerWhen !== null) {
+            townLinesFromPlayers(playerWhen);  // Back to the players' cursor, or kept through a redraw.
+        }
         if (!p || !p.card.data) {
             setHidden(townTip, true);
             return;
