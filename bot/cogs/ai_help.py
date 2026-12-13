@@ -210,6 +210,14 @@ def reply_ids(event: MessageEvent) -> tuple[str | None, str | None]:
     )
 
 
+def parent_is_bot_or_author(event: MessageEvent) -> bool:
+    """Whether the message `event` replies to on Twitch was sent by the bot or by `event`'s author."""
+    parent_user = getattr(getattr(event, "data", None), "reply_parent_user_id", None)
+    if not parent_user:
+        return False
+    return str(parent_user) in {str(getattr(event, "bot_user_id", "")), str(getattr(event, "author_id", ""))}
+
+
 def reply_question(text: str, parent_login: str | None) -> str | None:
     """The question in a Twitch reply, without Twitch's leading `@bot` mention; None for a command."""
     text = " ".join(text.split())
@@ -538,7 +546,8 @@ class AiHelpCog(Cog):
             target = self.service.find_replied_session(ask_ctx, parent.text, question)
             if target is not None:
                 return target
-        if root_id is not None and root_id != parent_id:
+        if root_id is not None and root_id != parent_id and parent_is_bot_or_author(msg):
+            # A reply to another chatter inside the caller's thread isn't meant for the bot.
             return self.service.find_session_by_message(ask_ctx, root_id, question)
         return None
 

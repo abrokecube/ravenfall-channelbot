@@ -3830,6 +3830,15 @@ class CogTests(AsyncTestCase):
                                                    parent_id="m-8", root_id="m-8"), [])
         self.assertEqual(len(self.client.requests), before)
 
+    async def test_a_reply_to_another_chatter_in_the_askers_thread_is_ignored(self):
+        # bob replied to alice's !ask, and alice answered bob: the thread's root is her !ask.
+        self.client.script["small"] += [text("Hey, I'm here!")]
+        await self.dispatch("!ask test", msg_id="msg-1")
+        before = len(self.client.requests)
+        self.assertEqual(await self.dispatch_reply("@bob ello ello", "hiii", parent_user="bob",
+                                                   parent_id="m-bob", root_id="msg-1", msg_id="msg-3"), [])
+        self.assertEqual(len(self.client.requests), before)
+
     async def test_replies_to_other_bot_lines_and_commands_are_ignored(self):
         before = len(self.client.requests)
         self.assertEqual(await self.dispatch_reply("@bot thanks", "You have 5 credits."), [])
