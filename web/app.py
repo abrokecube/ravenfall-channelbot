@@ -39,6 +39,7 @@ import logging
 import re
 import time
 from collections import OrderedDict, deque
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
@@ -77,7 +78,7 @@ from web.history import state_event as history_state_event
 from web.memories import memories_not_found_page, memories_page
 from web.help_render import HELP_RENDER_VERSION, help_missing_page, help_page
 from web.index import THREAD_ID_RE, TranscriptIndex
-from web.players import DEFAULT_RANGE, HISTORY_RANGES, PlayerHub, players_not_found_page, players_page
+from web.players import DEFAULT_RANGE, HISTORY_RANGES, TOWN_RE, PlayerHub, players_not_found_page, players_page
 from web.livesocket import (
     CLOSE_TIMEOUT_S,
     PING_INTERVAL_S,
@@ -281,11 +282,43 @@ def not_found_page(retention_days: int) -> str:
     return _page("Not found", body, top_left='<span>404</span>', top_right='<a href="/" class="button">[home]</a>')
 
 
-def home_page() -> str:
-    body = """    <main class="simple-page">
+def home_page(towns: Iterable[str] | None = None) -> str:
+    """The site's homepage: town player lists, Twitch links, and the command list.
+
+    Args:
+        towns: The towns the bot runs, or None before the bot has connected.
+
+    Returns:
+        The page's HTML.
+    """
+    names = sorted({t for t in towns or () if TOWN_RE.match(t)})
+    if names:
+        rows = "\n".join(
+            f'                <li class="home-row">'
+            f'<a class="home-link" href="/p/{html.escape(name, quote=True)}">'
+            f'<span class="home-name">{html.escape(name)}</span>'
+            f'<span class="muted home-path">/p/{html.escape(name)}</span></a>'
+            f'<a class="button home-ext" href="https://twitch.tv/{html.escape(name, quote=True)}"'
+            f' target="_blank" rel="noopener noreferrer">[twitch]</a></li>'
+            for name in names
+        )
+        towns_html = f'            <ul class="home-list">\n{rows}\n            </ul>'
+    else:
+        towns_html = '            <p class="muted home-empty">No towns connected yet.</p>'
+    body = f"""    <main class="simple-page home">
         <h1>Ravenfall towns</h1>
-        <p>Live <code>!ask</code> conversations open from the links the bot posts in chat.</p>
-        <p><a href="/help">Bot commands</a></p>
+        <p class="muted home-lead">Live player lists and bot commands.</p>
+        <section class="home-section">
+            <h2>Towns</h2>
+{towns_html}
+        </section>
+        <section class="home-section">
+            <h2>Reference</h2>
+            <ul class="home-list">
+                <li class="home-row"><a class="home-link" href="/help"><span class="home-name">Bot commands</span><span class="muted home-path">/help</span></a></li>
+            </ul>
+        </section>
+        <p class="muted page-note"><code>!ask</code> conversations, documents, and session logs open from links posted in chat.</p>
     </main>"""
     return _page("Ravenfall towns", body, top_left='<span class="item-title">Ravenfall towns</span>')
 
@@ -435,7 +468,7 @@ class Site:
         return web.Response(status=404, text=not_found_page(self.config.retention_days), content_type="text/html")
 
     async def home(self, _request: web.Request) -> web.Response:
-        return web.Response(text=home_page(), content_type="text/html")
+        return web.Response(text=home_page(self.players.towns()), content_type="text/html")
 
     # Documents
 

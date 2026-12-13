@@ -219,6 +219,35 @@ class Pages(SiteCase):
         resp = await self.client.get("/", data=b"x" * 10)
         self.assertEqual(resp.status, 413)
 
+    async def test_home_page_towns_and_help(self):
+        resp = await self.client.get("/")
+        self.assertEqual(resp.status, 200)
+        body = await resp.text()
+        self.assertIn("No towns connected yet.", body)
+        self.assertIn('href="/help"', body)
+        self.assertNotIn('href="/help/all"', body)
+        self.assertNotIn("style=", body)
+
+        self.store.begin_sync()
+        self.store.put("players.towns", "all", ["BorkedCube", "abrokecube", "../bad", "a<b>c"])
+        self.store.synced()
+
+        resp = await self.client.get("/")
+        self.assertEqual(resp.status, 200)
+        body = await resp.text()
+        self.assertNotIn("No towns connected yet.", body)
+        self.assertLess(body.index('href="/p/abrokecube"'), body.index('href="/p/borkedcube"'))
+        self.assertIn('href="https://twitch.tv/abrokecube"', body)
+        self.assertIn('href="https://twitch.tv/borkedcube"', body)
+        self.assertNotIn("../bad", body)
+        self.assertNotIn("a<b>c", body)
+
+        # Towns stay listed after the bot disconnects.
+        self.store.disconnected()
+        body = await (await self.client.get("/")).text()
+        self.assertIn('href="/p/abrokecube"', body)
+        self.assertIn('href="https://twitch.tv/abrokecube"', body)
+
 
 class Live(SiteCase):
     async def test_follows_a_growing_transcript(self):

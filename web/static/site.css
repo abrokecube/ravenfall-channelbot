@@ -681,6 +681,95 @@ mark {
     }
 }
 
+/* /: the homepage */
+
+.home {
+    width: min(560px, calc(100% - 24px));
+}
+
+.home h1 {
+    font-size: 1.3em;
+    margin-bottom: 0.25rem;
+}
+
+.home-lead {
+    margin-bottom: 1.5rem;
+}
+
+.home-section {
+    margin-top: 1.4rem;
+}
+
+.home-section h2 {
+    margin: 0 0 0.35rem;
+    font-size: 0.9em;
+    font-weight: normal;
+    color: var(--muted);
+}
+
+.home-list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    border-top: 1px solid var(--line);
+}
+
+.home-row {
+    display: flex;
+    align-items: baseline;
+    gap: 0.4em;
+    border-bottom: 1px solid var(--line);
+}
+
+.home-link {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 0.6em;
+    padding: 0.45em 0.35em;
+    text-decoration: none;
+}
+
+.home-link:hover {
+    background: var(--hover);
+}
+
+.home-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.home-path {
+    flex: 0 0 auto;
+    white-space: nowrap;
+}
+
+.home-ext {
+    flex: 0 0 auto;
+    padding: 0.45em 0.35em;
+    color: var(--muted);
+    font-size: 0.9em;
+}
+
+.home-ext:hover {
+    color: var(--text);
+}
+
+.home-empty {
+    margin: 0;
+    padding: 0.45em 0.35em;
+    border-top: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
+}
+
+.home code {
+    padding: 0.1em 0.25em;
+    background: var(--hover);
+}
+
 .page-note {
     margin-top: 2rem;
 }
@@ -694,7 +783,8 @@ mark {
 }
 
 @media (max-width: 560px) {
-    .markdown-content {
+    .markdown-content,
+    .home {
         width: calc(100% - 12px);
     }
 
