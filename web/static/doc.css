@@ -457,8 +457,9 @@ dialog.mermaid-modal::backdrop {
 
 :root {
     --target-bg: light-dark(rgb(0 95 204 / 0.09), rgb(139 188 255 / 0.1));
-    --changed: light-dark(#9a6700, #e3b341);
-    --changed-bg: light-dark(rgb(154 103 0 / 0.1), rgb(227 179 65 / 0.1));
+    /* Blue like an editor's "modified" gutter: amber read as a warning. */
+    --changed: light-dark(#3b7be0, #6ea8f7);
+    --changed-bg: light-dark(rgb(59 123 224 / 0.1), rgb(110 168 247 / 0.1));
 }
 
 /* doc.js draws one thin bar in the left gutter beside each run of changed
