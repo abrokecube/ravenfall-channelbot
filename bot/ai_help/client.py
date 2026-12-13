@@ -1582,6 +1582,7 @@ async def run_agent_loop(
     inject_notices: Callable[[], str | None] | None = None,
     context: ContextTracker | None = None,
     steer_notes: Callable[[], str | None] | None = None,
+    on_step: Callable[[], None] | None = None,
 ) -> str:
     """Lets the model call tools until it answers or runs out of steps.
 
@@ -1616,6 +1617,8 @@ async def run_agent_loop(
         steer_notes: Optional callable checked right after `drain_steer` delivers
             steers. Text it returns (trusted, from the bot) is added to the steer
             message as a bot notice.
+        on_step: Optional callable invoked once per tool-calling step taken (not
+            the tool-less final turn), so a caller can charge what was used.
 
     Returns:
         The model's final text.
@@ -1635,7 +1638,7 @@ async def run_agent_loop(
                 session_id=session_id, transcript=transcript, agent=agent, final_turn_prompt=final_turn_prompt,
                 drain_steer=drain_steer, steps_per_steer=steps_per_steer, max_total_steps=max_total_steps,
                 on_steer_delivered=on_steer_delivered, store=store, inject_notices=inject_notices,
-                tracker=tracker, steer_notes=steer_notes,
+                tracker=tracker, steer_notes=steer_notes, on_step=on_step,
             )
     finally:
         TOOL_RESULTS.reset(token)
@@ -1772,6 +1775,7 @@ async def _agent_loop(
     inject_notices: Callable[[], str | None] | None = None,
     tracker: ContextTracker | None = None,
     steer_notes: Callable[[], str | None] | None = None,
+    on_step: Callable[[], None] | None = None,
 ) -> str:
     tracker = tracker if tracker is not None else ContextTracker(agent=agent)
     tool_map = {tool.name: tool for tool in tools}
@@ -1845,6 +1849,8 @@ async def _agent_loop(
     while True:
         while steps_used < step_limit:
             steps_used += 1
+            if on_step is not None:
+                on_step()
             await _ensure_room("mid_turn")
             completion = await client.complete(
                 model=model,

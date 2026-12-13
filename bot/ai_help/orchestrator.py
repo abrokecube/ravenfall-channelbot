@@ -769,8 +769,8 @@ class Orchestrator:
         self.max_steps = max_steps
         self.steps_per_wake = steps_per_wake
         self.steps_per_steer = steps_per_steer
-        # The first turn is charged its full `max_steps`: a total no bigger than
-        # that leaves nothing for a single wake.
+        # A first turn may use its full `max_steps`: a total no bigger than that
+        # would leave nothing for a single wake.
         min_total = max_steps + max(1, steps_per_wake)
         if max_total_steps < min_total:
             logger.warning(
@@ -1895,11 +1895,17 @@ class Orchestrator:
         falls due and runs a nudge turn, which doesn't count against
         `max_total_steps`.
 
-        An exhausted budget ends the ask only when no researcher/audit child is
-        still running: otherwise it keeps parking, and any child's result (or a
-        steer meanwhile) gets a `steps_per_wake` turn outside the budget, so the
-        result comes back here instead of going straight to chat (a finished
-        child's result is never dropped for the previous turn's text).
+        Each turn is charged the tool-calling steps it actually took (at most its
+        allotment; steps a steer added are free), so a large `max_steps` doesn't
+        use up the budget on a first turn that parked after a few steps.
+
+        An exhausted budget ends the ask only when no child is still running:
+        otherwise it keeps parking, and any child's result (or a steer meanwhile)
+        gets a `steps_per_wake` turn outside the budget, so the result comes back
+        here instead of going straight to chat (a finished child's result is
+        never dropped for the previous turn's text). A `data` child that a
+        timed-out wait sent to the background was promised a wake, so it counts
+        too.
 
         A park with no wake for `max_park_seconds` expires (`_expire_park`):
         hung `data` children are cancelled and one last turn outside the budget
@@ -2014,9 +2020,10 @@ class Orchestrator:
                     ),
                 })
             if not first_turn and not pending and wake_reason not in ("steer", "nudge", "park_expired"):
-                # An exhausted budget still parks on researcher/audit children: they
-                # report back to this session, not straight to chat.
-                if not live or (remaining <= 0 and not long_running):
+                # An exhausted budget still parks on live children: researcher/audit
+                # ones report back to this session, not straight to chat, and the
+                # model ended its turn on a data child's promise to wake it.
+                if not live:
                     break
                 if (
                     not acked_this_iter
@@ -2070,16 +2077,16 @@ class Orchestrator:
                 continue
             expired_turn = wake_reason == "park_expired"
             nudge_turn = wake_reason == "nudge"
-            # Past the budget, any child's result (or a steer while a code check is
-            # still running) gets one wake's worth of steps outside the budget: a
-            # result must never be dropped for the previous turn's progress text.
+            # Past the budget, any child's result (or a steer while a child is still
+            # running) gets one wake's worth of steps outside the budget: a result
+            # must never be dropped for the previous turn's progress text.
             bonus_turn = (
                 not nudge_turn
                 and not first_turn
                 and remaining <= 0
                 and (
                     bool(pending)
-                    or (wake_reason == "steer" and bool(long_running))
+                    or (wake_reason == "steer" and bool(live))
                     or expired_turn
                 )
             )
@@ -2099,6 +2106,12 @@ class Orchestrator:
                     _first_turn_notices(updates) if first_turn and not resumed else updates.take_nudge
                 )
             updates.turn += 1
+            steps_taken = 0
+
+            def count_step() -> None:
+                nonlocal steps_taken
+                steps_taken += 1
+
             raw_reply = await run_agent_loop(
                 self.client,
                 model=self.model,
@@ -2117,9 +2130,10 @@ class Orchestrator:
                 inject_notices=inject_notices,
                 context=tracker,
                 steer_notes=steer_notes,
+                on_step=count_step,
             )
             if not nudge_turn and not bonus_turn and not expired_turn:
-                used_budget += step_budget
+                used_budget += min(steps_taken, step_budget)
             if expired_turn:
                 transcript.event("park_expired_answered")
                 break

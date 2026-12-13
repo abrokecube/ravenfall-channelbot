@@ -179,6 +179,78 @@ class DelegateTaskTests(OrchestratorBase):
         self.assertIn("[Subagent t1 (data", client.requests[2]["messages"][-1]["content"])
         self.assertEqual(result.reply, "Your Mining is 82.")
 
+    async def test_large_first_turn_allotment_leaves_room_for_a_backgrounded_lookup(self) -> None:
+        # 781aaa277008: live ran max_steps=999, steps_per_wake=5 (total raised to
+        # 1004). The first turn was charged all 999 though it parked after 4 steps,
+        # one wake spent the rest, and a later timed-out wait's data child was
+        # cancelled at the end of the ask: the chatter got "back in a moment".
+        blocker = asyncio.Event()
+
+        class SecondLookupBlocks(StubDataAgent):
+            async def run_conversation(self, messages, ctx, **kwargs):
+                self.conversations.append(list(messages))
+                if len(self.conversations) == 1:
+                    return "Version 0.9.8.4."
+                try:
+                    await blocker.wait()
+                except asyncio.CancelledError:
+                    self.cancelled = True
+                    raise
+                return "No Great Strength Potion on any character."
+
+        agent = SecondLookupBlocks()
+
+        async def release_later() -> None:
+            await asyncio.sleep(0.1)
+            blocker.set()
+
+        client = ScriptedClient([
+            calls(("delegate_task", {"agent": "data", "title": "Version", "task": "game version",
+                                     "mode": "async"})),
+            text("Checking the version."),
+            calls(("delegate_task", {"agent": "data", "title": "Potions", "task": "potion counts",
+                                     "mode": "wait", "timeout_s": 0.02})),
+            text("Double-checking your potions, back in a moment."),
+            text("You have no Great Strength Potion, so nothing was queued."),
+        ])
+        releaser = asyncio.create_task(release_later())
+        try:
+            orch = Orchestrator(
+                client, "small", self.kb, data_agent=agent, max_steps=999, steps_per_wake=5, max_total_steps=999,
+            )
+            result = await asyncio.wait_for(orch.ask(CTX, "auto use", Transcript(None, "ask")), timeout=10)
+        finally:
+            await releaser
+        self.assertFalse(agent.cancelled, "the backgrounded lookup must not be cancelled")
+        self.assertIn("No Great Strength Potion", client.requests[4]["messages"][-1]["content"])
+        self.assertEqual(result.reply, "You have no Great Strength Potion, so nothing was queued.")
+
+    async def test_exhausted_budget_still_parks_on_a_backgrounded_data_child(self) -> None:
+        blocker = asyncio.Event()
+        agent = StubDataAgent(blocker=blocker)
+
+        async def release_later() -> None:
+            await asyncio.sleep(0.1)
+            blocker.set()
+
+        client = ScriptedClient([
+            calls(("delegate_task", {"agent": "data", "title": "Slow lookup", "task": "slow lookup",
+                                     "mode": "wait", "timeout_s": 0.02})),
+            text("Still gathering it, hang tight."),
+            text("Your Mining is 82."),
+        ])
+        releaser = asyncio.create_task(release_later())
+        transcript = Transcript(None, "ask")
+        try:
+            orch = Orchestrator(client, "small", self.kb, data_agent=agent, max_steps=1, steps_per_wake=1)
+            orch.max_total_steps = 1
+            result = await asyncio.wait_for(orch.ask(CTX, "slow question", transcript), timeout=10)
+        finally:
+            await releaser
+        self.assertFalse(agent.cancelled, "a spent budget must not cancel the child")
+        self.assertIn("waiting_for_children", [e["kind"] for e in transcript.events])
+        self.assertEqual(result.reply, "Your Mining is 82.")
+
     async def test_parallel_data_fanout_wakes_with_both_results(self) -> None:
         release = asyncio.Event()
 
