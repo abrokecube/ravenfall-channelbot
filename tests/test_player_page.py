@@ -164,7 +164,7 @@ class PayloadTest(unittest.TestCase):
         self.assertEqual(on["fill"], 0.25)
         self.assertEqual(on["left"], "15m left")
         self.assertEqual(on["of"], "25% of 1h")
-        self.assertEqual(on["text"], "Global multiplier 50x · abc")
+        self.assertEqual((on["text"], on["event"]), ("Global multiplier 50x", "abc"))
         # Old games without a duration: a full bar.
         self.assertEqual(playerlist.multiplier_summary({"multiplier": 2, "timeleft": 60})["fill"], 1.0)
 

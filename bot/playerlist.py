@@ -456,10 +456,13 @@ def multiplier_summary(multiplier: Mapping[str, Any]) -> Dict[str, Any]:
         fill = max(0.0, min(1.0, left / duration))
     else:
         fill = 1.0 if active else 0.0
+    # The event (who started it) goes on the line under the bar, so the one
+    # above stays short.
     event = str(multiplier.get('eventname') or '') if active else ''
-    text = f"Global multiplier {mult}x" + (f" · {event}" if event else "")
+    text = f"Global multiplier {mult}x"
     return {
         "multiplier": mult,
+        "event": event,
         "fill": round(fill, 4),
         "left": format_seconds(left, TimeSize.SMALL_SPACES, max_terms=2, include_zero=False) + " left" if active else "inactive",
         "of": f"{round(fill * 100)}% of {format_seconds(duration, TimeSize.SMALL_SPACES, max_terms=2, include_zero=False)}"

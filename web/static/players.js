@@ -2929,7 +2929,7 @@
         multEl.appendChild(el("div", "pl-rank-text", text));
         var bar = el("div", "pl-mult-bar" + (fill > 0 ? " is-on" : ""));
         bar.setAttribute("role", "img");
-        bar.setAttribute("aria-label", m.left ? text + ", " + m.left : text);
+        bar.setAttribute("aria-label", [text, m.event, m.left].filter(Boolean).join(", "));
         var svg = svgEl("svg", "pl-mult-fill", {
             viewBox: "0 0 1000 10", preserveAspectRatio: "none", "aria-hidden": "true",
         });
@@ -2939,6 +2939,7 @@
         multEl.appendChild(bar);
         var of = el("div", "pl-rank-floors pl-mult-of");
         of.setAttribute("aria-hidden", "true");
+        of.appendChild(el("span", "pl-mult-event", m.event || ""));
         of.appendChild(el("span", null, m.of || ""));
         multEl.appendChild(of);
     }

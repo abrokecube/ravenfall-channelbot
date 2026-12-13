@@ -136,9 +136,24 @@
     white-space: nowrap;
 }
 
+/* The event on the left, the share of the duration on the right. */
 .pl-rank-floors.pl-mult-of {
-    display: block;
-    text-align: right;
+    display: flex;
+    justify-content: space-between;
+    gap: 0 1em;
+}
+
+.pl-mult-event {
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.pl-mult-of > span:last-child {
+    flex: none;
+}
+
+.pl-mult .pl-rank-text {
+    white-space: nowrap;
 }
 
 /* An empty line still takes its height, so the two bars stay level. */

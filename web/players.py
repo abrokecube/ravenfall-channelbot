@@ -734,14 +734,16 @@ def _mult_bar(payload: dict[str, Any]) -> str:
     fill = max(0.0, min(1.0, float(mult.get("fill") or 0)))
     text = mult.get("text") or f"Global multiplier {mult.get('multiplier', 1)}x"
     left = mult.get("left") or ""
-    label = f"{text}, {left}" if left else text
+    event = mult.get("event") or ""
+    label = ", ".join(x for x in (text, event, left) if x)
     svg = (f'<svg class="pl-mult-fill" viewBox="0 0 1000 10" preserveAspectRatio="none" aria-hidden="true">'
            f'<rect class="pl-mult-progress" x="0" y="0" width="{round(fill * 1000)}" height="10"/>'
            f'</svg>')
     return (f'<div class="pl-rank-text">{_esc(text)}</div>'
             f'<div class="pl-mult-bar{" is-on" if fill > 0 else ""}" role="img" aria-label="{_esc(label)}">'
             f'{svg}<span class="pl-mult-left">{_esc(left)}</span></div>'
-            f'<div class="pl-rank-floors pl-mult-of" aria-hidden="true"><span>{_esc(mult.get("of") or "")}</span></div>')
+            f'<div class="pl-rank-floors pl-mult-of" aria-hidden="true">'
+            f'<span class="pl-mult-event">{_esc(event)}</span><span>{_esc(mult.get("of") or "")}</span></div>')
 
 
 def _table(payload: dict[str, Any]) -> str:
