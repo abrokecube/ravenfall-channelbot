@@ -136,8 +136,9 @@ class Character:
             self.in_tower = self.is_away and not self.in_dungeon
         self.in_tower_town: bool = bool(data.get('intowertown'))
         self.tower_floor: int = int(_num(data.get('towerfloor')))
-        # Not in the game yet; the floor alone is shown until it is.
+        # v0.9.8.4a; older games have no part (0) or town name ("").
         self.tower_part: int = int(_num(data.get('towerpart')))
+        self.tower_town: str = data.get('towertown') or ''
         self.in_ravebridge: bool = bool(data.get('inravebridge'))
         self.title: str = data.get('title') or ''
         self.clan: str = data.get('clan') or ''
@@ -215,7 +216,9 @@ class Character:
             return "in the onsen"
         if self.in_tower:
             if self.in_tower_town:
-                return "in the tower town"
+                return f"in {self.tower_town}, the tower town" if self.tower_town else "in the tower town"
+            if self.tower_floor and self.tower_part:
+                return f"on tower floor {self.tower_floor:,}, part {self.tower_part:,}"
             if self.tower_floor:
                 return f"on tower floor {self.tower_floor:,}"
             return "in the tower"

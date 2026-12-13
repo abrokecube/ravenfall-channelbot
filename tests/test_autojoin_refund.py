@@ -236,6 +236,16 @@ class Tracking(DBCase):
         await self.feed(("raid_start", {}, None), ("auto_raid_joined", {}, "b"))
         self.assertEqual(await self.recorded(), [("b", RAID, 30)])
 
+    async def test_an_auto_use_scroll_start_is_a_hand_join(self):
+        # v0.9.8.4a: `!auto use raid scroll 10` joins the reader to the event it starts
+        self.players = [player("a", "aaa", 10, raid=True), player("b", "bbb", 10, raid=True),
+                        player("s", "sss", 10, dungeon=True), player("d", "ddd", 10, dungeon=True)]
+        await self.feed(("auto_use_scroll_used", {"itemName": "Raid Scroll", "used": "1", "total": "10"}, "a"),
+                        ("raid_start", {}, None), ("raid_auto_joined_count", {"playerCount": "1"}, None))
+        await self.feed(("auto_use_scroll_used", {"itemName": "Dungeon Scroll", "used": "2", "total": "5"}, "s"),
+                        ("dungeon_spawned", {}, None), ("dungeon_auto_joined_count", {"playerCount": "1"}, None))
+        self.assertEqual(await self.recorded(), [("b", RAID, 30), ("d", DUNGEON, 50)])
+
     async def test_known_characters_get_their_twitch_id(self):
         await self.character("a", 55)
         self.players = [player("a", "aaa", 10, raid=True), player("b", "bbb", 10, raid=True)]
@@ -298,6 +308,17 @@ class TownWiring(Tracking):
             await town.process_ravenfall_message(m, None)
         await self.tracker.wait()
         self.assertEqual(await self.recorded(), [("b", RAID, 300), ("c", RAID, 300)])
+
+    async def test_auto_use_scroll_replies_reach_the_tracker(self):
+        town = self.make_town()
+        self.players = [player("a", "aaa", 100, raid=True), player("b", "bbb", 100, raid=True)]
+        for m in (reply("a", "aaa", "Auto use: {itemName} {used} of {total} used.", "Raid Scroll", 1, 10),
+                  system("A level {raidLevel} raid boss has appeared! Help fight him by typing !raid", "100"),
+                  system("{playerCount} players have automatically joined the raid!", "1")):
+            await town.process_ravenfall_message(m, None)
+        await self.tracker.wait()
+        self.assertEqual(await self.recorded(), [("b", RAID, 300)])
+        self.assertEqual(len(town.scroll_uses), 1)
 
     async def test_towns_without_refunds_ignore_them(self):
         town = self.make_town()

@@ -91,14 +91,27 @@ class Player(TypedDict):
     intower: NotRequired[bool]
     intowertown: NotRequired[bool]
     towerfloor: NotRequired[int]
-    # Not in the game yet: the part of `towerfloor` the character is on.
+    # v0.9.8.4a: the part of `towerfloor` the character is on, its step through
+    # the whole tower, and the tower town it is in (its name and floor).
     towerpart: NotRequired[int]
+    towerstep: NotRequired[int]
+    towertown: NotRequired[str]
+    towertownfloor: NotRequired[int]
+    # v0.9.8.4a: what the character joins by itself: raids and dungeons left
+    # (-1 for always, 0 for off), the tower and auto rest.
+    autojoin: NotRequired[PlayerAutoJoin]
     inravebridge: NotRequired[bool]
     title: NotRequired[str]
     clan: NotRequired[str]
     pet: NotRequired[PlayerPet]
     pets: NotRequired[int]
     combat: NotRequired[PlayerCombat]
+
+class PlayerAutoJoin(TypedDict):
+    dungeon: int
+    raid: int
+    tower: bool
+    rest: bool
 
 class PlayerPet(TypedDict):
     name: str

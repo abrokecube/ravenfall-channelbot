@@ -527,6 +527,34 @@ class Channel(AsyncTestCase):
         self.assertIsNone(town.tower)
         self.assertNotIn("select * from tower", [c.args[0] for c in town.get_query.await_args_list])
 
+    async def test_a_tower_boss_rush_holds_off_restarts_between_its_fights(self):
+        # v0.9.8.4a: the tower table doesn't show a rush, and between its fights
+        # the tower is open, so the rush's chat lines keep it on
+        town = make_town()
+        town.tower = tower_row(phase="Open")
+        self.assertFalse(town.tower_boss_attempt())
+        await town.process_ravenfall_message(system_message(
+            "Boss rush! {count} bosses from floor {fromfloor}, part {frompart} to floor {tofloor}, part {topart}, "
+            "about {minutes} min. The group goes to each part in turn, and !tower takes you to the rush from anywhere.",
+            "4", "1", "1", "1", "4", "12"), None)
+        self.assertTrue(town.tower_boss_attempt())
+        await town.process_ravenfall_message(system_message(
+            "Rush {index}/{count}: {boss} falls in {time} with {players} player(s). Each got {coins} coins, and the "
+            "chest held {items} item(s). Next: {next}.", "1", "4", "Gobbo", "1m 2s", "5", "1,000", "3",
+            "floor 1, part 2, Mossy Mire"), None)
+        town.tower_rush_seen_at -= eventinfo.TOWER_RUSH_IDLE_SECONDS - 5
+        self.assertTrue(town.tower_boss_attempt())
+        town.tower_rush_seen_at -= 10
+        self.assertFalse(town.tower_boss_attempt())
+
+        await town.process_ravenfall_message(system_message(
+            "Rush {index}/{count}: floor {floor}, part {part}, {boss}. The fight starts in {seconds} seconds: "
+            "!tower to join.", "2", "4", "1", "2", "Bog Witch", "20"), None)
+        self.assertTrue(town.tower_boss_attempt())
+        await town.process_ravenfall_message(system_message(
+            "Boss rush complete! {wins} bosses in {time}.", "4", "9m 30s"), None)
+        self.assertFalse(town.tower_boss_attempt())
+
     async def test_classic_raid_before_its_boss_is_up(self):
         town = make_town(raid=raid_row(isbreak=False))
         await self.tick(town)

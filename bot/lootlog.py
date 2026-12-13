@@ -67,6 +67,8 @@ RAID, BREAK, DUNGEON, GATE, TOWER, HERO_WAVE, PIRATES, CHEST, TREASURE, FOUND, E
 SOURCES = (RAID, BREAK, DUNGEON, GATE, TOWER, HERO_WAVE, PIRATES, CHEST, TREASURE, FOUND, EGG, QUEST, TOKEN)
 # Kinds of event a dungeon victory line can come from.
 DUNGEON_VICTORY_SOURCES = frozenset({DUNGEON, GATE, BREAK})
+# And a raid victory line (a break's since v0.9.8.4a).
+RAID_VICTORY_SOURCES = frozenset({RAID, BREAK})
 
 # How each source reads in a reply: "Dragon Sword - from raid 1d 3h ago."
 ORIGIN = {s: f"from {s}" for s in SOURCES}
@@ -95,6 +97,7 @@ SOURCE_WORDS: dict[str, frozenset[str]] = {
 # Loot announcements that say where the next drop burst came from.
 ANNOUNCEMENT_SOURCES: dict[str, str] = {
     "tower_cleared": TOWER, "tower_cleared_first": TOWER, "tower_boss_again": TOWER,
+    "tower_rush_won": TOWER,  # v0.9.8.4a: a boss rush's kill, in place of tower_boss_again
     "gate_vault_done": GATE, "gate_race_won": GATE,
     "pirates_held": PIRATES,
     "hero_chest": HERO_WAVE, "wave_over": HERO_WAVE, "wave_over_best": HERO_WAVE,
@@ -806,15 +809,16 @@ class LootRecorder:
             self.last_announcement = (source, self.clock())
 
     def drop_source(self, header_key: str | None, first_drop_at: float | None) -> str:
-        if header_key == "raid_finished_with_treasure":
-            return RAID
-        if header_key == "dungeon_finished_with_treasure":
-            # Breaks post this line too (a game bug), and raids and dungeons
-            # never run at once, so the last such event says which it was.
+        if header_key in ("raid_finished_with_treasure", "dungeon_finished_with_treasure"):
+            # Raids and dungeons never run at once, so the last such event says
+            # which it was. A won break posts the raid line since v0.9.8.4a and
+            # the dungeon line before it.
             try:
                 kind = self.event_kind()
             except Exception:
                 kind = None
+            if header_key == "raid_finished_with_treasure":
+                return kind if kind in RAID_VICTORY_SOURCES else RAID
             return kind if kind in DUNGEON_VICTORY_SOURCES else DUNGEON
         if self.last_announcement is not None:
             source, at = self.last_announcement

@@ -125,6 +125,12 @@ RAVEBRIDGE_FORMS = {
     "stop": ALLOWED,             # only stops helping the hero (QuestChat.Ravebridge)
 }
 
+# v0.9.8.4a !tower rush: the whole climbing group fights the beaten bosses one
+# after another, so starting, voting for, stopping and skipping one are denied
+# like "all"; these read it only.
+TOWER_RUSH_WORDS = frozenset(("rush", "bossrush"))
+TOWER_RUSH_ALLOWED = frozenset(("info", "status", "time"))
+
 TOWER_DENIED_FIRST_WORDS = frozenset((
     "close", "quit", "end", "stop",   # all close the tower (TowerCommand.cs)
     "all", "everyone", "group",       # moves the whole climbing group
@@ -230,7 +236,9 @@ _BOTTLE_OR_MAP_QUERIES = frozenset((
 _EXP_SCROLL_WORDS = frozenset(("exp", "scroll", "scrolls", "max", "all"))
 
 # !equip's non-item arguments (EquipCommandProcessor.cs help text).
-EQUIP_KEYWORDS = frozenset(("all", "tank", "melee", "ranger", "mage", "healer"))
+# "daggers"/"dagger" (v0.9.8.4a) put on the best pair, unless the character owns
+# an item by that exact name (EquipItem.IsDaggersWord).
+EQUIP_KEYWORDS = frozenset(("all", "tank", "melee", "ranger", "mage", "healer", "daggers", "dagger"))
 
 # v0.9.8 dual wield: the prefixes the game's EquipItem accepts before the
 # item name (EquipItem.cs).
@@ -790,6 +798,13 @@ def _outfit(name: str, words: list[str], ctx: TranslateContext) -> GameCommand:
     return GameCommand("outfit_command", check_query(words) if words else "")
 
 
+def _skin(name: str, words: list[str], ctx: TranslateContext) -> GameCommand:
+    # SkinCommandProcessor.cs (v0.9.8.4a) -> SkinAsync(player, args.Trim()); the
+    # game's SkinCommand lists the looks worn (bare), puts one on (a look's name,
+    # as !equip does) or takes one off ("off <slot>"), back into the bag.
+    return GameCommand("skin_command", check_query(words) if words else "")
+
+
 def _pet(name: str, words: list[str], ctx: TranslateContext) -> GameCommand:
     # PetCommandProcessor.cs: bare -> GetPetAsync (RavenBot sends Empty, but the
     # game's GetPet is a ChatBotCommandHandler<string>, so null here), otherwise
@@ -978,13 +993,18 @@ def _hero(name: str, words: list[str], ctx: TranslateContext) -> GameCommand:
 def _tower(name: str, words: list[str], ctx: TranslateContext) -> GameCommand:
     # TowerCommandProcessor.cs -> TowerAsync(player, args.Trim()); the game's
     # TowerCommand parses everything itself (leave, boss, climb, part, floor,
-    # town, rest, talk, map, info, records, "1-3"...). Policy: everything
-    # except closing the tower, moving the whole group and "auto".
+    # town, rest, talk, map, info, records, rush, wait, "1-3"...). Policy:
+    # everything except closing the tower, moving the whole group (all, and a
+    # boss rush but for "rush info") and "auto".
     # TowerCommand.cs drops a leading "vote " before reading the action
     # ("!tower vote climb" is "!tower climb"), so check the word after it too.
     action_words = words[1:] if words and words[0].lower() == "vote" else words
     if action_words and action_words[0].lower() in TOWER_DENIED_FIRST_WORDS:
         raise CommandRefused(f"!tower {action_words[0].lower()} is not allowed")
+    if action_words and action_words[0].lower() in TOWER_RUSH_WORDS and not (
+        len(action_words) == 2 and action_words[1].lower() in TOWER_RUSH_ALLOWED
+    ):
+        raise CommandRefused(f"!tower {action_words[0].lower()} is not allowed (!tower rush info is)")
     return GameCommand("tower_command", check_query(words) if words else "")
 
 

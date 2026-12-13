@@ -60,6 +60,19 @@ EVENT_INFO_KEYS = frozenset({
     "gate_escort_saved", "raid_start", "break_grows", "break_spreads", "break_gone",
 })
 
+# v0.9.8.4a tower boss rush. The `tower` table doesn't show it, and between its
+# fights the tower is neither in a countdown nor a fight for up to 40 s (120 s
+# more to regroup after a lost fight), so a rush counts as running for
+# `TOWER_RUSH_IDLE_SECONDS` after its last message, or until it ends.
+TOWER_RUSH_KEYS = frozenset({
+    "tower_rush_started", "tower_rush_countdown", "tower_rush_won", "tower_rush_retry",
+    "tower_rush_skipped", "tower_rush_refused", "tower_rush_away",
+})
+TOWER_RUSH_END_KEYS = frozenset({
+    "tower_rush_done", "tower_rush_stopped", "tower_rush_empty", "tower_rush_held",
+})
+TOWER_RUSH_IDLE_SECONDS = 5 * 60
+
 GOAL_BOSS = "boss"
 GOAL_WAVES = "waves"
 GOAL_RACE = "race"

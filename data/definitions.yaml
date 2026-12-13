@@ -76,6 +76,9 @@ raid_start_fail_1:
  - "Raid cannot be started right now. Please try again later."
 raid_scroll_used_joined: "You have used a Raid Scroll and joined the raid. Good luck!"
 raid_scroll_used: "You have used a Raid Scroll."
+# v0.9.8.4a: `!auto use raid scroll 10` (and `!raid start 10`) reading one of
+# the player's scrolls; the player joins the event it starts
+auto_use_scroll_used: "Auto use: {itemName} {used} of {total} used."
 raid_start_failed: "Raid could not be started. Scroll will be refunded."
 raid_scrolls_missing: "You do not have any Raid Scrolls! Redeem them under streamer loyalty on the website."
 raid_force_stopped: "Raid has been forcibly stopped."
@@ -107,6 +110,20 @@ tower_scroll_read: "{player} reads a Tower Boss Scroll: every tower boss the str
 tower_scroll_none: "You have no Tower Boss Scroll. They are found after tower boss fights, and in tower, raid and dungeon chests."
 tower_scroll_back: "Every tower boss your stream has beaten is back already: go to its part and !tower boss to fight it. Your scroll is kept."
 tower_scroll_not_beaten: "The stream has not beaten a tower boss yet, so there is nothing to call back. Your scroll is kept."
+
+# v0.9.8.4a tower boss rush: the beaten bosses one after another. A restart
+# waits for it (the tower is between fights for up to 40 s at a time)
+tower_rush_started: "Boss rush! {count} bosses from floor {fromfloor}, part {frompart} to floor {tofloor}, part {topart}, about {minutes} min. The group goes to each part in turn, and !tower takes you to the rush from anywhere."
+tower_rush_countdown: "Rush {index}/{count}: floor {floor}, part {part}, {boss}. The fight starts in {seconds} seconds: !tower to join."
+tower_rush_won: "Rush {index}/{count}: {boss} falls in {time} with {players} player(s). Each got {coins} coins, and the chest held {items} item(s). Next: {next}."
+tower_rush_retry: "Rush: {boss} holds this time. One more try after the regroup; a second loss ends the rush."
+tower_rush_skipped: "Rush: {boss} is skipped. The rush goes on."
+tower_rush_refused: "Rush: the clear of {boss} could not be saved ({reason}), so it is skipped. The rush goes on."
+tower_rush_away: "{count} of them are still away and skipped for now ({places}). The rush picks them up at the end if they are back by then."
+tower_rush_done: "Boss rush complete! {wins} bosses in {time}."
+tower_rush_stopped: "The boss rush ends after {wins} boss(es) in {time}."
+tower_rush_empty: "Nobody is with the boss rush anymore, so it ends after {wins} boss(es)."
+tower_rush_held: "{boss} held twice, so the boss rush ends after {wins} boss(es) in {time}."
 
 # v0.9.8 quest chains that can be lost or held until tomorrow
 quest_chain_lost: "{line} {chain} is over for today. You can begin it again tomorrow."
@@ -1064,6 +1081,7 @@ tower_closed_by_streamer: "The streamer has closed the tower: everyone inside go
 tower_help:
  - "!tower joins the climb (or shows where it is). Inside: !tower info, !tower boss (when the part's objectives are done; the streamer or a moderator: !tower boss now skips the countdown), !tower climb (from the town to the next part), !tower town, !tower rest, !tower talk (name), !tower part 3 (you go to a cleared part to train; !tower 1-3 names the floor), !tower all part 3 (the climbing group goes; !tower all: back to the climb), !tower map, !tower leave (only you), !tower close (everyone). Beaten bosses come back: !tower boss on their part, !tower scroll (a Tower Boss Scroll calls one back now), !tower records (the fastest kills). !auto tower on: you go in whenever someone climbs. !tower skill magic: the skill you train in the tower."
  - "!tower joins the climb (or shows where it is). Inside: !tower info, !tower boss (when the part's objectives are done; the streamer or a moderator: !tower boss now skips the countdown), !tower climb (from the town to the next part), !tower town, !tower rest, !tower talk (name), !tower part 3 (you go to a cleared part to train; !tower 1-3 names the floor), !tower all part 3 (the climbing group goes; !tower all: back to the climb), !tower map, !tower leave (only you), !tower close (everyone). Beaten bosses come back: !tower boss on their part, !tower scroll (a Tower Boss Scroll calls one back now), !tower records (the fastest kills). !auto tower on: you go in whenever someone climbs."
+ - "!tower joins the climb (or shows where it is). Inside: !tower info, !tower boss (when the part's objectives are done; the streamer or a moderator: !tower boss now skips the countdown), !tower climb (from the town to the next part), !tower town, !tower rest, !tower talk (name), !tower part 3 (you go to a cleared part to train; !tower 1-3 names the floor), !tower all part 3 (the climbing group goes; !tower all: back to the climb), !tower map, !tower leave (only you), !tower close (everyone). Beaten bosses come back: !tower boss on their part, !tower scroll (a Tower Boss Scroll calls one back now), !tower records (the fastest kills), !tower rush (the beaten bosses one after another: !tower rush 4 for floor 4, !tower rush 3-1 4-10, !tower rush stop). !tower wait asks for 5 more minutes before the tower goes on by itself. !auto tower on: you go in whenever someone climbs. !tower skill magic: the skill you train in the tower."
 tower_skill_current: "Your tower skill is set to {skill}. !tower skill clear removes it."
 tower_skill_not_found: "{skill} is not a combat skill for the tower. Use attack, defense, strength, all, ranged, magic or healing."
 tower_skill_not_set: "Your tower skill is not set: in the tower you train what you trained before. Use !tower skill <skill> to set it, for example !tower skill magic."

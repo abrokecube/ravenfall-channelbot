@@ -337,6 +337,8 @@ class RFChannel:
         self.autojoin_done_at: dict[str, float] = {}
         self.next_stream_quest_check: float = time.time() + STREAM_QUEST_CHECK_SECONDS
         self.scroll_uses: deque[float] = deque(maxlen=200)
+        # monotonic time of the last tower boss rush message, None when none is on
+        self.tower_rush_seen_at: float | None = None
         self.saved_stream_quest_offers: list[StreamQuestOffer] = []
         self.saved_stream_quest_offers_day = None
         self.watched_stream_quest: RunningQuest | None = None
@@ -679,6 +681,10 @@ class RFChannel:
             self.next_stream_quest_check = time.time() + STREAM_QUEST_END_DELAY_SECONDS
         elif key in SCROLL_USE_KEYS:
             self.scroll_uses.append(time.time())
+        elif key in eventinfo.TOWER_RUSH_KEYS:
+            self.tower_rush_seen_at = time.monotonic()
+        elif key in eventinfo.TOWER_RUSH_END_KEYS:
+            self.tower_rush_seen_at = None
         if key == "not_playing" and message['CorrelationId'] in self.named_observes:
             return {'block': True}
         if key == "busy_in_tower" and message['CorrelationId'] in self.island_info_requests:
@@ -868,7 +874,7 @@ class RFChannel:
         if tracker is None:
             return
         args = {}
-        if key in autojoinrefund.AUTOJOIN_KEYS:
+        if key in autojoinrefund.ARGS_KEYS:
             try:
                 args = match.extract_args(message['Format'], list(message['Args'] or []))
             except Exception:
@@ -1191,8 +1197,18 @@ class RFChannel:
         return await self.get_one_row("ravebridge")
 
     def tower_boss_attempt(self) -> bool:
-        """Whether a tower boss countdown or fight is under way, which a restart would lose."""
-        return eventinfo.tower_boss_attempt(self.tower)
+        """Whether a tower boss countdown, fight or boss rush is under way, which a restart would lose."""
+        return eventinfo.tower_boss_attempt(self.tower) or self.tower_rush_running()
+
+    def tower_rush_running(self) -> bool:
+        """Whether a v0.9.8.4a tower boss rush is on, from its chat messages (the queries don't say)."""
+        seen = getattr(self, "tower_rush_seen_at", None)
+        if seen is None:
+            return False
+        if time.monotonic() - seen > eventinfo.TOWER_RUSH_IDLE_SECONDS:
+            self.tower_rush_seen_at = None
+            return False
+        return True
 
     async def get_extra_event_texts(self) -> list[str]:
         """What `!event` adds after the gate or break: the tower climb and Ravebridge (v0.9.8.3a)."""

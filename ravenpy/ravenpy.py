@@ -444,12 +444,14 @@ class Item:
         self.name: str = data.get("name", "")
         self.description: str | None = data.get("description", None)
         self.level: int = data.get("level", 0)
+        # An enum value RavenNest added after this file is read as None, not an
+        # error: one new item would otherwise stop every item from loading.
         self.type: ItemTypes | None = (
-            ItemTypes(data.get("type")) if data.get("type") else None
+            _enum_value_or_none(data.get("type"), ItemTypes) if data.get("type") else None
         )
-        self.category: ItemCategory | None = ItemCategory(data.get("category"))
+        self.category: ItemCategory | None = _enum_value_or_none(data.get("category"), ItemCategory)
         self.material: ItemMaterials | None = (
-            ItemMaterials(data.get("material")) if data.get("material") else None
+            _enum_value_or_none(data.get("material"), ItemMaterials) if data.get("material") else None
         )
         self.sell_price: int = data.get("sell_price", 0)
         self.buy_price: int = data.get("buy_price", 0)
@@ -840,6 +842,13 @@ def _getenum_or_none[E: Enum](prop: str | None, enum: type[E]) -> E | None:
     if prop is not None:
         return enum[prop]
     return None
+
+
+def _enum_value_or_none[E: Enum](value: object, enum: type[E]) -> E | None:
+    try:
+        return enum(value)
+    except ValueError:
+        return None
 
 
 def _call_or_none[T, V](_obj: T | None, _callable: Callable[[T], V]) -> V | None:

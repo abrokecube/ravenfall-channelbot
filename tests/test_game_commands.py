@@ -297,6 +297,8 @@ class AllowedCommandsTests(TranslationTestCase):
         ("!tower records 1-10", "tower_command", "records 1-10"),
         ("!tower scroll", "tower_command", "scroll"),
         ("!tower vote climb", "tower_command", "vote climb"),
+        ("!tower rush info", "tower_command", "rush info"),
+        ("!tower wait", "tower_command", "wait"),
         # -- decor and boats --------------------------------------------------------
         ("!decor", "decor_command", ""),
         ("!decor price fountain", "decor_command", "price fountain"),
@@ -332,6 +334,10 @@ class AllowedCommandsTests(TranslationTestCase):
         ("!outfit save", "outfit_command", "save"),
         ("!outfit auto off", "outfit_command", "auto off"),
         ("!outfits mining", "outfit_command", "mining"),
+        ("!skin", "skin_command", ""),
+        ("!skin off chest", "skin_command", "off chest"),
+        ("!skins santa coat", "skin_command", "santa coat"),
+        ("!equip daggers", "equip", "daggers"),
         ("!pet", "get_pet", None),
         ("!pet Blue Orb", "set_pet", "blue orb"),
         ("!claim 2", "redeem_tokens", "2"),
@@ -523,6 +529,8 @@ class DeniedCommandsTests(TranslationTestCase):
         "!ravebridge start", "!ravebridge open",
         "!tower close", "!tower all", "!tower all part 3", "!tower everyone", "!tower group",
         "!tower auto", "!tower auto on", "!tower autojoin on", "!tower vote autojoin", "!tower quit", "!tower end", "!tower stop",
+        "!tower rush", "!tower rush 4", "!tower rush 3-1 4-10", "!tower rush all", "!tower rush stop",
+        "!tower rush skip", "!tower vote rush", "!tower bossrush", "!tower rush info 4",
         "!shop remove 3", "!shop price 3 2500", "!shop report",
         # forms that would only draw an error or usage reply, or send nothing at all
         "!equip", "!equip xyzzy", "!claim", "!redeem",
@@ -890,7 +898,7 @@ class RegistryTests(unittest.TestCase):
         "achievements", "achievement", "ravebridge", "rb", "hero", "shop",
         "shelves", "decor", "boat", "tree", "skilltree", "talents", "learn",
         "loadout", "respec", "gems", "gem", "socket", "unsocket", "pets",
-        "battlepet", "tame", "outfit", "outfits", "tower", "dig", "banana",
+        "battlepet", "tame", "outfit", "outfits", "skin", "skins", "tower", "dig", "banana",
         "bananas", "regatta", "pirates", "pirate",
         # ROBot only (ROBot.Core/Chat/Commands/Snowball.cs)
         "snowball",

@@ -117,6 +117,12 @@ class QueryPlayerV0983Test(unittest.TestCase):
                          "on tower floor 3")
         self.assertEqual(Character(_v0983_row(island="", away="Tower", intower=True, intowertown=True)).place_text(),
                          "in the tower town")
+        # v0.9.8.4a: the part and the tower town's name
+        self.assertEqual(Character(_v0983_row(island="", away="Tower", intower=True, towerfloor=3,
+                                              towerpart=2)).place_text(), "on tower floor 3, part 2")
+        self.assertEqual(Character(_v0983_row(island="", away="Tower", intower=True, intowertown=True,
+                                              towertown="Rimeholt")).place_text(),
+                         "in Rimeholt, the tower town")
         self.assertEqual(Character(_v0983_row(inravebridge=True)).place_text(), "on Ravebridge")
         self.assertEqual(Character(_v0983_row(island="", away="Dungeon")).place_text(), "in a dungeon")
         self.assertEqual(Character(_v0983_row(resting=True)).place_text(), "in the onsen")

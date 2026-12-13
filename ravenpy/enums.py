@@ -193,6 +193,10 @@ class ItemMaterials(Enum):
     Packlord = 130
     Primal = 131
     Wyrmkin = 132
+    # Event looks' colors (RavenNest 2026-12-13): fixed numbers from 1000, after
+    # the class lines
+    Yuletide = 1000
+    Elfin = 1001
 
 
 class Skills(Enum):

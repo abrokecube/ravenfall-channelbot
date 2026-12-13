@@ -52,8 +52,9 @@ SPECS: list[CommandSpec] = [
     CommandSpec(("unequip",), ALLOWED, "unequip", handler=h._unequip, note="an item or all; !equip undoes it"),
     CommandSpec(("toggle",), ALLOWED, "toggle_helmet", handler=h._toggle, note="helmet/cape/pet visibility, one exact word"),
     CommandSpec(("diaper",), ALLOWED, "toggle_diaper_mode", handler=h._diaper, note="armour off; again re-equips the best items"),
-    CommandSpec(("equip",), ALLOWED, "equip", handler=h._equip, note="an item, all, a role, or offhand <one-handed sword or axe> (v0.9.8)"),
+    CommandSpec(("equip",), ALLOWED, "equip", handler=h._equip, note="an item, all, a role, daggers (v0.9.8.4a), or offhand <one-handed sword, axe or dagger> (v0.9.8)"),
     CommandSpec(("outfit", "outfits"), ALLOWED, "outfit_command", handler=h._outfit, note="all forms: bare, save, pin, auto, a skill"),
+    CommandSpec(("skin", "skins"), ALLOWED, "skin_command", handler=h._skin, note="looks (v0.9.8.4a): bare lists, a look puts it on (as !equip does), off <slot> takes it off"),
     CommandSpec(("pet",), ALLOWED, "get_pet", handler=h._pet, note="bare shows the cosmetic pet, an argument sets it; battle pets are !pets"),
     CommandSpec(("claim", "redeem"), ALLOWED, "redeem_tokens", handler=h._redeem, note="spends seasonal tokens and tavern-shelf coins"),
 
@@ -71,7 +72,7 @@ SPECS: list[CommandSpec] = [
     CommandSpec(("ravebridge", "rb"), ALLOWED, "quest_command", forms=h.RAVEBRIDGE_FORMS, handler=h._ravebridge, note="join/leave/follow/stop/heal/revive/status/end allowed; start denied"),
     CommandSpec(("shop", "shelves"), ALLOWED, "shop_command", forms=h.SHOP_FORMS, handler=h._shop, note="bare and list show the shelves; remove/price/report are the streamer's"),
     CommandSpec(("boat",), ALLOWED, "boat_command", forms=h.BOAT_FORMS, handler=h._boat, note="all forms: build, looks, guest forms, list, bare"),
-    CommandSpec(("tower",), ALLOWED, "tower_command", handler=h._tower, note="everything except close/all/auto; a deliberate pass-through the game parses itself"),
+    CommandSpec(("tower",), ALLOWED, "tower_command", handler=h._tower, note="everything except close/all/auto and a boss rush (rush info is allowed); a deliberate pass-through the game parses itself"),
 
     # -- !exp: both RavenBot registrations send different identifiers; the live
     #    one is exp_multiplier, the policy wants the exp scrolls ---------------

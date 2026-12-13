@@ -457,6 +457,20 @@ class Towns(DBCase):
             ("dungeon", "aaa", "Topaz", 1), ("gate", "aaa", "Sapphire", 2), ("raid", "aaa", "Ruby", 1),
         ])
 
+    async def test_a_won_break_on_the_raid_line_is_a_break(self):
+        # v0.9.8.4a: a won break posts the raid victory line
+        town = self.make_town()
+        await self.feed(town, system(BREAK_START, "Break: Lich", "90", "Kyo"))
+        await self.feed(town, system(RAID_WON, "1"), system("Opal was found by aaa."))
+        await self.feed(town, system(RAID_START, "120"))
+        await self.feed(town, system(RAID_WON, "1"), system("Ruby was found by aaa."))
+        # a gate before it doesn't make a raid line a gate
+        await self.feed(town, system(GATE_START, "A C-rank gate to the Crypt", "3", "Clear 5 waves", "Lich", "90"))
+        await self.feed(town, system(RAID_WON, "1"), system("Jade was found by aaa."))
+        self.assertEqual(await self.loot(), [
+            ("break", "aaa", "Opal", 1), ("raid", "aaa", "Jade", 1), ("raid", "aaa", "Ruby", 1),
+        ])
+
     async def test_a_gate_message_after_a_missed_spawn_makes_it_a_gate(self):
         town = self.make_town()
         await self.feed(town, system(DUNGEON_START, "The Basement"))

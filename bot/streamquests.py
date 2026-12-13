@@ -56,6 +56,8 @@ SCROLL_USE_KEYS = frozenset({
     "raid_scroll_used_joined",
     "dungeon_scroll_used",
     "dungeon_scroll_used_joined",
+    # v0.9.8.4a: `!auto use raid scroll 10` (and `!raid start 10`) reading one
+    "auto_use_scroll_used",
 })
 
 _NUMBER = r"([\d,]+)"

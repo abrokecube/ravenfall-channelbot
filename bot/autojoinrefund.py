@@ -56,6 +56,9 @@ MANUAL_JOIN_KEYS = {
     "dungeon_scroll_used_joined": DUNGEON,
     "dungeon_join_from_tower": DUNGEON,
 }
+# v0.9.8.4a `!auto use` (and `!raid start 50`) starting an event with the
+# player's scroll, which joins them like a hand join: the kind is in `itemName`
+SCROLL_JOIN_KEYS = frozenset({"auto_use_scroll_used"})
 # An event opening
 START_KEYS = {
     "raid_start": RAID,
@@ -76,7 +79,19 @@ ONE_PLAYER_KEYS = {
     "auto_dungeon_joined_count": DUNGEON,
 }
 AUTOJOIN_KEYS = {**NAMES_KEYS, **COUNT_KEYS, **ONE_PLAYER_KEYS}
-TRACKED_KEYS = frozenset({*MANUAL_JOIN_KEYS, *START_KEYS, *AUTOJOIN_KEYS})
+TRACKED_KEYS = frozenset({*MANUAL_JOIN_KEYS, *SCROLL_JOIN_KEYS, *START_KEYS, *AUTOJOIN_KEYS})
+# The keys whose arguments the tracker reads
+ARGS_KEYS = frozenset({*SCROLL_JOIN_KEYS, *AUTOJOIN_KEYS})
+
+
+def scroll_kind(item_name: Any) -> str | None:
+    """`RAID` for a Raid Scroll, `DUNGEON` for a Dungeon Scroll, else None."""
+    name = str(item_name or "").lower()
+    if "raid" in name:
+        return RAID
+    if "dungeon" in name:
+        return DUNGEON
+    return None
 
 # A scroll user's "used a scroll and joined" reply comes just before the event's
 # opening announcement, so a start keeps the joins of these last seconds.
@@ -251,6 +266,10 @@ class AutoJoinTracker:
         elif key in MANUAL_JOIN_KEYS:
             if char_id:
                 self.manual[MANUAL_JOIN_KEYS[key]][str(char_id)] = now
+        elif key in SCROLL_JOIN_KEYS:
+            kind = scroll_kind(args.get("itemName"))
+            if char_id and kind:
+                self.manual[kind][str(char_id)] = now
         elif key in AUTOJOIN_KEYS:
             kind = AUTOJOIN_KEYS[key]
             started = self.started_at[kind]
