@@ -110,6 +110,7 @@ class Settings:
     ai_help_router_model: str = ""
     ai_help_researcher_model: str = ""
     ai_help_invalidator_model: str = ""
+    ai_help_writer_model: str = ""
     # Streaming and fallbacks (see `bot/ai_help/client.py`).
     ai_help_streaming: bool = True
     ai_help_min_tps: float = 40.0
@@ -118,6 +119,7 @@ class Settings:
     ai_help_router_min_tps: float | None = None
     ai_help_researcher_min_tps: float | None = None
     ai_help_invalidator_min_tps: float | None = None
+    ai_help_writer_min_tps: float | None = None
     ai_help_first_token_seconds: float = 20.0
     ai_help_researcher_first_token_seconds: float = 60.0
     ai_help_stream_stall_seconds: float = 20.0
@@ -288,6 +290,7 @@ _AI_HELP_STR_FIELDS = (
     ("ai_help_router_model", "AI_HELP_ROUTER_MODEL"),
     ("ai_help_researcher_model", "AI_HELP_RESEARCHER_MODEL"),
     ("ai_help_invalidator_model", "AI_HELP_INVALIDATOR_MODEL"),
+    ("ai_help_writer_model", "AI_HELP_WRITER_MODEL"),
     ("ai_help_kb_dir", "AI_HELP_KB_DIR"),
     ("ai_help_wiki_base_url", "AI_HELP_WIKI_BASE_URL"),
     ("ai_help_ravenfall_legacy_dir", "AI_HELP_RAVENFALL_LEGACY_DIR"),
@@ -358,6 +361,7 @@ _AI_HELP_FLOAT_FIELDS = (
     ("ai_help_router_min_tps", "AI_HELP_ROUTER_MIN_TPS"),
     ("ai_help_researcher_min_tps", "AI_HELP_RESEARCHER_MIN_TPS"),
     ("ai_help_invalidator_min_tps", "AI_HELP_INVALIDATOR_MIN_TPS"),
+    ("ai_help_writer_min_tps", "AI_HELP_WRITER_MIN_TPS"),
     ("ai_help_first_token_seconds", "AI_HELP_FIRST_TOKEN_SECONDS"),
     ("ai_help_researcher_first_token_seconds", "AI_HELP_RESEARCHER_FIRST_TOKEN_SECONDS"),
     ("ai_help_stream_stall_seconds", "AI_HELP_STREAM_STALL_SECONDS"),

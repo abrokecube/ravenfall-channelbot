@@ -1145,7 +1145,7 @@ def model_scope(
     the same agent shares its parent's choices and transcript unless given its own.
 
     Args:
-        agent: The agent's name (`orchestrator`, `data`, `researcher`, `audit`, `router`, `invalidator`).
+        agent: The agent's name (`orchestrator`, `data`, `researcher`, `audit`, `router`, `invalidator`, `writer`).
         choices: Where the chain choices live (a `ContextTracker`'s, so they last as long
             as its conversation).
         transcript: Where `model_fallback` and `slow_provider` events go.

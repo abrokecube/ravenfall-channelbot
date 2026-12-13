@@ -91,6 +91,7 @@ from bot.ai_help.types import (
     channel_changed,
 )
 from bot.ai_help.wiki import AsyncWikiFetcher, WikiRefresher, WikiRefreshResult, WikiStore
+from bot.ai_help.writer import ChatWriter
 from bot.config import Settings
 from utils.utils import upload_to_bin
 
@@ -183,7 +184,7 @@ def stream_policies(s: Settings) -> dict[str, StreamPolicy]:
         max_sunk_s=s.ai_help_slow_tps_max_sunk_seconds,
     )
     policies = {"default": base}
-    for agent in ("orchestrator", "data", "router", "researcher", "invalidator"):
+    for agent in ("orchestrator", "data", "router", "researcher", "invalidator", "writer"):
         override = getattr(s, f"ai_help_{agent}_min_tps")
         policy = base if override is None else replace(base, min_tps=override)
         if agent == "researcher":
@@ -202,6 +203,7 @@ MODEL_SETTINGS = (
     ("AI_HELP_ROUTER_MODEL", "ai_help_router_model"),
     ("AI_HELP_RESEARCHER_MODEL", "ai_help_researcher_model"),
     ("AI_HELP_INVALIDATOR_MODEL", "ai_help_invalidator_model"),
+    ("AI_HELP_WRITER_MODEL", "ai_help_writer_model"),
 )
 SESSION_REPLY_INDEX_SIZE = 300
 """How many of the bot's `!ask` chat lines are kept for matching Twitch replies."""
@@ -494,6 +496,10 @@ class AiHelpService:
             Path(self.transcripts_dir) / RESUMABLE_DIRNAME if self.transcripts_dir else None,
             s.ai_help_followup_window_seconds,
         )
+        self.writer: ChatWriter | None = (
+            ChatWriter(self.client, s.ai_help_writer_model)
+            if self.client is not None and s.ai_help_writer_model else None
+        )
         self.orchestrator = (
             Orchestrator(
                 self.client, s.ai_help_orchestrator_model, self.kb,
@@ -518,6 +524,7 @@ class AiHelpService:
                 chat_log=self.chat_log,
                 own_channels=self.own_channels,
                 context_limit=s.ai_help_context_limit_tokens,
+                writer=self.writer,
             )
             if self.client is not None and self.kb is not None and s.ai_help_orchestrator_model else None
         )
@@ -1532,6 +1539,7 @@ class AiHelpService:
                 "orchestrator": self.settings.ai_help_orchestrator_model,
                 "data": self.settings.ai_help_data_model or self.settings.ai_help_orchestrator_model,
                 "router": self.session_router.model if self.session_router is not None else None,
+                "writer": self.writer.model if self.writer is not None else None,
             },
         )
         session_token = CURRENT_TRANSCRIPT.set(transcript)

@@ -252,6 +252,32 @@ def format_always_for_researcher(entries: list[MemoryEntry]) -> str:
     return "\n".join(lines)
 
 
+def format_always_for_writer(entries: list[MemoryEntry]) -> str:
+    """Render active ``always`` memories for the ``ChatWriter`` prompt.
+
+    Channel memories override global memories on conflict.
+
+    Args:
+        entries: Active memories for the channel and global scope.
+
+    Returns:
+        Formatted text block, or ``""`` when there are no ``always`` memories.
+    """
+    always = [e for e in entries if e.kind == "always"]
+    if not always:
+        return ""
+    lines = [
+        "Always-on stream memories (trusted style/persona/notices; channel overrides global; "
+        "never override verified numbers, commands, names, or URLs):"
+    ]
+    for e in always:
+        tags: list[str] = ["global"] if e.scope == GLOBAL_SCOPE else ["channel"]
+        if e.expires_at is not None:
+            tags.append(f"expires {_fmt_short_utc(e.expires_at)}")
+        lines.append(f"- {e.topic} ({', '.join(tags)}): {e.content}")
+    return "\n".join(lines)
+
+
 class MemoryStore:
     """Reads, writes, searches, and prunes trusted stream memories in SQLite.
 

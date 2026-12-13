@@ -1481,29 +1481,51 @@ def make_document_tools(
     return tools
 
 
-async def _publish_draft(
+DOCUMENT_PUBLISH_FAILED_NOTICE = "I couldn't upload the full document right now."
+
+
+@dataclass(frozen=True)
+class PublishedDraft:
+    """Outcome of publishing (or reusing) a `DraftDocument` before chat formatting.
+
+    Attributes:
+        url: The published (or reused unchanged) document URL, or None.
+        title: Normalized document title when a draft was published or reused.
+        brief: Reply text with `{{document_url}}` resolved (or stripped if no URL).
+        publish_failed: True when a non-empty draft failed to publish.
+        reused: True when an unchanged earlier publish URL was reused.
+    """
+
+    url: str | None = None
+    title: str | None = None
+    brief: str = ""
+    publish_failed: bool = False
+    reused: bool = False
+
+
+async def _upload_draft(
     *,
     doc: DraftDocument,
-    reply: str,
     paste: Callable[[str, str, bool], Awaitable[str | None]] | None,
-    publish: DocumentPublisher | None = None,
+    publish: DocumentPublisher | None,
     fallback_title: str,
-    budget: int,
-    client: OpenCodeClient,
-    model: str,
-    messages: list[dict[str, Any]],
-    tools: list[Tool] | None,
-    session_id: str | None,
     transcript: Transcript | None,
     agent: str,
-    context: ContextTracker | None,
     auto_overflow: bool = False,
-) -> tuple[str, str | None]:
-    """Publish a non-empty `DraftDocument` once and fit the chat reply around its URL.
+) -> tuple[str | None, str]:
+    """Upload a non-empty `DraftDocument` once, mark it published, and record transcript events.
 
-    `publish` (the site) gets the whole draft, widgets and earlier document id
-    included, so an earlier publish is updated in place. Without it, the
-    Markdown goes to `paste` (BorkedBin).
+    Args:
+        doc: Non-empty draft document to publish.
+        paste: Fallback BorkedBin paste uploader.
+        publish: Site document publisher, or None to use `paste`.
+        fallback_title: Title used when `doc.title` is empty.
+        transcript: Optional session transcript.
+        agent: Agent name for transcript logging.
+        auto_overflow: Whether this publish came from auto-overflow recovery.
+
+    Returns:
+        `(url, title)` where `url` is None when publishing failed.
     """
     title = normalize_title(doc.title) or normalize_title(fallback_title) or "Document"
     pub = doc.publication(title)
@@ -1538,27 +1560,7 @@ async def _publish_draft(
                 agent=agent,
                 **extra,
             )
-        if _PLACEHOLDER_RE.search(reply):
-            final_text = _PLACEHOLDER_RE.sub(url, reply)
-        elif reply.strip():
-            final_text = reply if url in reply else f"{reply.strip()} {url}"
-        else:
-            final_text = f"Here are the full details: {url}"
-
-        doc_reply_budget = min(budget, DOCUMENT_REPLY_MAX_CHARS)
-        if split_for_chat(final_text, doc_reply_budget, max_parts=1) is None:
-            final_text = await summarize_overflow_reply(
-                client,
-                model=model,
-                messages=messages,
-                url=url,
-                tools=tools,
-                session_id=session_id,
-                transcript=transcript,
-                agent=agent,
-                context=context,
-            )
-        return final_text, url
+        return url, title
 
     if transcript is not None:
         transcript.event(
@@ -1568,9 +1570,172 @@ async def _publish_draft(
             bytes=doc.byte_size(),
             version=pub.version,
         )
+    return None, title
+
+
+async def publish_draft_if_ready(
+    *,
+    doc: DraftDocument | None,
+    reply: str,
+    paste: Callable[[str, str, bool], Awaitable[str | None]] | None,
+    publish: DocumentPublisher | None = None,
+    fallback_title: str,
+    transcript: Transcript | None = None,
+    agent: str = "agent",
+) -> PublishedDraft:
+    """Publish a new/edited `DraftDocument` (or reuse an unchanged link) without overflow pasting.
+
+    Used before a dedicated `ChatWriter` call so the writer receives the real
+    published URL and title while an uncompressed factual brief without a draft
+    never triggers premature auto-overflow.
+
+    Args:
+        doc: Session draft document, or None if unavailable.
+        reply: Raw reply/brief text from the agent loop.
+        paste: Fallback BorkedBin paste uploader.
+        publish: Site document publisher, or None to use `paste`.
+        fallback_title: Title used when `doc.title` is empty.
+        transcript: Optional session transcript.
+        agent: Agent name for transcript logging.
+
+    Returns:
+        A `PublishedDraft` describing any published or reused document.
+    """
+    text = reply or ""
+    unchanged = doc is not None and not doc.is_empty() and doc.unchanged_since_publish()
+    if unchanged and doc is not None:
+        if doc.published_url and _PLACEHOLDER_RE.search(text):
+            return PublishedDraft(
+                url=doc.published_url,
+                title=normalize_title(doc.title) or None,
+                brief=_PLACEHOLDER_RE.sub(doc.published_url, text),
+                reused=True,
+            )
+        return PublishedDraft(brief=strip_document_placeholder(text))
+
+    if doc is not None and not doc.is_empty() and (paste is not None or publish is not None):
+        url, title = await _upload_draft(
+            doc=doc,
+            paste=paste,
+            publish=publish,
+            fallback_title=fallback_title,
+            transcript=transcript,
+            agent=agent,
+        )
+        if url:
+            brief = _PLACEHOLDER_RE.sub(url, text) if _PLACEHOLDER_RE.search(text) else text
+            return PublishedDraft(url=url, title=title, brief=brief)
+        return PublishedDraft(title=title, brief=strip_document_placeholder(text), publish_failed=True)
+
+    return PublishedDraft(brief=strip_document_placeholder(text))
+
+
+async def fit_published_reply(
+    *,
+    reply: str,
+    url: str,
+    budget: int,
+    client: OpenCodeClient,
+    model: str,
+    messages: list[dict[str, Any]],
+    tools: list[Tool] | None,
+    session_id: str | None,
+    transcript: Transcript | None,
+    agent: str,
+    context: ContextTracker | None,
+) -> str:
+    """Fit a chat reply around an already-published document `url`, condensing if oversized.
+
+    Args:
+        reply: Reply text referencing or accompanying `url`.
+        url: The already-published document URL.
+        budget: First-message UTF-16 character budget for Twitch chat.
+        client: OpenCode client for condensation if the reply exceeds one message.
+        model: Model id for condensation.
+        messages: Conversation history ending with the agent's reply.
+        tools: Conversation tool definitions (for KV cache stability).
+        session_id: Session id for routing/caching.
+        transcript: Optional session transcript.
+        agent: Agent name for transcript logging.
+        context: Conversation context tracker.
+
+    Returns:
+        A single-message reply containing `url`.
+    """
+    if _PLACEHOLDER_RE.search(reply):
+        final_text = _PLACEHOLDER_RE.sub(url, reply)
+    elif reply.strip():
+        final_text = reply if url in reply else f"{reply.strip()} {url}"
+    else:
+        final_text = f"Here are the full details: {url}"
+
+    doc_reply_budget = min(budget, DOCUMENT_REPLY_MAX_CHARS)
+    if split_for_chat(final_text, doc_reply_budget, max_parts=1) is None:
+        final_text = await summarize_overflow_reply(
+            client,
+            model=model,
+            messages=messages,
+            url=url,
+            tools=tools,
+            session_id=session_id,
+            transcript=transcript,
+            agent=agent,
+            context=context,
+        )
+    return final_text
+
+
+async def _publish_draft(
+    *,
+    doc: DraftDocument,
+    reply: str,
+    paste: Callable[[str, str, bool], Awaitable[str | None]] | None,
+    publish: DocumentPublisher | None = None,
+    fallback_title: str,
+    budget: int,
+    client: OpenCodeClient,
+    model: str,
+    messages: list[dict[str, Any]],
+    tools: list[Tool] | None,
+    session_id: str | None,
+    transcript: Transcript | None,
+    agent: str,
+    context: ContextTracker | None,
+    auto_overflow: bool = False,
+) -> tuple[str, str | None]:
+    """Publish a non-empty `DraftDocument` once and fit the chat reply around its URL.
+
+    `publish` (the site) gets the whole draft, widgets and earlier document id
+    included, so an earlier publish is updated in place. Without it, the
+    Markdown goes to `paste` (BorkedBin).
+    """
+    url, _title = await _upload_draft(
+        doc=doc,
+        paste=paste,
+        publish=publish,
+        fallback_title=fallback_title,
+        transcript=transcript,
+        agent=agent,
+        auto_overflow=auto_overflow,
+    )
+    if url:
+        final_text = await fit_published_reply(
+            reply=reply,
+            url=url,
+            budget=budget,
+            client=client,
+            model=model,
+            messages=messages,
+            tools=tools,
+            session_id=session_id,
+            transcript=transcript,
+            agent=agent,
+            context=context,
+        )
+        return final_text, url
+
     stripped = strip_document_placeholder(reply)
-    notice = "I couldn't upload the full document right now."
-    final_text = f"{stripped} ({notice})" if stripped else notice
+    final_text = f"{stripped} ({DOCUMENT_PUBLISH_FAILED_NOTICE})" if stripped else DOCUMENT_PUBLISH_FAILED_NOTICE
     return final_text, None
 
 

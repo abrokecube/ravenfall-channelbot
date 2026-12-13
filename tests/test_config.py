@@ -27,6 +27,8 @@ class SettingsFromEnv(unittest.TestCase):
         self.assertIsNone(settings.state_data_backup_retention_count)
         self.assertEqual(settings.ai_help_update_nudge_seconds, 5.0)
         self.assertEqual(settings.ai_help_router_model, "")
+        self.assertEqual(settings.ai_help_writer_model, "")
+        self.assertIsNone(settings.ai_help_writer_min_tps)
         self.assertEqual(settings.ai_help_session_history_days, 7)
         self.assertEqual(settings.ai_help_history_max_messages, 200)
         self.assertEqual(settings.ai_help_history_max_age_seconds, 600)
@@ -65,6 +67,8 @@ class SettingsFromEnv(unittest.TestCase):
             "BORKEDBIN_HOST": "https://bin.example/",
             "AI_HELP_UPDATE_NUDGE_SECONDS": "7.5",
             "AI_HELP_ROUTER_MODEL": "tiny-router#low",
+            "AI_HELP_WRITER_MODEL": "go/gpt-6-luna#low",
+            "AI_HELP_WRITER_MIN_TPS": "55.5",
             "AI_HELP_SESSION_HISTORY_DAYS": "14",
             "AI_HELP_HISTORY_MAX_MESSAGES": "80",
             "AI_HELP_CHAT_LOG_ENABLED": "0",
@@ -87,6 +91,8 @@ class SettingsFromEnv(unittest.TestCase):
         self.assertEqual(settings.borkedbin_host, "https://bin.example")
         self.assertEqual(settings.ai_help_update_nudge_seconds, 7.5)
         self.assertEqual(settings.ai_help_router_model, "tiny-router#low")
+        self.assertEqual(settings.ai_help_writer_model, "go/gpt-6-luna#low")
+        self.assertEqual(settings.ai_help_writer_min_tps, 55.5)
         self.assertEqual(settings.ai_help_session_history_days, 14)
         self.assertEqual(settings.ai_help_history_max_messages, 80)
         self.assertFalse(settings.ai_help_chat_log_enabled)
