@@ -765,11 +765,6 @@ mark {
     border-bottom: 1px solid var(--line);
 }
 
-.home code {
-    padding: 0.1em 0.25em;
-    background: var(--hover);
-}
-
 .page-note {
     margin-top: 2rem;
 }

@@ -318,7 +318,6 @@ def home_page(towns: Iterable[str] | None = None) -> str:
                 <li class="home-row"><a class="home-link" href="/help"><span class="home-name">Bot commands</span><span class="muted home-path">/help</span></a></li>
             </ul>
         </section>
-        <p class="muted page-note"><code>!ask</code> conversations, documents, and session logs open from links posted in chat.</p>
     </main>"""
     return _page("Ravenfall towns", body, top_left='<span class="item-title">Ravenfall towns</span>')
 
