@@ -1097,40 +1097,7 @@
         return button;
     }
 
-    // A banner with [next ↓] sticks below the fixed top bar while the page
-    // scrolls. --bar-h is the top bar's height (it wraps on narrow screens) and
-    // --doc-top how much of the window the two cover, for headings' scroll margin.
-    var stuckWatched = false;
-
-    function layoutStuck() {
-        var bar = document.querySelector(".top-bar");
-        var barH = bar ? bar.offsetHeight : 0;
-        var bannerH = banner && !banner.hidden && banner.classList.contains("sticky") ? banner.offsetHeight : 0;
-        var root = document.documentElement.style;
-        root.setProperty("--bar-h", barH + "px");
-        root.setProperty("--doc-top", (barH + bannerH + 16) + "px");
-    }
-
-    function stickBanner() {
-        banner.classList.add("sticky");
-        layoutStuck();
-        if (stuckWatched) {
-            return;
-        }
-        stuckWatched = true;
-        if (window.ResizeObserver) {
-            var observer = new ResizeObserver(layoutStuck);
-            observer.observe(banner);
-            var bar = document.querySelector(".top-bar");
-            if (bar) {
-                observer.observe(bar);
-            }
-        }
-        window.addEventListener("resize", layoutStuck);
-    }
-
     function addNextButton(changed) {
-        stickBanner();
         var next = 0;
         return bannerButton("[next ↓]", function () {
             var current = doc.querySelector(".doc-current");
@@ -1181,7 +1148,6 @@
         banner.appendChild(bannerButton("[dismiss]", function () {
             clearMarks();
             banner.hidden = true;
-            layoutStuck();
         }));
         banner.hidden = false;
     }
