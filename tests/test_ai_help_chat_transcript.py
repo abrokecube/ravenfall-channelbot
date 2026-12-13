@@ -413,7 +413,7 @@ class HintTests(AsyncTestCase):
         )
         await updates.post("Looking it up.", "opening")
         live["research"] = True
-        await updates.post("x" * 600, "park")
+        await updates.post("x" * 1200, "park")
         await updates.post("Still checking.", "steer")
         self.assertEqual(posted[0], "[AI] Looking it up.", "no code check yet")
         self.assertTrue(posted[1].endswith(SESSIONS_HINT))
@@ -690,7 +690,7 @@ class LiveHintTests(AsyncTestCase):
             transcript=Transcript(None, "ask", "0a0b0c0d0e0f", thread_id=LIVE_THREAD),
             research_live=lambda: True, session=session,
         )
-        await updates.post("x" * 600, "park")
+        await updates.post("x" * 1200, "park")
         self.assertTrue(posted[0].endswith(" • Live: https://rf.example/s/a1b2c3d4e5f6"), "the thread's link, not the turn's")
         self.assertEqual(utf16_len(posted[0]), TWITCH_MAX_MESSAGE)
 

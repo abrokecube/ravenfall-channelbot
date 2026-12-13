@@ -297,6 +297,31 @@ class ChatWriterUnitTests(AsyncTestCase):
         self.assertEqual(truncated[0]["sent_text"], posted)
         self.assertEqual(truncated[0]["budget"], 120)
 
+    async def test_chat_updates_post_splits_a_long_update_across_two_messages(self) -> None:
+        from bot.ai_help.orchestrator import AskResult, ChatUpdates
+
+        sent: list[str] = []
+
+        async def reply_fn(msg: str) -> None:
+            sent.append(msg)
+
+        transcript = Transcript(None, "ask", "split1")
+        updates = ChatUpdates(
+            result=AskResult(reply=""),
+            transcript=transcript,
+            budget=120,
+            reply_fn=lambda: reply_fn,
+            research_live=lambda: False,
+        )
+        update = "Checking the dungeon loot tables now. " + " ".join(f"step{i}" for i in range(18)) + "."
+        self.assertIsNone(split_for_chat(update, 120, max_parts=1))
+        posted = await updates.post(update, "opening")
+        self.assertEqual(len(sent), 2)
+        self.assertTrue(all(m.startswith("[AI] ") and len(m) <= 125 for m in sent))
+        self.assertNotIn("…", posted or "")
+        self.assertIn("step17.", posted or "")
+        self.assertEqual([e for e in transcript.events if e["kind"] == "chat_truncated"], [])
+
     def test_format_always_for_writer(self) -> None:
         now = datetime.now(UTC)
         entries = [
@@ -493,6 +518,39 @@ class OrchestratorWithWriterTests(AsyncTestCase):
             self.assertEqual(len(paste_calls), 1)
             self.assertEqual(res.paste_url, "https://bin.example/overflow1")
             self.assertIn("https://bin.example/overflow1", res.reply)
+
+    async def test_long_overflow_summary_is_fitted_with_its_link_whole(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            kb = await self._make_kb(Path(tmp) / "kb")
+            huge_brief = " ".join(f"item{i}" for i in range(150))
+            url = "https://bin.example/overflow2"
+            long_summary = " ".join(f"detail{i}" for i in range(150))
+            client = ScriptedClient({
+                "orch": [
+                    text(huge_brief),
+                    text("no tool"),
+                    # The model ignores the "short line" ask; the link would be cut off.
+                    text(long_summary),
+                ],
+                "writer": [ProviderError("timeout", "total_timeout")],
+            })
+
+            async def fake_paste(title: str, content: str, markdown: bool) -> str:
+                return url
+
+            orch = Orchestrator(
+                client, "orch", kb,
+                paste=fake_paste,
+                writer=ChatWriter(client, "writer"),
+            )
+            transcript = Transcript(None, "ask", "t4b")
+            res = await orch.ask(_ctx(), "list all items", transcript)
+
+            self.assertEqual(res.paste_url, url)
+            self.assertTrue(res.reply.endswith(url))
+            self.assertIsNotNone(split_for_chat(res.reply, reply_budget("alice"), max_parts=1))
+            truncated = [e for e in transcript.events if e["kind"] == "chat_truncated"]
+            self.assertEqual([e["source"] for e in truncated], ["overflow_summary"])
 
     async def test_doc_publish_failure_appends_notice(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

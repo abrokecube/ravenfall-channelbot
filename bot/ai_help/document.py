@@ -46,7 +46,7 @@ from bot.ai_help.doc_store import (
     normalize_libs,
     parse_chart_spec,
 )
-from bot.ai_help.sanitize import split_for_chat, utf16_len
+from bot.ai_help.sanitize import sanitize, split_for_chat, utf16_len
 from bot.ai_help.transcript import Transcript
 from bot.ai_help.types import Tool
 
@@ -69,6 +69,7 @@ DOCUMENT_URL_PLACEHOLDER = "{{document_url}}"
 
 # Single braces too: models sometimes write `{document_url}`.
 _PLACEHOLDER_RE = re.compile(r"\{\{?\s*document_url\s*\}\}?", re.IGNORECASE)
+_SENTENCE_END_RE = re.compile(r"[.!?](?:\s+|$)")
 _INLINE_CODE_RE = re.compile(r"`+[^`]*`+")
 _FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
 _HTML_TAG_RE = re.compile(
@@ -1630,6 +1631,51 @@ async def publish_draft_if_ready(
     return PublishedDraft(brief=strip_document_placeholder(text))
 
 
+def fit_reply_with_url(text: str, url: str, budget: int) -> str:
+    """Ensure `text` contains `url` verbatim and fits within `budget` UTF-16 units.
+
+    Substitutes any stray `{{document_url}}` placeholder with `url`, appends `url`
+    if missing, and trims only the surrounding headline text when the combined
+    message exceeds `budget` so the URL is never truncated.
+
+    Args:
+        text: The reply text produced by the writer.
+        url: The exact published document URL that must appear intact.
+        budget: Maximum UTF-16 code units for the single chat message.
+
+    Returns:
+        A single-message reply containing `url` verbatim.
+    """
+    resolved = _PLACEHOLDER_RE.sub(url, text).strip()
+    if not resolved:
+        return f"Here are the full details: {url}"
+    if url not in resolved:
+        resolved = f"{resolved} {url}".strip()
+    if split_for_chat(resolved, budget, max_parts=1) is not None:
+        return resolved
+    # Preserve the URL verbatim by trimming only the headline text around it.
+    headline = " ".join(resolved.replace(url, " ").split()).rstrip(" :-—–")
+    url_len = utf16_len(url)
+    headline_budget = budget - url_len - 1
+    if headline_budget <= 1 or not headline:
+        return url
+    best_sentence = ""
+    for match in _SENTENCE_END_RE.finditer(headline):
+        candidate = headline[: match.end()].strip()
+        if not candidate or candidate == headline:
+            continue
+        fitted_parts = split_for_chat(candidate, headline_budget, max_parts=1)
+        if fitted_parts is None:
+            break
+        best_sentence = fitted_parts[0]
+    if best_sentence and utf16_len(best_sentence) >= headline_budget // 3:
+        return f"{best_sentence} {url}"
+    trimmed = sanitize(headline, headline_budget)
+    if not trimmed:
+        return url
+    return f"{trimmed} {url}"
+
+
 async def fit_published_reply(
     *,
     reply: str,
@@ -1682,7 +1728,23 @@ async def fit_published_reply(
             agent=agent,
             context=context,
         )
+        final_text = fit_summary_with_url(final_text, url, budget, transcript)
     return final_text
+
+
+def fit_summary_with_url(summary: str, url: str, budget: int, transcript: Transcript | None) -> str:
+    """A model-written overflow summary fitted to one chat message around `url`.
+
+    The model is asked for a short line but nothing measures it, and a long one would be
+    cut at the end, where the link is. `fit_reply_with_url` trims the text and keeps the
+    link whole; a trim is recorded as `chat_truncated` (`overflow_summary`).
+    """
+    fitted = fit_reply_with_url(summary, url, budget)
+    if transcript is not None and split_for_chat(summary, budget, max_parts=1) is None:
+        transcript.record_truncated(
+            full_text=summary, sent_text=fitted, source="overflow_summary", budget=budget,
+        )
+    return fitted
 
 
 async def _publish_draft(
@@ -1876,5 +1938,5 @@ async def finalize_document_reply(
             context=context,
         )
         if url:
-            return summary, url
+            return fit_summary_with_url(summary, url, budget, transcript), url
     return cleaned, None

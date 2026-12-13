@@ -3857,6 +3857,22 @@ class CogTests(AsyncTestCase):
         })
         self.assertEqual(len(list((self.base / "logs").rglob("*_ask_*.jsonl"))), 1)
 
+    async def test_split_answer_parts_fit_a_reply_for_long_usernames(self):
+        # The second part used to get a whole message's budget, but it is sent as a
+        # Twitch reply too, so the framework cut it again and posted a third fragment.
+        user = "averyveryverylongusername"
+        tail = " ".join(f"Point {i} is worth noting." for i in range(19))
+        self.assertGreater(len(tail), reply_budget(user))
+        self.client.script["small"] += [text(f"Short intro.\n\n{tail}")]
+        replies = await self.dispatch("!ask tell me everything", user=user)
+        self.assertEqual(replies[0], THINKING_REPLY)
+        self.assertEqual(len(replies), 3, replies)
+        reply_limit = 500 - len(user) - 2
+        for part in replies[1:]:
+            self.assertTrue(part.startswith("[AI] "))
+            self.assertLessEqual(utf16_len(part), reply_limit)
+        self.assertNotIn("…", " ".join(replies))
+
     async def test_kb_miss_researches_and_pings_caller(self):
         self.client.script["small"] += [
             calls(("delegate_task", {"agent": "researcher", "title": "Dungeon loot rolls",

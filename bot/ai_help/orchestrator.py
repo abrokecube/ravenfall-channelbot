@@ -563,6 +563,8 @@ class ChatUpdates:
     async def post(self, text: str, kind: UpdateKind) -> str | None:
         """Sanitize and post one update; returns the posted text, or None if empty.
 
+        An update too long for one message is split across two, like a final reply,
+        and only trimmed (recorded as `chat_truncated`) when it doesn't fit in two.
         The first update sent while a code check is live ends with `sessions_hint()`
         (the conversation's live link), which is kept out of the text's budget so the
         message still fits.
@@ -570,14 +572,17 @@ class ChatUpdates:
         raw = str(text or "").strip()
         hint_text = self.pending_hint()
         budget = self._budget_chars - utf16_len(hint_text)
-        cleaned = sanitize(raw, budget)
-        if not cleaned:
+        parts = split_for_chat(raw, budget, continuation_budget=budget, max_parts=2)
+        if parts is None:
+            cleaned = sanitize(raw, budget)
+            if cleaned:
+                self._transcript.record_truncated(
+                    full_text=raw, sent_text=cleaned, source=kind, budget=budget,
+                )
+            parts = [cleaned]
+        if not any(parts):
             return None
-        if split_for_chat(raw, budget, max_parts=1) is None:
-            self._transcript.record_truncated(
-                full_text=raw, sent_text=cleaned, source=kind, budget=budget,
-            )
-        return await self.post_parts([cleaned], kind)
+        return await self.post_parts(parts, kind)
 
 
 def user_message(question: str, history: list[ChatEntry] | None, now: float) -> str:

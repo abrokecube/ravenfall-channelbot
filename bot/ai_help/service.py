@@ -67,7 +67,7 @@ from bot.ai_help.orchestrator import AskResult, Orchestrator
 from bot.ai_help.prometheus import PrometheusReader
 from bot.ai_help.researcher import CodeResearcher, ResearchQueue
 from bot.ai_help.sandbox import SourceSandbox
-from bot.ai_help.sanitize import AI_MAX_MESSAGE, INVISIBLE, reply_budget, sanitize, split_for_chat, utf16_len, with_ai_prefix
+from bot.ai_help.sanitize import INVISIBLE, reply_budget, sanitize, split_for_chat, utf16_len, with_ai_prefix
 from bot.ai_help.resumable import RESUMABLE_DIRNAME, ResumableSession, ResumableStore
 from bot.ai_help.session_router import SessionRouter, fallback_decision, fresh_active_sessions
 from bot.ai_help.session_store import SessionDigest, SessionHistoryStore
@@ -1661,8 +1661,11 @@ class AiHelpService:
             hint_text = sessions_hint(thread_id) if hint else ""
             room = utf16_len(hint_text)
             full_reply = text or ERROR_REPLY
+            # Every part is a Twitch reply to the caller, and the command framework
+            # re-splits a reply longer than `reply_budget` (cutting it mid-sentence),
+            # so the second part gets the same budget as the first.
             parts = split_for_chat(
-                full_reply, budget - room, continuation_budget=AI_MAX_MESSAGE - room, max_parts=2,
+                full_reply, budget - room, continuation_budget=budget - room, max_parts=2,
             )
             if parts is None:
                 truncated = sanitize(full_reply, budget - room)

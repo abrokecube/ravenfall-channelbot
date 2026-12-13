@@ -19,10 +19,10 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from bot.ai_help.client import AiClientError, OpenCodeClient, model_scope, record_completion
-from bot.ai_help.document import DOCUMENT_REPLY_MAX_CHARS, strip_document_placeholder
+from bot.ai_help.document import DOCUMENT_REPLY_MAX_CHARS, fit_reply_with_url, strip_document_placeholder
 from bot.ai_help.history import ChatEntry, format_history
 from bot.ai_help.kb import PLAYER_TERMS_HEADING
-from bot.ai_help.sanitize import AI_MAX_MESSAGE, sanitize, split_for_chat, utf16_len
+from bot.ai_help.sanitize import AI_MAX_MESSAGE, split_for_chat
 from bot.ai_help.transcript import Transcript
 from bot.ai_help.types import Usage
 
@@ -37,7 +37,6 @@ WRITER_BRIEF_MAX_CHARS = 20_000
 
 _FENCE_RE = re.compile(r"<{3,}|>{3,}")
 _DOC_PLACEHOLDER_RE = re.compile(r"\{\{?\s*document_url\s*\}\}?", re.IGNORECASE)
-_SENTENCE_END_RE = re.compile(r"[.!?](?:\s+|$)")
 
 WRITER_SYSTEM_PROMPT = """You write the final Twitch chat reply for this Ravenfall Twitch channel bot (`!ask`).
 You are given a viewer's question, optional recent chat context, optional stream memories, and a trusted factual brief from the bot's lookup.
@@ -166,51 +165,6 @@ def _record_event(
         data["error"] = error
     data["brief"] = _transcript_brief(brief)
     transcript.event("chat_writer", **data)
-
-
-def fit_reply_with_url(text: str, url: str, budget: int) -> str:
-    """Ensure `text` contains `url` verbatim and fits within `budget` UTF-16 units.
-
-    Substitutes any stray `{{document_url}}` placeholder with `url`, appends `url`
-    if missing, and trims only the surrounding headline text when the combined
-    message exceeds `budget` so the URL is never truncated.
-
-    Args:
-        text: The reply text produced by the writer.
-        url: The exact published document URL that must appear intact.
-        budget: Maximum UTF-16 code units for the single chat message.
-
-    Returns:
-        A single-message reply containing `url` verbatim.
-    """
-    resolved = _DOC_PLACEHOLDER_RE.sub(url, text).strip()
-    if not resolved:
-        return f"Here are the full details: {url}"
-    if url not in resolved:
-        resolved = f"{resolved} {url}".strip()
-    if split_for_chat(resolved, budget, max_parts=1) is not None:
-        return resolved
-    # Preserve the URL verbatim by trimming only the headline text around it.
-    headline = " ".join(resolved.replace(url, " ").split()).rstrip(" :-—–")
-    url_len = utf16_len(url)
-    headline_budget = budget - url_len - 1
-    if headline_budget <= 1 or not headline:
-        return url
-    best_sentence = ""
-    for match in _SENTENCE_END_RE.finditer(headline):
-        candidate = headline[: match.end()].strip()
-        if not candidate or candidate == headline:
-            continue
-        fitted_parts = split_for_chat(candidate, headline_budget, max_parts=1)
-        if fitted_parts is None:
-            break
-        best_sentence = fitted_parts[0]
-    if best_sentence and utf16_len(best_sentence) >= headline_budget // 3:
-        return f"{best_sentence} {url}"
-    trimmed = sanitize(headline, headline_budget)
-    if not trimmed:
-        return url
-    return f"{trimmed} {url}"
 
 
 def _build_system_prompt(player_terms: str | None) -> str:
