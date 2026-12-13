@@ -155,6 +155,16 @@ AUTOJOIN_DONE_KEYS = {
     "autojoin_dungeon_failed_count": autojoinrefund.DUNGEON,
 }
 
+
+def _player_rows(chars: Any) -> List[Player] | None:
+    """A `players` answer as a list: the game sends {} for no players, a bare object for one, a string for a bad query."""
+    if isinstance(chars, dict):
+        return [chars] if chars else []
+    if isinstance(chars, list):
+        return chars
+    return None
+
+
 _PLAYER_BY_NAME = re.compile(r"select \* from players where name = '([^']*)'", re.IGNORECASE)
 
 # Command timeout values in seconds for monitored commands
@@ -319,7 +329,7 @@ class RFChannel:
         # Auto join refunds (bot/autojoinrefund.py), in towns that have them on
         self.autojoin: AutoJoinTracker | None = AutoJoinTracker(
             self.channel_id, lambda: self.get_players(fresh=True), self.wait_for_dungeon_start,
-            town=self.channel_name,
+            town=self.channel_name, cached_players=self.cached_players,
         ) if self.autojoin_refunds else None
         
         self.update_events_routine_first_iteration = True
@@ -1120,18 +1130,13 @@ class RFChannel:
         return next((p for p in players if str(p.get('name', '')).casefold() == wanted), {})
 
     async def get_players(self, **freshness) -> List[Player] | None:
-        """Every player in town as a list, or None if the query failed.
+        """Every player in town as a list, or None if the query failed."""
+        return _player_rows(await self.get_query("select * from players", **freshness))
 
-        The game sends {} for no players, a bare object for one and a string for a bad query.
-        """
-        chars = await self.get_query("select * from players", **freshness)
-        if chars is None:
-            return None
-        if isinstance(chars, dict):
-            return [chars] if chars else []
-        if isinstance(chars, list):
-            return chars
-        return None
+    def cached_players(self) -> List[Player] | None:
+        """The town's last `players` answer, however old, without asking the game. None if there is none."""
+        answer = self.game_query.cached("select * from players")
+        return _player_rows(answer.value) if answer is not None and answer.ok else None
 
     @property
     def game_query(self) -> TownQuery:

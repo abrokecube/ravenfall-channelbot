@@ -409,6 +409,13 @@ class Town(AsyncTestCase):
         self.assertEqual(await town.get_query("select * from players"), self.players)
         self.assertEqual(self.client.calls, ["select * from players"])
 
+    async def test_the_cached_player_list_sends_nothing(self):
+        town = self.make_town()
+        self.assertIsNone(town.cached_players())
+        await town.get_players()
+        self.assertEqual(town.cached_players(), self.players)
+        self.assertEqual(self.client.calls, ["select * from players"])
+
     async def test_a_failed_player_list_is_none(self):
         town = self.make_town()
         self.client.replies["select * from players"] = BAD_QUERY

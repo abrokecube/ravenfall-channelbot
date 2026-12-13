@@ -11,10 +11,19 @@ paid it (a patron joins free).
 Detection counts, it doesn't read names (`AutoJoinTracker`). The game announces
 auto joins by name (2 to 9 players), by count (10 or more) or in a reply to the
 one player. On any of them the bot asks the game for the players in the event,
-once, and takes those it didn't see join by hand (their `join_raid`,
-`dungeon_joined`, ... replies since the event started). The announced count is a
-check: finding more than announced records nothing. A dungeon's players are
+once, and looks at those it didn't see join by hand (their `join_raid`,
+`dungeon_joined`, ... replies since the event started). A dungeon's players are
 `InDungeon` only once it starts, so a dungeon's query waits for the start.
+
+Since v0.9.8.4a `players` has each player's auto join counters, `AutoJoin.Raid`
+and `AutoJoin.Dungeon`: the joins left, -1 for always, 0 for off. An auto join
+takes one off, so 0 after the join is either a player's last auto join or none.
+When an event opens the tracker keeps the counters from the town's last `players`
+answer (`cached_players`, no new query) to tell them apart (`auto_joined`). A
+player the counters say auto joined is a sure joiner. One they can't settle (0
+with nothing earlier, an unchanged count, an older game without the columns)
+counts only if the announcement has room for every such player. More sure joiners
+than announced, or only unsure ones and too many of them, records nothing.
 
 A player can claim at most `CLAIM_LIMIT` coins in any `CLAIM_WINDOW` (from
 `autojoin_refund_claims`), oldest refunds first, never part of one.
@@ -137,6 +146,41 @@ def announced_count(key: str, args: Mapping[str, Any]) -> int | None:
     return None
 
 
+def auto_counter(player: Mapping[str, Any], kind: str) -> int | None:
+    """The player's `AutoJoin.Raid` or `AutoJoin.Dungeon` (v0.9.8.4a): joins left, -1 for always, 0 for off.
+
+    None if the row has no such column (an older game).
+    """
+    autojoin = player.get("autojoin")
+    if not isinstance(autojoin, Mapping):
+        return None
+    value = autojoin.get(kind)
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def auto_joined(now: int | None, before: int | None) -> bool:
+    """Whether the counters of a player in the event, not seen joining by hand, show an auto join.
+
+    `now` is the counter after the join, `before` the one from when the event
+    opened (None if unknown). True if it went down by one, is always on, or is on
+    with nothing earlier to compare. False when they can't tell: 0 with no
+    earlier count (off, or the last one used), an unchanged count (the earlier
+    answer may have come after the join), or no counter at all.
+    """
+    if now is None:
+        return False
+    if now == -1:
+        return True
+    if before is None:
+        return now > 0
+    return before > 0 and now == before - 1
+
+
 def _combat_level(player: Mapping[str, Any]) -> int:
     stats = player.get("stats") or {}
     level = stats.get("combatlevel", 0) if isinstance(stats, Mapping) else 0
@@ -213,7 +257,9 @@ class AutoJoinTracker:
 
     `players` is a fresh `players` query (`RFChannel.get_players(fresh=True)`);
     `wait_started(kind)` waits until the event has started and says whether it
-    did. Lookups and writes run in their own tasks, so chat never waits for them.
+    did; `cached_players` is the town's last `players` answer, without a query
+    (`RFChannel.cached_players`), read for its auto join counters when an event
+    opens. Lookups and writes run in their own tasks, so chat never waits for them.
     """
 
     def __init__(
@@ -225,6 +271,7 @@ class AutoJoinTracker:
         clock: Callable[[], float] = time.monotonic,
         settle: float = SETTLE_SECONDS,
         town: str = "",
+        cached_players: Callable[[], Sequence[Mapping[str, Any]] | None] | None = None,
     ):
         self.channel_id = str(channel_id)
         self.players = players
@@ -235,6 +282,9 @@ class AutoJoinTracker:
         # character ID -> clock time it joined by hand (or was counted as an auto joiner)
         self.manual: dict[str, dict[str, float]] = {RAID: {}, DUNGEON: {}}
         self.started_at: dict[str, float | None] = {RAID: None, DUNGEON: None}
+        self.cached_players = cached_players
+        # character ID -> its auto join counter from when the event opened
+        self.counters_before: dict[str, dict[str, int]] = {RAID: {}, DUNGEON: {}}
         self.locks: dict[str, asyncio.Lock] = {RAID: asyncio.Lock(), DUNGEON: asyncio.Lock()}
         self.tasks: set[asyncio.Task] = set()
 
@@ -263,6 +313,7 @@ class AutoJoinTracker:
             for cid, at in list(manual.items()):
                 if now - at > START_GRACE:
                     del manual[cid]
+            self.counters_before[kind] = self._cached_counters(kind)
         elif key in MANUAL_JOIN_KEYS:
             if char_id:
                 self.manual[MANUAL_JOIN_KEYS[key]][str(char_id)] = now
@@ -282,6 +333,22 @@ class AutoJoinTracker:
                 return
             self._spawn(self._find_and_record(kind, count, key))
 
+    def _cached_counters(self, kind: str) -> dict[str, int]:
+        """Each character's auto join counter in the town's last `players` answer."""
+        if self.cached_players is None:
+            return {}
+        try:
+            players = self.cached_players() or []
+        except Exception:
+            logger.warning(f"{self.town}: could not read the last players answer", exc_info=True)
+            return {}
+        counters = {}
+        for p in players:
+            value = auto_counter(p, kind)
+            if value is not None and p.get("id"):
+                counters[str(p["id"])] = value
+        return counters
+
     async def _find_and_record(self, kind: str, count: int, key: str) -> None:
         event = self.started_at[kind]
         async with self.locks[kind]:
@@ -300,17 +367,34 @@ class AutoJoinTracker:
                 await asyncio.sleep(self.settle)
             in_event = "inraid" if kind == RAID else "indungeon"
             manual = self.manual[kind]
-            joiners = [
-                Joiner(str(p.get("id")), str(p.get("name", "")), _combat_level(p))
-                for p in players
-                if p.get(in_event) and p.get("id") and str(p.get("id")) not in manual
-            ]
-            if len(joiners) > count:
+            before = self.counters_before[kind]
+            sure: list[Joiner] = []
+            unsure: list[Joiner] = []
+            for p in players:
+                cid = str(p.get("id") or "")
+                if not p.get(in_event) or not cid or cid in manual:
+                    continue
+                joiner = Joiner(cid, str(p.get("name", "")), _combat_level(p))
+                if auto_joined(auto_counter(p, kind), before.get(cid)):
+                    sure.append(joiner)
+                else:
+                    unsure.append(joiner)
+            if len(sure) > count or (not sure and len(unsure) > count):
+                found = [*sure, *unsure]
                 logger.warning(
-                    f"{self.town}: {key} announced {count} but {len(joiners)} players in the {kind} "
-                    f"weren't seen joining: {', '.join(j.name for j in joiners)}; no refunds recorded"
+                    f"{self.town}: {key} announced {count} but {len(found)} players in the {kind} "
+                    f"weren't seen joining ({len(sure)} by their auto join counters): "
+                    f"{', '.join(j.name for j in found)}; no refunds recorded"
                 )
                 return
+            if len(sure) + len(unsure) <= count:
+                joiners = [*sure, *unsure]
+            else:
+                joiners = sure
+                logger.info(
+                    f"{self.town}: {key} announced {count}, {len(sure)} by their auto join counters; "
+                    f"left out {', '.join(j.name for j in unsure)}, whose counters don't show an auto join"
+                )
             if len(joiners) < count:
                 logger.info(f"{self.town}: {key} announced {count}, found {len(joiners)}")
             now = self.clock()

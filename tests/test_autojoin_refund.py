@@ -15,7 +15,8 @@ from sqlalchemy.pool import StaticPool
 from bot import autojoinrefund
 from bot.autojoinrefund import (
     CLAIM_LIMIT, DUNGEON, RAID, AutoJoinTracker, Balance, ClaimResult, Joiner, LimitReached, NothingToClaim,
-    TotalBalance, TownLimitReached, announced_count, available_after, balance, balance_text, claim,
+    TotalBalance, TownLimitReached, announced_count, auto_counter, auto_joined, available_after, balance,
+    balance_text, claim,
     format_event_counts, limit_text, price, purge_old_refunds, record_refunds, sent_text, total_balance,
     total_balance_text,
 )
@@ -117,8 +118,32 @@ class Prices(unittest.TestCase):
 
 # --- [ detection ] ------------------------------------------------------------
 
-def player(char_id, name, level, *, raid=False, dungeon=False):
-    return {"id": char_id, "name": name, "inraid": raid, "indungeon": dungeon, "stats": {"combatlevel": level}}
+def player(char_id, name, level, *, raid=False, dungeon=False, auto_raid=None, auto_dungeon=None):
+    row = {"id": char_id, "name": name, "inraid": raid, "indungeon": dungeon, "stats": {"combatlevel": level}}
+    if auto_raid is not None or auto_dungeon is not None:
+        # v0.9.8.4a: AutoJoin.Raid, AutoJoin.Dungeon, ...
+        row["autojoin"] = {"raid": auto_raid or 0, "dungeon": auto_dungeon or 0, "tower": False, "rest": False}
+    return row
+
+
+class Counters(unittest.TestCase):
+    def test_reading_the_columns(self):
+        self.assertEqual(auto_counter(player("a", "a", 1, auto_raid=-1, auto_dungeon=3), RAID), -1)
+        self.assertEqual(auto_counter(player("a", "a", 1, auto_raid=-1, auto_dungeon=3), DUNGEON), 3)
+        self.assertIsNone(auto_counter(player("a", "a", 1), RAID))
+
+    def test_what_the_counters_say(self):
+        self.assertTrue(auto_joined(-1, None))
+        self.assertTrue(auto_joined(-1, -1))
+        self.assertTrue(auto_joined(2, None))
+        self.assertTrue(auto_joined(2, 3))
+        self.assertTrue(auto_joined(0, 1))
+        # 0 is off or the last one used; an unchanged count may be an answer from after the join
+        self.assertFalse(auto_joined(0, None))
+        self.assertFalse(auto_joined(0, 0))
+        self.assertFalse(auto_joined(3, 3))
+        self.assertFalse(auto_joined(0, 5))
+        self.assertFalse(auto_joined(None, None))
 
 
 class Clock:
@@ -144,7 +169,10 @@ class Tracking(DBCase):
         async def wait_started(kind):
             return self.started
 
-        self.tracker = AutoJoinTracker("100", players, wait_started, clock=self.clock, settle=0, town="town")
+        # the town's last players answer, read when an event opens
+        self.cached = None
+        self.tracker = AutoJoinTracker("100", players, wait_started, clock=self.clock, settle=0, town="town",
+                                       cached_players=lambda: self.cached)
 
     async def feed(self, *messages):
         for key, args, char_id in messages:
@@ -252,6 +280,49 @@ class Tracking(DBCase):
         await self.feed(("raid_start", {}, None), ("raid_auto_joined", {"playerNames": "@a, @b"}, None))
         self.assertEqual(sorted((r.char_id, r.twitch_id) for r in await self.refunds()),
                          [("a", "55"), ("b", None)])
+
+    async def test_counters_pick_the_auto_joiner_from_unseen_hand_joins(self):
+        # before v0.9.8.4a two unseen joiners for an announced one recorded nothing
+        self.players = [player("a", "aaa", 10, raid=True, auto_raid=-1),
+                        player("b", "bbb", 10, raid=True, auto_raid=0)]
+        await self.feed(("raid_start", {}, None), ("raid_auto_joined_count", {"playerCount": "1"}, None))
+        self.assertEqual(await self.recorded(), [("a", RAID, 30)])
+
+    async def test_a_last_auto_join_shows_against_the_answer_from_the_start(self):
+        self.cached = [player("a", "aaa", 10, auto_raid=1), player("b", "bbb", 10, auto_raid=0)]
+        self.players = [player("a", "aaa", 10, raid=True, auto_raid=0),
+                        player("b", "bbb", 10, raid=True, auto_raid=0)]
+        await self.feed(("raid_start", {}, None), ("auto_raid_joined", {}, "a"))
+        self.assertEqual(await self.recorded(), [("a", RAID, 30)])
+
+    async def test_the_answer_from_the_start_is_kept(self):
+        self.cached = [player("a", "aaa", 10, auto_dungeon=4)]
+        await self.feed(("dungeon_spawned", {}, None))
+        self.cached = [player("a", "aaa", 10, auto_dungeon=0)]
+        self.players = [player("a", "aaa", 10, dungeon=True, auto_dungeon=3),
+                        player("b", "bbb", 10, dungeon=True, auto_dungeon=0),
+                        player("c", "ccc", 10, dungeon=True, auto_dungeon=0)]
+        await self.feed(("dungeon_auto_joined_count", {"playerCount": "1"}, None))
+        self.assertEqual(await self.recorded(), [("a", DUNGEON, 50)])
+
+    async def test_unsure_players_count_when_the_announcement_has_room(self):
+        # b used their last auto join, and nothing earlier says so
+        self.players = [player("a", "aaa", 10, raid=True, auto_raid=2),
+                        player("b", "bbb", 10, raid=True, auto_raid=0)]
+        await self.feed(("raid_start", {}, None), ("raid_auto_joined", {"playerNames": "@aaa, @bbb"}, None))
+        self.assertEqual(await self.recorded(), [("a", RAID, 30), ("b", RAID, 30)])
+
+    async def test_more_sure_joiners_than_announced_records_nothing(self):
+        self.players = [player(c, c, 10, raid=True, auto_raid=-1) for c in "abc"]
+        with self.assertLogs(autojoinrefund.logger, "WARNING"):
+            await self.feed(("raid_start", {}, None), ("raid_auto_joined", {"playerNames": "@a, @b"}, None))
+        self.assertEqual(await self.recorded(), [])
+
+    async def test_a_hand_join_with_auto_on_is_not_refunded(self):
+        self.players = [player("a", "aaa", 10, raid=True, auto_raid=-1),
+                        player("b", "bbb", 10, raid=True, auto_raid=-1)]
+        await self.feed(("raid_start", {}, None), ("join_raid", {}, "a"), ("auto_raid_joined", {}, "b"))
+        self.assertEqual(await self.recorded(), [("b", RAID, 30)])
 
     async def test_a_failed_query_records_nothing(self):
         async def players():

@@ -286,10 +286,21 @@ never reads names:
   sets `indungeon` only when the dungeon starts, so a dungeon's query waits for that
   (`RFChannel.wait_for_dungeon_start`). Hand-join replies get 2 s to arrive after
   the query.
-- The announced count (names listed, `playerCount`, 1 for a reply) is a check: more
-  found than announced records nothing and logs a warning, fewer records those
-  found. An auto join message more than 3 minutes after a start the bot saw (or with
-  none, after the bot started mid-event) records nothing.
+- Since v0.9.8.4a `players` has `AutoJoin.Raid` and `AutoJoin.Dungeon` (`autojoin.raid`,
+  `autojoin.dungeon`: joins left, -1 for always, 0 for off), and an auto join takes
+  one off. When an event opens the tracker keeps the counters from the town's last
+  `players` answer (`RFChannel.cached_players`, which sends nothing). A player not
+  in the hand-join set is a sure auto joiner if their counter is -1, went down by one
+  since then, or is above 0 with no earlier count (`autojoinrefund.auto_joined`).
+  The rest are unsure: 0 with no earlier count (off, or their last one used), an
+  unchanged count (the earlier answer may have come after the join), or a game
+  without the columns.
+- The announced count (names listed, `playerCount`, 1 for a reply) settles the
+  unsure ones: they're refunded only if sure and unsure players together fit in it,
+  otherwise only the sure ones are. More sure joiners than announced, or no sure
+  ones and more unsure than announced, records nothing and logs a warning; fewer
+  records those found. An auto join message more than 3 minutes after a start the
+  bot saw (or with none, after the bot started mid-event) records nothing.
 
 Each joiner is a row in `autojoin_refunds` (`AutoJoinRefund`), with the Twitch ID
 from `Character.twitch_id`, or only the character ID until a claim resolves it.

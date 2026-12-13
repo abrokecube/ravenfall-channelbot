@@ -158,6 +158,10 @@ class TownQuery:
         """Forgets every answer, for example once the game has restarted."""
         self._cache.clear()
 
+    def cached(self, query: str) -> Answer | None:
+        """The last answer to `query`, however old, without sending anything. None if there is none."""
+        return self._cache.get(normalize_query(query))
+
     def holding(self) -> bool:
         """Whether requests that aren't essential are held back now."""
         if self._clock() < self.retry_at:
