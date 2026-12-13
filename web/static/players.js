@@ -3289,9 +3289,70 @@
         }
         colsPanel.hidden = !open;
         colsBtn.setAttribute("aria-expanded", open ? "true" : "false");
-        if (!open) {
+        if (open) {
+            // Straight to the search with a mouse; a phone would pop its keyboard up.
+            var search = colsPanel.querySelector(".pl-cols-search");
+            if (search && window.matchMedia && window.matchMedia("(pointer: fine)").matches) {
+                search.focus();
+            }
+        } else {
+            colsQuery = "";
             applyPending();
         }
+    }
+
+    // The columns list's search: every word in a column's name, title or id,
+    // ignoring case. It only hides rows; the list keeps its order.
+    var colsQuery = "";
+
+    function colMatches(text, query) {
+        var hay = text.toLowerCase();
+        return query.toLowerCase().split(/\s+/).filter(Boolean).every(function (w) {
+            return hay.indexOf(w) >= 0;
+        });
+    }
+
+    function filterColsList() {
+        var any = false;
+        Array.prototype.forEach.call(colsPanel.querySelectorAll("li"), function (li) {
+            var hit = colMatches(li.plSearch || "", colsQuery);
+            li.hidden = !hit;
+            any = any || hit;
+        });
+        var none = colsPanel.querySelector(".pl-cols-none");
+        if (none) {
+            none.hidden = any;
+        }
+    }
+
+    function colsSearchBox() {
+        var search = el("input", "pl-cols-search");
+        search.type = "search";
+        search.placeholder = "search columns";
+        search.setAttribute("aria-label", "Search columns");
+        search.value = colsQuery;
+        search.addEventListener("input", function () {
+            colsQuery = search.value;
+            filterColsList();
+        });
+        search.addEventListener("keydown", function (e) {
+            if (e.key === "Escape" && search.value) {
+                // The first Escape clears the search; the next closes the list.
+                e.preventDefault();
+                e.stopPropagation();
+                search.value = "";
+                colsQuery = "";
+                filterColsList();
+            } else if (e.key === "Enter") {
+                // Turns the first match on or off.
+                e.preventDefault();
+                var first = colsPanel.querySelector("li:not([hidden]) input[type=checkbox]");
+                if (first) {
+                    first.click();
+                }
+            }
+        });
+        return search;
     }
 
     // The columns panel's list, every column but USER NAME. It keeps its order
@@ -3321,9 +3382,13 @@
     function buildColsPanel() {
         // Emptying the panel can clamp its scroll to the top; keep the place.
         var scrollTop = colsPanel.scrollTop;
+        var searching = document.activeElement && document.activeElement.classList
+            && document.activeElement.classList.contains("pl-cols-search");
         colsPanel.textContent = "";
         var shown = shownColIds();
         var order = colsPanelOrder(shown);
+        var search = colsSearchBox();
+        colsPanel.appendChild(search);
         var ul = el("ul");
         // A: it can be hidden, but it always stays first, so it has no data-col
         // (not draggable) and its arrows are off.
@@ -3351,11 +3416,13 @@
             b.title = "A always stays first";
             aItem.appendChild(b);
         });
+        aItem.plSearch = "A actions " + aLabel.title;
         ul.appendChild(aItem);
         order.forEach(function (id) {
             var col = column(id);
             var li = el("li");
             li.setAttribute("data-col", id);
+            li.plSearch = [col.label, col.title || "", id].join(" ");
             var box = el("input");
             box.type = "checkbox";
             box.checked = shown.indexOf(id) >= 0;
@@ -3419,7 +3486,13 @@
             buildColsPanel();
         });
         colsPanel.appendChild(reset);
+        var none = el("p", "pl-cols-none", "No columns match.");
+        colsPanel.insertBefore(none, ul.nextSibling);
+        filterColsList();
         colsPanel.scrollTop = scrollTop;
+        if (searching) {
+            search.focus();
+        }
     }
 
     // Moves a column next to another, in the panel's order: shown columns

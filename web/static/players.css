@@ -243,6 +243,34 @@
     padding: 1px 0;
 }
 
+/* Rows the search hides (players.js filterColsList); display: flex above
+   would otherwise win over [hidden]. */
+.pl-cols-panel li[hidden] {
+    display: none;
+}
+
+/* Stays at the top while the list scrolls under it. */
+.pl-controls .pl-cols-search {
+    position: sticky;
+    z-index: 1;
+    top: 0;
+    display: block;
+    box-sizing: border-box;
+    width: 100%;
+    margin: 0 0 6px;
+    padding: 4px;
+    border: 1px solid var(--line);
+    border-radius: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: inherit;
+}
+
+.pl-cols-none {
+    margin: 0 0 6px;
+    color: var(--muted);
+}
+
 .pl-cols-panel li label {
     flex: 1 1 auto;
     cursor: grab;
