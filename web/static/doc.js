@@ -1000,7 +1000,92 @@
         });
         var leaves = changed.filter(function (el) { return !outer.has(el); });
         leaves.forEach(function (el) { el.classList.add("doc-changed"); });
+        changedBlocks = leaves;
+        watchMarks();
         return leaves;
+    }
+
+    // The marks: one bar in the left gutter per run of changed blocks. A block
+    // inside a closed `::: details` marks the details. They follow the layout as
+    // diagrams, charts, widgets and details change it.
+
+    var changedBlocks = [];
+    var marks = null;
+    var marksQueued = false;
+    var MERGE_GAP_PX = 28;
+
+    function layoutMarks() {
+        marksQueued = false;
+        if (!changedBlocks.length) {
+            if (marks) {
+                marks.textContent = "";
+            }
+            return;
+        }
+        if (!marks) {
+            marks = document.createElement("div");
+            marks.className = "change-marks";
+            marks.setAttribute("aria-hidden", "true");
+            doc.appendChild(marks);
+        }
+        var base = doc.getBoundingClientRect();
+        var spans = [];
+        changedBlocks.forEach(function (el) {
+            var closed = el.parentElement ? el.parentElement.closest("details:not([open])") : null;
+            var box = (closed && doc.contains(closed) ? closed : el).getBoundingClientRect();
+            if (box.height > 0) {
+                spans.push([box.top - base.top, box.bottom - base.top]);
+            }
+        });
+        spans.sort(function (a, b) { return a[0] - b[0]; });
+        var merged = [];
+        spans.forEach(function (span) {
+            var last = merged[merged.length - 1];
+            if (last && span[0] - last[1] <= MERGE_GAP_PX) {
+                last[1] = Math.max(last[1], span[1]);
+            } else {
+                merged.push([span[0], span[1]]);
+            }
+        });
+        marks.textContent = "";
+        merged.forEach(function (span) {
+            var bar = document.createElement("div");
+            bar.className = "change-mark";
+            bar.style.top = span[0] + "px";
+            bar.style.height = (span[1] - span[0]) + "px";
+            marks.appendChild(bar);
+        });
+    }
+
+    function queueMarks() {
+        if (!marksQueued) {
+            marksQueued = true;
+            requestAnimationFrame(layoutMarks);
+        }
+    }
+
+    var marksWatched = false;
+
+    function watchMarks() {
+        queueMarks();
+        if (marksWatched) {
+            return;
+        }
+        marksWatched = true;
+        if (window.ResizeObserver) {
+            new ResizeObserver(queueMarks).observe(doc);
+        }
+        window.addEventListener("resize", queueMarks);
+        doc.addEventListener("toggle", queueMarks, true);
+    }
+
+    function clearMarks() {
+        var marked = doc.querySelectorAll(".doc-changed");
+        for (var i = 0; i < marked.length; i++) {
+            marked[i].classList.remove("doc-changed", "doc-current");
+        }
+        changedBlocks = [];
+        layoutMarks();
     }
 
     function bannerButton(label, onClick) {
@@ -1022,6 +1107,8 @@
             var el = changed[next % changed.length];
             next++;
             openParents(el);
+            // Restart the flash when the same block comes round again.
+            void el.offsetWidth;
             el.classList.add("doc-current");
             el.scrollIntoView({ block: "center", behavior: "smooth" });
         });
@@ -1059,10 +1146,7 @@
             banner.appendChild(link);
         }
         banner.appendChild(bannerButton("[dismiss]", function () {
-            var marked = doc.querySelectorAll(".doc-changed");
-            for (var i = 0; i < marked.length; i++) {
-                marked[i].classList.remove("doc-changed", "doc-current");
-            }
+            clearMarks();
             banner.hidden = true;
         }));
         banner.hidden = false;

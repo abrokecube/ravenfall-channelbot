@@ -458,21 +458,52 @@ dialog.mermaid-modal::backdrop {
 :root {
     --target-bg: light-dark(rgb(0 95 204 / 0.09), rgb(139 188 255 / 0.1));
     --changed: light-dark(#9a6700, #e3b341);
-    --changed-bg: light-dark(rgb(154 103 0 / 0.07), rgb(227 179 65 / 0.07));
+    --changed-bg: light-dark(rgb(154 103 0 / 0.1), rgb(227 179 65 / 0.1));
 }
 
-.doc .doc-changed {
-    background-color: var(--changed-bg);
-    box-shadow: -0.6rem 0 0 var(--changed-bg), -0.75rem 0 0 var(--changed);
+/* doc.js draws one thin bar in the left gutter beside each run of changed
+   blocks (`.change-mark`, placed from the blocks' boxes), so lists, tables
+   and headings all get the same mark, clear of bullets and borders. */
+
+.doc {
+    position: relative;
 }
 
-.doc tr.doc-changed > * {
-    background-color: var(--changed-bg);
+.doc .change-marks {
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: 0;
+    pointer-events: none;
 }
 
-.doc .doc-changed.doc-current {
-    outline: 1px solid var(--changed);
-    outline-offset: 2px;
+.doc .change-mark {
+    position: absolute;
+    left: -12px;
+    width: 3px;
+    border-radius: 2px;
+    background: var(--changed);
+}
+
+.doc .doc-current {
+    animation: change-flash 2s ease-out forwards;
+}
+
+@keyframes change-flash {
+    0%, 40% {
+        background-color: var(--changed-bg);
+        box-shadow: -0.4rem 0 0 var(--changed-bg), 0.4rem 0 0 var(--changed-bg);
+    }
+    100% {
+        background-color: transparent;
+        box-shadow: -0.4rem 0 0 transparent, 0.4rem 0 0 transparent;
+    }
+}
+
+@media (max-width: 560px) {
+    .doc .change-mark {
+        left: -6px;
+        width: 2px;
+    }
 }
 
 .doc-banner {
@@ -553,5 +584,10 @@ dialog.mermaid-modal::backdrop {
     .doc .section-target {
         animation: none;
         background-color: var(--target-bg);
+    }
+
+    .doc .doc-current {
+        animation: none;
+        background-color: var(--changed-bg);
     }
 }
