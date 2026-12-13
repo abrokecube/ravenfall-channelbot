@@ -709,7 +709,7 @@ def _rank_bar(payload: dict[str, Any]) -> str:
         end = floors[i + 1][0] - 1 if i + 1 < len(floors) else top
         state = "past" if i < current else "current" if i == current else "ahead"
         classes = f"pl-rank-seg is-{state}" + (" is-capped" if i > cap else "")
-        title = f"{name}-rank: level {floor:,} to {end:,}" + (" (above the tower's cap)" if i > cap else "")
+        title = f"{name}-rank: levels {floor:,}–{end:,}" + (" (above tower cap)" if i > cap else "")
         segs.append(f'<div class="{classes}" title="{_esc(title)}">{_esc(name)}</div>')
         labels.append(f"<span>{floor:,}</span>")
     width = top - 1

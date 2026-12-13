@@ -751,7 +751,7 @@ def _writer_detail_html(record: dict[str, Any]) -> str:
     if facts:
         parts.append(_block("writer", "\n".join(facts), "step-args"))
     if record.get("fallback"):
-        parts.append('<p class="muted">Fell back: the brief went to chat as the reply, fitted to its length.</p>')
+        parts.append('<p class="muted">Fell back to sending the brief directly (trimmed to fit).</p>')
         if record.get("error"):
             parts.append(_block("error", str(record["error"]), "step-error"))
     brief = record.get("brief")

@@ -103,13 +103,13 @@ class GateRankSummaryTest(unittest.TestCase):
         tower = {"step": 5, "steps": 10}  # level 50: D
         summary = playerlist.gate_rank_summary([_fighter(240)], tower)
         self.assertEqual((summary["own"], summary["rank"], summary["cap"], summary["capped"]), ("B", "D", "D", True))
-        self.assertIn("capped at D by the tower (B without it)", summary["text"])
+        self.assertIn("capped at D by tower (B uncapped)", summary["text"])
 
     def test_tower_cap_blocks_the_next_rank(self):
         tower = {"step": 20, "steps": 30}  # level 250: B
         summary = playerlist.gate_rank_summary([_fighter(240)], tower)
         self.assertEqual((summary["rank"], summary["capped"]), ("B", False))
-        self.assertTrue(summary["text"].endswith("the tower caps it at B"))
+        self.assertTrue(summary["text"].endswith("capped at B by tower"))
 
     def test_no_players(self):
         self.assertIsNone(playerlist.gate_rank_summary([], None))

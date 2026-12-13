@@ -511,13 +511,13 @@ def _truncated_step(record: dict[str, Any], at: float, line: int, origin: str) -
 
 
 def describe_writer(call: ToolCall) -> str:
-    """A `chat_writer` step as a sentence, like "Wrote the chat reply from the brief (1,234 → 210 characters)"."""
+    """A `chat_writer` step as a sentence, like "Rewrote brief for chat (1,234 → 210 characters)"."""
     if call.arguments.get("fallback"):
-        return "Chat writer failed, so the brief went to chat instead"
+        return "Chat writer failed; sent brief directly"
     brief, reply = call.arguments.get("brief_chars"), call.arguments.get("reply_chars")
     if isinstance(brief, int) and isinstance(reply, int):
-        return f"Wrote the chat reply from the brief ({brief:,} → {reply:,} characters)"
-    return "Wrote the chat reply from the brief"
+        return f"Rewrote brief for chat ({brief:,} → {reply:,} characters)"
+    return "Rewrote brief for chat"
 
 
 def describe_truncated(call: ToolCall) -> str:

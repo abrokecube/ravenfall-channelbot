@@ -2377,7 +2377,7 @@
             setTownRange(Number(range.value));
         });
         var rangeLabel = control("Graphs", range);
-        rangeLabel.title = "Time range for the town's graphs";
+        rangeLabel.title = "Time range for town graphs";
         top.appendChild(rangeLabel);
         townEl.appendChild(top);
         var grid = el("div", "pl-town-grid");
@@ -2821,8 +2821,8 @@
             widths.push(Math.max(1, (i + 1 < floors.length ? floors[i + 1][0] : top) - f[0]) + "fr");
             var state = i < current ? "past" : i === current ? "current" : "ahead";
             var seg = el("div", "pl-rank-seg is-" + state + (i > cap ? " is-capped" : ""), f[1]);
-            seg.title = f[1] + "-rank: level " + f[0].toLocaleString("en-US") + " to " + end.toLocaleString("en-US")
-                + (i > cap ? " (above the tower's cap)" : "");
+            seg.title = f[1] + "-rank: levels " + f[0].toLocaleString("en-US") + "–" + end.toLocaleString("en-US")
+                + (i > cap ? " (above tower cap)" : "");
             bar.appendChild(seg);
             labels.appendChild(el("span", null, f[0].toLocaleString("en-US")));
         });
@@ -3039,7 +3039,7 @@
         var presetsWrap = el("span", "pl-cols pl-presets");
         presetsBtn = el("button", "button", "[presets]");
         presetsBtn.type = "button";
-        presetsBtn.title = "Save this view or switch to a saved one";
+        presetsBtn.title = "Save or load table views";
         presetsBtn.setAttribute("aria-expanded", "false");
         presetsPanel = el("div", "pl-cols-panel pl-presets-panel");
         presetsPanel.hidden = true;
@@ -3050,7 +3050,7 @@
 
         var reset = el("button", "button", "[reset]");
         reset.type = "button";
-        reset.title = "Reset filters, sorting, grouping, and columns (keeps pins and the graph range)";
+        reset.title = "Reset filters, sorting, grouping, and columns (keeps pins and graph range)";
         reset.addEventListener("click", function () {
             var v = defaultView();
             v.range = view.range;
@@ -3224,7 +3224,7 @@
                 var current = sameView(p.view, now);
                 var apply = el("button", "button pl-preset-name" + (current ? " pl-preset-on" : ""), p.name);
                 apply.type = "button";
-                apply.title = current ? "Showing this preset" : "Show this preset";
+                apply.title = current ? "Active preset" : "Apply preset";
                 apply.setAttribute("aria-pressed", current ? "true" : "false");
                 apply.addEventListener("click", function () {
                     applyView(presets[i].view);
@@ -3234,7 +3234,7 @@
                 li.appendChild(apply);
                 var upd = el("button", "button", "[save]");
                 upd.type = "button";
-                upd.title = "Save this view as " + p.name;
+                upd.title = "Update " + p.name + " with current view";
                 upd.disabled = current;
                 upd.addEventListener("click", function () {
                     presets[i].view = viewSnapshot();
@@ -3258,7 +3258,7 @@
             presetsPanel.appendChild(ul);
         } else {
             presetsPanel.appendChild(el("p", "pl-presets-note",
-                "No presets yet. Set up the table, then save it here."));
+                "No presets saved yet. Configure the table and save it below."));
         }
         var full = presets.length >= MAX_PRESETS;
         var form = el("form", "pl-preset-new");
@@ -3291,8 +3291,8 @@
         form.appendChild(add);
         presetsPanel.appendChild(form);
         presetsPanel.appendChild(el("p", "pl-presets-note", full
-            ? "Presets are full (" + MAX_PRESETS + "): delete one, or save over one by its name."
-            : "Kept in this browser, for every town. Saving under a name in use replaces that preset."));
+            ? "Preset limit reached (" + MAX_PRESETS + "). Delete one or overwrite an existing preset."
+            : "Saved in this browser across all towns. Reusing a name overwrites it."));
     }
 
     function setPanel(open) {

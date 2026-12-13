@@ -467,7 +467,7 @@ class WriterParsing(unittest.TestCase):
         self.assertEqual([c.tool for c in conv.lines[1].calls], ["kb_search"])
         _title, paste = render_single(conv, START.timestamp() + 60, live_links=False)
         self.assertNotIn("chat writer", paste.lower())
-        self.assertNotIn("Wrote the chat reply", paste)
+        self.assertNotIn("Rewrote brief for chat", paste)
         self.assertIn("42 players online.", paste)
 
     def test_fallback_writer_is_failed(self):

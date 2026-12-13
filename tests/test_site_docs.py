@@ -323,7 +323,7 @@ class DocRoutes(AsyncTestCase):
         self.assertIn("old text", page)
         self.assertIn(f'src="/d/{doc.id}/v/1/w/calc?v=1"', page)
         self.assertIn(f'href="/d/{doc.id}/v/1/raw"', page)
-        self.assertNotIn("[what changed]", page)
+        self.assertNotIn("[changes]", page)
         self.assertIn(f"/d/{doc.id}/diff/1..2", await (await self.client.get(f"/d/{doc.id}/v/2")).text())
         raw = await self.client.get(f"/d/{doc.id}/v/1/raw")
         self.assertEqual(raw.headers["Content-Security-Policy"], "default-src 'none'; sandbox")

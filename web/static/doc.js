@@ -886,10 +886,10 @@
         missingNote = document.createElement("p");
         missingNote.className = "doc-banner";
         missingNote.appendChild(document.createTextNode(
-            "The section this link points to isn't in this version of the document."));
+            "That section isn't in this revision."));
         var link = document.createElement("a");
         link.href = "/d/" + docId + "/anchor/" + encodeURIComponent(id);
-        link.textContent = "[find it]";
+        link.textContent = "[find in history]";
         missingNote.appendChild(link);
         doc.insertBefore(missingNote, doc.firstChild);
     }
@@ -1132,9 +1132,9 @@
         seen.h.forEach(function (h) { known[h] = true; });
         var changed = markChanged(known);
         var text = changed.length
-            ? "Updated since you last opened it (revision " + seen.rev + " → " + rev + "): "
-                + plural(changed.length, "change") + " highlighted."
-            : "Updated since you last opened it (revision " + seen.rev + " → " + rev + "): some content was removed.";
+            ? "Updated since your last visit (rev " + seen.rev + " → " + rev + "): "
+                + plural(changed.length, "change") + " marked."
+            : "Updated since your last visit (rev " + seen.rev + " → " + rev + "): content removed.";
         banner.textContent = text;
         if (changed.length) {
             banner.appendChild(addNextButton(changed));
@@ -1142,7 +1142,7 @@
         if (seen.rev < rev) {
             var link = document.createElement("a");
             link.href = "/d/" + docId + "/diff/" + seen.rev + ".." + rev;
-            link.textContent = "[what changed]";
+            link.textContent = "[changes]";
             banner.appendChild(link);
         }
         banner.appendChild(bannerButton("[dismiss]", function () {

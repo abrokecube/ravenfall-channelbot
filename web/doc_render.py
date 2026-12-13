@@ -416,13 +416,13 @@ def doc_page(doc: PublishedDocument, rendered: RenderedDocument, view: DocView |
         when = f", published {updated} UTC" if updated else ""
         links = [f'<a href="{base}">[latest]</a>', f'<a href="{base}/history">[history]</a>']
         if rev > 1:
-            links.append(f'<a href="{base}/diff/{rev - 1}..{rev}">[what changed]</a>')
-        banner = (f'<p class="doc-banner" id="doc-banner">You\'re viewing revision {rev} of {latest}{when}. '
+            links.append(f'<a href="{base}/diff/{rev - 1}..{rev}">[changes]</a>')
+        banner = (f'<p class="doc-banner" id="doc-banner">Viewing revision {rev} of {latest}{when}. '
                   f'{" ".join(links)}</p>')
     elif view.kind == VIEW_DIFF:
         a = view.compare_from
         newest = f'<a href="{base}">[latest]</a>' if rev == latest else f'<a href="{base}/v/{rev}">[revision {rev}]</a>'
-        banner = (f'<p class="doc-banner" id="doc-banner">Changes from revision {a} to {rev}: highlighted blocks '
+        banner = (f'<p class="doc-banner" id="doc-banner">Changes from revision {a} to {rev}: marked blocks '
                   f'are new or edited. <a href="{base}/diff/{a}..{rev}?view=source">[source diff]</a> '
                   f'{newest} <a href="{base}/history">[history]</a></p>')
         compare = _json_script("doc-compare", sorted(view.compare_hashes))
@@ -525,7 +525,7 @@ def history_page(doc: PublishedDocument, rows: list[RevisionRow]) -> str:
 {_top_bar(title, right)}
     <main class="markdown-content doc" id="doc-history">
         <h1>History</h1>
-        <p class="muted">Every revision is kept until the document expires.</p>
+        <p class="muted">Revisions are kept until the document expires.</p>
         <ol class="revisions">
 {chr(10).join(items)}
         </ol>
@@ -599,7 +599,7 @@ def diff_source_page(doc: PublishedDocument, old: PublishedDocument, new: Publis
 <body>
 {_top_bar(title, f'<a href="{base}/history" class="button">[history]</a>')}
     <main class="markdown-content doc" id="doc-diff">
-        <p class="doc-banner">Source changes from revision {a} to {b}. <a href="{base}/diff/{a}..{b}">[rendered]</a> {newest}</p>
+        <p class="doc-banner">Source diff from revision {a} to {b}. <a href="{base}/diff/{a}..{b}">[rendered]</a> {newest}</p>
         <div class="code-wrap"><pre class="diff"><code>{body}</code></pre></div>
     </main>
 </body>

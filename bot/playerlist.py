@@ -420,7 +420,7 @@ def gate_rank_text(summary: Mapping[str, Any] | None) -> str:
     level, rank, own = summary["level"], summary["rank"], summary["own"]
     parts = [f"Avg combat level {level:,}", f"{rank}-rank gates and breaks"]
     if summary.get("capped"):
-        parts.append(f"capped at {rank} by the tower ({own} without it)")
+        parts.append(f"capped at {rank} by tower ({own} uncapped)")
     else:
         floors = summary.get("floors") or []
         later = [(floor, name) for floor, name in floors if floor > level]
@@ -429,7 +429,7 @@ def gate_rank_text(summary: Mapping[str, Any] | None) -> str:
         if later and (cap is None or order.index(later[0][1]) <= order.index(cap)):
             parts.append(f"next: {later[0][1]} at {later[0][0]:,}")
         elif later:
-            parts.append(f"the tower caps it at {cap}")
+            parts.append(f"capped at {cap} by tower")
     return " · ".join(parts)
 
 
@@ -889,14 +889,14 @@ COLUMN_TITLES: Dict[str, str] = {
     'damage': "Total damage",
     'kills': "Kills",
     'notes': "Required actions",
-    'coinrate': "Coins earned per hour (last 10 minutes; spending doesn't count against it)",
+    'coinrate': "Coins earned per hour (last 10 min; excludes spending)",
     'coingraph': "Coins earned per hour over time",
     'killgraph': "Kills per minute over time",
     'killrate': "Kills per minute (last 10 minutes)",
-    'restgraph': "Rested time left over time, in hours",
-    'levelgraph': "Total level (every skill's level added up) over time",
-    'lvlpct': "How far the training skill is into its level",
-    'ttl': "Time to the training skill's next level, at the last 10 minutes' EXP rate",
+    'restgraph': "Rested time remaining (hours)",
+    'levelgraph': "Total level across all skills over time",
+    'lvlpct': "Progress through current training skill level",
+    'ttl': "Estimated time to next level (based on 10-min EXP rate)",
     'levels': "Levels gained in the last 24 hours",
     'target': "Item the player is gathering or crafting",
     'floor': "Tower floor",
@@ -906,7 +906,7 @@ COLUMN_TITLES: Dict[str, str] = {
     'bighit': "Biggest hit this session",
     'healed': "Total healing this session",
     'bigheal': "Biggest heal this session",
-    'idle': "Time since the player's last command",
+    'idle': "Time since last command",
 }
 # The points of a graph the page draws: [seconds before the payload's time, value].
 GRAPH_SECONDS = 10 * 60
