@@ -1082,7 +1082,7 @@
     function clearMarks() {
         var marked = doc.querySelectorAll(".doc-changed");
         for (var i = 0; i < marked.length; i++) {
-            marked[i].classList.remove("doc-changed", "doc-current");
+            marked[i].classList.remove("doc-changed");
         }
         changedBlocks = [];
         layoutMarks();
@@ -1095,23 +1095,6 @@
         button.textContent = label;
         button.addEventListener("click", onClick);
         return button;
-    }
-
-    function addNextButton(changed) {
-        var next = 0;
-        return bannerButton("[next ↓]", function () {
-            var current = doc.querySelector(".doc-current");
-            if (current) {
-                current.classList.remove("doc-current");
-            }
-            var el = changed[next % changed.length];
-            next++;
-            openParents(el);
-            // Restart the flash when the same block comes round again.
-            void el.offsetWidth;
-            el.classList.add("doc-current");
-            el.scrollIntoView({ block: "center", behavior: "smooth" });
-        });
     }
 
     function plural(n, word) {
@@ -1136,9 +1119,6 @@
                 + plural(changed.length, "change") + " marked."
             : "Updated since your last visit (rev " + seen.rev + " → " + rev + "): content removed.";
         banner.textContent = text;
-        if (changed.length) {
-            banner.appendChild(addNextButton(changed));
-        }
         if (seen.rev < rev) {
             var link = document.createElement("a");
             link.href = "/d/" + docId + "/diff/" + seen.rev + ".." + rev;
@@ -1165,9 +1145,6 @@
         }
         var changed = markChanged(known);
         banner.appendChild(document.createTextNode(" " + plural(changed.length, "change") + "."));
-        if (changed.length) {
-            banner.appendChild(addNextButton(changed));
-        }
     }
 
     addCopyButtons();

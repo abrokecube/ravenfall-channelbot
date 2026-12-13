@@ -485,21 +485,6 @@ dialog.mermaid-modal::backdrop {
     background: var(--changed);
 }
 
-.doc .doc-current {
-    animation: change-flash 2s ease-out forwards;
-}
-
-@keyframes change-flash {
-    0%, 40% {
-        background-color: var(--changed-bg);
-        box-shadow: -0.4rem 0 0 var(--changed-bg), 0.4rem 0 0 var(--changed-bg);
-    }
-    100% {
-        background-color: transparent;
-        box-shadow: -0.4rem 0 0 transparent, 0.4rem 0 0 transparent;
-    }
-}
-
 @media (max-width: 560px) {
     .doc .change-mark {
         left: -6px;
@@ -585,10 +570,5 @@ dialog.mermaid-modal::backdrop {
     .doc .section-target {
         animation: none;
         background-color: var(--target-bg);
-    }
-
-    .doc .doc-current {
-        animation: none;
-        background-color: var(--changed-bg);
     }
 }
