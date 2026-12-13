@@ -23,6 +23,9 @@
 
     var VIEW_KEY = "rf-players-view";
     var PINS_KEY = "rf-players-pins";
+    var PRESETS_KEY = "rf-players-presets";
+    var MAX_PRESETS = 30;
+    var PRESET_NAME_MAX = 40;
     var STALE_S = 45;
     var HIDDEN_CLOSE_MS = 60000;
     var MAX_SORTS = 3;
@@ -421,6 +424,88 @@
             sorts: view.sorts, group: view.group, cols: view.cols, noA: view.noA, range: view.range,
             townRange: view.townRange,
         });
+    }
+
+    // Presets: named views (filters, sorting, grouping, columns and the
+    // table's graph range) kept in this browser, the same for every town.
+    // Not the pins or the town graphs' range.
+
+    var PRESET_FIELDS = ["sorts", "group", "cols", "noA", "q", "not", "re", "lvmin", "lvmax", "act", "range"]
+        .concat(FILTERS);
+
+    function defaultView() {
+        var v = {
+            sorts: [], group: "none", cols: null, noA: false, q: "", not: false, re: false,
+            lvmin: "", lvmax: "", act: false, range: DEFAULT_RANGE,
+        };
+        FILTERS.forEach(function (f) { v[f] = ""; });
+        return v;
+    }
+
+    function viewSnapshot() {
+        var v = {};
+        PRESET_FIELDS.forEach(function (k) {
+            var x = view[k];
+            v[k] = Array.isArray(x) ? JSON.parse(JSON.stringify(x)) : x;
+        });
+        return v;
+    }
+
+    // A stored view with anything missing or malformed at its default.
+    function cleanView(raw) {
+        var v = defaultView();
+        if (!raw || typeof raw !== "object") {
+            return v;
+        }
+        if (Array.isArray(raw.sorts)) {
+            v.sorts = raw.sorts.filter(function (x) {
+                return x && typeof x.id === "string";
+            }).slice(0, MAX_SORTS).map(function (x) { return { id: x.id, desc: x.desc === true }; });
+        }
+        if (GROUPS.indexOf(raw.group) >= 0) {
+            v.group = raw.group;
+        }
+        if (Array.isArray(raw.cols)) {
+            v.cols = raw.cols.filter(function (x) { return typeof x === "string"; });
+        }
+        ["noA", "not", "re", "act"].forEach(function (k) { v[k] = raw[k] === true; });
+        ["q", "lvmin", "lvmax"].concat(FILTERS).forEach(function (k) {
+            if (typeof raw[k] === "string" || typeof raw[k] === "number") {
+                v[k] = String(raw[k]);
+            }
+        });
+        var r = rangeOf(raw.range);
+        if (r) {
+            v.range = r.s;
+        }
+        return v;
+    }
+
+    function sameView(a, b) {
+        return JSON.stringify(cleanView(a)) === JSON.stringify(cleanView(b));
+    }
+
+    var presets = (function () {
+        var stored = load(PRESETS_KEY);
+        return (Array.isArray(stored) ? stored : []).filter(function (p) {
+            return p && typeof p.name === "string" && p.name.trim();
+        }).slice(0, MAX_PRESETS).map(function (p) {
+            return { name: p.name.trim().slice(0, PRESET_NAME_MAX), view: cleanView(p.view) };
+        });
+    })();
+
+    function savePresets() {
+        save(PRESETS_KEY, presets);
+    }
+
+    function presetIndex(name) {
+        var key = name.toLowerCase();
+        for (var i = 0; i < presets.length; i++) {
+            if (presets[i].name.toLowerCase() === key) {
+                return i;
+            }
+        }
+        return -1;
     }
 
     // Helpers
@@ -2809,6 +2894,8 @@
     var inputs = {};
     var colsPanel;
     var colsBtn;
+    var presetsPanel;
+    var presetsBtn;
 
     function control(labelText, input) {
         var label = el("label");
@@ -2918,21 +3005,10 @@
         });
         range.value = String(view.range);
         range.addEventListener("change", function () {
-            view.range = Number(range.value);
-            // Ask the site for this range's graphs on the open socket first, so
-            // they're on their way while the table is drawn; the payload isn't
-            // sent again. A reconnect asks with ?range= instead.
-            lastHistorySeq = null;
-            if (sock) {
-                sock.send({ type: "range", range: view.range });
-            }
-            // Kept to draw part of the new range until its history comes.
-            if (history) {
-                lastHistory = history;
-            }
-            history = null;
+            setRange(Number(range.value));
             changed();
         });
+        inputs.range = range;
         var rangeLabel = control("Graphs", range);
         rangeLabel.title = "Time range for EXP, DPS, and HPS graphs";
         controlsEl.appendChild(rangeLabel);
@@ -2948,35 +3024,28 @@
         colsWrap.appendChild(colsPanel);
         controlsEl.appendChild(colsWrap);
 
+        var presetsWrap = el("span", "pl-cols pl-presets");
+        presetsBtn = el("button", "button", "[presets]");
+        presetsBtn.type = "button";
+        presetsBtn.title = "Save this view or switch to a saved one";
+        presetsBtn.setAttribute("aria-expanded", "false");
+        presetsPanel = el("div", "pl-cols-panel pl-presets-panel");
+        presetsPanel.hidden = true;
+        presetsBtn.addEventListener("click", function () { setPresetsPanel(presetsPanel.hidden); });
+        presetsWrap.appendChild(presetsBtn);
+        presetsWrap.appendChild(presetsPanel);
+        controlsEl.appendChild(presetsWrap);
+
         var reset = el("button", "button", "[reset]");
         reset.type = "button";
-        reset.title = "Reset filters, sorting, grouping, and columns (keeps pins)";
+        reset.title = "Reset filters, sorting, grouping, and columns (keeps pins and the graph range)";
         reset.addEventListener("click", function () {
-            view.sorts = [];
-            view.group = "none";
-            view.cols = null;
-            view.noA = false;
-            view.q = "";
-            view.not = false;
-            view.re = false;
-            view.lvmin = "";
-            view.lvmax = "";
-            view.act = false;
-            FILTERS.forEach(function (f) { view[f] = ""; });
-            q.value = "";
-            not.checked = false;
-            reBox.checked = false;
-            namePlaceholder();
-            act.checked = false;
-            inputs.lvmin.value = "";
-            inputs.lvmax.value = "";
-            group.value = "none";
-            changed();
-            if (!colsPanel.hidden) {
-                buildColsPanel();
-            }
+            var v = defaultView();
+            v.range = view.range;
+            applyView(v);
         });
         controlsEl.appendChild(reset);
+        inputs.namePlaceholder = namePlaceholder;
 
         if (pins.length) {
             controlsEl.appendChild(unpinAllButton());
@@ -2989,11 +3058,18 @@
             if (!colsPanel.hidden && path.indexOf(colsWrap) < 0) {
                 setPanel(false);
             }
+            if (!presetsPanel.hidden && path.indexOf(presetsWrap) < 0) {
+                setPresetsPanel(false);
+            }
         });
         document.addEventListener("keydown", function (e) {
             if (e.key === "Escape" && !colsPanel.hidden) {
                 setPanel(false);
                 colsBtn.focus();
+            }
+            if (e.key === "Escape" && !presetsPanel.hidden) {
+                setPresetsPanel(false);
+                presetsBtn.focus();
             }
         });
         controlsEl.hidden = false;
@@ -3065,6 +3141,146 @@
             sel.value = view[f];
         });
         refreshPinButton();
+    }
+
+    // The table's graph range: the site is asked for its graphs on the open
+    // socket first, so they're on their way while the table is drawn; the
+    // payload isn't sent again. A reconnect asks with ?range= instead.
+    function setRange(seconds) {
+        if (seconds === view.range) {
+            return;
+        }
+        view.range = seconds;
+        lastHistorySeq = null;
+        if (sock) {
+            sock.send({ type: "range", range: view.range });
+        }
+        // Kept to draw part of the new range until its history comes.
+        if (history) {
+            lastHistory = history;
+        }
+        history = null;
+    }
+
+    // Shows a whole view (a preset, or the defaults): the view, the controls
+    // and the table.
+    function applyView(v) {
+        v = cleanView(v);
+        PRESET_FIELDS.forEach(function (k) {
+            if (k !== "range") {
+                view[k] = v[k];
+            }
+        });
+        setRange(v.range);
+        inputs.q.value = view.q;
+        inputs.not.checked = view.not;
+        inputs.re.checked = view.re;
+        inputs.namePlaceholder();
+        inputs.lvmin.value = view.lvmin;
+        inputs.lvmax.value = view.lvmax;
+        inputs.act.checked = view.act;
+        inputs.group.value = view.group;
+        inputs.range.value = String(view.range);
+        panelOrder = null;
+        changed();
+        refreshFilterOptions();
+        if (!colsPanel.hidden) {
+            buildColsPanel();
+        }
+        if (!presetsPanel.hidden) {
+            buildPresetsPanel();
+        }
+    }
+
+    function setPresetsPanel(open) {
+        if (open) {
+            buildPresetsPanel();
+        }
+        presetsPanel.hidden = !open;
+        presetsBtn.setAttribute("aria-expanded", open ? "true" : "false");
+    }
+
+    // The presets panel: each saved view (the one showing now marked), then
+    // a name box to save this view under.
+    function buildPresetsPanel() {
+        presetsPanel.textContent = "";
+        var now = viewSnapshot();
+        if (presets.length) {
+            var ul = el("ul");
+            presets.forEach(function (p, i) {
+                var li = el("li");
+                var current = sameView(p.view, now);
+                var apply = el("button", "button pl-preset-name" + (current ? " pl-preset-on" : ""), p.name);
+                apply.type = "button";
+                apply.title = current ? "Showing this preset" : "Show this preset";
+                apply.setAttribute("aria-pressed", current ? "true" : "false");
+                apply.addEventListener("click", function () {
+                    applyView(presets[i].view);
+                    setPresetsPanel(false);
+                    presetsBtn.focus();
+                });
+                li.appendChild(apply);
+                var upd = el("button", "button", "[save]");
+                upd.type = "button";
+                upd.title = "Save this view as " + p.name;
+                upd.disabled = current;
+                upd.addEventListener("click", function () {
+                    presets[i].view = viewSnapshot();
+                    savePresets();
+                    buildPresetsPanel();
+                });
+                li.appendChild(upd);
+                var del = el("button", "button", "[x]");
+                del.type = "button";
+                del.title = "Delete " + p.name;
+                del.setAttribute("aria-label", "Delete " + p.name);
+                del.addEventListener("click", function () {
+                    presets.splice(i, 1);
+                    savePresets();
+                    buildPresetsPanel();
+                    presetsBtn.focus();
+                });
+                li.appendChild(del);
+                ul.appendChild(li);
+            });
+            presetsPanel.appendChild(ul);
+        } else {
+            presetsPanel.appendChild(el("p", "pl-presets-note",
+                "No presets yet. Set up the table, then save it here."));
+        }
+        var full = presets.length >= MAX_PRESETS;
+        var form = el("form", "pl-preset-new");
+        var name = el("input");
+        name.type = "text";
+        name.maxLength = PRESET_NAME_MAX;
+        name.placeholder = "preset name";
+        name.setAttribute("aria-label", "Preset name");
+        var add = el("button", "button", "[save view]");
+        add.type = "submit";
+        form.addEventListener("submit", function (e) {
+            e.preventDefault();
+            var text = name.value.trim().slice(0, PRESET_NAME_MAX);
+            if (!text) {
+                name.focus();
+                return;
+            }
+            var at = presetIndex(text);
+            if (at >= 0) {
+                presets[at] = { name: text, view: viewSnapshot() };
+            } else if (full) {
+                return;
+            } else {
+                presets.push({ name: text, view: viewSnapshot() });
+            }
+            savePresets();
+            buildPresetsPanel();
+        });
+        form.appendChild(name);
+        form.appendChild(add);
+        presetsPanel.appendChild(form);
+        presetsPanel.appendChild(el("p", "pl-presets-note", full
+            ? "Presets are full (" + MAX_PRESETS + "): delete one, or save over one by its name."
+            : "Kept in this browser, for every town. Saving under a name in use replaces that preset."));
     }
 
     function setPanel(open) {

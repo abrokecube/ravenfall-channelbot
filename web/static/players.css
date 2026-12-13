@@ -300,6 +300,59 @@ body.pl-col-dragging * {
     color: var(--text);
 }
 
+/* The presets panel (players.js buildPresetsPanel): it shares the columns
+   panel's box. */
+
+.pl-presets-panel {
+    width: 20em;
+}
+
+.pl-presets-panel .pl-preset-name {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--text);
+    text-align: left;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.pl-presets-panel .pl-preset-name.pl-preset-on {
+    color: var(--focus);
+}
+
+.pl-presets-panel .pl-preset-name.pl-preset-on::before {
+    content: "> ";
+}
+
+.pl-presets-panel .button:disabled {
+    opacity: 0.4;
+    cursor: default;
+}
+
+.pl-preset-new {
+    display: flex;
+    gap: 6px;
+    align-items: center;
+}
+
+.pl-presets-panel .pl-preset-new input[type="text"] {
+    flex: 1 1 auto;
+    width: auto;
+    min-width: 0;
+}
+
+.pl-presets-note {
+    margin: 6px 0 0;
+    color: var(--muted);
+    font-size: 0.85em;
+    white-space: normal;
+}
+
+.pl-presets-panel > .pl-presets-note:first-child {
+    margin: 0 0 6px;
+}
+
 /* The table */
 
 /* As wide as its columns, up to the page: with few columns shown they stay
