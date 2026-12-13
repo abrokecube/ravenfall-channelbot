@@ -1203,14 +1203,16 @@
     }
 
     // The global multiplier's changes, from the town's `mult` graph (the
-    // multiplier in each step, bot/playerseries.py TOWN_MULT): the x (viewBox
-    // units) of each change between two joined points, where the step of the
-    // new value starts, like a training tick. A change within `gap` of the
-    // one before is part of it (the multiplier climbs to 100x over a minute
-    // as viewers add to it), and changes closer than `minW` are merged.
+    // multiplier in each step, bot/playerseries.py TOWN_MULT): {x, v} of each
+    // change between two joined points, `x` (viewBox units) where the step of
+    // the new value starts, like a training tick, and `v` the multiplier it
+    // changed to. A change within `gap` of the one before is part of it (the
+    // multiplier climbs to 100x over a minute as viewers add to it), and
+    // changes closer than `minW` are merged; either way `v` is the last value.
     function multTicks(pts, seconds, gap, minW) {
         var kept = [];
         var last = -Infinity;
+        var open = null;  // The kept tick of the change going on.
         for (var i = 1; i < pts.length; i++) {
             var prev = pts[i - 1];
             if (pts[i][0] - prev[0] > gap || pts[i][1] === prev[1]) {
@@ -1218,9 +1220,23 @@
             }
             var climbing = prev[0] - last <= gap;
             last = prev[0];
+            if (climbing) {
+                if (open) {
+                    open.v = pts[i][1];
+                }
+                continue;
+            }
+            open = null;
             var tx = (prev[0] + seconds) / seconds * VIEW_W;
-            if (!climbing && tx > 0 && tx <= VIEW_W && (!kept.length || tx - kept[kept.length - 1] >= minW)) {
-                kept.push(tx);
+            if (tx <= 0 || tx > VIEW_W) {
+                continue;
+            }
+            if (kept.length && tx - kept[kept.length - 1].x < minW) {
+                open = kept[kept.length - 1];
+                open.v = pts[i][1];
+            } else {
+                open = { x: tx, v: pts[i][1] };
+                kept.push(open);
             }
         }
         return kept;
@@ -1344,8 +1360,8 @@
         shapes.ticks.forEach(function (tx) {
             out.ticks += "M" + tx.toFixed(1) + " 0V" + VIEW_H;
         });
-        shapes.mult.forEach(function (tx) {
-            out.mult += "M" + tx.toFixed(1) + " 0V" + VIEW_H;
+        shapes.mult.forEach(function (m) {
+            out.mult += "M" + m.x.toFixed(1) + " 0V" + VIEW_H;
         });
         return out;
     }
@@ -2398,6 +2414,8 @@
     var TOWN_VIEW_TOTAL = TOWN_VIEW_H + TOWN_STRIP_GAP + TOWN_STRIP_H;
     // The multiplier's lines closer than this (viewBox units) are merged.
     var TOWN_MULT_MIN = 2;
+    // The multiplier's values closer than this many pixels: only the first is shown.
+    var TOWN_MULT_LABEL_PX = 36;
 
     // Town numbers run to billions: compact from 100,000 up (1.07B).
     var compactFormat = window.Intl ? new Intl.NumberFormat("en-US",
@@ -2507,14 +2525,16 @@
             line.hidden = true;
             box.appendChild(line);
             card.appendChild(box);
+            // The multiplier's value beside each of its lines (`drawMultLabels`).
+            var multLabels = spec.mult ? { box: box, els: [] } : null;
             var legend = null;
             if (spec.stacked) {
                 legend = el("div", "pl-town-legend");
                 card.appendChild(legend);
             }
             grid.appendChild(card);
-            var rec = { spec: spec, svg: svg, paths: paths, lines: lines, caps: caps, mult: mult, events: events,
-                now: now,
+            var rec = { spec: spec, svg: svg, paths: paths, lines: lines, caps: caps, mult: mult,
+                multLabels: multLabels, events: events, now: now,
                 legend: legend, legendKey: null, cursor: line, data: null, sig: null };
             svg.addEventListener("pointermove", function (e) { townHover(rec, e); });
             svg.addEventListener("pointerdown", function (e) { townHover(rec, e); });
@@ -2689,15 +2709,16 @@
             ev[name] = (ev[name] || "") + "M" + x0.toFixed(1) + " " + y0 + "H" + x1.toFixed(1)
                 + "V" + (y0 + TOWN_STRIP_H) + "H" + x0.toFixed(1) + "Z";
         });
-        // The multiplier's changes: a line across the graph at each.
+        // The multiplier's changes: a line across the graph at each, with its new value.
+        var multChanges = multTicks(data.mult, seconds, data.gap, TOWN_MULT_MIN);
         var mult = "";
-        multTicks(data.mult, seconds, data.gap, TOWN_MULT_MIN).forEach(function (tx) {
-            mult += "M" + tx.toFixed(1) + " 0V" + TOWN_VIEW_H;
+        multChanges.forEach(function (m) {
+            mult += "M" + m.x.toFixed(1) + " 0V" + TOWN_VIEW_H;
         });
         var latest = times.length ? totals[totals.length - 1] : null;
         var nowText = latest === null ? "No data" : formatTown(latest) + " " + spec.unit
             + ", peak " + formatTown(peak);
-        var sig = nowText + JSON.stringify(d) + line + caps + mult + JSON.stringify(ev);
+        var sig = nowText + JSON.stringify(d) + line + caps + JSON.stringify(multChanges) + JSON.stringify(ev);
         if (sig === rec.sig) {
             return;
         }
@@ -2711,6 +2732,7 @@
         setPath(rec.caps, caps);
         if (rec.mult) {
             setPath(rec.mult, mult);
+            drawMultLabels(rec, multChanges);
         }
         Object.keys(rec.events).forEach(function (k) { setPath(rec.events[k], ev[k]); });
         if (rec.legend) {
@@ -2734,6 +2756,36 @@
                     rec.legend.appendChild(item);
                 });
             }
+        }
+    }
+
+    // A town card's multiplier values, each beside its line (left of it near
+    // the right edge), leaving out one that would run into the one before.
+    function drawMultLabels(rec, changes) {
+        var labels = rec.multLabels;
+        var width = rec.svg.getBoundingClientRect().width || VIEW_W;
+        var shown = [];
+        var lastPx = -Infinity;
+        changes.forEach(function (m) {
+            var px = m.x / VIEW_W * width;
+            if (px - lastPx >= TOWN_MULT_LABEL_PX) {
+                shown.push(m);
+                lastPx = px;
+            }
+        });
+        shown.forEach(function (m, i) {
+            var label = labels.els[i];
+            if (!label) {
+                label = labels.els[i] = el("span", "pl-town-mult-label");
+                labels.box.appendChild(label);
+            }
+            var frac = m.x / VIEW_W;
+            setText(label, formatNumber(m.v) + "x");
+            label.style.left = (frac * 100).toFixed(2) + "%";
+            label.classList.toggle("is-left", frac > 0.9);
+        });
+        while (labels.els.length > shown.length) {
+            labels.box.removeChild(labels.els.pop());
         }
     }
 
