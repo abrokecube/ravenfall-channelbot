@@ -19,6 +19,11 @@ v0.9.8.3a also has the `tower` table (the stream's climb) and the `ravebridge`
 table, which `tower_text()` and `ravebridge_text()` describe for `!event`, and
 `gate.phase`, `gate.red`, `gate.redsecondsleft` and `gate.racesecondsleft`,
 which say when a gate is still loading and how long its clocks have left.
+
+v0.9.8.4a has the one-row `mangrove` table, the banana island: the pile, a
+pirate raid (`pirates.*`) and a treasure hunt (`treasure.*`).
+`mangrove_texts()` describes the raid and the hunt for `!event`, and
+`mangrove_event()` says which one is on, which a restart would lose.
 """
 from __future__ import annotations
 
@@ -605,6 +610,88 @@ def ravebridge_text(ravebridge: Mapping[str, Any] | None) -> str | None:
     if seconds_left is not None and seconds_left >= 0:
         parts.append(f"Time left: {format_seconds(seconds_left)}")
     return " – ".join(parts)
+
+
+# v0.9.8.4a `mangrove` table: the events on the banana island a restart would
+# lose, as RFRestartTask names them. Both end by themselves (a pirate raid gives
+# up after 7 minutes, an undug treasure after 3).
+MANGROVE_PIRATES = "pirates"
+MANGROVE_TREASURE = "treasure"
+
+
+def mangrove_event(mangrove: Mapping[str, Any] | None) -> str:
+    """MANGROVE_PIRATES or MANGROVE_TREASURE while one is on, else ""."""
+    if _section(mangrove, "pirates").get("running"):
+        return MANGROVE_PIRATES
+    if _section(mangrove, "treasure").get("running"):
+        return MANGROVE_TREASURE
+    return ""
+
+
+def bananas_text(mangrove: Mapping[str, Any] | None) -> str | None:
+    """'812/1,000 (Abundant)': the banana pile, or None when the row has none."""
+    if not isinstance(mangrove, Mapping):
+        return None
+    bananas = _int(mangrove.get("bananas"))
+    if bananas is None:
+        return None
+    most = _int(mangrove.get("bananasmost"))
+    text = f"{bananas:,}/{most:,}" if most else f"{bananas:,}"
+    if mood := _text(mangrove.get("bananamood")):
+        text += f" ({mood})"
+    return text
+
+
+def pirates_text(mangrove: Mapping[str, Any] | None) -> str | None:
+    """A pirate raid on the banana island for `!event` (v0.9.8.4a), or None when none is on."""
+    pirates = _section(mangrove, "pirates")
+    if not pirates.get("running"):
+        return None
+    phase = _text(pirates.get("phase")) or ""
+    wave = _int(pirates.get("wave")) or 0
+    waves = _int(pirates.get("waves")) or 0
+    seconds_left = format_seconds(_float(pirates.get("secondsleft")) or 0)
+    if phase == "Coming":
+        parts = [f"PIRATES: landing on the banana island in {seconds_left}"]
+    elif phase == "Breather":
+        # The wave held last; the next one comes when the clock runs out.
+        parts = [f"PIRATES: wave {wave + 1}/{waves} in {seconds_left}" if waves else f"PIRATES: next wave in {seconds_left}"]
+    else:
+        parts = [f"PIRATES: wave {wave}/{waves}" if waves else "PIRATES"]
+        parts.append(f"Pirates left: {_int(pirates.get('left')) or 0:,}")
+    if kills := _int(pirates.get("kills")):
+        parts.append(f"Fallen: {kills:,}")
+    through = _int(pirates.get("through")) or 0
+    to_lose = _int(pirates.get("throughtolose")) or 0
+    if through or phase != "Coming":
+        parts.append(f"Got through: {through:,}/{to_lose:,}" if to_lose else f"Got through: {through:,}")
+    if hero := _text(pirates.get("hero")):
+        parts.append(f"Hero: {hero}")
+    if bananas := bananas_text(mangrove):
+        parts.append(f"Bananas: {bananas}")
+    return " – ".join(parts)
+
+
+def treasure_text(mangrove: Mapping[str, Any] | None) -> str | None:
+    """A treasure hunt on the banana island for `!event` (v0.9.8.4a), or None when none is on."""
+    treasure = _section(mangrove, "treasure")
+    if not treasure.get("running"):
+        return None
+    parts = ["TREASURE HUNT"]
+    if finder := _text(treasure.get("finder")):
+        parts.append(f"Map found by {finder}")
+    diggers = _int(treasure.get("diggers")) or 0
+    digging = _int(treasure.get("digging")) or 0
+    parts.append(f"Diggers: {diggers:,}" + (f" ({digging:,} at the X)" if digging != diggers else ""))
+    progress = max(0.0, min(1.0, _float(treasure.get("progress")) or 0.0))
+    parts.append(f"Dug: {progress:.0%}")
+    parts.append("!dig to help")
+    return " – ".join(parts)
+
+
+def mangrove_texts(mangrove: Mapping[str, Any] | None) -> list[str]:
+    """What `!event` says about the banana island: its pirate raid and treasure hunt, if on."""
+    return [t for t in (pirates_text(mangrove), treasure_text(mangrove)) if t]
 
 
 def gate_rank_for_level(level: int) -> str:

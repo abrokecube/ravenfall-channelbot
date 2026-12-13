@@ -187,6 +187,13 @@ tower boss countdown or fight holds a restart (`tower_boss_attempt`), and `!even
 adds the climb and Ravebridge (`get_extra_event_texts`) after the gate or break.
 Older games answer the new tables with an error, so they aren't asked.
 
+v0.9.8.4a adds the one-row `mangrove` table: the banana island's pile, a pirate raid
+(`pirates.*`) and a treasure hunt (`treasure.*`). The bot asks for it only when the
+town's `session` row reports v0.9.8.4 or newer (`RFChannel.game_version`,
+`has_mangrove_table`), and doesn't poll it: `!event` reads it for the raid and hunt
+(`eventinfo.mangrove_texts`), and a restart's countdown reads it to hold off while
+either is on (`mangrove_event`).
+
 Never query the `meters` table: reading it freezes the game. The `!ask` data
 agent's table allowlist leaves it out.
 

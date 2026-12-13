@@ -117,7 +117,7 @@ class InfoCog(Cog):
     @command(name="event")
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
     async def event(self, ctx: CommandEvent, channel: RFChannel = 'this'):
-        """Show the current town event for a channel, and the tower climb and Ravebridge.
+        """Show the current town event for a channel, the tower climb, Ravebridge, and the banana island's pirates and treasure hunt.
 
         Args:
             channel: Ravenfall channel to check.

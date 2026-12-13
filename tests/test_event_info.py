@@ -404,6 +404,64 @@ class Ravebridge(unittest.TestCase):
         )
 
 
+def mangrove_row(pirates=None, treasure=None, **columns):
+    """A `mangrove` row (v0.9.8.4a) as the game sends it: no raid or hunt on."""
+    row = {
+        "bananas": 812, "bananasmost": 1000, "bananamood": "Abundant",
+        "pirates": {"running": False, "phase": "", "wave": 0, "waves": 3, "left": 0, "kills": 0,
+                    "through": 0, "throughtolose": 8, "secondsleft": 0.0, "hero": ""},
+        "treasure": {"running": False, "finder": "", "diggers": 0, "digging": 0, "progress": 0.0},
+    }
+    row["pirates"].update(pirates or {})
+    row["treasure"].update(treasure or {})
+    row.update(columns)
+    return row
+
+
+class Mangrove(unittest.TestCase):
+    def test_quiet_island(self):
+        self.assertEqual(eventinfo.mangrove_texts(mangrove_row()), [])
+        self.assertEqual(eventinfo.mangrove_texts(None), [])
+        self.assertEqual(eventinfo.mangrove_event(mangrove_row()), "")
+        self.assertEqual(eventinfo.mangrove_event(None), "")
+        self.assertEqual(eventinfo.bananas_text(mangrove_row()), "812/1,000 (Abundant)")
+
+    def test_pirates_coming(self):
+        row = mangrove_row(pirates={"running": True, "phase": "Coming", "secondsleft": 25.4})
+        self.assertEqual(
+            eventinfo.pirates_text(row),
+            "PIRATES: landing on the banana island in 25s – Bananas: 812/1,000 (Abundant)",
+        )
+        self.assertEqual(eventinfo.mangrove_event(row), eventinfo.MANGROVE_PIRATES)
+
+    def test_pirates_fighting(self):
+        row = mangrove_row(pirates={
+            "running": True, "phase": "Fighting", "wave": 2, "left": 6, "kills": 14, "through": 3, "hero": "Bob"})
+        self.assertEqual(
+            eventinfo.pirates_text(row),
+            "PIRATES: wave 2/3 – Pirates left: 6 – Fallen: 14 – Got through: 3/8 – Hero: Bob"
+            " – Bananas: 812/1,000 (Abundant)",
+        )
+
+    def test_pirates_between_waves(self):
+        # The row keeps the wave just held; the bar counts the next one.
+        row = mangrove_row(pirates={"running": True, "phase": "Breather", "wave": 1, "kills": 5, "secondsleft": 9.0})
+        self.assertEqual(
+            eventinfo.pirates_text(row),
+            "PIRATES: wave 2/3 in 9s – Fallen: 5 – Got through: 0/8 – Bananas: 812/1,000 (Abundant)",
+        )
+
+    def test_treasure_hunt(self):
+        row = mangrove_row(treasure={"running": True, "finder": "Alice", "diggers": 4, "digging": 3, "progress": 0.456})
+        self.assertEqual(
+            eventinfo.treasure_text(row),
+            "TREASURE HUNT – Map found by Alice – Diggers: 4 (3 at the X) – Dug: 46% – !dig to help",
+        )
+        self.assertEqual(eventinfo.mangrove_event(row), eventinfo.MANGROVE_TREASURE)
+        everyone = mangrove_row(treasure={"running": True, "finder": "Alice", "diggers": 2, "digging": 2, "progress": 1.0})
+        self.assertIn("Diggers: 2 – Dug: 100%", eventinfo.treasure_text(everyone))
+
+
 def make_town(dungeon=None, raid=None, tower=None) -> RFChannel:
     town = RFChannel.__new__(RFChannel)
     town.channel_name = "town"
@@ -422,7 +480,7 @@ def make_town(dungeon=None, raid=None, tower=None) -> RFChannel:
     # The auto join step as just over, so notifications don't wait for it
     town.autojoin_done_at = {"raid": time.monotonic(), "dungeon": time.monotonic()}
     town.send_chat_message = mock.AsyncMock()
-    town.rows = {"dungeon": dungeon, "raid": raid, "tower": tower, "ravebridge": None}
+    town.rows = {"dungeon": dungeon, "raid": raid, "tower": tower, "ravebridge": None, "mangrove": None}
     town.get_query = mock.AsyncMock(side_effect=lambda q, *a, **k: town.rows[q.rsplit(" ", 1)[1]])
     for name in ("game_event_notification", "game_event_muted_ravenbot_notification",
                  "game_event_wake_ravenbot", "game_event_fetch_auto_raids"):
@@ -526,6 +584,34 @@ class Channel(AsyncTestCase):
         self.assertFalse(town.has_new_query_tables)
         self.assertIsNone(town.tower)
         self.assertNotIn("select * from tower", [c.args[0] for c in town.get_query.await_args_list])
+
+    async def test_mangrove_is_read_on_v0984_games_only(self):
+        town = make_town()
+        town.rows["mangrove"] = mangrove_row(pirates={"running": True, "phase": "Fighting", "wave": 1, "left": 4})
+        for version in (None, "0.9.8.3a"):
+            town.game_version = version
+            self.assertFalse(town.has_mangrove_table)
+            self.assertEqual(await town.mangrove_event(), "")
+            self.assertEqual(await town.get_extra_event_texts(), [])
+        self.assertNotIn("select * from mangrove", [c.args[0] for c in town.get_query.await_args_list])
+
+        town.game_version = "0.9.8.4a"
+        self.assertTrue(town.has_mangrove_table)
+        self.assertEqual(await town.mangrove_event(), eventinfo.MANGROVE_PIRATES)
+        self.assertEqual(await town.get_extra_event_texts(), eventinfo.mangrove_texts(town.rows["mangrove"]))
+
+        town.rows["mangrove"] = mangrove_row(treasure={"running": True, "finder": "Alice", "diggers": 1, "digging": 1})
+        self.assertEqual(await town.mangrove_event(), eventinfo.MANGROVE_TREASURE)
+        town.rows["mangrove"] = None  # the query failed
+        self.assertEqual(await town.mangrove_event(), "")
+
+    async def test_mangrove_isnt_asked_while_restarting(self):
+        town = make_town()
+        town.game_version = "0.9.8.4a"
+        town.rows["mangrove"] = mangrove_row(pirates={"running": True, "phase": "Coming"})
+        async with town.channel_restart_lock:
+            self.assertEqual(await town.mangrove_event(), "")
+        self.assertNotIn("select * from mangrove", [c.args[0] for c in town.get_query.await_args_list])
 
     async def test_a_tower_boss_rush_holds_off_restarts_between_its_fights(self):
         # v0.9.8.4a: the tower table doesn't show a rush, and between its fights
