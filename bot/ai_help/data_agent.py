@@ -54,6 +54,8 @@ EXTRA_TOWN_TABLES = (
     "islands", "redeemables",
     # v0.9.8.3a. Never add "meters": reading it freezes the game.
     "tower", "streamquest", "bounties", "ravebridge", "weather", "pets", "equipment",
+    # v0.9.8.4a
+    "mangrove",
 )
 ALL_TOWN_TABLES = TOWN_TABLES + EXTRA_TOWN_TABLES
 # Tables with a row per player, which `get_town_state` narrows to one player by this column.
@@ -2540,6 +2542,8 @@ class DataAgent:
                  "'tower' (the stream's tower climb: floor/part, phase, boss, sigils, players on floors/in town), "
                  "'streamquest' (the running stream quest, with helpers and reward), 'bounties' (the streamer's open bounties), "
                  "'ravebridge', 'weather', 'pets' (battle pets out, one row each), "
+                 "'mangrove' (the banana island, v0.9.8.4a games only: the banana pile and its mood, a pirate raid's "
+                 "phase/wave/pirates left/kills/pirates through, and a treasure hunt's finder/diggers/progress), "
                  "'equipment' (what a player wears; needs player). Pass player to narrow pets/equipment to one player.",
                  {"type": "object", "properties": {
                      "channel": string,

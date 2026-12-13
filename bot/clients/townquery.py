@@ -62,6 +62,7 @@ TABLE_MAX_AGE: dict[str, float] = {
     "multiplier": 5.0,
     "ferry": 5.0,
     "ravebridge": 5.0,
+    "mangrove": 5.0,
     "streamquest": 2.0,
     "players": 10.0,
     "tower": 10.0,

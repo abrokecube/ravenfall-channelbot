@@ -175,6 +175,8 @@ class RFRestartTask:
             "dungeon_prep": f"{action} postponed due to dungeon being prepared.",
             "raid": f"{action} postponed due to raid.",
             "tower": f"{action} postponed due to a tower boss fight.",
+            "pirates": f"{action} postponed due to the pirate raid on the banana island.",
+            "treasure": f"{action} postponed due to the treasure hunt on the banana island.",
             "error": f"{action} postponed due to an error while checking Ravenfall status.",
             "peer_busy": f"{action} postponed; waiting for another town to be ready.",
         }
@@ -185,6 +187,8 @@ class RFRestartTask:
             "dungeon_prep": "dungeon being prepared",
             "raid": "raid",
             "tower": "tower boss fight",
+            "pirates": "pirate raid",
+            "treasure": "treasure hunt",
             "error": "error checking status",
             "peer_busy": "waiting for another town",
         }
@@ -223,6 +227,12 @@ class RFRestartTask:
                             event_type = "raid"
                         elif self.channel.tower_boss_attempt():
                             event_type = "tower"
+                        # v0.9.8.4a banana island events: "pirates", "treasure" or "". A query,
+                        # so only asked once the warnings are near, while paused, or when other
+                        # towns wait on this one's own_event
+                        near = time_left <= WARNING_MSG_TIMES[0][0] + 10 or self._paused or self.peers
+                        if not event_type and near:
+                            event_type = await self.channel.mangrove_event()
                     # These only matter to a game that has to log back in
                     waited_long_enough = self.not_running and time.time() - self.start_t >= NOT_RUNNING_MAX_WAIT
                     if not self.shutting_down and not waited_long_enough:

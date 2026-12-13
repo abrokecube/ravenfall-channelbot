@@ -78,7 +78,10 @@ data and sends `?randleave`.
 
 `_event_watcher` runs alongside it and pauses the countdown during a dungeon, dungeon
 preparation (a v0.9.8.3a gate loading counts) or raid, a tower boss countdown or a tower
-boss fight with players in it (v0.9.8.3a, `RFChannel.tower_boss_attempt`), and when the
+boss fight with players in it (v0.9.8.3a, `RFChannel.tower_boss_attempt`), a pirate raid
+or treasure hunt on the banana island (v0.9.8.4a, `RFChannel.mangrove_event`, which reads
+the `mangrove` table from two minutes before the restart, while paused, or when other
+towns wait on this one, waiting 5 s at most), and when the
 game server or updater is down. `peers` holds the
 other towns' tasks during an update, so one town's event holds them all. `force`
 skips all of these checks. Resuming makes sure at least 60 seconds remain.

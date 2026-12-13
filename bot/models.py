@@ -146,6 +146,35 @@ class TowerInfo(TypedDict):
     # name, health, maxhealth, healthpercent (0 to 1), combatlevel: the boss being fought
     boss: Dict[str, Union[str, int, float]]
 
+class MangrovePirates(TypedDict):
+    """The `pirates.*` columns of the `mangrove` table: a pirate raid on the banana pile."""
+    running: bool
+    phase: str  # Coming, Fighting, Breather; "" when none is running
+    wave: int  # the wave being fought, or the last one held during a Breather
+    waves: int
+    left: int  # pirates alive and still to come ashore in this wave
+    kills: int
+    through: int  # pirates that reached the pile
+    throughtolose: int
+    secondsleft: float  # until they land (Coming) or the next wave (Breather)
+    hero: str
+
+class MangroveTreasure(TypedDict):
+    """The `treasure.*` columns of the `mangrove` table: a treasure hunt (!dig)."""
+    running: bool
+    finder: str
+    diggers: int
+    digging: int  # diggers at the X now
+    progress: float  # 0 to 1
+
+class MangroveInfo(TypedDict):
+    """The row of the `mangrove` table (v0.9.8.4a): the banana island."""
+    bananas: int
+    bananasmost: int
+    bananamood: str  # Insufficient, Barely, Sufficient, Abundant
+    pirates: MangrovePirates
+    treasure: MangroveTreasure
+
 class Village(TypedDict):
     name: str
     level: int

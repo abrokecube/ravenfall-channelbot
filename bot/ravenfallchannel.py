@@ -12,11 +12,12 @@ from datetime import timedelta, timezone
 from .models import (
     Player, Village, Dungeon, Raid, GameMultiplier, GameSession, Ferry,
     RavenBotMessage, RavenfallMessage, TownBoost, RFChannelEvent, RFChannelSubEvent,
-    ScrollType, QueuedScroll, TowerInfo, parse_boost
+    ScrollType, QueuedScroll, TowerInfo, MangroveInfo, parse_boost
 )
 from .messagewaiter import MessageWaiter, RavenBotMessageWaiter, RavenfallMessageWaiter
 from .middleman import send_to_client, send_to_server, send_to_server_and_wait_response
 from .ravenfallrestarttask import RFRestartTask, RestartReason, WARNING_MSG_TIMES
+from .ravenfallupdater import version_at_least
 from .cooldown import Cooldown, CooldownBucket
 from .multichat_command import send_multichat_command, get_scroll_counts
 from .messageprocessor import RavenMessage, MessageMetadata
@@ -165,6 +166,9 @@ def _player_rows(chars: Any) -> List[Player] | None:
     return None
 
 
+# Seconds a restart countdown waits for the `mangrove` row at most.
+MANGROVE_EVENT_TIMEOUT = 5.0
+
 _PLAYER_BY_NAME = re.compile(r"select \* from players where name = '([^']*)'", re.IGNORECASE)
 
 # Command timeout values in seconds for monitored commands
@@ -210,6 +214,9 @@ class RFChannel:
     # bounties, ravebridge, ...). Older games answer them with an error, which
     # would be logged each time.
     has_new_query_tables: bool = False
+    # The game version the town last reported in its `session` row ("0.9.8.4a"),
+    # None until it has answered.
+    game_version: str | None = None
 
     @property
     def event_info(self) -> EventInfo:
@@ -1195,6 +1202,28 @@ class RFChannel:
         """The stream's tower climb (v0.9.8.3a), or None."""
         return await self.get_one_row("tower")
 
+    @property
+    def has_mangrove_table(self) -> bool:
+        """Whether the town's game has the `mangrove` table (v0.9.8.4a). Older games answer it with an error."""
+        return version_at_least(self.game_version, "0.9.8.4")
+
+    async def get_mangrove(self, timeout: float | None = None, **freshness) -> MangroveInfo | None:
+        """The banana island (v0.9.8.4a): its pile, pirate raid and treasure hunt. None on older games."""
+        if not self.has_mangrove_table:
+            return None
+        return await self.get_one_row("mangrove", timeout, suppress_timeout_error=True, **freshness)
+
+    async def mangrove_event(self) -> str:
+        """A pirate raid or treasure hunt on the banana island, which a restart would lose, else "".
+
+        Read when asked (while a restart counts down, and for `!event`), not polled.
+        """
+        if self.is_restarting():
+            return ""
+        # A short wait: a restart's countdown asks every 2 s, and a frozen game
+        # shouldn't hold it up.
+        return eventinfo.mangrove_event(await self.get_mangrove(timeout=MANGROVE_EVENT_TIMEOUT))
+
     async def get_ravebridge(self) -> dict | None:
         """Ravebridge (v0.9.8.3a): active, players, hero, secondsleft. None on older games."""
         if not self.has_new_query_tables:
@@ -1216,10 +1245,13 @@ class RFChannel:
         return True
 
     async def get_extra_event_texts(self) -> list[str]:
-        """What `!event` adds after the gate or break: the tower climb and Ravebridge (v0.9.8.3a)."""
+        """What `!event` adds after the gate or break: the tower climb and Ravebridge (v0.9.8.3a),
+        and the banana island's pirate raid and treasure hunt (v0.9.8.4a)."""
         texts = [eventinfo.tower_text(self.tower)]
         if self.has_new_query_tables and not self.is_restarting():
             texts.append(eventinfo.ravebridge_text(await self.get_ravebridge()))
+        if self.has_mangrove_table and not self.is_restarting():
+            texts.extend(eventinfo.mangrove_texts(await self.get_mangrove()))
         return [t for t in texts if t]
 
     def _ravenbot_is_muted(self):
@@ -2113,6 +2145,7 @@ class RFChannel:
                 # Once after the bot starts: RavenBot may be down while the game is up
                 self.checked_ravenbot = True
                 await self.start_ravenbot_if_down()
+            self.game_version = game_session.get('gameversion') or self.game_version
             self.manager.game_updater.note_version(self, game_session.get('gameversion'))
         if uptime is None:
             # The query server can fail on its own while the game is fine, so

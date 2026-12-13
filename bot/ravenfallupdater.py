@@ -91,6 +91,21 @@ def normalize_version(version: str) -> str:
     return version.strip().lower().removeprefix("v").split("-")[0].rstrip(ascii_lowercase)
 
 
+def version_at_least(version: str | None, minimum: str) -> bool:
+    """Whether a town's version ("0.9.8.4a") is `minimum` ("0.9.8.4") or newer. False when unknown."""
+    if not version:
+        return False
+
+    def parts(text: str) -> tuple[int, ...]:
+        try:
+            return tuple(int(part) for part in normalize_version(text).split("."))
+        except ValueError:
+            return ()
+
+    have = parts(version)
+    return bool(have) and have >= parts(minimum)
+
+
 def version_from_tag(tag: str) -> str:
     """Reduces the release tag "v0.9.8.0a-alpha" to "0.9.8.0a", which is how the
     towns report their version and the game's own downloader notes it in ready.json."""

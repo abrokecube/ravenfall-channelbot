@@ -58,6 +58,15 @@ class VersionTests(unittest.TestCase):
         self.assertEqual(updater.normalize_version(" 0.9.6.0A "), "0.9.6.0")
         self.assertEqual(updater.normalize_version("0.9.6.0"), "0.9.6.0")
 
+    def test_version_at_least(self):
+        self.assertTrue(updater.version_at_least("0.9.8.4a", "0.9.8.4"))
+        self.assertTrue(updater.version_at_least("0.9.8.10a", "0.9.8.4"))
+        self.assertTrue(updater.version_at_least("0.9.9.0", "0.9.8.4"))
+        self.assertFalse(updater.version_at_least("0.9.8.3a", "0.9.8.4"))
+        self.assertFalse(updater.version_at_least(None, "0.9.8.4"))
+        self.assertFalse(updater.version_at_least("", "0.9.8.4"))
+        self.assertFalse(updater.version_at_least("dev", "0.9.8.4"))
+
     def test_version_from_tag(self):
         self.assertEqual(updater.version_from_tag("v0.9.8.0a-alpha"), "0.9.8.0a")
         self.assertEqual(updater.version_from_tag("v0.9.9.0"), "0.9.9.0")
@@ -528,6 +537,30 @@ class UpdateFlowTests(AsyncTestCase):
         await asyncio.sleep(6)
         self.assertEqual(self.town_named("a").restart_task.pause_event_name, "waiting for another town")
         self.assertNotIn("stop a", self.log)
+        self.assertTrue(self.game_updater.cancel())
+        await asyncio.wait_for(self.game_updater._run_task, 10)
+        self.assertNotIn("stop a", self.log)
+        self.assertNotIn("stop b", self.log)
+
+    async def test_pirate_raid_holds_up_the_update(self):
+        # v0.9.8.4a: the mangrove table says a pirate raid is on, which a restart would lose
+        make_town(self.manager, "a", "0.9.8.4a", self.log)
+        raided = make_town(self.manager, "b", "0.9.8.4a", self.log)
+        asked = []
+
+        async def mangrove_event():
+            asked.append(raided.channel_name)
+            return "pirates"
+
+        raided.mangrove_event = mangrove_event
+        self.assertTrue(self.game_updater.start(self.release, 4, self.report))
+        while not self.game_updater._restart_tasks:
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(6)
+        self.assertTrue(asked)
+        self.assertEqual(raided.restart_task.pause_event_name, "pirate raid")
+        self.assertEqual(self.town_named("a").restart_task.pause_event_name, "waiting for another town")
+        self.assertNotIn("stop b", self.log)
         self.assertTrue(self.game_updater.cancel())
         await asyncio.wait_for(self.game_updater._run_task, 10)
         self.assertNotIn("stop a", self.log)
