@@ -274,8 +274,11 @@ lock (`ravenfall-site`) and writes its pid to `site.pid` for the watchdog.
   what it was asked, its steps and its answer, under the `delegate_task` call that
   started it. A step's arguments and result load when it's opened, from
   `GET /s/<thread_id>/step/<file_key>/<line>`: `file_key` is a hash of the transcript's
-  file name and `line` the record's line in it; only `tool_call`, `tool_start` and
-  `subagent_complete` records of that thread's own files are served. Anything shaped
+  file name and `line` the record's line in it; only `tool_call`, `tool_start`,
+  `subagent_complete` and `chat_writer` records of that thread's own files are served.
+  When the chat writer ran, its step is a line of its own (`writer`) between the last
+  run and the reply, opening to its model, sizes, the brief it was handed and, when it
+  fell back (shown as failed), why; the `!aisession` paste leaves it out. Anything shaped
   like a session id is redacted from steps and subagent text. Only ids matching `^[0-9a-f]{12}$` that are in the
   index (or queued in `ai.jobs`) get a page; anything else is a 404 that says
   conversations are kept `AI_HELP_TRANSCRIPT_RETENTION_DAYS` days.

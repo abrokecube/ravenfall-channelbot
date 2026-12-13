@@ -129,6 +129,11 @@ class ChatWriterUnitTests(AsyncTestCase):
         writer_events = [e for e in transcript.events if e["kind"] == "chat_writer"]
         self.assertEqual(len(writer_events), 1)
         self.assertFalse(writer_events[0]["fallback"])
+        # The site's writer step shows the whole brief (line breaks kept), its sizes and how long it took.
+        self.assertEqual(writer_events[0]["brief"], "- Rank 0: 35% spell damage\n- Rank 5: 55% spell damage")
+        self.assertEqual(writer_events[0]["reply_chars"], len(result.text or ""))
+        self.assertGreaterEqual(writer_events[0]["duration_s"], 0.0)
+        self.assertNotIn("error", writer_events[0])
 
     async def test_previous_reply_deduped_when_present_in_history(self) -> None:
         client = ScriptedClient({"w": [text("Got it.")]})
@@ -170,6 +175,20 @@ class ChatWriterUnitTests(AsyncTestCase):
         writer_events = [e for e in transcript.events if e["kind"] == "chat_writer"]
         self.assertEqual(len(writer_events), 2)
         self.assertTrue(all(e["fallback"] for e in writer_events))
+        self.assertEqual([e["error"] for e in writer_events][1], "empty_response")
+        self.assertTrue(all(e["brief"] == "Some verified facts." and "duration_s" in e for e in writer_events))
+        self.assertTrue(all("reply_chars" not in e for e in writer_events))
+
+    async def test_transcript_brief_is_capped(self) -> None:
+        from bot.ai_help.writer import WRITER_BRIEF_MAX_CHARS
+
+        client = ScriptedClient({"w": [text("Short.")]})
+        transcript = Transcript(None, "ask", "sess3")
+        brief = "x" * (WRITER_BRIEF_MAX_CHARS + 50)
+        __ = await ChatWriter(client, "w").write(question="q", brief=brief, budget=400, transcript=transcript)
+        event = next(e for e in transcript.events if e["kind"] == "chat_writer")
+        self.assertEqual(event["brief_chars"], len(brief))
+        self.assertTrue(event["brief"].startswith("x" * WRITER_BRIEF_MAX_CHARS + "\n… (+50 chars)"))
 
     def test_fit_reply_with_url_preserves_url_and_budget(self) -> None:
         url = "https://rf.borkedcube.moe/d/e4232253d67ff8ff"

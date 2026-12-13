@@ -420,3 +420,124 @@ class Page(SiteCase):
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0][1]["from"], 2)
         self.assertEqual(len(events[0][1]["html"]), 1)
+
+
+WRITER_FAIL = "0f0f0f0f0f0f"
+
+
+def write_writer_threads(t: Transcripts) -> dict[str, Path]:
+    """An `!ask` whose chat writer rewrote its brief, and one whose writer failed and fell back."""
+    brief = f"- 42 players online\n- <b>Session</b> {SECRET} saw it"
+    ok = t.write("ask", ASK, START, {"question": "how many players?", "thread_id": ASK}, [
+        {"t": 1.0, "kind": "tool_call", "agent": "orchestrator", "tool": "kb_search", "at": at(1.0),
+         "arguments": {"query": "players"}, "duration_s": 0.4, "result": "nothing"},
+        {"t": 4.0, "kind": "llm_usage", "agent": "writer", "model": "writer-model"},
+        {"t": 4.0, "kind": "chat_writer", "model": "writer-model", "duration_s": 1.5, "brief_chars": len(brief),
+         "reply_chars": 16, "fallback": False, "brief": brief},
+        sent(5.0, "[AI] 42 players online."),
+    ], footer(START, 6))
+    failed = t.write("ask", WRITER_FAIL, START, {"question": "and now?", "thread_id": WRITER_FAIL}, [
+        {"t": 3.0, "kind": "chat_writer", "model": "writer-model", "duration_s": 0.5, "brief_chars": 20,
+         "fallback": True, "error": "ProviderError('boom')", "brief": "Some verified facts."},
+        sent(4.0, "[AI] Some verified facts."),
+    ], footer(START, 5))
+    return {"ok": ok, "failed": failed}
+
+
+class WriterParsing(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        self.paths = write_writer_threads(Transcripts(Path(self.tmp.name)))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_writer_line_sits_between_the_tools_and_the_reply(self):
+        conv = next(c for c in build_conversations([parse_session_file(self.paths["ok"], steps=True)])
+                    if c.key == ASK)
+        self.assertEqual([line.role for line in conv.lines], ["question", "tools", "writer", "bot"])
+        writer = conv.lines[2]
+        self.assertEqual(writer.calls[0].tool, "chat_writer")
+        self.assertEqual(writer.calls[0].line, 3)
+        self.assertFalse(writer.calls[0].failed)
+        self.assertAlmostEqual(writer.at, START.timestamp() + 2.5)
+        self.assertIn("(56 → 16 characters)", writer.text)
+        # The tool run doesn't take the writer in, and the paste leaves it out.
+        self.assertEqual([c.tool for c in conv.lines[1].calls], ["kb_search"])
+        _title, paste = render_single(conv, START.timestamp() + 60, live_links=False)
+        self.assertNotIn("chat writer", paste.lower())
+        self.assertNotIn("Wrote the chat reply", paste)
+        self.assertIn("42 players online.", paste)
+
+    def test_fallback_writer_is_failed(self):
+        conv = build_conversations([parse_session_file(self.paths["failed"])])[0]
+        self.assertEqual([line.role for line in conv.lines], ["question", "writer", "bot"])
+        self.assertTrue(conv.lines[1].calls[0].failed)
+        self.assertIn("failed", conv.lines[1].text)
+
+    def test_writer_detail(self):
+        from web.convo_render import read_step
+        record = read_step(str(self.paths["ok"]), 3)
+        self.assertIsNotNone(record)
+        detail = step_detail_html(record)
+        self.assertIn("model: writer-model", detail)
+        self.assertIn("brief: 56 characters", detail)
+        self.assertIn("reply: 16 characters", detail)
+        self.assertIn("took: 1.5s", detail)
+        self.assertIn("&lt;b&gt;Session&lt;/b&gt;", detail)
+        self.assertIn("- 42 players online\n", detail, "the brief keeps its lines")
+        self.assertNotIn(SECRET, detail)
+        self.assertNotIn("Fell back", detail)
+        self.assertIsNone(read_step(str(self.paths["ok"]), 2), "llm_usage isn't a step")
+        failed = step_detail_html(read_step(str(self.paths["failed"]), 1))
+        self.assertIn("Fell back", failed)
+        self.assertIn("ProviderError('boom')", failed)
+        self.assertIn('class="step-error"', failed)
+        self.assertIn("Some verified facts.", failed)
+        # Events from before the brief was kept.
+        self.assertIn("No brief recorded.", step_detail_html({"kind": "chat_writer", "fallback": False}))
+
+
+class WriterPage(SiteCase):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.paths = write_writer_threads(self.t)
+        await self.refreshed()
+
+    async def test_writer_step_is_collapsible(self):
+        resp = await self.client.get("/s/" + ASK)
+        self.assertEqual(resp.status, 200)
+        page = await resp.text()
+        main = page.split('id="a-main">')[1].split("</section>")[0]
+        fkey = file_key(str(self.paths["ok"]))
+        self.assertIn('<li class="msg msg-tools msg-writer">', main)
+        self.assertIn(f'data-k="w-{fkey}-3" data-src="/s/{ASK}/step/{fkey}/3"', main)
+        self.assertIn('<code class="tool-name">chat_writer</code> · 1.5s', main)
+        self.assertLess(main.index('<details class="run"'), main.index("msg-writer"))
+        self.assertLess(main.index("msg-writer"), main.index("42 players online."))
+        self.assertNotIn("step-failed", main)
+        # The brief only loads when the step opens.
+        self.assertNotIn("- 42 players", page)
+        self.assertNotIn(SECRET, page)
+        self.assertNotIn("style=", page)
+        step = await self.client.get(f"/s/{ASK}/step/{fkey}/3")
+        self.assertEqual(step.status, 200)
+        self.assertIn("max-age", step.headers["Cache-Control"])
+        text = await step.text()
+        self.assertIn("42 players online", text)
+        self.assertNotIn(SECRET, text)
+
+    async def test_fallback_writer_step_is_marked(self):
+        page = await (await self.client.get("/s/" + WRITER_FAIL)).text()
+        main = page.split('id="a-main">')[1].split("</section>")[0]
+        self.assertIn('<span class="msg-body step-failed"><details class="step-details writer-step"', main)
+        self.assertIn("Chat writer failed", main)
+
+    async def test_history_card_shows_the_writer_step(self):
+        from web.convo_render import Linker, card_html
+        conv = next(c for c in build_conversations([parse_session_file(self.paths["ok"], steps=True)])
+                    if c.key == ASK)
+        card = card_html(conv, START.timestamp() + 60, Linker(), base="https://rf.example")
+        self.assertIn(f'data-src="/s/{ASK}/step/{file_key(str(self.paths["ok"]))}/3"', card)
+        self.assertIn("msg-writer", card)

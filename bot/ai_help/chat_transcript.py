@@ -311,10 +311,12 @@ class ChatLine:
     """One line of a conversation.
 
     `role` is `question` (the line that opened the conversation or a turn),
-    `follow_up`, `bot` or `tools` (a described run of tool calls). `channel` is
-    the channel it was posted in (a conversation can move between channels),
-    empty for tool runs and when unknown. A `tools` line keeps its run's calls
-    in `calls` (the site lists them; the paste shows only `text`).
+    `follow_up`, `bot`, `tools` (a described run of tool calls) or `writer` (the
+    chat writer rewriting the orchestrator's brief into the reply; only the site
+    shows it). `channel` is the channel it was posted in (a conversation can move
+    between channels), empty for tool runs, writer steps and when unknown. A
+    `tools` line keeps its run's calls in `calls` (the site lists them; the paste
+    shows only `text`), and a `writer` line its one `chat_writer` step.
     """
 
     at: float
@@ -414,6 +416,8 @@ class SessionFile:
     task_titles: dict[str, str] = field(default_factory=dict)
     # Messages this session sent its subagents (`task_message`), in order.
     task_messages: list[TaskMessage] = field(default_factory=list)
+    # Each `chat_writer` event as a step (tool `chat_writer`), in order.
+    writes: list[ToolCall] = field(default_factory=list)
 
     @property
     def thread(self) -> str:
@@ -441,6 +445,47 @@ def _failed(record: dict[str, Any]) -> bool:
         return True
     result = record.get("result")
     return isinstance(result, str) and result.lstrip().startswith('{"error"')
+
+
+WRITER_TOOL = "chat_writer"
+
+
+def _writer_step(record: dict[str, Any], at: float, line: int, origin: str) -> ToolCall:
+    """A `chat_writer` event as a step: its sizes and fallback in `arguments`, its brief left in the file.
+
+    Args:
+        record: The event.
+        at: When it was recorded (the writer's end).
+        line: Its 0-based line in the transcript.
+        origin: The session it's in.
+    """
+    duration = record.get("duration_s")
+    duration = float(duration) if isinstance(duration, (int, float)) else None
+    fallback = bool(record.get("fallback"))
+    arguments: dict[str, Any] = {"fallback": fallback}
+    for key in ("brief_chars", "reply_chars"):
+        if isinstance(record.get(key), int):
+            arguments[key] = record[key]
+    return ToolCall(
+        tool=WRITER_TOOL,
+        arguments=arguments,
+        start=at - (duration or 0.0),
+        failed=fallback,
+        duration=duration,
+        line=line,
+        origin=origin,
+        agent="writer",
+    )
+
+
+def describe_writer(call: ToolCall) -> str:
+    """A `chat_writer` step as a sentence, like "Wrote the chat reply from the brief (1,234 → 210 characters)"."""
+    if call.arguments.get("fallback"):
+        return "Chat writer failed, so the brief went to chat instead"
+    brief, reply = call.arguments.get("brief_chars"), call.arguments.get("reply_chars")
+    if isinstance(brief, int) and isinstance(reply, int):
+        return f"Wrote the chat reply from the brief ({brief:,} → {reply:,} characters)"
+    return "Wrote the chat reply from the brief"
 
 
 def parse_session_file(path: Path, *, steps: bool = False) -> SessionFile | None:
@@ -594,6 +639,8 @@ def parse_session_file(path: Path, *, steps: bool = False) -> SessionFile | None
                 if text:
                     at = _epoch(record.get("at")) or at_of(record)
                     out.notes.append(AgentNote(at=at, text=text, line=numbers.get(id(record), -1)))
+        elif kind == "chat_writer":
+            out.writes.append(_writer_step(record, at_of(record), numbers.get(id(record), -1), out.session_id))
         elif kind == "posted":
             out.posted.append(at_of(record))
         elif kind == "footer":
@@ -896,6 +943,7 @@ def _ask_lines(conv: Conversation) -> None:
             f.started, "question" if i == 0 else "follow_up", f.caller, f.question, f.channel_name,
         ))
         conv.lines.extend(f.steers)
+        conv.lines.extend(ChatLine(c.start, "writer", "", describe_writer(c), calls=(c,)) for c in f.writes)
         if f.sent:
             conv.lines.extend(line for line, _parent in f.sent)
         else:
@@ -1360,6 +1408,9 @@ def render_conversation(conv: Conversation, now: float, *, live_links: bool = Tr
     if url:
         lines += [f"{'Live' if conv.running else 'Page'}: <{url}>", ""]
     for line in conv.lines:
+        if line.role == "writer":
+            # The site shows the writer step; the paste keeps to chat and tool runs.
+            continue
         stamp = f"`{clock(line.at, seconds=True)}`"
         # A conversation that moved between channels labels each chat line with its channel.
         if conv.spans_channels and line.role != "tools" and line.channel:
@@ -1379,7 +1430,7 @@ def matches_search(conv: Conversation, needle: str | None) -> bool:
     clean = _flat(needle).lower()
     if not clean:
         return True
-    return any(clean in _plain(line.text).lower() for line in conv.lines)
+    return any(clean in _plain(line.text).lower() for line in conv.lines if line.role != "writer")
 
 
 def select(

@@ -32,7 +32,8 @@ DEFAULT_WRITER_TIMEOUT_SECONDS = 25.0
 WRITER_CACHE_KEY = "ai-help-writer"
 WRITER_HISTORY_MAX_LINES = 8
 WRITER_HISTORY_MAX_CHARS = 1200
-WRITER_BRIEF_PREVIEW_CHARS = 800
+# The brief kept in the `chat_writer` event, for the site's writer step (the `.md` previews it).
+WRITER_BRIEF_MAX_CHARS = 20_000
 
 _FENCE_RE = re.compile(r"<{3,}|>{3,}")
 _DOC_PLACEHOLDER_RE = re.compile(r"\{\{?\s*document_url\s*\}\}?", re.IGNORECASE)
@@ -123,12 +124,47 @@ def _recent_history_snippet(
     return format_history(kept, now)
 
 
-def _preview_brief(text: str, limit: int = WRITER_BRIEF_PREVIEW_CHARS) -> str:
-    """Compact preview of the orchestrator's brief for transcript events."""
-    compact = " ".join(text.split())
-    if len(compact) <= limit:
-        return compact
-    return compact[:limit] + f"… (+{len(compact) - limit} chars)"
+def _transcript_brief(text: str, limit: int = WRITER_BRIEF_MAX_CHARS) -> str:
+    """The orchestrator's brief as the `chat_writer` event keeps it: line breaks kept, capped at `limit`."""
+    text = text.strip()
+    if len(text) <= limit:
+        return text
+    return text[:limit] + f"\n… (+{len(text) - limit} chars)"
+
+
+def _record_event(
+    transcript: Transcript | None,
+    *,
+    model: str,
+    brief: str,
+    started: float,
+    reply: str | None = None,
+    error: str | None = None,
+) -> None:
+    """Records one `chat_writer` event: the writer step the site shows before the final reply.
+
+    Args:
+        transcript: The session transcript, or None to record nothing.
+        model: The model that answered (or was asked).
+        brief: The orchestrator's brief handed to the writer.
+        started: `time.monotonic()` when the writer started, for `duration_s`.
+        reply: The written reply, when it succeeded.
+        error: Why it fell back, when it did.
+    """
+    if transcript is None:
+        return
+    data: dict[str, object] = {
+        "model": model,
+        "duration_s": round(time.monotonic() - started, 3),
+        "brief_chars": len(brief),
+    }
+    if reply is not None:
+        data["reply_chars"] = len(reply)
+    data["fallback"] = reply is None
+    if error is not None:
+        data["error"] = error
+    data["brief"] = _transcript_brief(brief)
+    transcript.event("chat_writer", **data)
 
 
 def fit_reply_with_url(text: str, url: str, budget: int) -> str:
@@ -318,6 +354,7 @@ class ChatWriter:
                 ),
             },
         ]
+        started = time.monotonic()
         try:
             with model_scope("writer", transcript=transcript):
                 completion = await self.client.complete(
@@ -330,14 +367,7 @@ class ChatWriter:
                 )
         except (AiClientError, TimeoutError, Exception) as exc:
             logger.warning("Chat writer failed (%r); falling back to orchestrator brief", exc)
-            if transcript is not None:
-                transcript.event(
-                    "chat_writer",
-                    model=self.model,
-                    brief_chars=len(brief),
-                    fallback=True,
-                    error=repr(exc),
-                )
+            _record_event(transcript, model=self.model, brief=brief, started=started, error=repr(exc))
             return WriterResult(text=None, model=self.model, fallback=True, error=repr(exc))
 
         record_completion(
@@ -355,14 +385,7 @@ class ChatWriter:
         written = (completion.content or "").strip()
         if not written:
             logger.warning("Chat writer (%s) returned empty output; falling back to orchestrator brief", used_model)
-            if transcript is not None:
-                transcript.event(
-                    "chat_writer",
-                    model=used_model,
-                    brief_chars=len(brief),
-                    fallback=True,
-                    error="empty_response",
-                )
+            _record_event(transcript, model=used_model, brief=brief, started=started, error="empty_response")
             return WriterResult(text=None, model=used_model, usage=completion.usage, fallback=True, error="empty_response")
 
         if document_url:
@@ -371,25 +394,10 @@ class ChatWriter:
             written = strip_document_placeholder(written)
 
         if not written:
-            if transcript is not None:
-                transcript.event(
-                    "chat_writer",
-                    model=used_model,
-                    brief_chars=len(brief),
-                    fallback=True,
-                    error="empty_after_clean",
-                )
+            _record_event(transcript, model=used_model, brief=brief, started=started, error="empty_after_clean")
             return WriterResult(
                 text=None, model=used_model, usage=completion.usage, fallback=True, error="empty_after_clean",
             )
 
-        if transcript is not None:
-            transcript.event(
-                "chat_writer",
-                model=used_model,
-                brief_chars=len(brief),
-                reply_chars=len(written),
-                fallback=False,
-                brief=_preview_brief(brief),
-            )
+        _record_event(transcript, model=used_model, brief=brief, started=started, reply=written)
         return WriterResult(text=written, model=used_model, usage=completion.usage, fallback=False)

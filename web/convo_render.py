@@ -633,7 +633,30 @@ def run_html(line: ChatLine, steps: Steps, linker: Linker) -> str:
     return _calls_run_html(line.calls, line.text, key, steps, linker)
 
 
-STEP_KINDS = frozenset({"tool_call", "tool_start", "subagent_complete"})
+def writer_html(line: ChatLine, steps: Steps, linker: Linker) -> str:
+    """The chat writer's step: what it did, opening to the brief it was handed (and why it fell back, if it did).
+
+    A fallback reads in the failed steps' colour. Without a page to load the brief
+    from, it's just the sentence.
+    """
+    icon = '<span class="tools-icon" aria-hidden="true">✎</span> '
+    text = f'<span class="step-text">{linker.text(redact(_plain(line.text)))}</span>'
+    if not line.calls:
+        return f"{icon}{text}"
+    call = line.calls[0]
+    meta = [f'<code class="tool-name">{html.escape(call.tool)}</code>']
+    if call.duration is not None:
+        meta.append(_seconds(call.duration))
+    summary = f'{icon}{text} <span class="step-meta">· {" · ".join(meta)}</span>'
+    f = steps.files.get(call.origin)
+    src = steps.src(call)
+    if src is None or f is None:
+        return f'<span class="step-summary">{summary}</span>'
+    return (f'<details class="step-details writer-step" data-k="w-{file_key(f.path)}-{call.line}" '
+            f'data-src="{html.escape(src)}"><summary>{summary}</summary><div class="step-body"></div></details>')
+
+
+STEP_KINDS = frozenset({"tool_call", "tool_start", "subagent_complete", "chat_writer"})
 MAX_STEP_LINE_BYTES = 4 * 1024 * 1024
 
 
@@ -657,6 +680,8 @@ def read_step(path: str, number: int) -> dict[str, Any] | None:
 def step_detail_html(record: dict[str, Any]) -> str:
     """A step's arguments and result, from its transcript record (loaded when the step is opened)."""
     parts: list[str] = []
+    if record.get("kind") == "chat_writer":
+        return _writer_detail_html(record)
     if record.get("kind") == "subagent_complete":
         state = str(record.get("state") or "")
         summary = str(record.get("summary") or "")
@@ -678,6 +703,31 @@ def step_detail_html(record: dict[str, Any]) -> str:
             parts.append(_block("result", _pretty(result), "step-result"))
         if not error and result in (None, ""):
             parts.append('<p class="muted">No result.</p>')
+    return "".join(parts)
+
+
+def _writer_detail_html(record: dict[str, Any]) -> str:
+    """A `chat_writer` step's model, sizes, fallback error and the brief it was handed."""
+    facts: list[str] = []
+    if record.get("model"):
+        facts.append(f"model: {record['model']}")
+    for key, label in (("brief_chars", "brief"), ("reply_chars", "reply")):
+        if isinstance(record.get(key), int):
+            facts.append(f"{label}: {record[key]:,} characters")
+    if isinstance(record.get("duration_s"), (int, float)):
+        facts.append(f"took: {_seconds(float(record['duration_s']))}")
+    parts: list[str] = []
+    if facts:
+        parts.append(_block("writer", "\n".join(facts), "step-args"))
+    if record.get("fallback"):
+        parts.append('<p class="muted">Fell back: the brief went to chat as the reply, fitted to its length.</p>')
+        if record.get("error"):
+            parts.append(_block("error", str(record["error"]), "step-error"))
+    brief = record.get("brief")
+    if isinstance(brief, str) and brief:
+        parts.append(_block("brief", brief, "step-result"))
+    else:
+        parts.append('<p class="muted">No brief recorded.</p>')
     return "".join(parts)
 
 
@@ -703,8 +753,13 @@ def line_html(conv: Conversation, line: ChatLine, linker: Linker, steps: Steps |
     """One `<li>` of a conversation."""
     stamp = time_html(line.at)
     where = ""
-    if conv.spans_channels and line.role != "tools" and line.channel:
+    if conv.spans_channels and line.role not in ("tools", "writer") and line.channel:
         where = f' <span class="chip chip-small">{html.escape(channel_tag(line.channel))}</span>'
+    if line.role == "writer":
+        steps = steps or Steps(conv, page_link(conv))
+        failed = " step-failed" if any(c.failed for c in line.calls) else ""
+        return (f'<li class="msg msg-tools msg-writer"><span class="msg-time">{stamp}</span>'
+                f'<span class="msg-body{failed}">{writer_html(line, steps, linker)}</span></li>')
     if line.role == "tools":
         steps = steps or Steps(conv, page_link(conv))
         return (f'<li class="msg msg-tools"><span class="msg-time">{stamp}</span>'
