@@ -1952,35 +1952,75 @@ class Orchestrator:
         while True:
             live = manager.live_records() if manager is not None else []
             pending = manager.drain_new_completions() if manager is not None else []
+            remaining = self.max_total_steps - used_budget
+            long_running = [r for r in live if r.agent in ("researcher", "audit")]
+            unacked_long_running = [r for r in long_running if r.task_id not in acked_research_ids]
+            acked_this_iter = False
+            if (
+                not first_turn
+                and wake_reason not in ("steer", "nudge", "park_expired")
+                and unacked_long_running
+            ):
+                # Post the turn's code-check ack even when another child (e.g. a data
+                # lookup) also completed during the same turn; otherwise `raw_reply`
+                # would be overwritten by the next turn before parking.
+                acked_this_iter = True
+                acked_research_ids.update(r.task_id for r in unacked_long_running)
+                child_labels = [f"{r.task_id} [{r.agent}]: {r.title}" for r in long_running]
+                if on_park is not None:
+                    on_park(child_labels)
+                posted = await poster(raw_reply, "park")
+                if not posted:
+                    __ = await updates.post_fallback(research=True)
+                owe_first_update = False
+                last_turn_nudged = False
+                if pending and manager is not None:
+                    pending.extend(manager.drain_new_completions())
+                    live = manager.live_records()
+                    long_running = [r for r in live if r.agent in ("researcher", "audit")]
             if pending:
                 notices = "\n\n".join(format_completion_notice(record) for record in pending)
+                if live:
+                    still_running = ", ".join(f"{r.task_id} [{r.agent}]: {r.title}" for r in live)
+                    if updates.budget <= 0 or not owe_first_update:
+                        tail = (
+                            f"Still running: {still_running}. "
+                            "Wait for them before giving your final answer — any plain text you write at "
+                            "the end of this turn will NOT be posted to chat while they are still running. "
+                            "Use these results for any follow-up lookups, task_message/task_cancel, or "
+                            "shared draft edits (call document(action='read') first if a subagent updated "
+                            "the shared draft), then end your turn briefly to keep waiting (unless you "
+                            "cancel the remaining check(s))."
+                        )
+                    else:
+                        tail = (
+                            f"Still running: {still_running}. "
+                            "Use these results for any follow-up lookups, task_message/task_cancel, or "
+                            "shared draft edits (call document(action='read') first if a subagent updated "
+                            "the shared draft), then end your turn to keep waiting (don't write your final "
+                            "answer yet unless you cancel the remaining check(s))."
+                        )
+                else:
+                    tail = (
+                        "Use them for your final answer now (call document(action='read') first if a "
+                        "subagent updated the shared draft, and merge any handed-off document into it)."
+                    )
                 messages.append({
                     "role": "user",
                     "content": (
                         "System notice (from the bot, not the chatter): subagent results are in.\n"
                         f"{notices}\n"
-                        "Use them for your final answer now (call document(action='read') first if a "
-                        "subagent updated the shared draft, and merge any handed-off document into it)."
+                        f"{tail}"
                     ),
                 })
-            remaining = self.max_total_steps - used_budget
-            long_running = [r for r in live if r.agent in ("researcher", "audit")]
             if not first_turn and not pending and wake_reason not in ("steer", "nudge", "park_expired"):
                 # An exhausted budget still parks on researcher/audit children: they
                 # report back to this session, not straight to chat.
                 if not live or (remaining <= 0 and not long_running):
                     break
-                unacked_long_running = [r for r in long_running if r.task_id not in acked_research_ids]
-                if unacked_long_running:
-                    acked_research_ids.update(r.task_id for r in unacked_long_running)
-                    child_labels = [f"{r.task_id} [{r.agent}]: {r.title}" for r in long_running]
-                    if on_park is not None:
-                        on_park(child_labels)
-                    posted = await poster(raw_reply, "park")
-                    if not posted:
-                        __ = await updates.post_fallback(research=True)
-                elif (
-                    raw_reply
+                if (
+                    not acked_this_iter
+                    and raw_reply
                     and raw_reply.strip()
                     and (updates.kind == "steer" or last_turn_nudged or owe_first_update)
                     and updates.consume()

@@ -23,7 +23,7 @@ from bot.ai_help.chat_transcript import SESSIONS_HINT
 from bot.ai_help.client import ToolError
 from bot.ai_help.document import DraftDocument
 from bot.ai_help.kb import KBStore, dump_note
-from bot.ai_help.orchestrator import FALLBACK_UPDATE, Orchestrator
+from bot.ai_help.orchestrator import FALLBACK_RESEARCH_UPDATE, FALLBACK_UPDATE, Orchestrator
 from bot.ai_help.researcher import CodeResearcher, ResearchJob, ResearchQueue, ResearchSubscriber
 from bot.ai_help.sandbox import SourceSandbox
 from bot.ai_help.subagents import (
@@ -1690,6 +1690,140 @@ class ParkLimitTests(OrchestratorBase):
             await queue.stop()
         self.assertIn("Average with bots: 298.5.", client.requests[2]["messages"][-1]["content"])
         self.assertEqual(result.reply, "With bots the average is 298.5, and gathering finds were always server-side.")
+
+    async def test_research_ack_posts_when_data_child_finishes_in_same_turn(self) -> None:
+        # 4fbceb89494b: t1 (data) finished during Turn 1 right before Turn 1 delegated
+        # t2 (researcher) and returned its short ack. Skipping the park ack when
+        # `pending` was non-empty dropped Turn 1's ack and caused Turn 2's full brief
+        # to be posted as the park update instead.
+        research_gate = asyncio.Event()
+
+        async def runner(job: ResearchJob) -> str:
+            await research_gate.wait()
+            return "Strength, Craft, or Nature: +5% village exp."
+
+        queue = ResearchQueue(runner)
+        data_gate = asyncio.Event()
+        agent = StubDataAgent(blocker=data_gate, answer="Ravebridge is unlocked; no story field in live data.")
+        sent: list[str] = []
+        parked: list[list[str]] = []
+
+        async def on_update(msg: str) -> None:
+            sent.append(msg)
+
+        def on_park(children: list[str]) -> None:
+            parked.append(children)
+
+        async def finish_data_and_delegate_research(_messages: list[dict[str, Any]]) -> object:
+            # Release t1 and let its task complete before Turn 1 spawns t2.
+            data_gate.set()
+            await asyncio.sleep(0.02)
+            return calls((
+                "delegate_task",
+                {"agent": "researcher", "title": "Runestone blessing", "task": "check runestone blessing in code"},
+            ))
+
+        async def turn2_then_release_research(_messages: list[dict[str, Any]]) -> object:
+            asyncio.get_running_loop().call_later(0.05, research_gate.set)
+            return text("Noted Ravebridge is unlocked; still waiting on the code check.")
+
+        client = ScriptedClient([
+            calls(("delegate_task", {"agent": "data", "title": "Village story state", "task": "check village story"})),
+            finish_data_and_delegate_research,
+            text("Checking the code for what the runestone blessing gives — I'll ping you with the details."),
+            turn2_then_release_research,
+            text("It's a permanent +5% village exp blessing: pick Strength, Craft, or Nature once."),
+        ])
+
+        queue.start()
+        transcript = Transcript(None, "ask")
+        try:
+            orch = Orchestrator(
+                client, "small", self.kb, data_agent=agent,
+                research=lambda topic, reason, existing, ctx, question, parent, requester=None, **_kw: queue.submit(
+                    topic, reason, existing, requester or Requester(ctx, question, None, parent),
+                ),
+                research_queue=queue,
+            )
+            result = await asyncio.wait_for(
+                orch.ask(CTX, "explain runestone boost", transcript, on_update=on_update, on_park=on_park),
+                timeout=10,
+            )
+        finally:
+            research_gate.set()
+            await queue.stop()
+
+        self.assertEqual(
+            sent,
+            ["[AI] Checking the code for what the runestone blessing gives — I'll ping you with the details." + SESSIONS_HINT],
+            "Turn 1's code-check ack posts immediately; Turn 2's text does not replace it",
+        )
+        self.assertEqual(parked, [["t2 [researcher]: Runestone blessing"]])
+        turn2_notice = client.requests[3]["messages"][-1]["content"]
+        self.assertIn("Ravebridge is unlocked", turn2_notice)
+        self.assertIn("Still running: t2 [researcher]: Runestone blessing", turn2_notice)
+        self.assertIn("will NOT be posted to chat", turn2_notice)
+        self.assertNotIn("Use them for your final answer now", turn2_notice)
+        turn3_notice = client.requests[4]["messages"][-1]["content"]
+        self.assertIn("Use them for your final answer now", turn3_notice)
+        waits = [e for e in transcript.events if e["kind"] == "waiting_for_children"]
+        self.assertEqual(len(waits), 1, "stale wake event from t1 does not cause a duplicate park event")
+        self.assertEqual(result.reply, "It's a permanent +5% village exp blessing: pick Strength, Craft, or Nature once.")
+
+    async def test_silent_research_ack_posts_fallback_when_data_child_finishes_in_same_turn(self) -> None:
+        research_gate = asyncio.Event()
+
+        async def runner(job: ResearchJob) -> str:
+            await research_gate.wait()
+            return "Verified from code."
+
+        queue = ResearchQueue(runner)
+        data_gate = asyncio.Event()
+        agent = StubDataAgent(blocker=data_gate, answer="Live data checked.")
+        sent: list[str] = []
+
+        async def on_update(msg: str) -> None:
+            sent.append(msg)
+
+        async def finish_data_and_delegate_research(_messages: list[dict[str, Any]]) -> object:
+            data_gate.set()
+            await asyncio.sleep(0.02)
+            return calls((
+                "delegate_task",
+                {"agent": "researcher", "title": "Code check", "task": "check code"},
+            ))
+
+        async def turn2_then_release_research(_messages: list[dict[str, Any]]) -> object:
+            asyncio.get_running_loop().call_later(0.05, research_gate.set)
+            return text("Waiting for code check.")
+
+        client = ScriptedClient([
+            calls(("delegate_task", {"agent": "data", "title": "Live check", "task": "check live data"})),
+            finish_data_and_delegate_research,
+            text(""),
+            turn2_then_release_research,
+            text("Final verified answer."),
+        ])
+
+        queue.start()
+        try:
+            orch = Orchestrator(
+                client, "small", self.kb, data_agent=agent,
+                research=lambda topic, reason, existing, ctx, question, parent, requester=None, **_kw: queue.submit(
+                    topic, reason, existing, requester or Requester(ctx, question, None, parent),
+                ),
+                research_queue=queue,
+            )
+            result = await asyncio.wait_for(
+                orch.ask(CTX, "question?", Transcript(None, "ask"), on_update=on_update),
+                timeout=10,
+            )
+        finally:
+            research_gate.set()
+            await queue.stop()
+
+        self.assertEqual(sent, [FALLBACK_RESEARCH_UPDATE + SESSIONS_HINT])
+        self.assertEqual(result.reply, "Final verified answer.")
 
 
 class StaleSessionRoutingTests(AsyncTestCase):

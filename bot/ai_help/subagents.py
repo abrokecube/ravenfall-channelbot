@@ -1380,6 +1380,8 @@ class SubagentManager:
             ]
             for record in fresh:
                 record.delivered = True
+            if self._wake_event is not None:
+                self._wake_event.clear()
             return fresh
 
     async def wait_for_event(self, timeout: float | None = None) -> Literal["wake", "steer", "timeout"]:
