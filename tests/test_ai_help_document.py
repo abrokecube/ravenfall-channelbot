@@ -36,9 +36,12 @@ from bot.ai_help.document import (
     lint_widget_html,
     make_document_tool,
     make_document_tools,
+    fit_reply_with_url,
     markdown_guide,
+    resolve_document_url,
     strip_document_placeholder,
 )
+from bot.ai_help.doc_markdown import document_sections, section_anchors
 from bot.ai_help.kb import KBStore, dump_note
 from bot.ai_help.orchestrator import Orchestrator
 from bot.ai_help.researcher import CodeResearcher, ResearchJob
@@ -1000,6 +1003,77 @@ class SitePublishTests(AsyncTestCase):
                 self.assertEqual(await AiHelpService.publish_document(fake, doc.publication("Hi")),
                                  ("https://bin.example/fallback", None))
             paste.assert_awaited_once_with("Hi", "# Hello", True)
+
+
+class SectionLinkTests(AsyncTestCase):
+    URL = "rf.example/d/0123456789abcdef"
+
+    def site_doc(self) -> DraftDocument:
+        doc = DraftDocument()
+        __ = doc.write("# Guide\n\n## Tower ranks\n\ntext\n\n## Gear\n\nmore\n", title="Guide")
+        return doc
+
+    def test_resolve_keeps_known_sections_only(self) -> None:
+        ranks = document_sections("## Tower ranks")[0].anchor
+        text, dropped = resolve_document_url(
+            f"Ranks: {{{{document_url#{ranks.upper()}}}}} and {{{{ document_url # zzzz }}}} or {{document_url}}",
+            self.URL, {ranks},
+        )
+        self.assertEqual(text, f"Ranks: {self.URL}#{ranks} and {self.URL} or {self.URL}")
+        self.assertEqual(dropped, ["zzzz"])
+        self.assertEqual(strip_document_placeholder(f"See {{{{document_url#{ranks}}}}}."), "See.")
+
+    def test_url_anchors_only_for_the_site_page(self) -> None:
+        doc = self.site_doc()
+        self.assertEqual(doc.url_anchors(self.URL), frozenset())
+        doc.mark_published(self.URL, "0123456789abcdef", doc.version)
+        self.assertEqual(doc.url_anchors(self.URL), section_anchors(doc.content))
+        self.assertEqual(doc.url_anchors("https://bin.example/x"), frozenset())
+
+    async def test_tool_lists_sections_for_site_documents(self) -> None:
+        doc = DraftDocument()
+        site_tool = make_document_tool(doc, agent="orchestrator", site_docs=True)
+        res = await site_tool.handler(action="write", content="# A\n\n## B\n", title="T")
+        self.assertEqual(res["sections"], [
+            {"line": 1, "heading": "A", "anchor": document_sections("# A")[0].anchor},
+            {"line": 3, "heading": "B", "anchor": document_sections("## B")[0].anchor},
+        ])
+        self.assertIn("sections", await site_tool.handler(action="read"))
+        self.assertIn("sections", await site_tool.handler(action="edit", old_text="## B", new_text="## C"))
+        bin_tool = make_document_tool(doc, agent="orchestrator")
+        self.assertNotIn("sections", await bin_tool.handler(action="read"))
+
+    async def test_published_reply_links_the_section(self) -> None:
+        async def publish(pub: DocumentPublication) -> tuple[str, str | None]:
+            return self.URL, "0123456789abcdef"
+
+        doc = self.site_doc()
+        gear = document_sections("## Gear")[0].anchor
+        transcript = Transcript(None, "ask")
+        reply = f"Gear tips: {{{{document_url#{gear}}}}}, missing: {{{{document_url#qqqq}}}}"
+        with mock.patch.object(transcript, "event") as event:
+            final, url = await finalize_document_reply(
+                doc=doc, reply=reply, paste=None, publish=publish, fallback_title="q", budget=480,
+                client=ScriptedClient([]), model="small", messages=[], transcript=transcript, agent="orchestrator",
+            )
+        self.assertEqual(url, self.URL)
+        self.assertEqual(final, f"Gear tips: {self.URL}#{gear}, missing: {self.URL}")
+        event.assert_any_call("document_anchor_missing", agent="orchestrator", anchors=["qqqq"])
+        # Unchanged since: the same link, section and all.
+        again, _ = await finalize_document_reply(
+            doc=doc, reply=f"Again {{{{document_url#{gear}}}}}", paste=None, publish=publish, fallback_title="q",
+            budget=480, client=ScriptedClient([]), model="small", messages=[], transcript=None,
+            agent="orchestrator",
+        )
+        self.assertEqual(again, f"Again {self.URL}#{gear}")
+
+    def test_trimmed_reply_keeps_the_section_link(self) -> None:
+        link = f"{self.URL}#k3fa"
+        text = "A long headline. " * 20 + link
+        fitted = fit_reply_with_url(text, self.URL, 120)
+        self.assertTrue(fitted.endswith(link), fitted)
+        self.assertEqual(fitted.count("#k3fa"), 1)
+        self.assertLessEqual(len(fitted), 120)
 
 
 class SiteDocumentAgentTests(AsyncTestCase):

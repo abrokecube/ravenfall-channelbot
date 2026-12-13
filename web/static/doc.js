@@ -1,8 +1,10 @@
 // The !ask document pages (/d/<doc_id>). The server sends escaped TeX, Mermaid
 // source and chart JSON; this draws them with the vendored KaTeX, Mermaid and
 // Chart.js (each loaded only when the page uses it), keeps widget frames as
-// tall as their content, and adds the copy buttons. Without it the page still
-// reads: the sources show as text.
+// tall as their content, and adds the copy buttons. It also highlights the
+// section a `#k3fa` link points at, and marks the blocks that changed since this
+// browser last opened the document (or, on a diff page, since the earlier
+// revision). Without it the page still reads: the sources show as text.
 (function () {
     "use strict";
 
@@ -809,7 +811,285 @@
         }
     }
 
+    // Sections: a `#k3fa` link points at a heading. Its section (up to the next
+    // heading of the same or a higher level) is highlighted for a moment, and the
+    // page keeps it in view while diagrams, math and charts change the layout.
+
+    var ANCHOR_RE = /^[a-z][a-z0-9]{3}$/;
+    var docId = doc.getAttribute("data-doc") || "";
+    var rev = parseInt(doc.getAttribute("data-rev"), 10) || 0;
+    var view = doc.getAttribute("data-view") || "latest";
+    var banner = document.getElementById("doc-banner");
+    var userScrolled = false;
+
+    ["wheel", "touchmove", "mousedown", "keydown"].forEach(function (name) {
+        window.addEventListener(name, function () { userScrolled = true; }, { passive: true, once: true });
+    });
+
+    function headingLevel(el) {
+        var m = /^H([1-6])$/.exec(el.tagName);
+        return m ? parseInt(m[1], 10) : 0;
+    }
+
+    function sectionOf(heading) {
+        var level = headingLevel(heading);
+        var out = [heading];
+        for (var el = heading.nextElementSibling; el; el = el.nextElementSibling) {
+            var l = headingLevel(el);
+            if ((l && l <= level) || el.classList.contains("page-note")) {
+                break;
+            }
+            out.push(el);
+        }
+        return out;
+    }
+
+    function openParents(el) {
+        for (var p = el.parentElement; p && p !== doc; p = p.parentElement) {
+            if (p.tagName === "DETAILS") {
+                p.open = true;
+            }
+        }
+    }
+
+    function hashId() {
+        try {
+            return decodeURIComponent(location.hash.slice(1));
+        } catch (e) {
+            return "";
+        }
+    }
+
+    function keepInView(el) {
+        el.scrollIntoView({ block: "start" });
+        if (!window.ResizeObserver) {
+            return;
+        }
+        var until = Date.now() + 5000;
+        var observer = new ResizeObserver(function () {
+            if (userScrolled || Date.now() > until) {
+                observer.disconnect();
+                return;
+            }
+            el.scrollIntoView({ block: "start" });
+        });
+        observer.observe(doc);
+        setTimeout(function () { observer.disconnect(); }, 5000);
+    }
+
+    var missingNote = null;
+
+    function showMissing(id) {
+        if (missingNote || !docId) {
+            return;
+        }
+        missingNote = document.createElement("p");
+        missingNote.className = "doc-banner";
+        missingNote.appendChild(document.createTextNode(
+            "The section this link points to isn't in this version of the document."));
+        var link = document.createElement("a");
+        link.href = "/d/" + docId + "/anchor/" + encodeURIComponent(id);
+        link.textContent = "[find it]";
+        missingNote.appendChild(link);
+        doc.insertBefore(missingNote, doc.firstChild);
+    }
+
+    function showTarget(settle) {
+        var marked = doc.querySelectorAll(".section-target");
+        for (var i = 0; i < marked.length; i++) {
+            marked[i].classList.remove("section-target");
+        }
+        var id = hashId();
+        if (!id) {
+            return;
+        }
+        var el = document.getElementById(id);
+        if (!el || !doc.contains(el)) {
+            if (ANCHOR_RE.test(id) && view !== "diff") {
+                showMissing(id);
+            }
+            return;
+        }
+        openParents(el);
+        var parts = headingLevel(el) ? sectionOf(el) : [el];
+        // Restart the highlight's animation when the same link is followed again.
+        void doc.offsetWidth;
+        parts.forEach(function (part) { part.classList.add("section-target"); });
+        if (settle) {
+            keepInView(el);
+        } else {
+            el.scrollIntoView({ block: "start" });
+        }
+    }
+
+    window.addEventListener("hashchange", function () { showTarget(false); });
+
+    // What changed. Every block has a `data-h` hash of its source. On the latest
+    // revision, the hashes this browser saw last time (localStorage) mark what's
+    // new or edited since; a diff page marks what its earlier revision lacked.
+
+    var SEEN_PREFIX = "rfdoc:";
+    var SEEN_INDEX = "rfdoc-index";
+    var MAX_SEEN_DOCS = 100;
+
+    function pageHashes() {
+        var out = [];
+        var seen = {};
+        var blocks = doc.querySelectorAll("[data-h]");
+        for (var i = 0; i < blocks.length; i++) {
+            var h = blocks[i].getAttribute("data-h");
+            if (h && !seen[h]) {
+                seen[h] = true;
+                out.push(h);
+            }
+        }
+        return out;
+    }
+
+    function readSeen() {
+        try {
+            var data = JSON.parse(localStorage.getItem(SEEN_PREFIX + docId) || "null");
+            return data && typeof data.rev === "number" && Array.isArray(data.h) ? data : null;
+        } catch (e) {
+            return null;
+        }
+    }
+
+    function saveSeen(hashes) {
+        try {
+            var now = Date.now();
+            localStorage.setItem(SEEN_PREFIX + docId, JSON.stringify({ rev: rev, h: hashes, t: now }));
+            var index = [];
+            try {
+                index = JSON.parse(localStorage.getItem(SEEN_INDEX) || "[]");
+            } catch (e) {
+                index = [];
+            }
+            if (!Array.isArray(index)) {
+                index = [];
+            }
+            index = index.filter(function (entry) { return Array.isArray(entry) && entry[0] !== docId; });
+            index.push([docId, now]);
+            while (index.length > MAX_SEEN_DOCS) {
+                localStorage.removeItem(SEEN_PREFIX + index.shift()[0]);
+            }
+            localStorage.setItem(SEEN_INDEX, JSON.stringify(index));
+        } catch (e) {
+            // Private windows and blocked storage: nothing is remembered.
+        }
+    }
+
+    // Marks the blocks whose hash isn't in `known`, innermost only: a list with
+    // one edited item marks that item, not the whole list.
+    function markChanged(known) {
+        var blocks = doc.querySelectorAll("[data-h]");
+        var changed = [];
+        for (var i = 0; i < blocks.length; i++) {
+            if (!known[blocks[i].getAttribute("data-h")]) {
+                changed.push(blocks[i]);
+            }
+        }
+        var outer = new Set();
+        var all = new Set(changed);
+        changed.forEach(function (el) {
+            for (var p = el.parentElement; p && p !== doc; p = p.parentElement) {
+                if (all.has(p)) {
+                    outer.add(p);
+                }
+            }
+        });
+        var leaves = changed.filter(function (el) { return !outer.has(el); });
+        leaves.forEach(function (el) { el.classList.add("doc-changed"); });
+        return leaves;
+    }
+
+    function bannerButton(label, onClick) {
+        var button = document.createElement("button");
+        button.type = "button";
+        button.className = "button";
+        button.textContent = label;
+        button.addEventListener("click", onClick);
+        return button;
+    }
+
+    function addNextButton(changed) {
+        var next = 0;
+        return bannerButton("[next ↓]", function () {
+            var current = doc.querySelector(".doc-current");
+            if (current) {
+                current.classList.remove("doc-current");
+            }
+            var el = changed[next % changed.length];
+            next++;
+            openParents(el);
+            el.classList.add("doc-current");
+            el.scrollIntoView({ block: "center", behavior: "smooth" });
+        });
+    }
+
+    function plural(n, word) {
+        return n + " " + word + (n === 1 ? "" : "s");
+    }
+
+    function showSinceLastVisit() {
+        if (view !== "latest" || !docId || !banner) {
+            return;
+        }
+        var hashes = pageHashes();
+        var seen = readSeen();
+        saveSeen(hashes);
+        if (!seen || seen.rev === rev) {
+            return;
+        }
+        var known = {};
+        seen.h.forEach(function (h) { known[h] = true; });
+        var changed = markChanged(known);
+        var text = changed.length
+            ? "Updated since you last opened it (revision " + seen.rev + " → " + rev + "): "
+                + plural(changed.length, "change") + " highlighted."
+            : "Updated since you last opened it (revision " + seen.rev + " → " + rev + "): some content was removed.";
+        banner.textContent = text;
+        if (changed.length) {
+            banner.appendChild(addNextButton(changed));
+        }
+        if (seen.rev < rev) {
+            var link = document.createElement("a");
+            link.href = "/d/" + docId + "/diff/" + seen.rev + ".." + rev;
+            link.textContent = "[what changed]";
+            banner.appendChild(link);
+        }
+        banner.appendChild(bannerButton("[dismiss]", function () {
+            var marked = doc.querySelectorAll(".doc-changed");
+            for (var i = 0; i < marked.length; i++) {
+                marked[i].classList.remove("doc-changed", "doc-current");
+            }
+            banner.hidden = true;
+        }));
+        banner.hidden = false;
+    }
+
+    function showDiff() {
+        var data = document.getElementById("doc-compare");
+        if (view !== "diff" || !data || !banner) {
+            return;
+        }
+        var known = {};
+        try {
+            JSON.parse(data.textContent).forEach(function (h) { known[h] = true; });
+        } catch (e) {
+            return;
+        }
+        var changed = markChanged(known);
+        banner.appendChild(document.createTextNode(" " + plural(changed.length, "change") + "."));
+        if (changed.length) {
+            banner.appendChild(addNextButton(changed));
+        }
+    }
+
     addCopyButtons();
+    showSinceLastVisit();
+    showDiff();
+    showTarget(true);
     drawMath();
     setupMermaid();
     drawCharts();

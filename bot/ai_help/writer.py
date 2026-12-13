@@ -19,7 +19,12 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from bot.ai_help.client import AiClientError, OpenCodeClient, model_scope, record_completion
-from bot.ai_help.document import DOCUMENT_REPLY_MAX_CHARS, fit_reply_with_url, strip_document_placeholder
+from bot.ai_help.document import (
+    DOCUMENT_REPLY_MAX_CHARS,
+    fit_reply_with_url,
+    resolve_document_url,
+    strip_document_placeholder,
+)
 from bot.ai_help.history import ChatEntry, format_history
 from bot.ai_help.kb import PLAYER_TERMS_HEADING
 from bot.ai_help.sanitize import AI_MAX_MESSAGE, split_for_chat
@@ -36,7 +41,6 @@ WRITER_HISTORY_MAX_CHARS = 1200
 WRITER_BRIEF_MAX_CHARS = 20_000
 
 _FENCE_RE = re.compile(r"<{3,}|>{3,}")
-_DOC_PLACEHOLDER_RE = re.compile(r"\{\{?\s*document_url\s*\}\}?", re.IGNORECASE)
 
 WRITER_SYSTEM_PROMPT = """You write the final Twitch chat reply for this Ravenfall Twitch channel bot (`!ask`).
 You are given a viewer's question, optional recent chat context, optional stream memories, and a trusted factual brief from the bot's lookup.
@@ -224,6 +228,10 @@ def _build_user_prompt(
             f"including the exact URL). Give the bottom line and include the exact URL; do not repeat "
             f"the document's full breakdown."
         )
+        doc_lines.append(
+            "- If the brief links a section of it (the URL followed by `#` and 4 characters), keep that "
+            "exact link: it opens the document at that section."
+        )
         parts.append("\n".join(doc_lines))
     else:
         parts.append(
@@ -358,7 +366,7 @@ class ChatWriter:
             # Prompt asks for a concise <= DOCUMENT_REPLY_MAX_CHARS headline, but enforce the
             # real single-message Twitch budget here so a slightly longer complete sentence
             # isn't truncated mid-thought when it still fits cleanly in one message.
-            resolved_before = _DOC_PLACEHOLDER_RE.sub(document_url, written).strip()
+            resolved_before = resolve_document_url(written, document_url)[0].strip()
             if resolved_before and document_url not in resolved_before:
                 resolved_before = f"{resolved_before} {document_url}".strip()
             written = fit_reply_with_url(written, document_url, budget)

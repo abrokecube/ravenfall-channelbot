@@ -14,6 +14,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from async_case import AsyncTestCase
 
+from bot.ai_help.doc_markdown import ANCHOR_RE, document_sections, heading_anchors, section_anchors
 from bot.ai_help.doc_store import (
     DOC_ID_RE,
     ChartSpecError,
@@ -23,7 +24,7 @@ from bot.ai_help.doc_store import (
     parse_chart_spec,
 )
 from web.app import DOC_CSP, DocRenderCache, Site, SiteConfig
-from web.doc_render import doc_page, render_document, render_markdown, render_widget
+from web.doc_render import diff_lines, doc_page, render_document, render_markdown, render_widget
 from web.push import PushStore
 
 CHART = json.dumps({"type": "bar", "title": "Drops", "labels": ["a", "b"],
@@ -88,6 +89,53 @@ class Store(unittest.TestCase):
         self.assertEqual(self.store.cleanup(30, now=datetime.now(UTC) + timedelta(days=40)), 1)
 
 
+class Revisions(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = DocumentStore(Path(self.tmp.name) / "docs")
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_every_earlier_revision_is_kept(self):
+        first = self.store.save("T", "one", [WIDGET])
+        for text in ("two", "three", "four"):
+            __ = self.store.save("T", text, doc_id=first.id)
+        self.assertEqual(self.store.revisions(first.id), [1, 2, 3])
+        old = self.store.load_revision(first.id, 1)
+        self.assertEqual((old.markdown, old.revision, old.widgets), ("one", 1, (WIDGET,)))
+        self.assertEqual(self.store.load_revision(first.id, 3).markdown, "three")
+        self.assertEqual(self.store.load(first.id).markdown, "four")
+        for bad in (0, 4, -1, True):
+            self.assertIsNone(self.store.load_revision(first.id, bad), bad)
+        self.assertIsNone(self.store.load_revision("../x", 1))
+        self.assertEqual(self.store.revisions("nope"), [])
+        self.assertEqual(self.store.revisions(self.store.save("T", "new").id), [])
+
+    def test_cleanup_takes_the_revisions_with_the_document(self):
+        old = self.store.save("old", "x")
+        __ = self.store.save("old", "y", doc_id=old.id)
+        new = self.store.save("new", "a")
+        __ = self.store.save("new", "b", doc_id=new.id)
+        orphan = self.store.directory / "versions" / ("e" * 16)
+        orphan.mkdir(parents=True)
+        (orphan / "1.json").write_text("{}", encoding="utf-8")
+        past = time.time() - 31 * 86400
+        os.utime(self.store.directory / f"{old.id}.json", (past, past))
+        self.assertEqual(self.store.cleanup(30), 1)
+        self.assertFalse((self.store.directory / "versions" / old.id).exists())
+        self.assertFalse(orphan.exists())
+        self.assertEqual(self.store.revisions(new.id), [1])
+
+    def test_expired_document_published_again_starts_a_new_history(self):
+        doc = self.store.save("T", "one")
+        __ = self.store.save("T", "two", doc_id=doc.id)
+        (self.store.directory / f"{doc.id}.json").unlink()
+        again = self.store.save("T", "fresh", doc_id=doc.id)
+        self.assertEqual(again.revision, 1)
+        self.assertEqual(self.store.revisions(doc.id), [])
+
+
 class Charts(unittest.TestCase):
     def test_valid_spec_gets_defaults(self):
         spec = parse_chart_spec(CHART)
@@ -123,7 +171,7 @@ class Render(unittest.TestCase):
             "> [!WARNING]\n> careful\n\nSee https://example.com/x and a note[^1].\n\n[^1]: A note.\n\n"
             "::: details More\nhidden\n:::\n"
         ).body
-        self.assertIn('<div class="table-wrap"><table>', body)
+        self.assertRegex(body, r'<div class="table-wrap" data-h="[0-9a-f]{8}"><table>')
         self.assertIn("task-list-item-checkbox", body)
         self.assertIn("<s>old</s>", body)
         self.assertIn("markdown-alert-warning", body)
@@ -256,6 +304,89 @@ class DocRoutes(AsyncTestCase):
         resp = await self.client.get("/")
         self.assertNotEqual(resp.headers.get("Content-Security-Policy"), DOC_CSP)
 
+    async def _three_revisions(self) -> PublishedDocument:
+        doc = self.docs.save("T", "# Guide\n\n## Ranks\n\nold text\n\n::widget[calc]\n", [WIDGET])
+        __ = self.docs.save("T", "# Guide\n\n## Ranks\n\nnew text\n\n## Gear\n\nx\n\n::widget[calc]\n", [WIDGET],
+                            doc_id=doc.id)
+        return self.docs.save("T", "# Guide\n\n## Renamed\n\nnew text\n\n## Gear\n\nx\n", [], doc_id=doc.id)
+
+    async def test_revision_pages(self):
+        doc = await self._three_revisions()
+        latest = await (await self.client.get(f"/d/{doc.id}")).text()
+        self.assertIn(f'data-doc="{doc.id}" data-rev="3" data-latest="3" data-view="latest"', latest)
+        self.assertIn(f'href="/d/{doc.id}/history"', latest)
+        resp = await self.client.get(f"/d/{doc.id}/v/1")
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(resp.headers["Content-Security-Policy"], DOC_CSP)
+        page = await resp.text()
+        self.assertIn("revision 1 of 3", page)
+        self.assertIn("old text", page)
+        self.assertIn(f'src="/d/{doc.id}/v/1/w/calc?v=1"', page)
+        self.assertIn(f'href="/d/{doc.id}/v/1/raw"', page)
+        self.assertNotIn("[what changed]", page)
+        self.assertIn(f"/d/{doc.id}/diff/1..2", await (await self.client.get(f"/d/{doc.id}/v/2")).text())
+        raw = await self.client.get(f"/d/{doc.id}/v/1/raw")
+        self.assertEqual(raw.headers["Content-Security-Policy"], "default-src 'none'; sandbox")
+        self.assertIn("old text", await raw.text())
+        widget = await self.client.get(f"/d/{doc.id}/v/2/w/calc")
+        self.assertEqual(widget.status, 200)
+        self.assertIn("sandbox allow-scripts", widget.headers["Content-Security-Policy"])
+        current = await self.client.get(f"/d/{doc.id}/v/3", allow_redirects=False)
+        self.assertEqual((current.status, current.headers["Location"]), (302, f"/d/{doc.id}"))
+        for path in (f"/d/{doc.id}/v/4", f"/d/{doc.id}/v/0", f"/d/{doc.id}/v/x", f"/d/{doc.id}/v/3/w/calc",
+                     f"/d/{doc.id}/v/9/raw", f"/d/{'f' * 16}/v/1", f"/d/{'f' * 16}/history"):
+            self.assertEqual((await self.client.get(path)).status, 404, path)
+
+    async def test_history_page(self):
+        doc = await self._three_revisions()
+        resp = await self.client.get(f"/d/{doc.id}/history")
+        self.assertEqual(resp.status, 200)
+        page = await resp.text()
+        self.assertLess(page.index("Revision 3 (latest)"), page.index("Revision 2"))
+        self.assertLess(page.index("Revision 2"), page.index("Revision 1"))
+        self.assertIn("First published", page)
+        self.assertIn("New or renamed sections: Renamed", page)
+        self.assertIn("1 widget changed", page)
+        self.assertIn(f'href="/d/{doc.id}/diff/2..3"', page)
+        self.assertIn(f'href="/d/{doc.id}/v/1"', page)
+        single = self.docs.save("T", "x")
+        self.assertNotIn("[history]", await (await self.client.get(f"/d/{single.id}")).text())
+
+    async def test_diff_pages(self):
+        doc = await self._three_revisions()
+        resp = await self.client.get(f"/d/{doc.id}/diff/1..3")
+        self.assertEqual(resp.status, 200)
+        page = await resp.text()
+        self.assertIn('data-view="diff"', page)
+        self.assertIn("Changes from revision 1 to 3", page)
+        compare = json.loads(page.split('<script type="application/json" id="doc-compare">', 1)[1]
+                             .split("</script>", 1)[0])
+        old = self.docs.load_revision(doc.id, 1)
+        self.assertEqual(set(compare), render_document(old).hashes)
+        source = await (await self.client.get(f"/d/{doc.id}/diff/1..2?view=source")).text()
+        self.assertIn('<span class="diff-del">-old text</span>', source)
+        self.assertIn('<span class="diff-add">+new text</span>', source)
+        middle = await (await self.client.get(f"/d/{doc.id}/diff/1..2")).text()
+        self.assertIn(f'href="/d/{doc.id}/v/2"', middle)
+        self.assertIn(f'src="/d/{doc.id}/v/2/w/calc', middle)
+        for span in ("3..1", "2..2", "1..4", "0..2", "a..b", "1-2"):
+            self.assertEqual((await self.client.get(f"/d/{doc.id}/diff/{span}")).status, 404, span)
+
+    async def test_anchor_lookup(self):
+        doc = await self._three_revisions()
+
+        async def location(anchor: str) -> str:
+            resp = await self.client.get(f"/d/{doc.id}/anchor/{anchor}", allow_redirects=False)
+            self.assertEqual(resp.status, 302)
+            return resp.headers["Location"]
+
+        ranks = document_sections("## Ranks")[0].anchor
+        gear = document_sections("## Gear")[0].anchor
+        self.assertEqual(await location(ranks), f"/d/{doc.id}/v/2#{ranks}")
+        self.assertEqual(await location(gear), f"/d/{doc.id}#{gear}")
+        self.assertEqual(await location("zzzz"), f"/d/{doc.id}/history")
+        self.assertEqual(await location("NOT-AN-ANCHOR"), f"/d/{doc.id}/history")
+
     async def test_without_documents(self):
         site = Site(SiteConfig(self.tmp.name, 30), PushStore())
         client = TestClient(TestServer(site.app()))
@@ -265,6 +396,84 @@ class DocRoutes(AsyncTestCase):
             self.assertEqual((await client.get(f"/d/{doc.id}")).status, 404)
         finally:
             await client.close()
+
+
+class Anchors(unittest.TestCase):
+    def test_anchor_depends_only_on_the_heading(self):
+        before = {s.title: s.anchor for s in document_sections("# Guide\n\n## Ranks\n\ntext\n\n## Gear\n")}
+        after = {s.title: s.anchor for s in document_sections(
+            "# Guide\n\n## Intro\n\nnew\n\n## Gear\n\nmoved up\n\n## Ranks\n\nedited\n")}
+        self.assertEqual(before["Ranks"], after["Ranks"])
+        self.assertEqual(before["Gear"], after["Gear"])
+        for anchor in after.values():
+            self.assertRegex(anchor, ANCHOR_RE)
+        # Markdown, case and spacing in the heading don't matter; its words do.
+        self.assertEqual(document_sections("## The `players`  **query**")[0].anchor,
+                         document_sections("## the players query")[0].anchor)
+        self.assertNotEqual(document_sections("## Ranks!")[0].anchor, before["Ranks"])
+
+    def test_repeated_headings_get_distinct_anchors(self):
+        sections = document_sections("## Notes\n\n## Notes\n\n### Notes\n")
+        anchors = [s.anchor for s in sections]
+        self.assertEqual(len(set(anchors)), 3)
+        self.assertEqual(anchors[0], document_sections("## Notes")[0].anchor)
+        self.assertEqual([s.line for s in sections], [1, 3, 5])
+        self.assertEqual([s.level for s in sections], [2, 2, 3])
+
+    def test_footnote_ids_are_never_anchors(self):
+        anchors = heading_anchors(f"heading {i}" for i in range(3000))
+        self.assertEqual(len(set(anchors)), 3000)
+        self.assertFalse([a for a in anchors if a.startswith("fn") and a[2:].isdigit()])
+
+    def test_rendered_headings_carry_their_anchor_and_a_link(self):
+        anchor = document_sections("## Tower ranks")[0].anchor
+        body = render_markdown("## Tower ranks\n\n::: details More\n### Inside\n:::\n").body
+        self.assertIn(f'<h2 id="{anchor}"', body)
+        self.assertIn(f'<a class="heading-link" href="#{anchor}"', body)
+        self.assertIn(f'id="{document_sections("### Inside")[0].anchor}"', body)
+        self.assertEqual(section_anchors("no headings"), frozenset())
+
+
+def _hashes(markdown: str, widgets: tuple[PublishedWidget, ...] = ()) -> frozenset[str]:
+    return render_document(PublishedDocument(id="a" * 16, title="", markdown=markdown, widgets=widgets)).hashes
+
+
+class BlockHashes(unittest.TestCase):
+    def test_every_kind_of_block_is_hashed(self):
+        body = render_markdown(
+            "# H\n\npara\n\n```py\nx = 1\n```\n\n    indented\n\n```mermaid\nflowchart TD\nA-->B\n```\n\n"
+            f"```chart\n{CHART}\n```\n\n$$\nx^2\n$$\n\n| a |\n| - |\n| 1 |\n\n> quote\n\n---\n\n"
+            "::: details D\ninside\n:::\n\n::widget[nope]\n"
+        ).body
+        for marker in ('<h1 id=', '<p data-h=', 'class="code-wrap" data-lang="py" data-h=',
+                       'class="code-wrap" data-h=', 'class="mermaid-wrap" data-h=', 'class="chart-wrap" data-h=',
+                       'class="math-block" data-h=', 'class="table-wrap" data-h=', '<tr data-h=',
+                       '<blockquote data-h=', '<hr data-h=', 'class="doc-details" data-h=',
+                       'class="render-error" data-h='):
+            self.assertIn(marker, body)
+        self.assertRegex(body, r'<summary>D</summary>\n<p data-h="[0-9a-f]{8}">inside')
+
+    def test_unchanged_blocks_keep_their_hash(self):
+        old = _hashes("# T\n\nkeep\n\n1. one\n2. two\n3. three\n")
+        new = _hashes("# T\n\nkeep\n\n1. zero\n2. one\n3. two\n4. three\n\nadded\n")
+        self.assertEqual(len(new - old), 3, "the list, its new item and the new paragraph")
+        self.assertTrue(old - new, "the old list itself changed")
+
+    def test_widget_content_changes_its_hash(self):
+        edited = PublishedWidget(id=WIDGET.id, title=WIDGET.title, html="<p>new</p>", height=WIDGET.height,
+                                 libs=WIDGET.libs)
+        self.assertNotEqual(_hashes("::widget[calc]", (WIDGET,)), _hashes("::widget[calc]", (edited,)))
+        self.assertEqual(_hashes("::widget[calc]", (WIDGET,)), _hashes("::widget[calc]", (WIDGET,)))
+
+    def test_source_diff_lines(self):
+        old = PublishedDocument(id="a" * 16, title="A", markdown="one\ntwo\n", widgets=(WIDGET,), revision=1)
+        new = PublishedDocument(id="a" * 16, title="B", markdown="one\nthree\n", revision=2)
+        lines = diff_lines(old, new)
+        self.assertIn("-two", lines)
+        self.assertIn("+three", lines)
+        self.assertIn("@@ widgets @@", lines)
+        self.assertEqual(lines[-3:], ["@@ title @@", "-A", "+B"])
+        self.assertEqual(diff_lines(old, old), [])
 
 
 class RenderCacheTests(unittest.TestCase):

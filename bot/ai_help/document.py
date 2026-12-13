@@ -34,6 +34,7 @@ from bot.ai_help.client import (
     summarize_overflow_paste,
     summarize_overflow_reply,
 )
+from bot.ai_help.doc_markdown import document_sections, section_anchors
 from bot.ai_help.doc_store import (
     WIDGET_DEFAULT_HEIGHT,
     WIDGET_ID_RE,
@@ -66,9 +67,12 @@ AUTO_PASTE_MAX_CHARS = 560
 # The `N: ` prefix `read` puts on each line, which a model may copy into old_text.
 LINE_PREFIX_RE = re.compile(r"^\d+: ")
 DOCUMENT_URL_PLACEHOLDER = "{{document_url}}"
+# How many headings the `document` tool lists under `sections`.
+MAX_LISTED_SECTIONS = 40
 
-# Single braces too: models sometimes write `{document_url}`.
-_PLACEHOLDER_RE = re.compile(r"\{\{?\s*document_url\s*\}\}?", re.IGNORECASE)
+# Single braces too: models sometimes write `{document_url}`. A site document's
+# link may name a section: `{{document_url#k3fa}}`.
+_PLACEHOLDER_RE = re.compile(r"\{\{?\s*document_url(?:\s*#\s*([A-Za-z0-9]{1,16}))?\s*\}\}?", re.IGNORECASE)
 _SENTENCE_END_RE = re.compile(r"[.!?](?:\s+|$)")
 _INLINE_CODE_RE = re.compile(r"`+[^`]*`+")
 _FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
@@ -103,7 +107,9 @@ SITE_MARKDOWN_GUIDE = (
 SITE_DOCUMENT_GUIDE = (
     "Pick the simplest visual: table for comparisons, math for formulas, mermaid for flows/trees, "
     "chart for trends/shares, and a widget only when readers need interactive inputs. "
-    "Later edits update the same published URL in place."
+    "Later edits update the same published URL in place, and readers see what changed since their last visit. "
+    "To point chat at one section, write `{{document_url#anchor}}` with an `anchor` from the document tool's "
+    "`sections` (only headings have anchors)."
 )
 
 PLAYER_TERMS_GUIDE = (
@@ -121,6 +127,52 @@ def normalize_title(title: str | None) -> str:
     if not title:
         return ""
     return " ".join(str(title).split())[:MAX_TITLE_CHARS]
+
+
+def resolve_document_url(
+    text: str, url: str, anchors: frozenset[str] | set[str] = frozenset(),
+) -> tuple[str, list[str]]:
+    """Replace each `{{document_url}}` placeholder in `text` with `url`.
+
+    A placeholder naming a section (`{{document_url#k3fa}}`) becomes
+    `url#k3fa` when `k3fa` is one of `anchors`, and plain `url` otherwise.
+
+    Args:
+        text: The reply text.
+        url: The published document's link.
+        anchors: The section anchors the link may carry (`DraftDocument.url_anchors`).
+
+    Returns:
+        The text, and the section anchors that were dropped because the
+        document has no such section.
+    """
+    dropped: list[str] = []
+
+    def sub(m: re.Match[str]) -> str:
+        fragment = (m.group(1) or "").lower()
+        if fragment and fragment in anchors:
+            return f"{url}#{fragment}"
+        if fragment:
+            dropped.append(fragment)
+        return url
+
+    return _PLACEHOLDER_RE.sub(sub, text), dropped
+
+
+def _fill_url(
+    text: str,
+    url: str,
+    anchors: frozenset[str] | set[str] = frozenset(),
+    transcript: Transcript | None = None,
+    agent: str = "agent",
+) -> str:
+    """`resolve_document_url`, recording any dropped section in the transcript."""
+    filled, dropped = resolve_document_url(text, url, anchors)
+    if dropped:
+        logger.info("Dropped unknown document sections from a reply link: %s", ", ".join(dropped))
+        if transcript is not None:
+            transcript.event("document_anchor_missing", agent=agent, anchors=dropped)
+    return filled
 
 
 def strip_document_placeholder(text: str) -> str:
@@ -700,6 +752,26 @@ class DraftDocument:
             if doc_id:
                 self.published_doc_id = doc_id
 
+    def url_anchors(self, url: str | None) -> frozenset[str]:
+        """The section anchors a link to `url` may carry (`{{document_url#k3fa}}`).
+
+        Only the draft's own site page has them: its headings' anchors. A
+        BorkedBin paste has none.
+        """
+        with self._lock:
+            doc_id = self.published_doc_id
+            content = self._content
+        if not url or not doc_id or not url.rstrip("/").endswith(f"/d/{doc_id}"):
+            return frozenset()
+        return section_anchors(content)
+
+    def sections(self) -> list[dict[str, Any]]:
+        """The draft's headings as the site will anchor them, for tool results."""
+        with self._lock:
+            content = self._content
+        return [{"line": s.line, "heading": s.title, "anchor": s.anchor}
+                for s in document_sections(content)[:MAX_LISTED_SECTIONS]]
+
     @property
     def title(self) -> str:
         with self._lock:
@@ -1226,6 +1298,13 @@ def make_document_tool(
             return lint_site_markdown(doc.content, [w.id for w in doc.widgets])
         return lint_borkedbin_markdown(doc.content)
 
+    def add_sections(res: dict[str, Any]) -> None:
+        # The headings' anchors, so a reply can link one section: {{document_url#anchor}}.
+        if site_docs:
+            sections = doc.sections()
+            if sections:
+                res["sections"] = sections
+
     async def document(
         action: str,
         title: str | None = None,
@@ -1244,6 +1323,7 @@ def make_document_tool(
             warnings = lint()
             if warnings:
                 res["warnings"] = warnings
+            add_sections(res)
             if site_docs and doc.published_doc_id:
                 res["note"] = (
                     "Draft saved. When the final reply is sent, the published page updates in place at the "
@@ -1267,9 +1347,13 @@ def make_document_tool(
             warnings = lint()
             if warnings:
                 res["warnings"] = warnings
+            add_sections(res)
             return res
         if act == "read":
-            return doc.read(start_line=start_line, end_line=end_line)
+            res = doc.read(start_line=start_line, end_line=end_line)
+            if res.get("exists"):
+                add_sections(res)
+            return res
         if act == "clear":
             return doc.clear(agent=agent, edit_token=edit_token)
         raise ToolError(f"Unknown document action {action!r}. Use one of: write, edit, read, clear.")
@@ -1280,7 +1364,9 @@ def make_document_tool(
             "formulas, diagrams, charts, guides). Stays in memory until your final reply, then publishes "
             "on the bot's site (later edits update the same URL in place). Reference it with "
             f"{DOCUMENT_URL_PLACEHOLDER} in a 1-sentence chat headline (<220 chars), or clear to discard. "
-            "Supports GFM, alerts, ::: details, KaTeX, ```mermaid, ```chart JSON, and ::widget[id] lines; no raw HTML."
+            "Supports GFM, alerts, ::: details, KaTeX, ```mermaid, ```chart JSON, and ::widget[id] lines; no raw HTML. "
+            "Results list `sections` (each heading's `anchor`): to open the page at one section, write "
+            "{{document_url#anchor}}."
         )
         clear_text = "clear: discard draft and widgets."
     else:
@@ -1609,7 +1695,7 @@ async def publish_draft_if_ready(
             return PublishedDraft(
                 url=doc.published_url,
                 title=normalize_title(doc.title) or None,
-                brief=_PLACEHOLDER_RE.sub(doc.published_url, text),
+                brief=_fill_url(text, doc.published_url, doc.url_anchors(doc.published_url), transcript, agent),
                 reused=True,
             )
         return PublishedDraft(brief=strip_document_placeholder(text))
@@ -1624,29 +1710,33 @@ async def publish_draft_if_ready(
             agent=agent,
         )
         if url:
-            brief = _PLACEHOLDER_RE.sub(url, text) if _PLACEHOLDER_RE.search(text) else text
+            brief = _fill_url(text, url, doc.url_anchors(url), transcript, agent)
             return PublishedDraft(url=url, title=title, brief=brief)
         return PublishedDraft(title=title, brief=strip_document_placeholder(text), publish_failed=True)
 
     return PublishedDraft(brief=strip_document_placeholder(text))
 
 
-def fit_reply_with_url(text: str, url: str, budget: int) -> str:
+def fit_reply_with_url(
+    text: str, url: str, budget: int, anchors: frozenset[str] | set[str] = frozenset(),
+) -> str:
     """Ensure `text` contains `url` verbatim and fits within `budget` UTF-16 units.
 
     Substitutes any stray `{{document_url}}` placeholder with `url`, appends `url`
     if missing, and trims only the surrounding headline text when the combined
-    message exceeds `budget` so the URL is never truncated.
+    message exceeds `budget` so the URL is never truncated. A trimmed reply
+    keeps its first link whole, section (`url#k3fa`) included.
 
     Args:
         text: The reply text produced by the writer.
         url: The exact published document URL that must appear intact.
         budget: Maximum UTF-16 code units for the single chat message.
+        anchors: The section anchors a placeholder may give the link.
 
     Returns:
         A single-message reply containing `url` verbatim.
     """
-    resolved = _PLACEHOLDER_RE.sub(url, text).strip()
+    resolved = resolve_document_url(text, url, anchors)[0].strip()
     if not resolved:
         return f"Here are the full details: {url}"
     if url not in resolved:
@@ -1654,7 +1744,11 @@ def fit_reply_with_url(text: str, url: str, budget: int) -> str:
     if split_for_chat(resolved, budget, max_parts=1) is not None:
         return resolved
     # Preserve the URL verbatim by trimming only the headline text around it.
-    headline = " ".join(resolved.replace(url, " ").split()).rstrip(" :-—–")
+    link_re = re.compile(re.escape(url) + r"(?:#[a-z0-9]{4}\b)?")
+    first = link_re.search(resolved)
+    link = first.group(0) if first is not None else url
+    headline = " ".join(link_re.sub(" ", resolved).split()).rstrip(" :-—–")
+    url = link
     url_len = utf16_len(url)
     headline_budget = budget - url_len - 1
     if headline_budget <= 1 or not headline:
@@ -1689,12 +1783,14 @@ async def fit_published_reply(
     transcript: Transcript | None,
     agent: str,
     context: ContextTracker | None,
+    anchors: frozenset[str] | set[str] = frozenset(),
 ) -> str:
     """Fit a chat reply around an already-published document `url`, condensing if oversized.
 
     Args:
         reply: Reply text referencing or accompanying `url`.
         url: The already-published document URL.
+        anchors: The section anchors a `{{document_url#k3fa}}` placeholder may give it.
         budget: First-message UTF-16 character budget for Twitch chat.
         client: OpenCode client for condensation if the reply exceeds one message.
         model: Model id for condensation.
@@ -1709,7 +1805,7 @@ async def fit_published_reply(
         A single-message reply containing `url`.
     """
     if _PLACEHOLDER_RE.search(reply):
-        final_text = _PLACEHOLDER_RE.sub(url, reply)
+        final_text = _fill_url(reply, url, anchors, transcript, agent)
     elif reply.strip():
         final_text = reply if url in reply else f"{reply.strip()} {url}"
     else:
@@ -1793,6 +1889,7 @@ async def _publish_draft(
             transcript=transcript,
             agent=agent,
             context=context,
+            anchors=doc.url_anchors(url),
         )
         return final_text, url
 
@@ -1863,7 +1960,8 @@ async def finalize_document_reply(
     text = reply or ""
     unchanged = doc is not None and not doc.is_empty() and doc.unchanged_since_publish()
     if unchanged and doc is not None and doc.published_url and _PLACEHOLDER_RE.search(text):
-        return _PLACEHOLDER_RE.sub(doc.published_url, text), doc.published_url
+        url = doc.published_url
+        return _fill_url(text, url, doc.url_anchors(url), transcript, agent), url
     if doc is not None and not doc.is_empty() and (paste is not None or publish is not None) and not unchanged:
         return await _publish_draft(
             doc=doc,

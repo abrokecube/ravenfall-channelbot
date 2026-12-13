@@ -12,6 +12,8 @@ Documents come from the bot's `DocumentStore` folder (`bot/ai_help/doc_store.py`
 and are rendered by `web/doc_render.py`. Their widgets are served at
 `/d/<doc_id>/w/<widget_id>` with a CSP `sandbox` and are framed with
 `sandbox="allow-scripts"`, so a widget's script never runs with the site's origin.
+A document's earlier revisions are at `/d/<doc_id>/v/<n>`, the changes between
+two at `/d/<doc_id>/diff/<a>..<b>`, and the list at `/d/<doc_id>/history`.
 
 `!aisessions` pages (saved filters, kept live for a day) are at `/h/<id>`
 (`web/history.py`), and `!aimemories` pages at `/m/<id>` (`web/memories.py`),
@@ -34,6 +36,7 @@ import asyncio
 import hashlib
 import html
 import logging
+import re
 import time
 from collections import OrderedDict, deque
 from dataclasses import dataclass
@@ -42,7 +45,8 @@ from typing import Any, Callable
 
 from aiohttp import web
 
-from bot.ai_help.doc_store import DOC_ID_RE, WIDGET_ID_RE, DocumentStore, PublishedDocument
+from bot.ai_help.doc_markdown import ANCHOR_RE, document_sections, section_anchors
+from bot.ai_help.doc_store import DOC_ID_RE, WIDGET_ID_RE, DocumentStore, PublishedDocument, PublishedWidget
 from bot.ai_help.history_pages import HistoryStore
 from bot.ai_help.memory_pages import MemoryPages
 from bot.helppage import help_stamp, load_help
@@ -55,8 +59,15 @@ from web.conversations import (
 )
 from web.doc_render import (
     RENDER_VERSION,
+    VIEW_DIFF,
+    VIEW_REVISION,
+    DocView,
+    RevisionRow,
+    diff_lines,
+    diff_source_page,
     doc_not_found_page,
     doc_page,
+    history_page as doc_history_page,
     render_document,
     render_widget,
 )
@@ -155,22 +166,33 @@ class SiteConfig:
 
 @dataclass(frozen=True)
 class DocRender:
-    """A rendered document, valid while its file's stamp is unchanged."""
+    """A rendered document page, valid while its files' stamp is unchanged.
 
-    stamp: tuple[int, int]
+    Attributes:
+        stamp: The stamp of the files it was made from.
+        doc: The revision it shows.
+        page: The page's HTML.
+        etag: Its ETag.
+    """
+
+    stamp: tuple[Any, ...]
     doc: PublishedDocument
     page: str
     etag: str
 
 
 class DocRenderCache:
-    """The last `DOC_CACHE_SIZE` rendered documents, checked against the file's `(st_mtime_ns, st_size)`."""
+    """The last `DOC_CACHE_SIZE` rendered document pages, checked against their files' stamps.
+
+    Keys are the document id for its latest revision, and `<doc_id>@<page>`
+    for its other pages (an earlier revision, a diff, its history).
+    """
 
     def __init__(self, size: int = DOC_CACHE_SIZE):
         self.size = size
         self._items: OrderedDict[str, DocRender] = OrderedDict()
 
-    def get(self, doc_id: str, stamp: tuple[int, int]) -> DocRender | None:
+    def get(self, doc_id: str, stamp: tuple[Any, ...]) -> DocRender | None:
         """The cached render, or None if there's none or the file changed since."""
         item = self._items.get(doc_id)
         if item is None or item.stamp != stamp:
@@ -338,6 +360,12 @@ class Site:
         app.router.add_get("/d/{doc_id}", self.document)
         app.router.add_get("/d/{doc_id}/raw", self.document_raw)
         app.router.add_get("/d/{doc_id}/w/{widget_id}", self.widget)
+        app.router.add_get("/d/{doc_id}/history", self.document_history)
+        app.router.add_get("/d/{doc_id}/v/{rev}", self.document_revision)
+        app.router.add_get("/d/{doc_id}/v/{rev}/raw", self.document_revision_raw)
+        app.router.add_get("/d/{doc_id}/v/{rev}/w/{widget_id}", self.revision_widget)
+        app.router.add_get("/d/{doc_id}/diff/{span}", self.document_diff)
+        app.router.add_get("/d/{doc_id}/anchor/{anchor}", self.document_anchor)
         app.router.add_get("/h/{page_id}", self.history_page)
         app.router.add_get("/h/{page_id}/events", self.history_events)
         app.router.add_get("/m/{page_id}", self.memories)
@@ -470,13 +498,205 @@ class Site:
         widget = item.doc.widget(widget_id) if item is not None else None
         if item is None or widget is None:
             return web.Response(status=404, text="Widget not found")
+        return self._widget_response(request, widget, (item.etag,))
+
+    # Earlier revisions, diffs and history
+
+    async def _cached_page(self, key: str, stamp: tuple[Any, ...],
+                           build: Callable[[], DocRender | None]) -> DocRender | None:
+        cached = self.doc_renders.get(key, stamp)
+        if cached is not None:
+            return cached
+        item = await asyncio.to_thread(build)
+        if item is not None:
+            self.doc_renders.put(key, item)
+        return item
+
+    def _revision_doc(self, latest: DocRender, rev: int) -> PublishedDocument | None:
+        """Revision `rev` of a document: the latest one's, or a kept earlier one (blocking)."""
+        if rev == latest.doc.revision:
+            return latest.doc
+        if rev > latest.doc.revision or self.docs is None:
+            return None
+        return self.docs.load_revision(latest.doc.id, rev)
+
+    async def revision_render(self, doc_id: str, rev: int) -> tuple[DocRender, DocRender] | None:
+        """An earlier revision's page, with the latest revision's render, or None."""
+        latest = await self.doc_render(doc_id)
+        store = self.docs
+        if latest is None or store is None or rev >= latest.doc.revision:
+            return None
+        rev_stamp = await asyncio.to_thread(store.revision_stamp, doc_id, rev)
+        if rev_stamp is None:
+            return None
+        stamp = (rev_stamp, latest.stamp)
+
+        def build() -> DocRender | None:
+            doc = store.load_revision(doc_id, rev)
+            if doc is None:
+                return None
+            view = DocView(kind=VIEW_REVISION, latest=latest.doc.revision)
+            page = doc_page(doc, render_document(doc, widget_base=f"/d/{doc_id}/v/{rev}/w/"), view)
+            return DocRender(stamp=stamp, doc=doc, page=page,
+                             etag=_etag("rev", doc.id, rev, stamp, RENDER_VERSION))
+
+        item = await self._cached_page(f"{doc_id}@v{rev}", stamp, build)
+        return (item, latest) if item is not None else None
+
+    @staticmethod
+    def _rev(request: web.Request) -> int | None:
+        text = request.match_info.get("rev", "")
+        return int(text) if text.isdigit() and len(text) <= 9 and int(text) > 0 else None
+
+    async def document_revision(self, request: web.Request) -> web.Response:
+        """`/d/<doc_id>/v/<n>`: an earlier revision of a document."""
+        doc_id = request.match_info.get("doc_id", "")
+        rev = self._rev(request)
+        if rev is None:
+            return self._doc_not_found()
+        found = await self.revision_render(doc_id, rev)
+        if found is None:
+            latest = await self.doc_render(doc_id)
+            if latest is not None and rev == latest.doc.revision:
+                return _redirect(f"/d/{doc_id}")
+            return self._doc_not_found()
+        item = found[0]
+        headers = _doc_headers(item.etag, DOC_CSP, "no-store")
+        if _not_modified(request, item.etag):
+            return web.Response(status=304, headers=headers)
+        return web.Response(text=item.page, content_type="text/html", headers=headers)
+
+    async def document_revision_raw(self, request: web.Request) -> web.Response:
+        """`/d/<doc_id>/v/<n>/raw`: an earlier revision's Markdown."""
+        doc_id = request.match_info.get("doc_id", "")
+        rev = self._rev(request)
+        latest = await self.doc_render(doc_id)
+        doc = (await asyncio.to_thread(self._revision_doc, latest, rev)
+               if latest is not None and rev is not None else None)
+        if doc is None:
+            return web.Response(status=404, text="Document not found")
+        etag = _etag("raw", doc.id, doc.revision, doc.updated_at, RENDER_VERSION)
+        headers = _doc_headers(etag, RAW_CSP, "no-store")
+        if _not_modified(request, etag):
+            return web.Response(status=304, headers=headers)
+        return web.Response(text=doc.markdown, content_type="text/plain", charset="utf-8", headers=headers)
+
+    async def revision_widget(self, request: web.Request) -> web.Response:
+        """`/d/<doc_id>/v/<n>/w/<widget_id>`: a widget as an earlier revision had it."""
+        widget_id = request.match_info.get("widget_id", "")
+        doc_id = request.match_info.get("doc_id", "")
+        rev = self._rev(request)
+        latest = await self.doc_render(doc_id)
+        doc = (await asyncio.to_thread(self._revision_doc, latest, rev)
+               if latest is not None and rev is not None and WIDGET_ID_RE.match(widget_id) else None)
+        widget = doc.widget(widget_id) if doc is not None else None
+        if doc is None or widget is None:
+            return web.Response(status=404, text="Widget not found")
+        return self._widget_response(request, widget, ("rev", doc.id, doc.revision, doc.updated_at))
+
+    def _widget_response(self, request: web.Request, widget: PublishedWidget,
+                         tag: tuple[Any, ...]) -> web.Response:
         origin = self.config.public_url or f"{request.scheme}://{request.host}"
-        etag = _etag("widget", item.etag, widget_id, origin)
+        etag = _etag("widget", *tag, widget.id, origin, RENDER_VERSION)
         headers = _doc_headers(etag, widget_csp(origin), "no-cache, no-transform")
         if _not_modified(request, etag):
             return web.Response(status=304, headers=headers)
         return web.Response(text=render_widget(widget, static_origin=origin), content_type="text/html",
                             headers=headers)
+
+    async def document_diff(self, request: web.Request) -> web.Response:
+        """`/d/<doc_id>/diff/<a>..<b>`: what changed between two revisions.
+
+        The page is revision b with the blocks revision a didn't have marked;
+        `?view=source` shows a line diff of their Markdown instead.
+        """
+        doc_id = request.match_info.get("doc_id", "")
+        m = _DIFF_SPAN_RE.match(request.match_info.get("span", ""))
+        latest = await self.doc_render(doc_id)
+        if m is None or latest is None:
+            return self._doc_not_found()
+        a, b = int(m.group(1)), int(m.group(2))
+        if a >= b or b > latest.doc.revision:
+            return self._doc_not_found()
+        source = request.query.get("view") == "source"
+        stamp = (latest.stamp,)
+        latest_rev = latest.doc.revision
+
+        def build() -> DocRender | None:
+            old = self._revision_doc(latest, a)
+            new = self._revision_doc(latest, b)
+            if old is None or new is None:
+                return None
+            if source:
+                page = diff_source_page(latest.doc, old, new, latest_rev)
+            else:
+                base = f"/d/{doc_id}/w/" if b == latest_rev else f"/d/{doc_id}/v/{b}/w/"
+                view = DocView(kind=VIEW_DIFF, latest=latest_rev, compare_from=a,
+                               compare_hashes=render_document(old).hashes)
+                page = doc_page(new, render_document(new, widget_base=base), view)
+            return DocRender(stamp=stamp, doc=new, page=page,
+                             etag=_etag("diff", doc_id, a, b, source, stamp, RENDER_VERSION))
+
+        item = await self._cached_page(f"{doc_id}@d{a}..{b}{'s' if source else ''}", stamp, build)
+        if item is None:
+            return self._doc_not_found()
+        headers = _doc_headers(item.etag, DOC_CSP, "no-store")
+        if _not_modified(request, item.etag):
+            return web.Response(status=304, headers=headers)
+        return web.Response(text=item.page, content_type="text/html", headers=headers)
+
+    async def document_history(self, request: web.Request) -> web.Response:
+        """`/d/<doc_id>/history`: every revision of a document."""
+        doc_id = request.match_info.get("doc_id", "")
+        latest = await self.doc_render(doc_id)
+        store = self.docs
+        if latest is None or store is None:
+            return self._doc_not_found()
+        stamp = (latest.stamp,)
+
+        def build() -> DocRender | None:
+            docs = [d for d in (store.load_revision(doc_id, r) for r in store.revisions(doc_id)
+                                if r < latest.doc.revision) if d is not None]
+            docs.append(latest.doc)
+            rows = [_revision_row(docs[i - 1] if i else None, doc) for i, doc in enumerate(docs)]
+            rows.reverse()
+            return DocRender(stamp=stamp, doc=latest.doc, page=doc_history_page(latest.doc, rows),
+                             etag=_etag("history", doc_id, stamp, RENDER_VERSION))
+
+        item = await self._cached_page(f"{doc_id}@history", stamp, build)
+        if item is None:
+            return self._doc_not_found()
+        headers = _doc_headers(item.etag, DOC_CSP, "no-store")
+        if _not_modified(request, item.etag):
+            return web.Response(status=304, headers=headers)
+        return web.Response(text=item.page, content_type="text/html", headers=headers)
+
+    async def document_anchor(self, request: web.Request) -> web.Response:
+        """`/d/<doc_id>/anchor/<anchor>`: the newest revision with that section.
+
+        A section link whose heading was renamed or removed lands here from the
+        latest page's note, and goes on to the last revision that had it, or to
+        the history page if none did.
+        """
+        doc_id = request.match_info.get("doc_id", "")
+        anchor = request.match_info.get("anchor", "")
+        latest = await self.doc_render(doc_id)
+        store = self.docs
+        if latest is None or store is None:
+            return self._doc_not_found()
+        if not ANCHOR_RE.match(anchor):
+            return _redirect(f"/d/{doc_id}/history")
+
+        def find() -> str:
+            if anchor in section_anchors(latest.doc.markdown):
+                return f"/d/{doc_id}#{anchor}"
+            for rev in reversed(store.revisions(doc_id)):
+                doc = store.load_revision(doc_id, rev) if rev < latest.doc.revision else None
+                if doc is not None and anchor in section_anchors(doc.markdown):
+                    return f"/d/{doc_id}/v/{rev}#{anchor}"
+            return f"/d/{doc_id}/history"
+
+        return _redirect(await asyncio.to_thread(find))
 
     # Conversation lists and memories
 
@@ -843,6 +1063,34 @@ def _graph_range(value: Any) -> int | None:
     except (TypeError, ValueError):
         return None
     return range_s if range_s == DEFAULT_RANGE or range_s in HISTORY_RANGES else None
+
+
+_DIFF_SPAN_RE = re.compile(r"^([1-9][0-9]{0,8})\.\.([1-9][0-9]{0,8})$")
+
+
+def _redirect(location: str) -> web.Response:
+    return web.Response(status=302, headers={"Location": location})
+
+
+def _revision_row(old: PublishedDocument | None, new: PublishedDocument) -> RevisionRow:
+    """A history page row: what `new` changed since `old` (the revision before it, or None)."""
+    if old is None:
+        return RevisionRow(revision=new.revision, updated_at=new.updated_at)
+    added = removed = 0
+    for line in diff_lines(PublishedDocument(id=old.id, title="", markdown=old.markdown),
+                           PublishedDocument(id=new.id, title="", markdown=new.markdown)):
+        if line.startswith("+"):
+            added += 1
+        elif line.startswith("-"):
+            removed += 1
+    old_widgets = {w.id: w for w in old.widgets}
+    new_widgets = {w.id: w for w in new.widgets}
+    widgets_changed = sum(1 for wid in old_widgets.keys() | new_widgets.keys()
+                          if old_widgets.get(wid) != new_widgets.get(wid))
+    old_anchors = section_anchors(old.markdown)
+    sections = tuple(s.title for s in document_sections(new.markdown) if s.anchor not in old_anchors)
+    return RevisionRow(revision=new.revision, updated_at=new.updated_at, added=added, removed=removed,
+                       widgets_changed=widgets_changed, sections=sections)
 
 
 def _doc_headers(etag: str, csp: str, cache: str = "no-cache") -> dict[str, str]:

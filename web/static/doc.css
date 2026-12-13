@@ -418,9 +418,140 @@ dialog.mermaid-modal::backdrop {
     color: var(--muted);
 }
 
+/* Sections: `#k3fa` links highlight the heading's section for a moment */
+
+.doc [id] {
+    scroll-margin-top: 3rem;
+}
+
+.doc .heading-link {
+    margin-left: 0.3em;
+    color: var(--muted);
+    font-weight: normal;
+    text-decoration: none;
+    opacity: 0;
+    transition: opacity 0.15s;
+}
+
+.doc :is(h1, h2, h3, h4, h5, h6):hover .heading-link,
+.doc .heading-link:focus-visible {
+    opacity: 1;
+}
+
+.doc .section-target {
+    animation: section-flash 5s ease-out forwards;
+}
+
+@keyframes section-flash {
+    0%, 50% {
+        background-color: var(--target-bg);
+        box-shadow: -0.6rem 0 0 var(--target-bg), 0.6rem 0 0 var(--target-bg);
+    }
+    100% {
+        background-color: transparent;
+        box-shadow: -0.6rem 0 0 transparent, 0.6rem 0 0 transparent;
+    }
+}
+
+/* What changed: since the reader's last visit, or between two revisions */
+
+:root {
+    --target-bg: light-dark(rgb(0 95 204 / 0.09), rgb(139 188 255 / 0.1));
+    --changed: light-dark(#9a6700, #e3b341);
+    --changed-bg: light-dark(rgb(154 103 0 / 0.07), rgb(227 179 65 / 0.07));
+}
+
+.doc .doc-changed {
+    background-color: var(--changed-bg);
+    box-shadow: -0.6rem 0 0 var(--changed-bg), -0.75rem 0 0 var(--changed);
+}
+
+.doc tr.doc-changed > * {
+    background-color: var(--changed-bg);
+}
+
+.doc .doc-changed.doc-current {
+    outline: 1px solid var(--changed);
+    outline-offset: 2px;
+}
+
+.doc-banner {
+    padding: 0.5em 0.75em;
+    border: 1px solid var(--line);
+    border-left: 3px solid var(--changed);
+    background: var(--field-bg);
+}
+
+.doc-banner[hidden] {
+    display: none;
+}
+
+.doc-banner a,
+.doc-banner .button {
+    margin-left: 0.25em;
+}
+
+/* History and source diffs */
+
+.doc .revisions {
+    padding-left: 0;
+    list-style: none;
+}
+
+.doc .revision {
+    padding: 0.6em 0;
+    border-bottom: 1px solid var(--line);
+}
+
+.doc .revision + .revision {
+    margin-top: 0;
+}
+
+.doc .revision-head {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 0.75em;
+    align-items: baseline;
+}
+
+.doc .revision-links a {
+    margin-right: 0.5em;
+}
+
+.doc .diff-add {
+    color: var(--success);
+}
+
+.doc .diff-del {
+    color: var(--error);
+}
+
+.doc .diff-hunk {
+    color: var(--muted);
+}
+
+.doc pre.diff span {
+    display: block;
+    min-height: 1.2em;
+}
+
+.doc pre.diff .diff-add {
+    background: var(--success-bg);
+}
+
+.doc pre.diff .diff-del {
+    background: var(--error-bg);
+}
+
 @media (prefers-reduced-motion: reduce) {
     .doc .copy-code,
-    .doc .mermaid-expand {
+    .doc .mermaid-expand,
+    .doc .heading-link {
         transition: none;
+    }
+
+    .doc .section-target {
+        animation: none;
+        background-color: var(--target-bg);
     }
 }

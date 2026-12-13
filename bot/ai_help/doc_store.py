@@ -7,6 +7,10 @@ thread id, session id or Twitch user, so a document link reveals nothing about
 the conversation it came from. Publishing again with the same id updates the
 document in place (its link stays the same, and its revision goes up).
 
+Every earlier revision is kept as `<docs_dir>/versions/<doc_id>/<revision>.json`
+(the same format) until the document itself expires, for the site's history,
+revision and diff pages.
+
 This module also holds the formats both sides check: widget ids and libraries,
 and the `chart` fence's JSON spec (`validate_chart_spec`).
 """
@@ -19,6 +23,7 @@ import math
 import os
 import re
 import secrets
+import shutil
 import tempfile
 import threading
 import time
@@ -31,6 +36,8 @@ logger = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 1
 DOC_ID_RE = re.compile(r"^[0-9a-f]{16}$")
+VERSIONS_DIR = "versions"
+_REVISION_FILE_RE = re.compile(r"^([1-9][0-9]{0,8})\.json$")
 WIDGET_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 # The libraries a widget may ask for, served from the site's `/static/vendor/`.
 WIDGET_LIBS = ("chart", "katex")
@@ -191,6 +198,14 @@ def normalize_libs(value: Any) -> tuple[str, ...]:
     return tuple(lib for lib in WIDGET_LIBS if lib in wanted)
 
 
+def _stamp(path: Path) -> tuple[int, int] | None:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return st.st_mtime_ns, st.st_size
+
+
 def new_doc_id() -> str:
     """A fresh random document id: 16 lowercase hex characters."""
     return secrets.token_hex(8)
@@ -260,8 +275,17 @@ class DocumentStore:
                 new_id = doc_id
             else:
                 new_id = new_doc_id()
-                while (root / f"{new_id}.json").exists():
+                while (root / f"{new_id}.json").exists() or self._versions_dir(new_id).exists():
                     new_id = new_doc_id()
+            versions = self._versions_dir(new_id)
+            if existing is not None:
+                kept = versions / f"{existing.revision}.json"
+                if not kept.exists():
+                    versions.mkdir(parents=True, exist_ok=True)
+                    self._write(kept, existing)
+            elif versions.exists():
+                # An expired document published again under its old id starts a new history.
+                shutil.rmtree(versions, ignore_errors=True)
             now = _now_iso()
             doc = PublishedDocument(
                 id=new_id,
@@ -316,17 +340,62 @@ class DocumentStore:
         path = self.path(doc_id)
         if path is None:
             return None
-        try:
-            st = path.stat()
-        except OSError:
+        return _stamp(path)
+
+    # Earlier revisions
+
+    def _versions_dir(self, doc_id: str) -> Path:
+        return self._root / VERSIONS_DIR / doc_id
+
+    def revision_path(self, doc_id: str, revision: int) -> Path | None:
+        """The file of an earlier revision, or None if the id or revision isn't valid."""
+        if (not isinstance(doc_id, str) or not DOC_ID_RE.match(doc_id) or isinstance(revision, bool)
+                or not isinstance(revision, int) or revision < 1):
             return None
-        return st.st_mtime_ns, st.st_size
+        return self._versions_dir(doc_id) / f"{revision}.json"
+
+    def revisions(self, doc_id: str) -> list[int]:
+        """The earlier revisions kept for a document, oldest first (the latest isn't among them)."""
+        if not isinstance(doc_id, str) or not DOC_ID_RE.match(doc_id):
+            return []
+        try:
+            names = os.listdir(self._versions_dir(doc_id))
+        except OSError:
+            return []
+        out = [int(m.group(1)) for m in map(_REVISION_FILE_RE.match, names) if m is not None]
+        return sorted(out)
+
+    def revision_stamp(self, doc_id: str, revision: int) -> tuple[int, int] | None:
+        """An earlier revision's file `(st_mtime_ns, st_size)`, or None if it isn't kept."""
+        path = self.revision_path(doc_id, revision)
+        return _stamp(path) if path is not None else None
+
+    def load_revision(self, doc_id: str, revision: int) -> PublishedDocument | None:
+        """An earlier revision of a document, or None if it isn't kept.
+
+        Args:
+            doc_id: The document id.
+            revision: The revision number.
+
+        Returns:
+            The document as it was published at that revision.
+        """
+        path = self.revision_path(doc_id, revision)
+        if path is None:
+            return None
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        doc = PublishedDocument.from_json(data)
+        return doc if doc is not None and doc.id == doc_id and doc.revision == revision else None
 
     def cleanup(self, retention_days: int, *, now: datetime | None = None) -> int:
         """Delete documents not updated for `retention_days` days.
 
-        A document counts as updated when its file was last written. Leftover
-        temporary files older than a day go too.
+        A document counts as updated when its file was last written. Its
+        earlier revisions go with it, as do revisions left without a document
+        and temporary files older than a day.
 
         Args:
             retention_days: Days to keep a document after its last update (0 or
@@ -356,7 +425,28 @@ class DocumentStore:
                     removed += 1
             except OSError:
                 logger.warning("Couldn't remove the old document %s", child.name, exc_info=True)
+        self._cleanup_versions(tmp_cutoff)
         return removed
+
+    def _cleanup_versions(self, tmp_cutoff: float) -> None:
+        """Delete the revisions of documents that are gone, and old temporary files among them."""
+        versions = self._root / VERSIONS_DIR
+        if not versions.is_dir():
+            return
+        with self._lock:
+            for folder in versions.iterdir():
+                try:
+                    if not folder.is_dir() or not DOC_ID_RE.match(folder.name):
+                        continue
+                    if not (self._root / f"{folder.name}.json").exists():
+                        shutil.rmtree(folder)
+                        continue
+                    for child in folder.iterdir():
+                        if (child.suffix == ".tmp" and child.name.startswith(".")
+                                and child.stat().st_mtime < tmp_cutoff):
+                            child.unlink()
+                except OSError:
+                    logger.warning("Couldn't clean up the revisions of %s", folder.name, exc_info=True)
 
 
 # The `chart` fence
