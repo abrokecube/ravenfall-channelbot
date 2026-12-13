@@ -834,9 +834,11 @@ class Site:
         """`/p/<town>`: the town's live player list."""
         town = self._town(request)
         if town is None:
-            return web.Response(status=404, text=players_not_found_page(), content_type="text/html")
+            return web.Response(status=404, text=players_not_found_page(self.players.towns()),
+                                content_type="text/html")
         payload = self.players.payload(town)
-        page = players_page(town, payload, self.players.state(town), self.players.snapshot_seq(town))
+        page = players_page(town, payload, self.players.state(town), self.players.snapshot_seq(town),
+                            towns=self.players.towns())
         return web.Response(text=page, content_type="text/html")
 
     async def player_events(self, request: web.Request) -> web.StreamResponse:

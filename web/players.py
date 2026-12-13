@@ -40,7 +40,7 @@ import re
 import time
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 from web.livesocket import Outgoing, encode
 from web.playerdelta import (
@@ -73,7 +73,7 @@ STALE_HISTORY_S = 120
 # bot sends the next, so keeping it costs little.
 HISTORY_KEEP_S = 600
 # Bump when the HTML output changes.
-PLAYERS_RENDER_VERSION = 4
+PLAYERS_RENDER_VERSION = 5
 STATIC_DIR = Path(__file__).parent / "static"
 
 
@@ -755,6 +755,23 @@ _STATE_LABELS = {
 }
 
 
+def _town_nav(town: str, towns: Iterable[str] | None) -> str:
+    """Links to the bot's other towns' pages, or "" with fewer than two towns.
+
+    players.js adds the page's view (its query string) to each link, so the
+    sorting, columns, filters and ranges carry over to the town picked.
+    """
+    names = sorted({t for t in towns or () if TOWN_RE.match(t)} | {town})
+    if len(names) < 2:
+        return ""
+    links = " ".join(
+        f'<a class="button{" is-current" if name == town else ""}" href="/p/{_esc(name)}"'
+        f'{' aria-current="page"' if name == town else ""}>[{_esc(name)}]</a>'
+        for name in names
+    )
+    return f'<nav class="pl-towns" id="pl-towns" aria-label="Towns"><span class="muted">Towns:</span> {links}</nav>'
+
+
 def _status_text(state: dict[str, Any], payload: dict[str, Any] | None) -> str:
     at = (payload or {}).get("at")
     stamp = ""
@@ -772,14 +789,14 @@ def _status_text(state: dict[str, Any], payload: dict[str, Any] | None) -> str:
 
 
 def players_page(town: str, payload: dict[str, Any] | None, state: dict[str, Any],
-                 seq: int | None = None) -> str:
+                 seq: int | None = None, towns: Iterable[str] | None = None) -> str:
     """The whole `/p/<town>` page.
 
     The table is the bot's payload, for the page without JavaScript;
     `#pl-data` has it slim (`ws_snapshot` in the format of `LATEST_PROTOCOL`,
     the one today's `players.js` reads), with its number
     `seq`, which the script passes back when it connects so the payload isn't
-    sent again.
+    sent again. `towns` are the bot's towns, for the links to the others.
     """
     title = f"Players in {town}"
     has_rows = bool(payload and payload.get("columns"))
@@ -804,6 +821,7 @@ def players_page(town: str, payload: dict[str, Any] | None, state: dict[str, Any
     </div>
     <main class="pl-main" id="pl" data-town="{_esc(town)}" data-events="/p/{_esc(town)}/events">
         <h1>{_esc(title)}</h1>
+        {_town_nav(town, towns)}
         <div class="pl-head" id="pl-head">{header}</div>
         <p class="live-status" id="pl-status" data-state="{_esc(state['state'])}">{_esc(_status_text(state, payload))}</p>
         <div class="pl-rank" id="pl-rank"{"" if rank_bar else " hidden"}>{rank_bar}</div>
@@ -819,7 +837,12 @@ def players_page(town: str, payload: dict[str, Any] | None, state: dict[str, Any
 """
 
 
-def players_not_found_page() -> str:
+def players_not_found_page(towns: Iterable[str] | None = None) -> str:
+    names = sorted(t for t in towns or () if TOWN_RE.match(t))
+    others = ""
+    if names:
+        links = " ".join(f'<a class="button" href="/p/{_esc(n)}">[{_esc(n)}]</a>' for n in names)
+        others = f'\n        <p class="pl-towns"><span class="muted">Towns:</span> {links}</p>'
     return f"""{_head("Town not found")}
 <body>
     <div class="top-bar-hover">
@@ -830,7 +853,7 @@ def players_not_found_page() -> str:
     </div>
     <main class="simple-page">
         <h1>Town not found</h1>
-        <p>No town with that name is tracked by this bot.</p>
+        <p>No town with that name is tracked by this bot.</p>{others}
     </main>
 </body>
 

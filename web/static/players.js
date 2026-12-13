@@ -416,7 +416,19 @@
         } catch (e) {
             // Not allowed here
         }
+        syncTownLinks(qs);
         savePrefs();
+    }
+
+    // The links to the other towns (#pl-towns) carry this view with them.
+    function syncTownLinks(qs) {
+        var nav = document.getElementById("pl-towns");
+        if (!nav) {
+            return;
+        }
+        nav.querySelectorAll("a[href]").forEach(function (a) {
+            a.href = a.getAttribute("href").split("?")[0] + (qs ? "?" + qs : "");
+        });
     }
 
     function savePrefs() {
@@ -3966,6 +3978,7 @@
     // Start
 
     document.documentElement.classList.add("pl-js");
+    syncTownLinks(window.location.search.slice(1));
     buildControls();
     dragSort(wrapEl, "th[data-col]", "x", function () { return scrollEl; });
     dragSort(colsPanel, "li[data-col]", "y", function () { return colsPanel; });

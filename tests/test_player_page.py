@@ -29,7 +29,7 @@ from bot.ravenfall import Character
 from bot.sitepush import SitePublisher
 from test_query_players import _row, _v0983_row
 from web.app import Limits, Site, SiteConfig
-from web.players import PlayerHub, payload_age, players_page
+from web.players import PlayerHub, payload_age, players_not_found_page, players_page
 from web.push import PushListener, PushStore
 
 # The graphs beyond EXP, DPS, HPS and state, all empty (`playerlist.EXTRA_SERIES_POINTS`).
@@ -156,6 +156,22 @@ class PayloadTest(unittest.TestCase):
         payload["header"]["rank"] = None
         page = players_page("town1", payload, state)
         self.assertIn('<div class="pl-rank" id="pl-rank" hidden></div>', page)
+
+    def test_town_links(self):
+        state = {"state": "live", "reason": ""}
+        payload = _payload()
+        page = players_page("town1", payload, state, towns=["town2", "town1", "bad name"])
+        nav = page[page.index('id="pl-towns"'):page.index('id="pl-head"')]
+        self.assertIn('<a class="button is-current" href="/p/town1" aria-current="page">[town1]</a>', nav)
+        self.assertIn('<a class="button" href="/p/town2">[town2]</a>', nav)
+        self.assertNotIn("bad name", nav)
+        self.assertNotIn(' style="', nav)
+        self.assertNotIn('id="pl-towns"', players_page("town1", payload, state, towns=["town1"]))
+        self.assertNotIn('id="pl-towns"', players_page("town1", payload, state))
+
+        missing = players_not_found_page(["town2", "town1"])
+        self.assertLess(missing.index('href="/p/town1"'), missing.index('href="/p/town2"'))
+        self.assertNotIn("Towns:", players_not_found_page())
 
     def test_graph_series(self):
         now = NOW.timestamp()

@@ -22,6 +22,16 @@
     line-height: 1.5;
 }
 
+/* Links to the bot's other towns, under the title. */
+.pl-towns {
+    margin: 0 0 0.4rem;
+    line-height: 1.6;
+}
+
+.pl-towns .is-current {
+    font-weight: bold;
+}
+
 .pl-head > div,
 .live-status {
     overflow-wrap: anywhere;
