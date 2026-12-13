@@ -93,7 +93,6 @@ class Settings:
     # Where the published `!ask` documents (`/d/<doc_id>`) live; empty for
     # `<AI_HELP_TRANSCRIPTS_DIR>/documents`.
     site_docs_dir: str = ""
-    site_doc_retention_days: int = 30
 
     # AI help (!ask). See docs/ai-help-spec.md.
     ai_help_enabled: bool = False
@@ -242,8 +241,6 @@ class Settings:
             site_push_port=int((env.get("SITE_PUSH_PORT") or "").strip() or defaults.site_push_port),
             site_push_token=(env.get("SITE_PUSH_TOKEN") or "").strip(),
             site_docs_dir=(env.get("SITE_DOCS_DIR") or "").strip(),
-            site_doc_retention_days=int(
-                (env.get("SITE_DOC_RETENTION_DAYS") or "").strip() or defaults.site_doc_retention_days),
             **_ai_help_from_env(env, defaults),
         )
 

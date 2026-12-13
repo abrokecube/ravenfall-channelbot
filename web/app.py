@@ -151,7 +151,6 @@ class SiteConfig:
         transcripts_dir: The `!ask` transcripts folder.
         retention_days: How long conversations are kept.
         docs_dir: The published documents folder, or empty for no documents.
-        doc_retention_days: How long documents are kept after their last update.
         public_url: The site's public origin (`SITE_PUBLIC_URL`), for widget
             pages; empty to use the request's own scheme and host.
         help_path: The bot's `help.json` (`site_help_path`), or empty for no `/help`.
@@ -160,7 +159,6 @@ class SiteConfig:
     transcripts_dir: str
     retention_days: int = 30
     docs_dir: str = ""
-    doc_retention_days: int = 30
     public_url: str = ""
     help_path: str = ""
 
@@ -497,7 +495,7 @@ class Site:
         return item
 
     def _doc_not_found(self) -> web.Response:
-        return web.Response(status=404, text=doc_not_found_page(self.config.doc_retention_days),
+        return web.Response(status=404, text=doc_not_found_page(),
                             content_type="text/html")
 
     async def document(self, request: web.Request) -> web.Response:

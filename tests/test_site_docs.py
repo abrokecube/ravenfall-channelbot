@@ -74,19 +74,24 @@ class Store(unittest.TestCase):
         doc = self.store.save("T", "", [WIDGET, WIDGET, bad])
         self.assertEqual([w.id for w in doc.widgets], ["calc"])
 
-    def test_cleanup(self):
+    def test_cleanup_keeps_documents_and_removes_stale_temp_files(self):
         old = self.store.save("old", "x")
         new = self.store.save("new", "y")
-        past = time.time() - 31 * 86400
+        past = time.time() - 400 * 86400
         os.utime(self.store.directory / f"{old.id}.json", (past, past))
         tmp = self.store.directory / ".stray.tmp"
         tmp.write_text("x", encoding="utf-8")
         os.utime(tmp, (past, past))
-        self.assertEqual(self.store.cleanup(30), 1)
+        fresh_tmp = self.store.directory / ".fresh.tmp"
+        fresh_tmp.write_text("x", encoding="utf-8")
+        self.assertEqual(self.store.cleanup(), 1)
         self.assertFalse(tmp.exists())
-        self.assertIsNone(self.store.load(old.id))
+        self.assertTrue(fresh_tmp.exists())
+        self.assertIsNotNone(self.store.load(old.id))
         self.assertIsNotNone(self.store.load(new.id))
-        self.assertEqual(self.store.cleanup(30, now=datetime.now(UTC) + timedelta(days=40)), 1)
+        self.assertEqual(self.store.cleanup(now=datetime.now(UTC) + timedelta(days=4000)), 1)
+        self.assertIsNotNone(self.store.load(old.id))
+        self.assertIsNotNone(self.store.load(new.id))
 
 
 class Revisions(unittest.TestCase):
@@ -112,22 +117,21 @@ class Revisions(unittest.TestCase):
         self.assertEqual(self.store.revisions("nope"), [])
         self.assertEqual(self.store.revisions(self.store.save("T", "new").id), [])
 
-    def test_cleanup_takes_the_revisions_with_the_document(self):
+    def test_cleanup_keeps_the_revisions(self):
         old = self.store.save("old", "x")
         __ = self.store.save("old", "y", doc_id=old.id)
-        new = self.store.save("new", "a")
-        __ = self.store.save("new", "b", doc_id=new.id)
-        orphan = self.store.directory / "versions" / ("e" * 16)
-        orphan.mkdir(parents=True)
-        (orphan / "1.json").write_text("{}", encoding="utf-8")
-        past = time.time() - 31 * 86400
+        past = time.time() - 400 * 86400
         os.utime(self.store.directory / f"{old.id}.json", (past, past))
-        self.assertEqual(self.store.cleanup(30), 1)
-        self.assertFalse((self.store.directory / "versions" / old.id).exists())
-        self.assertFalse(orphan.exists())
-        self.assertEqual(self.store.revisions(new.id), [1])
+        os.utime(self.store.directory / "versions" / old.id / "1.json", (past, past))
+        tmp = self.store.directory / "versions" / old.id / ".stray.tmp"
+        tmp.write_text("x", encoding="utf-8")
+        os.utime(tmp, (past, past))
+        self.assertEqual(self.store.cleanup(), 1)
+        self.assertFalse(tmp.exists())
+        self.assertEqual(self.store.revisions(old.id), [1])
+        self.assertEqual(self.store.load(old.id).markdown, "y")
 
-    def test_expired_document_published_again_starts_a_new_history(self):
+    def test_deleted_document_published_again_starts_a_new_history(self):
         doc = self.store.save("T", "one")
         __ = self.store.save("T", "two", doc_id=doc.id)
         (self.store.directory / f"{doc.id}.json").unlink()
@@ -235,7 +239,7 @@ class DocRoutes(AsyncTestCase):
         self.tmp = tempfile.TemporaryDirectory()
         docs = Path(self.tmp.name) / "documents"
         self.docs = DocumentStore(docs)
-        self.site = Site(SiteConfig(self.tmp.name, 30, docs_dir=str(docs), doc_retention_days=30,
+        self.site = Site(SiteConfig(self.tmp.name, 30, docs_dir=str(docs),
                                     public_url="https://rf.example"), PushStore())
         self.client = TestClient(TestServer(self.site.app()))
         await self.client.start_server()
@@ -288,7 +292,8 @@ class DocRoutes(AsyncTestCase):
             resp = await self.client.get(path)
             self.assertEqual(resp.status, 404, path)
         page = await (await self.client.get(f"/d/{'f' * 16}")).text()
-        self.assertIn("expire 30 days", page)
+        self.assertIn("Document not found", page)
+        self.assertNotIn("expire", page)
 
     async def test_vendor_files(self):
         resp = await self.client.get("/static/vendor/katex/katex.min.css")

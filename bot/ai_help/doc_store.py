@@ -7,9 +7,9 @@ thread id, session id or Twitch user, so a document link reveals nothing about
 the conversation it came from. Publishing again with the same id updates the
 document in place (its link stays the same, and its revision goes up).
 
-Every earlier revision is kept as `<docs_dir>/versions/<doc_id>/<revision>.json`
-(the same format) until the document itself expires, for the site's history,
-revision and diff pages.
+Documents are never deleted automatically. Every earlier revision is kept as
+`<docs_dir>/versions/<doc_id>/<revision>.json` (the same format), for the site's
+history, revision and diff pages.
 
 This module also holds the formats both sides check: widget ids and libraries,
 and the `chart` fence's JSON spec (`validate_chart_spec`).
@@ -257,7 +257,7 @@ class DocumentStore:
             widgets: The widgets, in order. Later duplicates of an id are dropped.
             doc_id: The id of an earlier publish to update. An invalid id is
                 ignored and a new document is made. A valid id whose file has
-                expired is published again under the same id.
+                been deleted is published again under the same id.
 
         Returns:
             The saved document.
@@ -284,7 +284,7 @@ class DocumentStore:
                     versions.mkdir(parents=True, exist_ok=True)
                     self._write(kept, existing)
             elif versions.exists():
-                # An expired document published again under its old id starts a new history.
+                # A deleted document published again under its old id starts a new history.
                 shutil.rmtree(versions, ignore_errors=True)
             now = _now_iso()
             doc = PublishedDocument(
@@ -390,63 +390,42 @@ class DocumentStore:
         doc = PublishedDocument.from_json(data)
         return doc if doc is not None and doc.id == doc_id and doc.revision == revision else None
 
-    def cleanup(self, retention_days: int, *, now: datetime | None = None) -> int:
-        """Delete documents not updated for `retention_days` days.
+    def cleanup(self, *, now: datetime | None = None) -> int:
+        """Delete temporary files left over from interrupted saves.
 
-        A document counts as updated when its file was last written. Its
-        earlier revisions go with it, as do revisions left without a document
-        and temporary files older than a day.
+        Documents and their revisions are never deleted: only `.tmp` files
+        older than a day, in the documents folder and its revision folders.
 
         Args:
-            retention_days: Days to keep a document after its last update (0 or
-                less keeps everything).
             now: The current time, for tests.
 
         Returns:
-            How many documents were deleted.
+            How many temporary files were deleted.
         """
         root = self._root
-        if retention_days <= 0 or not root.is_dir():
+        if not root.is_dir():
             return 0
-        current = now or datetime.now(UTC)
-        cutoff = (current - timedelta(days=retention_days)).timestamp()
-        tmp_cutoff = (current - timedelta(days=1)).timestamp()
+        tmp_cutoff = ((now or datetime.now(UTC)) - timedelta(days=1)).timestamp()
+        folders = [root]
+        versions = root / VERSIONS_DIR
+        if versions.is_dir():
+            folders.extend(f for f in versions.iterdir() if f.is_dir() and DOC_ID_RE.match(f.name))
         removed = 0
-        for child in root.iterdir():
-            try:
-                if child.suffix == ".tmp" and child.name.startswith("."):
-                    if child.stat().st_mtime < tmp_cutoff:
-                        child.unlink()
-                    continue
-                if child.suffix != ".json" or not DOC_ID_RE.match(child.stem):
-                    continue
-                if child.stat().st_mtime < cutoff:
-                    child.unlink()
-                    removed += 1
-            except OSError:
-                logger.warning("Couldn't remove the old document %s", child.name, exc_info=True)
-        self._cleanup_versions(tmp_cutoff)
-        return removed
-
-    def _cleanup_versions(self, tmp_cutoff: float) -> None:
-        """Delete the revisions of documents that are gone, and old temporary files among them."""
-        versions = self._root / VERSIONS_DIR
-        if not versions.is_dir():
-            return
         with self._lock:
-            for folder in versions.iterdir():
+            for folder in folders:
                 try:
-                    if not folder.is_dir() or not DOC_ID_RE.match(folder.name):
-                        continue
-                    if not (self._root / f"{folder.name}.json").exists():
-                        shutil.rmtree(folder)
-                        continue
-                    for child in folder.iterdir():
+                    children = list(folder.iterdir())
+                except OSError:
+                    continue
+                for child in children:
+                    try:
                         if (child.suffix == ".tmp" and child.name.startswith(".")
                                 and child.stat().st_mtime < tmp_cutoff):
                             child.unlink()
-                except OSError:
-                    logger.warning("Couldn't clean up the revisions of %s", folder.name, exc_info=True)
+                            removed += 1
+                    except OSError:
+                        logger.warning("Couldn't remove the temporary file %s", child, exc_info=True)
+        return removed
 
 
 # The `chart` fence

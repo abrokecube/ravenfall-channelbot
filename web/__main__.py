@@ -1,7 +1,7 @@
 """Runs the site: `python -m web` from the repo root.
 
 Reads the bot's `.env` (`SITE_PORT`, `SITE_PUSH_PORT`, `SITE_PUSH_TOKEN`,
-`SITE_PUBLIC_URL`, `SITE_DOCS_DIR`, `SITE_DOC_RETENTION_DAYS`,
+`SITE_PUBLIC_URL`, `SITE_DOCS_DIR`,
 `AI_HELP_TRANSCRIPTS_DIR`, `AI_HELP_TRANSCRIPT_RETENTION_DAYS`). Both ports bind
 to 127.0.0.1 only. Like the bot, it takes a single-instance lock and writes its
 pid (to `site.pid`) for the watchdog.
@@ -43,7 +43,7 @@ async def serve() -> None:
     site = Site(
         SiteConfig(
             settings.ai_help_transcripts_dir, settings.ai_help_transcript_retention_days,
-            docs_dir=settings.site_docs_path, doc_retention_days=settings.site_doc_retention_days,
+            docs_dir=settings.site_docs_path,
             public_url=settings.site_public_url, help_path=settings.site_help_path,
         ),
         store,

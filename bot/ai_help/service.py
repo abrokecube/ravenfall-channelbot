@@ -661,13 +661,9 @@ class AiHelpService:
                 if self.doc_store is not None and time.monotonic() - last_doc_cleanup >= CLEANUP_INTERVAL_SECONDS:
                     last_doc_cleanup = time.monotonic()
                     try:
-                        removed = await asyncio.to_thread(
-                            self.doc_store.cleanup, self.settings.site_doc_retention_days,
-                        )
-                        if removed:
-                            logger.info("Removed %d expired !ask documents", removed)
+                        __ = await asyncio.to_thread(self.doc_store.cleanup)
                     except Exception:
-                        logger.warning("Couldn't remove expired !ask documents", exc_info=True)
+                        logger.warning("Couldn't clean up the !ask documents folder", exc_info=True)
                 if self.history_pages is not None and time.monotonic() - last_history_cleanup >= CLEANUP_INTERVAL_SECONDS:
                     last_history_cleanup = time.monotonic()
                     try:

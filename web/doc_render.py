@@ -525,7 +525,6 @@ def history_page(doc: PublishedDocument, rows: list[RevisionRow]) -> str:
 {_top_bar(title, right)}
     <main class="markdown-content doc" id="doc-history">
         <h1>History</h1>
-        <p class="muted">Revisions are kept until the document expires.</p>
         <ol class="revisions">
 {chr(10).join(items)}
         </ol>
@@ -608,11 +607,8 @@ def diff_source_page(doc: PublishedDocument, old: PublishedDocument, new: Publis
 """
 
 
-def doc_not_found_page(retention_days: int) -> str:
+def doc_not_found_page() -> str:
     """The `/d/...` 404 page.
-
-    Args:
-        retention_days: How long documents are kept.
 
     Returns:
         The page's HTML.
@@ -641,8 +637,7 @@ def doc_not_found_page(retention_days: int) -> str:
     </div>
     <main class="simple-page">
         <h1>Document not found</h1>
-        <p>No document exists at this URL. Saved documents expire {retention_days} days after their
-        last edit, or the link may be mistyped.</p>
+        <p>No document exists at this URL. The link may be mistyped.</p>
     </main>
 </body>
 
