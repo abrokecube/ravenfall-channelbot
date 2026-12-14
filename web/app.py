@@ -25,6 +25,9 @@ The bot's command list (`!help`) is at `/help` and `/help/all`, from the
 Each town's live player list (`!playerlist`) is at `/p/<town>`, from the
 `players` snapshots the bot pushes while someone watches (`web/players.py`).
 
+The item reference is at `/items` and each item's page at `/items/<slug>`,
+from the `items.json` the bot saves (`bot/itemref.py`) and `web/items.py`.
+
 The live pages (`/s/`, `/h/` and `/p/`) get their updates over a WebSocket at
 `<page>/events` (`web/livesocket.py`), with a ping the page must answer so a
 viewer that's gone is closed even when `cloudflared` doesn't pass the close on.
@@ -78,6 +81,14 @@ from web.history import state_event as history_state_event
 from web.memories import memories_not_found_page, memories_page
 from web.help_render import HELP_RENDER_VERSION, help_missing_page, help_page
 from web.index import THREAD_ID_RE, TranscriptIndex
+from web.items import (
+    ITEMS_RENDER_VERSION,
+    ItemReference,
+    data_response_parts,
+    item_not_found_page,
+    items_missing_page,
+    items_page,
+)
 from web.players import DEFAULT_RANGE, HISTORY_RANGES, TOWN_RE, PlayerHub, players_not_found_page, players_page
 from web.livesocket import (
     CLOSE_TIMEOUT_S,
@@ -154,6 +165,7 @@ class SiteConfig:
         public_url: The site's public origin (`SITE_PUBLIC_URL`), for widget
             pages; empty to use the request's own scheme and host.
         help_path: The bot's `help.json` (`site_help_path`), or empty for no `/help`.
+        items_path: The bot's `items.json` (`site_items_path`), or empty for no `/items`.
     """
 
     transcripts_dir: str
@@ -161,6 +173,7 @@ class SiteConfig:
     docs_dir: str = ""
     public_url: str = ""
     help_path: str = ""
+    items_path: str = ""
 
 
 @dataclass(frozen=True)
@@ -281,7 +294,7 @@ def not_found_page(retention_days: int) -> str:
 
 
 def home_page(towns: Iterable[str] | None = None) -> str:
-    """The site's homepage: town player lists, Twitch links, and the command list.
+    """The site's homepage: town player lists, Twitch links, the command list and the item reference.
 
     Args:
         towns: The towns the bot runs, or None before the bot has connected.
@@ -314,6 +327,7 @@ def home_page(towns: Iterable[str] | None = None) -> str:
             <h2>Reference</h2>
             <ul class="home-list">
                 <li class="home-row"><a class="home-link" href="/help"><span class="home-name">Bot commands</span><span class="muted home-path">/help</span></a></li>
+                <li class="home-row"><a class="home-link" href="/items"><span class="home-name">Items and stock</span><span class="muted home-path">/items</span></a></li>
             </ul>
         </section>
     </main>"""
@@ -372,6 +386,7 @@ class Site:
         self.doc_renders = DocRenderCache()
         # show_all -> (file stamp, page, etag): the help file changes only when the bot's commands do.
         self._help_renders: dict[bool, tuple[tuple[int, int], str, str]] = {}
+        self.item_ref = ItemReference(config.items_path or None)
         self.limits = limits or Limits()
         # How often live viewers are pinged, how long one may stay silent, and
         # how long closing waits for its close frame.
@@ -401,6 +416,9 @@ class Site:
         app.router.add_get("/m/{page_id}", self.memories)
         app.router.add_get("/help", self.help)
         app.router.add_get("/help/all", self.help_all)
+        app.router.add_get("/items", self.items)
+        app.router.add_get("/items/data.json", self.items_data)
+        app.router.add_get("/items/{slug}", self.item)
         app.router.add_get("/p/{town}", self.player_list)
         app.router.add_get("/p/{town}/events", self.player_events)
         app.router.add_get("/favicon.ico", self.favicon)
@@ -854,6 +872,48 @@ class Site:
         """`/help/all`: every command, the restricted ones badged."""
         return await self._help_response(request, True)
 
+    # The item reference
+
+    async def _items_page(self, request: web.Request, slug: str | None) -> web.Response:
+        loaded = await asyncio.to_thread(self.item_ref.load)
+        if loaded is None:
+            return web.Response(status=503, text=items_missing_page(), content_type="text/html",
+                                headers={"Retry-After": "60"})
+        if slug is not None and slug not in loaded.items:
+            return web.Response(status=404, text=item_not_found_page(), content_type="text/html")
+        towns = sorted(t for t in self.players.towns() or () if TOWN_RE.match(t))
+        etag = _etag("items", loaded.version, slug or "", ",".join(towns), ITEMS_RENDER_VERSION)
+        headers = {"ETag": etag, "Cache-Control": "no-store"}
+        if _not_modified(request, etag):
+            return web.Response(status=304, headers=headers)
+        return web.Response(text=items_page(loaded, towns=towns, slug=slug), content_type="text/html",
+                            headers=headers)
+
+    async def items(self, request: web.Request) -> web.Response:
+        """`/items`: every item, with each town's stock while the bot sends it."""
+        return await self._items_page(request, None)
+
+    async def item(self, request: web.Request) -> web.Response:
+        """`/items/<slug>`: the same page with one item's panel open."""
+        slug = request.match_info.get("slug", "")
+        if not _ITEM_SLUG_RE.match(slug):
+            return web.Response(status=404, text=item_not_found_page(), content_type="text/html")
+        return await self._items_page(request, slug)
+
+    async def items_data(self, request: web.Request) -> web.Response:
+        """`/items/data.json?v=<version>`: the item file, gzipped; cached for a day when `v` is current."""
+        loaded = await asyncio.to_thread(self.item_ref.load)
+        if loaded is None:
+            return web.Response(status=503, text="Not available yet", headers={"Retry-After": "60"})
+        etag = f'"{loaded.version}"'
+        cache = ("public, max-age=86400, immutable" if request.query.get("v") == loaded.version
+                 else "no-cache")
+        headers = {"ETag": etag, "Cache-Control": cache, "Vary": "Accept-Encoding"}
+        if _not_modified(request, etag):
+            return web.Response(status=304, headers=headers)
+        body, extra = data_response_parts(loaded, request.headers.get("Accept-Encoding", ""))
+        return web.Response(body=body, content_type="application/json", headers={**headers, **extra})
+
     # Player lists
 
     def _town(self, request: web.Request) -> str | None:
@@ -1097,6 +1157,7 @@ def _graph_range(value: Any) -> int | None:
     return range_s if range_s == DEFAULT_RANGE or range_s in HISTORY_RANGES else None
 
 
+_ITEM_SLUG_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,78}[a-z0-9])?$")
 _DIFF_SPAN_RE = re.compile(r"^([1-9][0-9]{0,8})\.\.([1-9][0-9]{0,8})$")
 
 

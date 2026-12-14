@@ -371,6 +371,9 @@ async def run():
 
     # Every command is registered now: save the list the site shows at /help
     await event_manager.cogs["HelpCog"].publish_site_help()
+    # And every item for /items, again whenever RavenNest's items or the prices change
+    from bot.itemref import keep_item_reference
+    item_reference_task = asyncio.create_task(keep_item_reference(), name="item-reference")
 
     await setup_twitch(global_ctx, event_manager)
 

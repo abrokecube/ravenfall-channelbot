@@ -262,6 +262,11 @@ class Settings:
         return os.path.join(self.site_docs_path, "help.json")
 
     @property
+    def site_items_path(self) -> str:
+        """The item reference the site shows at `/items`: `items.json` in the documents folder."""
+        return os.path.join(self.site_docs_path, "items.json")
+
+    @property
     def site_docs_active(self) -> bool:
         """Whether `!ask` publishes its documents on the site rather than BorkedBin."""
         return bool(self.site_public_url and self.ai_help_site_docs_enabled)

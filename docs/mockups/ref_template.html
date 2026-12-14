@@ -1,0 +1,596 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Item Reference Mockup</title>
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Sometype+Mono:wght@400..700&display=swap');
+.site {
+    color-scheme: light dark;
+    --bg: light-dark(#fff, #111);
+    --text: light-dark(#000, #ddd);
+    --muted: light-dark(rgb(0 0 0 / 0.55), rgb(221 221 221 / 0.55));
+    --line: light-dark(rgb(0 0 0 / 0.15), rgb(221 221 221 / 0.15));
+    --hover: light-dark(rgb(0 0 0 / 0.1), rgb(221 221 221 / 0.15));
+    --field-bg: light-dark(rgb(0 0 0 / 0.035), rgb(255 255 255 / 0.04));
+    --focus: light-dark(#005fcc, #8bbcff);
+    --success: light-dark(#176b36, #83c995);
+    --error: light-dark(#a4262c, #e4a0a5);
+    --warning: light-dark(#9a6700, #e3b341);
+    --coin: light-dark(#9a6b00, #e0bd5c);
+    --cell-in: light-dark(rgb(23 107 54 / 0.10), rgb(131 201 149 / 0.10));
+    --cell-hot: light-dark(rgb(23 107 54 / 0.22), rgb(131 201 149 / 0.22));
+    --sk-Attack: light-dark(#b4451f, #ec9a7f);
+    --sk-Defense: light-dark(#1f6fb8, #7fb4ec);
+    --sk-Magic: light-dark(#8250df, #c4a5ff);
+    --sk-Ranged: light-dark(#2b7a3d, #7fd08f);
+    --sk-Slayer: light-dark(#9a6b00, #e0bd5c);
+    position: relative; overflow: hidden; border-radius: var(--radius, 6px);
+    background: var(--bg); color: var(--text);
+    font-family: "Sometype Mono", Consolas, "Courier New", monospace; font-size: 13px; line-height: 1.4;
+}
+.site * { box-sizing: border-box; }
+.site a { color: inherit; }
+.site button, .site input, .site select { font: inherit; color: inherit; }
+.muted { color: var(--muted); }
+.top-bar { display: flex; gap: 8px; align-items: baseline; padding: 2px 8px 4px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.top-bar .right { margin-left: auto; color: var(--muted); }
+.live { color: var(--success); }
+main { padding: 14px 16px 16px; }
+h1 { margin: 0 0 0.15rem; font-size: 1.2em; }
+.sub { color: var(--muted); margin-bottom: 0.5rem; }
+.mock-note { color: var(--warning); font-size: 0.85em; margin-bottom: 0.6rem; }
+.chip { display: inline-block; padding: 0 0.35em; border: 1px solid var(--line); color: var(--muted); font-size: 0.85em; white-space: nowrap; line-height: 1.5; }
+.chip.bad { color: var(--error); border-color: color-mix(in srgb, var(--error) 40%, transparent); }
+.chip.ok { color: var(--success); border-color: color-mix(in srgb, var(--success) 40%, transparent); }
+.chip.link { color: var(--focus); border-color: color-mix(in srgb, var(--focus) 45%, transparent); }
+
+/* Viewer: who the page is for */
+.viewer { border: 1px solid var(--line); background: var(--field-bg); padding: 6px 8px; margin: 0 0 0.6rem; }
+.viewer .row { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
+.viewer input, .viewer select, .controls input[type=text] { padding: 2px 4px; border: 1px solid var(--line); border-radius: 0; background: var(--bg); }
+.viewer input { width: 11em; }
+.viewer select { max-width: 100%; }
+.viewer .x { border: 1px solid var(--line); background: transparent; cursor: pointer; padding: 0 0.45em; }
+.viewer .x:hover { background: var(--hover); }
+.viewer .facts { margin-top: 5px; display: flex; flex-wrap: wrap; gap: 2px 14px; }
+.viewer .facts .lvs { display: flex; flex-wrap: wrap; gap: 2px 14px; }
+.viewer .credits b { color: var(--coin); }
+.lv { white-space: nowrap; }
+.lv .sk { font-size: 0.85em; margin-right: 0.35em; }
+.loading { color: var(--muted); }
+.sk-Attack { color: var(--sk-Attack); } .sk-Defense { color: var(--sk-Defense); }
+.sk-Magic { color: var(--sk-Magic); } .sk-Ranged { color: var(--sk-Ranged); } .sk-Slayer { color: var(--sk-Slayer); }
+
+.towns { margin: 0 0 0.5rem; line-height: 1.6; }
+.towns a { text-decoration: none; padding: 0 0.15em; }
+.towns a:hover { background: var(--hover); }
+.towns .cur { font-weight: bold; text-decoration: underline; text-underline-offset: 0.2em; }
+.towns .stat { margin-left: 0.8em; color: var(--muted); }
+.towns .stat b { color: var(--coin); }
+
+.controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin: 0 0 0.6rem; }
+.controls label { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.controls input[type=text] { width: 15em; }
+.controls label.off { color: var(--muted); }
+.seg { display: inline-flex; border: 1px solid var(--line); }
+.seg button { border: 0; background: transparent; padding: 0 0.5em; cursor: pointer; }
+.seg button[aria-pressed=true] { background: var(--hover); font-weight: 600; }
+.seg button:disabled { color: var(--muted); cursor: not-allowed; }
+
+.tabs { display: flex; flex-wrap: wrap; gap: 0 2px; border-bottom: 1px solid var(--line); margin-bottom: 0.6rem; }
+.tabs button { border: 1px solid transparent; border-bottom: 0; background: transparent; padding: 2px 7px; cursor: pointer; margin-bottom: -1px; }
+.tabs button:hover { background: var(--hover); }
+.tabs button[aria-selected=true] { border-color: var(--line); background: var(--bg); font-weight: 600; }
+.tabs .n { color: var(--muted); font-weight: normal; }
+
+.wrap { max-height: 470px; overflow: auto; border: 1px solid var(--line); }
+table { border-collapse: collapse; width: 100%; }
+th, td { padding: 2px 7px; white-space: nowrap; text-align: left; }
+th { position: sticky; top: 0; background: var(--bg); border-bottom: 1px solid var(--line); font-weight: 600; cursor: pointer; user-select: none; z-index: 3; }
+th.num, td.num { text-align: right; }
+th .arrow { color: var(--muted); }
+tbody tr { cursor: pointer; }
+tbody tr:hover td { background: var(--hover); }
+tr.zero td.stock { color: var(--muted); }
+tr.noequip td.name { color: var(--muted); }
+tr.cant td.price { color: var(--muted); text-decoration: line-through; }
+td.name { max-width: 17em; overflow: hidden; text-overflow: ellipsis; }
+td.stats { max-width: 19em; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
+td.stats b { color: var(--text); font-weight: 600; }
+td .chip { margin-left: 0.35em; }
+.low { color: var(--warning); }
+.own { color: var(--focus); }
+.eq { font-size: 0.75em; border: 1px solid var(--focus); color: var(--focus); padding: 0 0.25em; margin-left: 0.3em; }
+.up { color: var(--success); } .down { color: var(--error); }
+.copy { border: 1px solid var(--line); background: transparent; cursor: pointer; padding: 0 0.4em; }
+.copy:hover { background: var(--hover); }
+tr.group td { background: var(--field-bg); color: var(--muted); padding: 3px 7px; }
+tr.group:hover td { background: var(--hover); }
+.empty { padding: 1em; color: var(--muted); }
+.req { white-space: nowrap; }
+.req .sk { font-size: 0.8em; padding: 0 0.3em; border: 1px solid currentColor; margin-right: 0.35em; }
+.req.no .lvl { color: var(--error); font-weight: 600; }
+.req.no .lvl::after { content: " ✗"; }
+.req.yes .lvl::after { content: " ✓"; color: var(--success); }
+.src { color: var(--muted); }
+
+.grid td, .grid th { text-align: center; padding: 1px 3px; border: 1px solid var(--line); }
+.grid th { cursor: default; font-weight: normal; color: var(--muted); font-size: 0.9em; }
+.grid th .colsk { display: block; font-size: 0.8em; }
+.grid th.tier { text-align: left; color: var(--text); position: sticky; left: 0; z-index: 2; background: var(--bg); }
+.grid thead th.tier { z-index: 4; }
+.grid th.tier .rl { color: var(--muted); }
+.grid tr.tier-no th.tier .rl { color: var(--error); }
+.grid td.cell { min-width: 4.3em; cursor: pointer; line-height: 1.15; padding: 2px 3px; position: relative; }
+.grid td.cell:hover { outline: 1px solid var(--focus); outline-offset: -1px; }
+.grid td.has { background: var(--cell-in); }
+.grid td.lots { background: var(--cell-hot); }
+.grid td.none .s { color: var(--muted); }
+.grid td.cant .p { text-decoration: line-through; }
+.grid td.locked { background-image: repeating-linear-gradient(135deg, transparent 0 5px, color-mix(in srgb, var(--error) 18%, transparent) 5px 7px); }
+.grid td.locked .s { color: var(--muted); }
+.grid td.best { outline: 2px solid var(--focus); outline-offset: -2px; }
+.grid td.worn::after { content: "E"; position: absolute; top: 0; left: 2px; font-size: 0.7em; color: var(--focus); font-weight: 700; }
+.grid .s { display: block; font-weight: 600; }
+.grid .p { display: block; font-size: 0.8em; color: var(--muted); }
+.grid td.na { background: repeating-linear-gradient(45deg, transparent 0 4px, var(--field-bg) 4px 8px); cursor: default; }
+.grid-legend { color: var(--muted); font-size: 0.85em; margin: 0.4rem 0 0; }
+.grid-legend span { display: inline-block; width: 0.9em; height: 0.9em; vertical-align: -0.1em; border: 1px solid var(--line); margin: 0 0.25em 0 0.8em; }
+.grid-legend .l1 { background: var(--cell-in); } .grid-legend .l2 { background: var(--cell-hot); }
+.grid-legend .l3 { background-image: repeating-linear-gradient(135deg, transparent 0 3px, color-mix(in srgb, var(--error) 35%, transparent) 3px 5px); }
+.grid-legend .l4 { outline: 2px solid var(--focus); outline-offset: -2px; }
+.grid-legend .l5 { border: 0; width: auto; height: auto; color: var(--focus); font-weight: 700; font-size: 0.85em; }
+
+/* The item page, as a panel here (its own URL in the real site) */
+.drawer { position: absolute; top: 0; right: 0; bottom: 0; width: min(460px, 100%); background: var(--bg);
+    border-left: 1px solid var(--line); box-shadow: -8px 0 24px rgb(0 0 0 / 0.25); padding: 12px 14px 24px;
+    overflow-y: auto; z-index: 10; transform: translateX(105%); transition: transform 0.18s ease; }
+.drawer.open { transform: none; }
+.drawer h2 { margin: 0 1.6em 0.3rem 0; font-size: 1.15em; }
+.drawer .close { position: absolute; top: 8px; right: 10px; border: 0; background: transparent; cursor: pointer; font-size: 1.1em; }
+.drawer .close:hover { background: var(--hover); }
+.drawer .perma { color: var(--muted); font-size: 0.85em; margin: 0.25rem 0; overflow-wrap: anywhere; }
+.drawer .desc { margin: 0.45rem 0 0; font-style: italic; }
+.drawer h3 { margin: 0.95rem 0 0.3rem; font-size: 0.95em; color: var(--muted); font-weight: normal; border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; }
+.kv { display: grid; grid-template-columns: auto 1fr; gap: 1px 12px; }
+.kv .k { color: var(--muted); }
+.st { width: 100%; }
+.st td, .st th { padding: 1px 4px; position: static; cursor: default; }
+.st th { font-weight: normal; color: var(--muted); border-bottom: 0; }
+.st tr:hover td { background: transparent; }
+ul.plain { list-style: none; margin: 0; padding: 0; }
+ul.plain li { display: flex; justify-content: space-between; gap: 10px; }
+ul.cols { columns: 2; }
+ul.cols li { display: block; }
+.bar { display: inline-block; height: 0.6em; background: var(--focus); opacity: 0.55; vertical-align: 0.05em; margin-right: 0.4em; }
+.buy { margin-top: 0.4rem; padding: 8px; border: 1px solid var(--line); background: var(--field-bg); }
+.buy .row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.buy input { width: 5em; padding: 2px 4px; border: 1px solid var(--line); background: var(--bg); }
+.buy code { display: block; margin-top: 6px; padding: 3px 5px; background: var(--hover); overflow-wrap: anywhere; }
+.buy .total.cant { color: var(--error); }
+.big-copy { border: 1px solid var(--focus); color: var(--focus) !important; background: transparent; padding: 1px 0.6em; cursor: pointer; }
+.big-copy:hover { background: var(--hover); }
+.big-copy:disabled { opacity: 0.5; cursor: not-allowed; }
+.toast { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); background: var(--text); color: var(--bg);
+    padding: 3px 10px; font-size: 0.9em; opacity: 0; transition: opacity 0.15s; pointer-events: none; z-index: 20; white-space: nowrap; }
+.toast.on { opacity: 1; }
+@media (max-width: 560px) { .hide-sm { display: none; } .controls input[type=text] { width: 100%; } ul.cols { columns: 1; } }
+</style>
+</head>
+<body>
+<div class="site" id="site">
+    <div class="top-bar">
+        <span>items · stock in <b id="tb-town"></b></span>
+        <span class="right"><span class="live">●</span> live · updated <span id="ago">4s</span> ago</span>
+    </div>
+    <main>
+        <h1>Item reference</h1>
+
+        <div class="viewer" id="viewer"></div>
+        <div class="towns" id="towns"></div>
+
+        <div class="controls">
+            <label>search <input type="text" id="q" placeholder="name or stat, e.g. crit"></label>
+            <label><input type="checkbox" id="instock"> in stock only</label>
+            <label><input type="checkbox" id="redeem"> redeemable only</label>
+            <label id="equip-l"><input type="checkbox" id="equip-only"> can equip</label>
+            <span class="seg" role="group" aria-label="view"><button id="v-list" aria-pressed="true">list</button><button id="v-grid" aria-pressed="false">tier grid</button></span>
+        </div>
+        <div class="tabs" id="tabs" role="tablist"></div>
+        <div id="view"></div>
+    </main>
+    <aside class="drawer" id="drawer" aria-hidden="true"></aside>
+    <div class="toast" id="toast"></div>
+</div>
+
+<script>
+const RAW = /*DATA*/;
+const ITEMS = RAW.I.map(o => ({ ...o, c: RAW.C[o.c], t: o.t != null ? RAW.T[o.t] : null, m: o.m != null ? RAW.M[o.m] : null, mv: o.mv || 0, sb: !!o.sb }));
+const TOWNS = ["abrokecube", "borkedcube", "corpsedcube", "dwarfedcube"];
+const CATS = ["All", "Raw Materials", "Materials", "Armor", "Weapons", "Accessories", "Pets", "Food", "Potions", "Cosmetics", "Scrolls", "Other"];
+const GRID_CATS = new Set(["Armor", "Weapons"]);
+const SK_ABBR = { Attack: "attack", Defense: "defense", Strength: "strength", Health: "health", Magic: "magic", Ranged: "ranged", Slayer: "slayer", Healing: "healing" };
+
+const $ = id => document.getElementById(id);
+const fmt = n => Math.round(n).toLocaleString("en-US");
+const short = n => n >= 1e6 ? (n / 1e6).toFixed(n >= 1e7 ? 0 : 1) + "M" : n >= 1e4 ? Math.round(n / 1e3) + "k" : fmt(n);
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+function hash(s) { let h = 2166136261; for (const c of s) { h ^= c.charCodeAt(0); h = Math.imul(h, 16777619); } return h >>> 0; }
+const words = s => s.replace(/([a-z])([A-Z])/g, "$1 $2");
+const slug = n => n.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+function dur(s) { return s >= 3600 ? (s / 3600).toFixed(s % 3600 ? 1 : 0) + "h" : s >= 60 ? Math.round(s / 60) + " min" : s + "s"; }
+
+// ---- item data helpers ----
+const STAT_LABEL = k => k.replace(/_BONUS$/, "").toLowerCase().replace(/_/g, " ");
+function stats(it) {
+    if (!it.gs) return [];
+    return it.gs.split(";").filter(Boolean).map(p => { const [k, v] = p.split(":"); return { k, v: parseFloat(v), pct: v.endsWith("%") }; });
+}
+const statStr = s => (s.pct ? `+${s.v}% ` : `${s.v} `) + STAT_LABEL(s.k);
+for (const it of ITEMS) {
+    it.key = it.n.toLowerCase();
+    it.redeem = !it.sb && it.p > 0;
+    it.st = stats(it);
+    const mn = it.m ? words(it.m) : "";
+    it.slot = mn && it.n.startsWith(mn + " ") ? it.n.slice(mn.length + 1) : null;
+    it.req = it.rq ? { skill: it.rq[0], level: it.rq[1] } : null;
+    it.main = it.st.length ? it.st.filter(s => !s.pct).reduce((a, s) => a + s.v, 0) : 0;
+    it.blob = (it.key + " " + (it.gs || "").toLowerCase().replace(/_/g, " ") + " " + (it.ef || []).map(e => words(e[0]).toLowerCase()).join(" "));
+}
+const byName = new Map(ITEMS.map(it => [it.key, it]));
+// Which slot an item fills on a character.
+function wearSlot(it) {
+    if (!it.t) return null;
+    if (/Sword|Axe|Spear/.test(it.t)) return "melee";
+    return { TwoHandedBow: "bow", TwoHandedStaff: "staff" }[it.t] || (["Helmet", "Chest", "Leggings", "Gloves", "Boots", "Shield", "Ring", "Amulet"].includes(it.t) ? it.t : null);
+}
+
+// ---- mock stock ----
+let town = "borkedcube";
+function stockIn(it, t) {
+    if (it.sb || it.c === "Other" && !it.p) return 0;
+    const h = hash(it.n + t + "s");
+    const pIn = it.c.includes("Materials") ? 70 : it.c === "Armor" || it.c === "Weapons" ? 40 : 45;
+    if (h % 100 >= pIn) return 0;
+    if (it.c.includes("Materials")) return Math.round(Math.exp(3 + ((h >>> 8) % 600) / 100));
+    return 1 + ((h >>> 8) % 40);
+}
+const stock = it => stockIn(it, town);
+
+// ---- mock viewers (the bot would look these up: Twitch login -> RavenNest characters + credits) ----
+const TIER_REQ = {};
+for (const it of ITEMS) if (it.c === "Armor" && it.req && it.mv >= 1 && it.mv <= 28) TIER_REQ[it.mv] = it.req.level;
+const tierFor = lvl => Math.max(1, ...Object.entries(TIER_REQ).filter(([, r]) => r <= lvl).map(([m]) => +m));
+function mockChar(login, i) {
+    const h = hash(login + i), r = k => (h >>> k) % 1000;
+    const base = [380, 140, 60][i - 1] || 50;
+    const L = x => Math.max(1, Math.min(999, Math.round(base * (0.5 + x / 1000))));
+    const lv = { Attack: L(r(1)), Defense: L(r(3)), Strength: L(r(5)), Health: L(r(7)), Magic: L(r(9)), Ranged: L(r(11)), Healing: L(r(2)),
+                 Slayer: Math.round(L(r(13)) / 3), Crafting: L(r(4)), Alchemy: L(r(6)), Cooking: L(r(8)), Gathering: L(r(10)), Mining: L(r(12)),
+                 Woodcutting: L(r(14)), Fishing: L(r(15)), Farming: L(r(16)) };
+    const combat = Math.round((lv.Attack + lv.Defense + lv.Strength + lv.Health + Math.max(lv.Magic, lv.Ranged, lv.Healing)) / 5);
+    const worn = {};
+    const pick = (mv, suffix) => ITEMS.find(x => x.mv === mv && x.slot === suffix && x.req);
+    for (const [slot, sfx] of [["Helmet", "Helmet"], ["Chest", "Chest"], ["Leggings", "Leggings"], ["Gloves", "Gloves"], ["Boots", "Boots"], ["Shield", "Shield"]]) {
+        const it = pick(Math.max(1, tierFor(lv.Defense) - (hash(login + slot + i) % 3)), sfx); if (it) worn[slot] = it.key;
+    }
+    for (const [slot, sfx, sk] of [["melee", "Sword", "Attack"], ["bow", "Bow", "Ranged"], ["staff", "Staff", "Magic"]]) {
+        const it = pick(Math.max(1, tierFor(lv[sk]) - (hash(login + slot) % 2)), sfx); if (it) worn[slot] = it.key;
+    }
+    const inTown = TOWNS[(h >>> 3) % TOWNS.length];
+    return { i, name: i === 1 ? login : login + (i === 2 ? " (alt)" : " (alt 2)"), lv, combat, worn, town: inTown };
+}
+function mockUser(login) {
+    const n = 1 + (hash(login) % 3);
+    return { login, credits: 500 + hash(login + "cr") % 40000, chars: Array.from({ length: n }, (_, k) => mockChar(login, k + 1)) };
+}
+function owns(it) { // inventory count on the chosen character
+    if (!who.char) return 0;
+    if (Object.values(who.char.worn).includes(it.key)) return 1;
+    const h = hash(it.n + who.char.name);
+    return h % 100 < (it.c.includes("Materials") ? 30 : 4) ? 1 + (h >>> 9) % (it.c.includes("Materials") ? 900 : 3) : 0;
+}
+
+// Who is viewing. The !stock all link carries ?u=<login>&c=<char>&k=<signed key>; with the key, credits show too.
+const who = { login: "", user: null, char: null, viaLink: false, loading: false };
+function canEquip(it) {
+    if (!it.req) return true;
+    if (!who.char) return null;
+    return (who.char.lv[it.req.skill] || 0) >= it.req.level;
+}
+const credits = () => who.viaLink && who.user ? who.user.credits : null;
+function wornFor(it) { const s = wearSlot(it); return s && who.char && who.char.worn[s] ? byName.get(who.char.worn[s]) : null; }
+
+function renderViewer() {
+    const v = $("viewer");
+    let facts = "";
+    if (who.loading) facts = `<div class="facts loading">looking up ${esc(who.login)}'s characters…</div>`;
+    else if (who.login && !who.user) facts = `<div class="facts muted">No Ravenfall characters for ${esc(who.login)}.</div>`;
+    else if (who.char) {
+        const c = who.char, cr = credits();
+        const combat = ["Attack", "Defense", "Strength", "Health", "Magic", "Ranged", "Healing", "Slayer"].map(s =>
+            `<span class="lv"><span class="sk sk-${s}">${SK_ABBR[s]}</span>${c.lv[s]}</span>`).join(" ");
+        const prof = ["Crafting", "Alchemy", "Cooking", "Gathering", "Mining", "Woodcutting", "Fishing", "Farming"].map(s =>
+            `<span class="lv"><span class="sk muted">${s.toLowerCase()}</span>${c.lv[s]}</span>`).join(" ");
+        facts = `<div class="facts">${cr != null ? `<span class="credits"><b>${fmt(cr)}</b> credits</span>`
+                : `<span class="muted" title="Credits show when you open the page from !stock all">credits: open from <code>!stock all</code></span>`}
+            <span class="lvs">${combat}</span></div><div class="facts muted"><span class="lvs">${prof}</span></div>`;
+    }
+    const opts = who.user ? who.user.chars.map(c =>
+        `<option value="${c.i}" ${who.char === c ? "selected" : ""}>#${c.i} ${esc(c.name)} · combat ${c.combat} · in ${c.town}</option>`).join("") : "";
+    v.innerHTML = `<div class="row">
+        <label>viewing as <input id="login" placeholder="twitch username" value="${esc(who.login)}" autocomplete="off"></label>
+        ${who.user ? `<select id="char" aria-label="character">${opts}</select>` : ""}
+        ${who.login ? `<button class="x" id="clear">clear</button>` : ""}
+        ${who.viaLink ? `<span class="chip link">from !stock all</span>` : ""}
+    </div>${facts}`;
+}
+
+function lookUp(login, charIndex, viaLink) {
+    who.login = login; who.viaLink = viaLink; who.user = null; who.char = null; who.loading = !!login;
+    renderViewer(); render();
+    if (!login) return;
+    setTimeout(() => {
+        if (who.login !== login) return;
+        who.loading = false;
+        who.user = mockUser(login.toLowerCase());
+        who.char = who.user.chars.find(c => c.i === charIndex) || who.user.chars[0];
+        renderViewer(); render(); if (cur) openItem(cur.key);
+    }, 450);
+}
+
+// ---- list ----
+const state = { cat: "Armor", q: "", inStock: true, redeemOnly: false, equipOnly: false, view: "grid", sort: { k: "default", d: 1 }, showZero: {} };
+function visible(it) {
+    if (state.redeemOnly && !it.redeem) return false;
+    if (state.equipOnly && canEquip(it) === false) return false;
+    if (state.q) { const ws = state.q.toLowerCase().split(/\s+/).filter(Boolean); if (!ws.every(w => it.blob.includes(w))) return false; }
+    return true;
+}
+function reqHtml(it) {
+    if (!it.req) return "";
+    const ok = canEquip(it);
+    return `<span class="req ${ok === false ? "no" : ok ? "yes" : ""}"><span class="sk sk-${it.req.skill}">${SK_ABBR[it.req.skill]}</span><span class="lvl">${it.req.level}</span></span>`;
+}
+function sourceHtml(it) { // second column for items with nothing to equip
+    if (it.req) return reqHtml(it);
+    if (it.dr) return `<span class="src">${it.dr[0].toLowerCase()} ${it.dr[1]}</span>`;
+    if (it.cr && it.cr[0]) return `<span class="src">${it.cr[0].toLowerCase()} ${it.cr[1]}</span>`;
+    if (it.rd) return `<span class="src">raid tier ${it.rd[0]}</span>`;
+    return "";
+}
+function summary(it) {
+    if (it.st.length) {
+        const worn = wornFor(it);
+        const flat = it.st.filter(s => !s.pct), pct = it.st.filter(s => s.pct);
+        const delta = worn && worn !== it ? it.main - worn.main : null;
+        return flat.map(s => `<b>${s.v}</b> ${STAT_LABEL(s.k).replace("melee ", "")}`).join(" ")
+            + (delta != null ? ` <span class="${delta > 0 ? "up" : delta < 0 ? "down" : "muted"}">${delta > 0 ? "▲+" : delta < 0 ? "▼" : "="}${delta || ""}</span>` : "")
+            + (pct.length ? " · " + pct.map(s => `+${s.v}% ${STAT_LABEL(s.k)}`).join(", ") : "");
+    }
+    if (it.ef) return it.ef.map(e => `<b>${e[2] ? "+" + Math.round(e[2] * 100) + "%" : ""}</b> ${words(e[0]).toLowerCase()}${e[1] ? " · " + dur(e[1]) : ""}`).join(", ");
+    if (it.d) return esc(it.d);
+    if (it.ui) return "used in " + it.ui.slice(0, 3).join(", ") + (it.ui.length > 3 || it.uin ? "…" : "");
+    return "";
+}
+function sortRows(rows) {
+    const { k, d } = state.sort;
+    const key = { default: it => [it.c, it.req ? it.req.level : it.lv, it.key], name: it => it.key, req: it => it.req ? it.req.level : (it.dr ? it.dr[1] : it.cr ? it.cr[1] : -1),
+                  stats: it => it.main, stock: it => stock(it), price: it => it.redeem ? it.p : -1, own: it => owns(it) }[k];
+    const cmp = (x, y) => Array.isArray(x) ? (x[0] < y[0] ? -1 : x[0] > y[0] ? 1 : x[1] - y[1] || x[2].localeCompare(y[2])) : (x < y ? -1 : x > y ? 1 : 0);
+    return rows.sort((a, b) => cmp(key(a), key(b)) * d || a.key.localeCompare(b.key));
+}
+function row(it) {
+    const s = stock(it), cr = credits(), o = owns(it), worn = who.char && Object.values(who.char.worn).includes(it.key);
+    const cant = cr != null && it.redeem && it.p > cr;
+    const badge = it.sb ? `<span class="chip bad">soulbound</span>` : "";
+    return `<tr data-open="${esc(it.key)}" class="${s ? "" : "zero"} ${cant ? "cant" : ""} ${canEquip(it) === false ? "noequip" : ""}">
+        <td class="name">${esc(it.n)}${worn ? `<span class="eq">E</span>` : ""}${badge}${state.cat === "All" || state.q ? ` <span class="muted">· ${it.c}</span>` : ""}</td>
+        <td>${sourceHtml(it)}</td>
+        <td class="stats hide-sm">${summary(it)}</td>
+        <td class="num stock">${s ? `<b class="${s < 5 ? "low" : ""}">${fmt(s)}</b>` : "0"}</td>
+        <td class="num price">${it.redeem ? fmt(it.p) : "–"}</td>
+        ${who.char ? `<td class="num own">${o ? fmt(o) : ""}</td>` : ""}
+        <td>${it.redeem && s ? `<button class="copy" data-copy="${esc(it.key)}">copy</button>` : ""}</td></tr>`;
+}
+function renderList() {
+    const inCat = it => state.q || state.cat === "All" || it.c === state.cat;
+    const rows = ITEMS.filter(it => inCat(it) && visible(it));
+    const inStock = sortRows(rows.filter(it => stock(it) > 0)), zero = sortRows(rows.filter(it => stock(it) === 0));
+    const cols = [["name", "item"], ["req", "needs"], ["stats", "stats / effect", "hide-sm"], ["stock", "stock", "num"], ["price", "price", "num"]];
+    if (who.char) cols.push(["own", "have", "num"]);
+    const head = cols.map(([k, l, cls]) => `<th class="${cls || ""}" data-sort="${k}">${l}${state.sort.k === k ? ` <span class="arrow">${state.sort.d > 0 ? "▲" : "▼"}</span>` : ""}</th>`).join("") + "<th></th>";
+    const ncol = cols.length + 1;
+    let body;
+    if (state.inStock) {
+        body = inStock.slice(0, 400).map(row).join("") || `<tr><td colspan="${ncol}" class="empty">Nothing in stock matches.</td></tr>`;
+        const zk = state.q ? "_q" : state.cat, open = state.showZero[zk];
+        if (zero.length) {
+            body += `<tr class="group" data-zero="${esc(zk)}"><td colspan="${ncol}">${open ? "▾" : "▸"} not in stock here (${zero.length})</td></tr>`;
+            if (open) body += zero.slice(0, 400).map(row).join("");
+        }
+    } else body = sortRows(rows).slice(0, 500).map(row).join("") || `<tr><td colspan="${ncol}" class="empty">No items match.</td></tr>`;
+    $("view").innerHTML = `<div class="wrap"><table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
+}
+function renderGrid() {
+    const items = ITEMS.filter(it => it.c === state.cat && it.slot && it.mv >= 1 && it.mv <= 28 && visible(it));
+    const cnt = new Map(); for (const it of items) cnt.set(it.slot, (cnt.get(it.slot) || 0) + 1);
+    const order = ["Helmet", "Chest", "Leggings", "Gloves", "Boots", "Shield", "Sword", "2H Sword", "Katana", "Dagger", "Axe", "2H Axe", "Spear", "Bow", "Staff"];
+    const slots = [...cnt.keys()].filter(s => cnt.get(s) >= 6).sort((a, b) => (order.indexOf(a) + 1 || 99) - (order.indexOf(b) + 1 || 99));
+    let tiers = [...new Set(items.map(it => it.mv))].sort((a, b) => a - b);
+    const cell = new Map(items.map(it => [it.mv + "|" + it.slot, it]));
+    const cr = credits();
+    const best = new Set();
+    if (who.char) for (const sl of slots) for (const mv of [...tiers].reverse()) {
+        const it = cell.get(mv + "|" + sl);
+        if (it && stock(it) > 0 && it.redeem && canEquip(it) && (cr == null || it.p <= cr)) {
+            const w = wornFor(it); if (!w || it.main > w.main) best.add(it.key); break;
+        }
+    }
+    const worn = new Set(who.char ? Object.values(who.char.worn) : []);
+    const rows = tiers.map(mv => {
+        const any = items.find(it => it.mv === mv);
+        const tierOk = slots.some(sl => { const it = cell.get(mv + "|" + sl); return it && canEquip(it) !== false; });
+        const tds = slots.map(sl => {
+            const it = cell.get(mv + "|" + sl);
+            if (!it) return `<td class="na"></td>`;
+            const s = stock(it), w = wornFor(it), d = w && w !== it ? it.main - w.main : null;
+            return `<td class="cell ${s >= 10 ? "lots" : s ? "has" : "none"} ${cr != null && it.p > cr ? "cant" : ""} ${canEquip(it) === false ? "locked" : ""} ${best.has(it.key) ? "best" : ""} ${worn.has(it.key) ? "worn" : ""}"
+                data-open="${esc(it.key)}" title="${esc(it.n)} · ${it.st.map(statStr).join(", ")}${d != null ? ` · ${d > 0 ? "+" : ""}${d} vs yours` : ""}">
+                <span class="s">${s ? fmt(s) : "·"}</span><span class="p">${it.redeem ? short(it.p) : "–"}</span></td>`;
+        }).join("");
+        return `<tr class="${tierOk ? "" : "tier-no"}"><th class="tier">${words(any.m)} <span class="rl">${any.req ? any.req.level : ""}</span></th>${tds}</tr>`;
+    }).join("");
+    const colSk = sl => { const it = items.find(x => x.slot === sl && x.req); return it ? it.req.skill : null; };
+    const head = slots.map(sl => { const k = colSk(sl); return `<th>${sl}${k ? `<span class="colsk sk-${k}">${SK_ABBR[k]}</span>` : ""}</th>`; }).join("");
+    $("view").innerHTML = `<div class="wrap"><table class="grid"><thead><tr><th class="tier">tier · level</th>${head}</tr></thead><tbody>${rows || `<tr><td class="empty">No tiers match.</td></tr>`}</tbody></table></div>
+        <div class="grid-legend">top: stock · bottom: credits<span class="l1"></span>in stock<span class="l2"></span>10+<span class="l3"></span>above your level<span class="l5">E</span> worn<span class="l4"></span>best upgrade</div>`;
+}
+function renderTowns() {
+    let coins = 1000 * (hash(town) % 90000);
+    $("towns").innerHTML = "stock in: " + TOWNS.map(t => `<a href="#" data-town="${t}" class="${t === town ? "cur" : ""}">${t}</a>`).join(" · ")
+        + `<span class="stat"><b>${fmt(coins)}</b> coins</span>`;
+    $("tb-town").textContent = town;
+}
+function renderTabs() {
+    $("tabs").innerHTML = (state.q ? [`<button aria-selected="true">search results</button>`] : CATS.map(c => {
+        const n = ITEMS.filter(it => (c === "All" || it.c === c) && visible(it) && (!state.inStock || stock(it) > 0)).length;
+        return `<button data-cat="${c}" aria-selected="${c === state.cat}">${c} <span class="n">${n}</span></button>`;
+    })).join("");
+    const gridOk = !state.q && GRID_CATS.has(state.cat);
+    $("v-grid").disabled = !gridOk;
+    if (!gridOk) state.view = "list";
+    $("v-list").setAttribute("aria-pressed", state.view === "list");
+    $("v-grid").setAttribute("aria-pressed", state.view === "grid");
+    $("equip-only").disabled = !who.char;
+    $("equip-l").className = who.char ? "" : "off";
+    $("equip-l").title = who.char ? "" : "choose a character first";
+}
+function render() { renderTabs(); state.view === "grid" ? renderGrid() : renderList(); }
+
+// ---- the item page ----
+let cur = null;
+function openItem(key) {
+    const it = byName.get(key); if (!it) return;
+    cur = it;
+    const s = stock(it), o = owns(it), c = who.char, worn = wornFor(it), cr = credits();
+    const chips = [`<span class="chip">${it.c}</span>`];
+    if (it.t) chips.push(`<span class="chip">${words(it.t).toLowerCase()}</span>`);
+    if (it.m) chips.push(`<span class="chip">${words(it.m)}</span>`);
+    if (it.sb) chips.push(`<span class="chip bad">soulbound</span>`);
+    else if (it.redeem) chips.push(`<span class="chip ok">redeemable</span>`);
+    let h = `<button class="close" id="close" aria-label="close">✕</button>
+        <h2>${esc(it.n)}</h2><div>${chips.join(" ")}</div>
+        <div class="perma">rf.borkedcube.moe/items/${slug(it.n)}</div>
+        ${it.d ? `<div class="desc">${esc(it.d)}</div>` : ""}`;
+
+    if (it.req) {
+        const have = c ? c.lv[it.req.skill] : null;
+        h += `<h3>to equip</h3><div>${reqHtml(it)} <span class="muted">${it.req.skill}${have != null ? ` · ${esc(c.name)} has ${have}${have < it.req.level ? `, ${it.req.level - have} short` : ""}` : ""}</span>
+            ${it.en ? `<br><span class="muted">${it.en} enchantment slot${it.en > 1 ? "s" : ""}</span>` : ""}</div>`;
+    }
+    if (it.st.length) {
+        const ws = worn && worn !== it ? new Map(worn.st.map(x => [x.k, x])) : null;
+        const keys = [...new Set([...it.st.map(x => x.k), ...(ws ? ws.keys() : [])])];
+        const rowsH = keys.map(k => {
+            const a = it.st.find(x => x.k === k), b = ws && ws.get(k);
+            const pct = (a || b).pct, va = a ? a.v : 0, vb = b ? b.v : 0, d = +(va - vb).toFixed(1);
+            return `<tr><td>${STAT_LABEL(k)}</td><td class="num">${a ? a.v + (pct ? "%" : "") : "–"}</td>${ws ? `<td class="num muted">${b ? b.v + (pct ? "%" : "") : "–"}</td>
+                <td class="num ${d > 0 ? "up" : d < 0 ? "down" : "muted"}">${d > 0 ? "+" : ""}${d}${pct ? "%" : ""}</td>` : ""}</tr>`;
+        }).join("");
+        h += `<h3><span>stats</span>${ws ? `<span>vs your ${esc(worn.n)}</span>` : ""}</h3>
+            <table class="st"><thead><tr><th></th><th class="num">this</th>${ws ? `<th class="num">yours</th><th class="num">Δ</th>` : ""}</tr></thead><tbody>${rowsH}</tbody></table>`;
+    }
+    if (it.ef) h += `<h3>effects</h3><ul class="plain">${it.ef.map(e => `<li><span>${e[2] ? "+" + Math.round(e[2] * 100) + "% " : ""}${words(e[0]).toLowerCase()}</span>
+        <span class="muted">${e[1] ? dur(e[1]) : "instant"}${e[3] ? ` · at least ${e[3]}` : ""}</span></li>`).join("")}</ul>`;
+
+    const how = [];
+    if (it.cr) {
+        const have = c && it.cr[0] ? c.lv[it.cr[0]] : null;
+        how.push(`<li><span>${it.cr[0] ? `${it.cr[0]} ${it.cr[1]}` : "crafted"}${have != null ? (have >= it.cr[1] ? ` <span class="up">✓</span>` : ` <span class="down">✗ ${have}</span>`) : ""}</span><span class="muted">!craft</span></li>`);
+    }
+    if (it.dr) how.push(`<li><span>${it.dr[0]} ${it.dr[1]}${c && c.lv[it.dr[0]] != null ? (c.lv[it.dr[0]] >= it.dr[1] ? ` <span class="up">✓</span>` : ` <span class="down">✗</span>`) : ""}</span>
+        <span class="muted">${+(it.dr[2] * 100).toFixed(2)}% chance${it.dr[3] ? ` · cooldown ${dur(it.dr[3])}` : ""}</span></li>`);
+    if (it.rd) how.push(`<li><span>raid/dungeon drop${it.rd[0] ? `, tier ${it.rd[0]}` : ""}</span><span class="muted">${+(it.rd[1] * 100).toFixed(2)}%${it.rd[4] ? ` · slayer ${it.rd[4]}` : ""}${it.rd[3] ? ` · seasonal` : ""}</span></li>`);
+    if (it.bp) how.push(`<li><span>vendor</span><span class="muted">${fmt(it.bp)} coins</span></li>`);
+    if (how.length) h += `<h3>how to get it</h3><ul class="plain">${how.join("")}</ul>`;
+    if (it.cr && it.cr[2].length) h += `<h3><span>recipe</span><span>stock here${c ? " · you have" : ""}</span></h3><ul class="plain">${it.cr[2].map(([n, a]) => {
+        const ing = byName.get(n.toLowerCase());
+        return `<li><a href="#" data-open="${esc(n.toLowerCase())}">${a}× ${esc(n)}</a><span class="muted">${ing ? fmt(stock(ing)) : "?"}${c && ing ? " · " + fmt(owns(ing)) : ""}</span></li>`;
+    }).join("")}</ul>`;
+    if (it.ui) h += `<h3>used in</h3><ul class="plain cols">${it.ui.map(n => `<li><a href="#" data-open="${esc(n.toLowerCase())}">${esc(n)}</a></li>`).join("")}${it.uin ? `<li class="muted">and ${it.uin - it.ui.length} more</li>` : ""}</ul>`;
+
+    const mx = Math.max(1, ...TOWNS.map(t => stockIn(it, t)));
+    h += `<h3><span>stock</span>${c ? `<span>${esc(c.name)} has ${fmt(o)}</span>` : ""}</h3><ul class="plain">${TOWNS.map(t => {
+        const n = stockIn(it, t);
+        return `<li><a href="#" data-town="${t}">${t === town ? "<b>" + t + "</b>" : t}</a><span><span class="bar" data-w="${Math.round(80 * n / mx)}"></span>${fmt(n)}</span></li>`;
+    }).join("")}</ul>`;
+    h += `<h3>value</h3><div class="kv">
+        <span class="k">credits</span><span>${it.redeem ? fmt(it.p) + " each" : it.sb ? "soulbound: can't be redeemed" : "no price: can't be redeemed"}</span>
+        ${it.sp ? `<span class="k">vendor sells for</span><span>${fmt(it.sp)} coins</span>` : ""}
+        <span class="k">market</span><span class="muted">~${fmt((it.sp || 10) * 1.6)} coins (last 7 days)</span></div>`;
+    if (it.redeem) h += `<div class="buy"><div class="row">buy <input type="number" id="cnt" min="1" max="${Math.max(1, s)}" value="1"> in ${town}
+        <span class="total" id="total"></span><button class="big-copy" id="bcopy" ${s ? "" : "disabled"}>copy command</button></div><code id="cmd"></code>
+        ${cr == null ? `<div class="muted">${who.char ? "Open from !stock all to check it against your credits." : ""}</div>` : ""}</div>`;
+    const d = $("drawer");
+    d.innerHTML = h;
+    for (const b of d.querySelectorAll(".bar")) b.style.width = b.dataset.w + "px";
+    updateBuy();
+    d.classList.add("open"); d.setAttribute("aria-hidden", "false"); d.scrollTop = 0;
+}
+function updateBuy() {
+    if (!cur || !cur.redeem || !$("cnt")) return;
+    const n = Math.max(1, +$("cnt").value || 1), tot = n * cur.p, cr = credits();
+    $("total").textContent = `= ${fmt(tot)} credits${cr != null ? ` of ${fmt(cr)}` : ""}`;
+    $("total").className = "total" + (cr != null && tot > cr ? " cant" : "");
+    $("cmd").textContent = `!credits buy ${cur.key} ${n}`;
+}
+function closeDrawer() { $("drawer").classList.remove("open"); $("drawer").setAttribute("aria-hidden", "true"); cur = null; }
+let toastT;
+function copy(text) {
+    try { navigator.clipboard.writeText(text).catch(() => {}); } catch (e) {}
+    $("toast").textContent = "copied: " + text; $("toast").classList.add("on");
+    clearTimeout(toastT); toastT = setTimeout(() => $("toast").classList.remove("on"), 1600);
+}
+
+// ---- events ----
+$("site").addEventListener("click", e => {
+    const t = e.target.closest("[data-town],[data-cat],[data-sort],[data-zero],[data-copy],[data-open],#close,#bcopy,#clear");
+    if (!t) return;
+    e.preventDefault();
+    if (t.id === "clear") { lookUp("", 0, false); return; }
+    if (t.dataset.town) { town = t.dataset.town; renderTowns(); render(); if (cur) openItem(cur.key); return; }
+    if (t.dataset.cat) { state.cat = t.dataset.cat; render(); return; }
+    if (t.dataset.sort) { const k = t.dataset.sort; state.sort = { k, d: state.sort.k === k ? -state.sort.d : (k === "name" ? 1 : -1) }; render(); return; }
+    if (t.dataset.zero) { state.showZero[t.dataset.zero] = !state.showZero[t.dataset.zero]; render(); return; }
+    if (t.dataset.copy) { copy(`!credits buy ${t.dataset.copy} 1`); return; }
+    if (t.id === "close") { closeDrawer(); return; }
+    if (t.id === "bcopy") { copy($("cmd").textContent); return; }
+    if (t.dataset.open) openItem(t.dataset.open);
+});
+let loginT;
+$("site").addEventListener("input", e => {
+    if (e.target.id === "cnt") updateBuy();
+    if (e.target.id === "login") { clearTimeout(loginT); const v = e.target.value.trim(); loginT = setTimeout(() => { lookUp(v, 1, false); const i = $("login"); i.focus(); i.setSelectionRange(v.length, v.length); }, 600); }
+});
+$("site").addEventListener("change", e => {
+    if (e.target.id === "char") { who.char = who.user.chars.find(c => c.i === +e.target.value); renderViewer(); render(); if (cur) openItem(cur.key); }
+});
+$("q").addEventListener("input", e => { state.q = e.target.value.trim(); render(); });
+$("instock").addEventListener("change", e => { state.inStock = e.target.checked; render(); });
+$("redeem").addEventListener("change", e => { state.redeemOnly = e.target.checked; render(); });
+$("equip-only").addEventListener("change", e => { state.equipOnly = e.target.checked; render(); });
+$("v-list").addEventListener("click", () => { state.view = "list"; render(); });
+$("v-grid").addEventListener("click", () => { state.view = "grid"; render(); });
+document.addEventListener("keydown", e => { if (e.key === "Escape") closeDrawer(); });
+let ago = 4; setInterval(() => { ago = (ago + 1) % 30; $("ago").textContent = ago + "s"; }, 1000);
+
+// As if opened from "!stock all" in borkedcube's chat: /items?town=borkedcube&u=borkedcube&c=1&k=…
+$("instock").checked = state.inStock;
+renderTowns(); render();
+lookUp("borkedcube", 1, true);
+</script>
+</body>
+</html>

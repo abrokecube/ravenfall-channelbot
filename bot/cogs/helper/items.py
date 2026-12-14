@@ -34,6 +34,7 @@ from utils.helper_utils import (
     strjoin_len,
 )
 from utils.routines import routine
+from ...itemref import publish_site_items
 from .itemsearch import search_item
 
 MIN_SEARCH_THRESHOLD = 10
@@ -556,6 +557,7 @@ class HelperItemsCog(Cog):
         await ctx.message.send("Fetching items...", me=True)
         await self.g_ctx.ravennest.refresh_items()
         clear_item_split_query()
+        await publish_site_items()
         await ctx.message.send(
             f"Successfully refetched {len(ravenpy.get_all_items())} items", me=True
         )

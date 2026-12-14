@@ -17,18 +17,17 @@ import json
 import logging
 import os
 import re
-import tempfile
-import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from utils.atomicfile import replace_text
+
 logger = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 1
 HELP_FILE_NAME = "help.json"
-_REPLACE_ATTEMPTS = 5
 _ANCHOR_RE = re.compile(r"[^a-z0-9_-]+")
 
 
@@ -183,25 +182,5 @@ def save_help(path: str | os.PathLike[str], page: HelpPage) -> bool:
     current = load_help(target)
     if current is not None and current.content_json() == page.content_json():
         return False
-    target.parent.mkdir(parents=True, exist_ok=True)
-    data = json.dumps(page.to_json(), ensure_ascii=False, separators=(",", ":"))
-    fd, tmp = tempfile.mkstemp(prefix=".help.", suffix=".tmp", dir=target.parent)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            __ = f.write(data)
-        # Windows refuses to replace a file the site has open, so give it a few tries.
-        for attempt in range(_REPLACE_ATTEMPTS):
-            try:
-                os.replace(tmp, target)
-                break
-            except PermissionError:
-                if attempt == _REPLACE_ATTEMPTS - 1:
-                    raise
-                time.sleep(0.05 * (attempt + 1))
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
+    replace_text(target, json.dumps(page.to_json(), ensure_ascii=False, separators=(",", ":")), prefix=".help.")
     return True

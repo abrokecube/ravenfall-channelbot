@@ -1,0 +1,209 @@
+"""Tests for the item reference: the bot's `items.json` (`bot/itemref.py`) and the site's `/items` pages."""
+
+from __future__ import annotations
+
+import gzip
+import json
+import re
+import tempfile
+import unittest
+from pathlib import Path
+
+from aiohttp.test_utils import TestClient, TestServer
+
+from async_case import AsyncTestCase
+
+from bot.itemref import (
+    GROUPS,
+    build_item_reference,
+    item_slug,
+    load_item_prices,
+    load_item_reference,
+    save_item_reference,
+)
+from ravenpy import ravenpy
+from web.app import Site, SiteConfig
+from web.items import ItemReference, items_page
+from web.push import PushStore
+
+_REFERENCE: dict | None = None
+
+
+def reference() -> dict:
+    """The reference built from ravenpy's bundled items and the repo's prices (built once)."""
+    global _REFERENCE
+    if _REFERENCE is None:
+        _REFERENCE = build_item_reference(ravenpy.get_all_items(), load_item_prices("data/item_values.json"))
+    return _REFERENCE
+
+
+def entry(name: str) -> dict:
+    data = reference()
+    for o in data["I"]:
+        if o["n"] == name:
+            return o
+    raise KeyError(name)
+
+
+class Build(unittest.TestCase):
+    def test_every_item_once_with_unique_slugs(self):
+        data = reference()
+        self.assertEqual(len(data["I"]), len(ravenpy.get_all_items()))
+        slugs = [o["u"] for o in data["I"]]
+        self.assertEqual(len(slugs), len(set(slugs)))
+        self.assertEqual(data["C"], list(GROUPS))
+        self.assertTrue(all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?", s) for s in slugs))
+
+    def test_weapon_entry(self):
+        o = entry("Abraxas 2H Axe")
+        data = reference()
+        self.assertEqual(data["C"][o["c"]], "Weapons")
+        self.assertEqual(data["T"][o["t"]], "TwoHandedAxe")
+        self.assertEqual(data["M"][o["m"]], "Abraxas")
+        self.assertEqual(o["u"], "abraxas-2h-axe")
+        self.assertEqual(o["rq"], ["Attack", 120])
+        self.assertEqual(o["gs"], "MELEE_POWER:112;MELEE_ACCURACY:89;POISON_DAMAGE:25%")
+        self.assertEqual(o["cr"], ["Crafting", 163, [["Abraxas Bar", 5]]])
+        self.assertGreater(o["p"], 0)
+        self.assertNotIn("sb", o)
+
+    def test_materials_food_and_soulbound(self):
+        data = reference()
+        ore = entry("Abraxas Ore")
+        self.assertEqual(data["C"][ore["c"]], "Raw Materials")
+        self.assertEqual(ore["dr"][:2], ["Mining", 350])
+        self.assertIn("Abraxas Bar", ore["ui"])
+        bar = entry("Abraxas Bar")
+        self.assertEqual(data["C"][bar["c"]], "Materials")
+        self.assertGreater(len(bar["ui"]), 10)  # the whole list, not cut short
+        self.assertEqual(bar["ui"], sorted(bar["ui"]))
+        fish = entry("Anglerfish")
+        self.assertEqual(data["C"][fish["c"]], "Food")
+        # An instant effect has 0 seconds, never a negative duration.
+        self.assertEqual(fish["ef"][0][:2], ["Heal", 0])
+        staff = entry("Batwing Staff")
+        self.assertEqual(staff["sb"], 1)
+        self.assertEqual(staff["p"], 0)
+
+    def test_other_group_counts(self):
+        data = reference()
+        other = sum(1 for o in data["I"] if data["C"][o["c"]] == "Other")
+        self.assertTrue(50 < other < 300, other)
+
+    def test_slug(self):
+        self.assertEqual(item_slug("Abraxas 2H Axe"), "abraxas-2h-axe")
+        self.assertEqual(item_slug("Rune's  Edge!"), "rune-s-edge")
+        self.assertEqual(item_slug("!!"), "item")
+
+
+class FileRoundTrip(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = Path(self.tmp.name) / "docs" / "items.json"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_save_skips_unchanged_and_keeps_no_temp_files(self):
+        content = {"v": 1, "C": list(GROUPS), "T": [], "M": [], "I": [{"n": "A", "u": "a", "c": 0, "lv": 1, "p": 3}]}
+        self.assertTrue(save_item_reference(self.path, content))
+        saved = load_item_reference(self.path)
+        self.assertIn("updated_at", saved)
+        self.assertFalse(save_item_reference(self.path, json.loads(json.dumps(content))))
+        content["I"][0]["p"] = 4
+        self.assertTrue(save_item_reference(self.path, content))
+        self.assertEqual(load_item_reference(self.path)["I"][0]["p"], 4)
+        self.assertEqual([p.name for p in self.path.parent.iterdir()], ["items.json"])
+
+    def test_bad_files(self):
+        self.assertIsNone(load_item_reference(self.path))
+        self.path.parent.mkdir(parents=True)
+        self.path.write_text("nope", encoding="utf-8")
+        with self.assertLogs("bot.itemref", "WARNING"):
+            self.assertIsNone(load_item_reference(self.path))
+        self.path.write_text(json.dumps({"v": 99, "I": []}), encoding="utf-8")
+        self.assertIsNone(load_item_reference(self.path))
+
+    def test_prices(self):
+        p = Path(self.tmp.name) / "values.json"
+        p.write_text(json.dumps({"Abraxas Bar": 199, "Junk": "x"}), encoding="utf-8")
+        self.assertEqual(load_item_prices(p), {"abraxas bar": 199})
+        with self.assertLogs("bot.itemref", "WARNING"):
+            self.assertEqual(load_item_prices(Path(self.tmp.name) / "missing.json"), {})
+
+
+class Page(unittest.TestCase):
+    def test_page_has_no_inline_styles_and_escapes(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = Path(tmp.name) / "items.json"
+        content = {"v": 1, "C": list(GROUPS), "T": [], "M": [],
+                   "I": [{"n": "Bad <b>", "u": "bad-b", "c": 10, "lv": 1, "p": 0, "d": "</script><x>"}]}
+        save_item_reference(path, content)
+        loaded = ItemReference(path).load()
+        page = items_page(loaded, towns=["borkedcube"], slug="bad-b")
+        self.assertNotRegex(page, r"\sstyle=")
+        self.assertNotIn("<b>", page.split("<main", 1)[1].split("</main>", 1)[0])
+        self.assertIn("Bad &lt;b&gt; · Item reference", page)
+        self.assertNotIn("</script><x>", page)
+        cfg = json.loads(re.search(r'id="it-data">(.*?)</script>', page, re.S).group(1))
+        self.assertEqual(cfg["item"], "bad-b")
+        self.assertEqual(cfg["towns"], ["borkedcube"])
+        self.assertTrue(cfg["data"].startswith("/items/data.json?v="))
+
+
+class Routes(AsyncTestCase):
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = Path(self.tmp.name) / "items.json"
+        self.site = Site(SiteConfig(self.tmp.name, 30, items_path=str(self.path)), PushStore())
+        self.client = TestClient(TestServer(self.site.app()))
+        await self.client.start_server()
+
+    async def asyncTearDown(self):
+        await self.client.close()
+        self.tmp.cleanup()
+
+    async def test_missing_file(self):
+        resp = await self.client.get("/items")
+        self.assertEqual(resp.status, 503)
+        resp = await self.client.get("/items/data.json")
+        self.assertEqual(resp.status, 503)
+
+    async def test_pages_and_data(self):
+        save_item_reference(self.path, reference())
+        resp = await self.client.get("/items")
+        self.assertEqual(resp.status, 200)
+        page = await resp.text()
+        self.assertIn("/static/items.js", page)
+        self.assertNotIn("mockup", page.lower())
+        data_url = json.loads(re.search(r'id="it-data">(.*?)</script>', page, re.S).group(1))["data"]
+        etag = resp.headers["ETag"]
+        resp = await self.client.get("/items", headers={"If-None-Match": etag})
+        self.assertEqual(resp.status, 304)
+
+        resp = await self.client.get("/items/abraxas-2h-axe")
+        self.assertEqual(resp.status, 200)
+        self.assertIn("<h2>Abraxas 2H Axe</h2>", await resp.text())
+        for bad in ("/items/no-such-item", "/items/Abraxas", "/items/a..b"):
+            resp = await self.client.get(bad)
+            self.assertEqual(resp.status, 404, bad)
+
+        resp = await self.client.get(data_url, headers={"Accept-Encoding": "gzip"}, auto_decompress=False)
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(resp.headers["Content-Encoding"], "gzip")
+        self.assertIn("immutable", resp.headers["Cache-Control"])
+        raw = await resp.read()
+        self.assertEqual(json.loads(gzip.decompress(raw))["I"][0]["n"], reference()["I"][0]["n"])
+        resp = await self.client.get("/items/data.json?v=old", headers={"Accept-Encoding": "identity"})
+        self.assertEqual(resp.headers["Cache-Control"], "no-cache")
+        self.assertNotIn("Content-Encoding", resp.headers)
+        self.assertEqual(len((await resp.json())["I"]), len(reference()["I"]))
+
+    async def test_home_links_items(self):
+        resp = await self.client.get("/")
+        self.assertIn('href="/items"', await resp.text())
+
+
+if __name__ == "__main__":
+    unittest.main()

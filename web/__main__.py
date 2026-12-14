@@ -45,6 +45,7 @@ async def serve() -> None:
             settings.ai_help_transcripts_dir, settings.ai_help_transcript_retention_days,
             docs_dir=settings.site_docs_path,
             public_url=settings.site_public_url, help_path=settings.site_help_path,
+            items_path=settings.site_items_path,
         ),
         store,
         set_demand=listener.set_demand,
