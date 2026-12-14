@@ -20,7 +20,11 @@ So `TownQuery`:
 - backs off when the town stops answering: after a request goes unanswered, only
   essential requests go out until the backoff ends (2 s, doubling up to 30 s);
 - sends only essential requests while `paused()` (the town is restarting or shut
-  down).
+  down);
+- keeps how long each of the town's recent freezes lasted (`recent_freezes`): from
+  the first unanswered request to the answer that ends the run, leaving out those
+  that began or ended while paused. Freezes shorter than `REQUEST_TIMEOUT` aren't
+  seen. `bot/freezewatch.py` restarts a game whose freezes have grown too long.
 
 A query that isn't sent fails like an unanswered one, with None.
 
@@ -76,6 +80,9 @@ BACKOFF_MAX = 30.0
 # How long a call from another event loop waits for the owning loop at most, if
 # it gave no timeout. Only a stopped owning loop takes that long.
 FOREIGN_LOOP_WAIT = 120.0
+
+# How many of the town's last freezes `recent_freezes` keeps.
+FREEZES_KEPT = 20
 
 # Reading `meters` (v0.9.8.3a) grows a row cache on each query and freezes the game.
 FORBIDDEN_TABLES = frozenset({"meters"})
@@ -144,6 +151,10 @@ class TownQuery:
         self.failures = 0
         self.retry_at = 0.0
         self.failing_since: float | None = None
+        # Whether the town was paused when it stopped answering
+        self._failing_paused = False
+        # (time it ended, seconds) of the town's last freezes, oldest first
+        self.freezes: deque[tuple[float, float]] = deque(maxlen=FREEZES_KEPT)
         # time.monotonic() at which the last request the game answered was sent
         self.last_answer: float | None = None
         self.requests_sent = 0
@@ -156,8 +167,14 @@ class TownQuery:
             self._reset()
 
     def invalidate(self) -> None:
-        """Forgets every answer, for example once the game has restarted."""
+        """Forgets every answer and freeze, for example once the game has restarted."""
         self._cache.clear()
+        self.freezes.clear()
+
+    def recent_freezes(self, seconds: float) -> list[float]:
+        """How long each freeze that ended in the last `seconds` lasted, oldest first."""
+        since = self._clock() - seconds
+        return [length for ended, length in self.freezes if ended >= since]
 
     def cached(self, query: str) -> Answer | None:
         """The last answer to `query`, however old, without sending anything. None if there is none."""
@@ -167,6 +184,9 @@ class TownQuery:
         """Whether requests that aren't essential are held back now."""
         if self._clock() < self.retry_at:
             return True
+        return self._is_paused()
+
+    def _is_paused(self) -> bool:
         if self._paused is None:
             return False
         try:
@@ -294,18 +314,24 @@ class TownQuery:
         now = self._clock()
         if not unanswered:
             if self.failures:
+                length = now - self.failing_since
                 logger.info(
                     f"{self.name}: the game answers queries again, after {self.failures} unanswered "
-                    f"in {now - self.failing_since:.0f} s"
+                    f"in {length:.0f} s"
                 )
+                # A restart or a shutdown isn't a freeze
+                if not (self._failing_paused or self._is_paused()):
+                    self.freezes.append((now, length))
             self.failures = 0
             self.retry_at = 0.0
             self.failing_since = None
+            self._failing_paused = False
             self.last_answer = sent_at
             return
         self.failures += 1
         if self.failing_since is None:
             self.failing_since = sent_at
+            self._failing_paused = self._is_paused()
         delay = min(BACKOFF_MAX, BACKOFF_BASE * 2 ** (self.failures - 1))
         self.retry_at = now + delay
         if self.failures == 1 or delay < BACKOFF_MAX or self.failures % 10 == 0:

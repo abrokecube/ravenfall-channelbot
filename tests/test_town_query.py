@@ -329,6 +329,48 @@ class Paused(TownQueryCase):
             self.assertIsNotNone(await q.get("select * from dungeon"))
 
 
+class Freezes(TownQueryCase):
+    async def freeze(self, q, seconds, paused_from=False, paused_to=False):
+        """The town stops answering for `seconds`, paused at its start or end as asked."""
+        self.client.replies["select * from session"] = UNANSWERED
+        self.paused = paused_from
+        self.clock.now += 1  # after the last answer, which `fresh` would take otherwise
+        with self.assertLogs("bot.clients", "WARNING"):
+            await q.get("select * from session", essential=True, fresh=True)
+        del self.client.replies["select * from session"]
+        self.clock.now += seconds
+        self.paused = paused_to
+        with self.assertLogs("bot.clients.townquery", "INFO"):
+            self.assertIsNotNone(await q.get("select * from session", essential=True, fresh=True))
+        self.paused = False
+
+    async def test_a_freeze_lasts_from_the_first_unanswered_request_to_the_answer(self):
+        q = self.make()
+        await self.freeze(q, 20)
+        self.clock.now += 60
+        await self.freeze(q, 31)
+        self.assertEqual(q.recent_freezes(900), [20, 31])
+        self.assertEqual(q.recent_freezes(30), [31])
+
+    async def test_restarts_and_shutdowns_are_not_freezes(self):
+        q = self.make()
+        await self.freeze(q, 20, paused_from=True)
+        await self.freeze(q, 20, paused_to=True)
+        self.assertEqual(q.recent_freezes(900), [])
+
+    async def test_a_restarted_game_starts_with_no_freezes(self):
+        q = self.make()
+        await self.freeze(q, 20)
+        q.invalidate()
+        self.assertEqual(q.recent_freezes(900), [])
+
+    async def test_only_the_last_ones_are_kept(self):
+        q = self.make()
+        for i in range(townquery.FREEZES_KEPT + 3):
+            await self.freeze(q, i)
+        self.assertEqual(len(q.recent_freezes(10_000)), townquery.FREEZES_KEPT)
+
+
 class OtherLoops(TownQueryCase):
     async def test_a_call_from_another_loop_runs_on_the_owning_loop(self):
         q = self.make()

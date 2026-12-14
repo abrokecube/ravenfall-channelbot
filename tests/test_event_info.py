@@ -776,6 +776,20 @@ class Channel(AsyncTestCase):
         self.assertTrue(town.send_chat_message.await_args.args[0].endswith("– 1 player has joined"))
 
 
+class TowerRushStarts(unittest.TestCase):
+    """Which `!tower` commands start or vote for a boss rush, from anywhere."""
+
+    def test_starts_and_votes(self):
+        for arguments in ("rush", "rush 2", "rush all", "bossrush 3-1 4-10", "vote rush", "  RUSH  1 "):
+            with self.subTest(arguments=arguments):
+                self.assertTrue(eventinfo.tower_rush_starts(arguments))
+
+    def test_other_commands(self):
+        for arguments in ("rush stop", "rush end", "rush skip", "rush info", "bossrush status", "", "part 7", "rushing"):
+            with self.subTest(arguments=arguments):
+                self.assertFalse(eventinfo.tower_rush_starts(arguments))
+
+
 class TowerRushFromFloorOne(unittest.TestCase):
     """Which `!tower rush` forms start a boss rush on floor 1 (TowerRush.TryParseRange)."""
 

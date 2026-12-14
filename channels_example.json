@@ -25,7 +25,8 @@
         "resend_dropped_ravenbot_messages": true,
         "clan_name": "hexahedrons",
         "autojoin_refunds": true,
-        "autojoin_refund_daily_limit": 500000
+        "autojoin_refund_daily_limit": 500000,
+        "freeze_restart_seconds": 25
     },
     {
         "channel_id": "1253884011",
@@ -53,7 +54,8 @@
         "resend_dropped_ravenbot_messages": true,
         "clan_name": "hexahedrons",
         "autojoin_refunds": false,
-        "autojoin_refund_daily_limit": 0
+        "autojoin_refund_daily_limit": 0,
+        "freeze_restart_seconds": 25
     },
     {
         "channel_id": "1254977587",
@@ -81,7 +83,8 @@
         "resend_dropped_ravenbot_messages": true,
         "clan_name": "hexahedrons",
         "autojoin_refunds": false,
-        "autojoin_refund_daily_limit": 0
+        "autojoin_refund_daily_limit": 0,
+        "freeze_restart_seconds": 25
     },
     {
         "channel_id": "1255781080",
@@ -109,6 +112,7 @@
         "resend_dropped_ravenbot_messages": true,
         "clan_name": "hexahedrons",
         "autojoin_refunds": false,
-        "autojoin_refund_daily_limit": 0
+        "autojoin_refund_daily_limit": 0,
+        "freeze_restart_seconds": 25
     }
 ]

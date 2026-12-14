@@ -30,6 +30,7 @@ from .autojoinrefund import AutoJoinTracker
 from .ravenbotfallback import RavenBotChatFallback
 from .ravenfall import Character as GameCharacter
 from . import eventinfo
+from . import freezewatch
 from .eventinfo import EventInfo, EVENT_INFO_KEYS
 from .questexp import QUEST_EXP_KEYS, EXP_PERCENT_ARG, find_reward_exp, exp_percent, no_exp_key, without_exp_percent
 from .message_templates import RavenBotTemplates
@@ -262,6 +263,9 @@ class RFChannel:
         self.clan_name: str = config.clan_name
         self.autojoin_refunds: bool = config.autojoin_refunds
         self.autojoin_refund_daily_limit: int = config.autojoin_refund_daily_limit
+        self.freeze_restart_seconds: int = config.freeze_restart_seconds
+        # The !tower rush stops sent for the pending restart over long freezes
+        self.rush_stops: freezewatch.RushStops = freezewatch.RushStops()
 
         # Correlation ids of observes and !big/!small aimed at a name, whose not_playing reply is wrong
         self.named_observes: deque[str] = deque(maxlen=50)
@@ -629,9 +633,11 @@ class RFChannel:
         return message
 
     def refuses_tower_rush(self, message: RavenBotMessage) -> bool:
-        """Whether to keep a `!tower rush` that starts on floor 1 from the game.
+        """Whether to keep a `!tower rush` from the game: one that starts on floor 1,
+        and while a restart over long freezes is pending, any that starts a rush (a
+        restart waits for tower bosses, and a rush's don't stop; bot/freezewatch.py).
 
-        Rushes from floor 2 on are allowed. Chat hears why, as the game says nothing.
+        Rushes from floor 2 on are allowed otherwise. Chat hears why, as the game says nothing.
         """
         try:
             arguments = json.loads(message.get('Content') or '""')
@@ -639,17 +645,21 @@ class RFChannel:
             return False
         if not isinstance(arguments, str):
             return False
-        if not eventinfo.tower_rush_starts_on_floor_one(arguments, getattr(self, 'tower', None)):
+        prefix = self.ravenbot_prefixes[0]
+        if self.freeze_restart_pending() and eventinfo.tower_rush_starts(arguments):
+            why = "a restart over long freezes is pending"
+            reply = "Boss rushes are off until Ravenfall restarts: its loading freezes have gotten long."
+        elif eventinfo.tower_rush_starts_on_floor_one(arguments, getattr(self, 'tower', None)):
+            why = "a boss rush from floor 1"
+            reply = (
+                f"Boss rushes from floor 1 are turned off here. Start from floor 2 or later, "
+                f"like {prefix}tower rush 2 or {prefix}tower rush 2-1 3-10."
+            )
+        else:
             return False
         username = message['Sender'].get('Username', '')
-        logger.info(f"{self.channel_name}: refused {username}'s !tower {arguments} (a boss rush from floor 1)")
-        prefix = self.ravenbot_prefixes[0]
-        asyncio.create_task(self.send_chat_message(
-            f"Boss rushes from floor 1 are turned off here. Start from floor 2 or later, "
-            f"like {prefix}tower rush 2 or {prefix}tower rush 2-1 3-10.",
-            reply_id=message['CorrelationId'],
-            ignore_error=True,
-        ))
+        logger.info(f"{self.channel_name}: refused {username}'s !tower {arguments} ({why})")
+        asyncio.create_task(self.send_chat_message(reply, reply_id=message['CorrelationId'], ignore_error=True))
         return True
 
     async def show_for_anyone(self, message: ChatMessage, target: str):
@@ -726,8 +736,14 @@ class RFChannel:
             self.scroll_uses.append(time.time())
         elif key in eventinfo.TOWER_RUSH_KEYS:
             self.tower_rush_seen_at = time.monotonic()
+            if key == "tower_rush_started" and self.freeze_restart_pending():
+                # A rush vote passed on its own while the restart waits
+                self.rush_stops.new_rush()
+                asyncio.create_task(self.stop_tower_rush())
         elif key in eventinfo.TOWER_RUSH_END_KEYS:
             self.tower_rush_seen_at = None
+        elif key in freezewatch.RUSH_STOP_VOTE_KEYS:
+            self.note_rush_stop_vote(message)
         if key == "not_playing" and message['CorrelationId'] in self.named_observes:
             return {'block': True}
         if key == "busy_in_tower" and message['CorrelationId'] in self.island_info_requests:
@@ -2185,6 +2201,7 @@ class RFChannel:
                 logger.warning(f"{self.channel_name} seems to be offline (session query failed, silent for {silent_for:.0f} s)")
             return
 
+        await self.check_freezes(uptime)
         if not self.auto_restart:
             return
         if not self.restart_period or self.restart_period <= 0:
@@ -2194,6 +2211,95 @@ class RFChannel:
         period = max(20*60,self.restart_period)
         seconds_to_restart = max(60, period - uptime)
         self.queue_restart(seconds_to_restart, label="Scheduled restart", reason=RestartReason.AUTO, overwrite_same_reason=True)
+
+    # --- [ LONG FREEZES ] ---------------------------------------
+
+    def freeze_restart_pending(self) -> bool:
+        """Whether a restart over long loading freezes is counting down or waiting for an event."""
+        task = getattr(self, 'restart_task', None)
+        return task is not None and task.reason == RestartReason.LONG_FREEZES and not task.finished()
+
+    async def check_freezes(self, uptime: float) -> None:
+        """Restarts a game whose loading freezes have grown too long, and ends its
+        boss rush while the restart waits (bot/freezewatch.py). `uptime`: seconds
+        since the game started."""
+        if self.freeze_restart_pending():
+            await self.stop_tower_rush()
+            return
+        threshold = getattr(self, 'freeze_restart_seconds', freezewatch.DEFAULT_THRESHOLD_S)
+        town_query = self.__dict__.get('_game_query')
+        if threshold <= 0 or uptime < freezewatch.MIN_UPTIME_S or town_query is None:
+            return
+        freezes = town_query.recent_freezes(freezewatch.FREEZE_WINDOW_S)
+        typical = freezewatch.long_freezes(freezes, threshold)
+        if typical is None:
+            return
+        task = self.restart_task
+        if task is not None and not task.finished() and not (
+            task.reason == RestartReason.AUTO and task.get_time_left() > WARNING_MSG_TIMES[0][0]
+        ):
+            # It restarts soon anyway, or for a reason of its own (a user, an update)
+            return
+        task = self.queue_restart(
+            WARNING_MSG_TIMES[0][0],  # the whole countdown, with every warning
+            label=f"Loading freezes have gotten long ({typical:.0f} s)",
+            reason=RestartReason.LONG_FREEZES,
+        )
+        if task is None:
+            return
+        last = ", ".join(f"{length:.0f}" for length in freezes[-freezewatch.FREEZE_COUNT:])
+        logger.warning(
+            f"{self.channel_name}: restarting after {format_seconds(uptime, TimeSize.SMALL, 2, False)} up, "
+            f"its typical loading freeze is {typical:.0f} s (the last: {last} s)"
+        )
+        self.rush_stops = freezewatch.RushStops(freeze_s=typical)
+        await self.stop_tower_rush()
+
+    async def stop_tower_rush(self) -> None:
+        """Ends the boss rush for the pending restart over long freezes.
+
+        The bot's account says `!tower rush stop` in chat, where everyone sees it.
+        As a moderator's, the game ends the rush at once (the fight under way is
+        fought out); anyone else's only votes. While the rush runs, it is said
+        again a minute later, `RUSH_STOP_TRIES` times at most.
+        """
+        if not self.tower_rush_running():
+            return
+        stops = self.rush_stops
+        now = time.monotonic()
+        if not stops.due(now):
+            if stops.used_up(now):
+                logger.error(
+                    f"{self.channel_name}: the boss rush still runs after {stops.tries} !tower rush stop, "
+                    f"and the restart over long freezes waits for it"
+                )
+            return
+        explain = not stops.explained
+        stops.sent(now)  # before awaiting, so the routine and a rush start don't both send one
+        logger.info(f"{self.channel_name}: stopping the boss rush for the restart (try {stops.tries})")
+        if explain:
+            await self.send_chat_message(
+                f"Ravenfall's loading freezes have gotten long ({stops.freeze_s:.0f} s), so it restarts soon. "
+                f"Ending the boss rush.",
+                ignore_error=True,
+            )
+        await self.send_chat_message(f"{self.ravenbot_prefixes[0]}tower rush stop", ignore_error=True)
+
+    def note_rush_stop_vote(self, message: RavenfallMessage) -> None:
+        """A reply that the game took the bot's `!tower rush stop` for a vote: the
+        bot isn't a moderator there, so it doesn't send it again."""
+        if not self.freeze_restart_pending():
+            return
+        recipient = message.get('Recipent') or {}
+        bot_id = get_settings().bot_user_id
+        if not bot_id or str(recipient.get('PlatformId') or '') != str(bot_id):
+            return
+        if not self.rush_stops.refused:
+            self.rush_stops.refused = True
+            logger.error(
+                f"{self.channel_name}: the game took the bot's !tower rush stop for a vote (is the bot a "
+                f"moderator there?), and the restart over long freezes waits for the boss rush"
+            )
 
     async def _ravenfall_pre_restart(self):
         if not await self.fetch_all_training():

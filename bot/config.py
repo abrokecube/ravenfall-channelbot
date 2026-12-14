@@ -13,6 +13,8 @@ from dataclasses import dataclass
 from functools import cache
 from typing import Any, Mapping
 
+from .freezewatch import DEFAULT_THRESHOLD_S
+
 
 class ConfigError(Exception):
     """A setting is needed but isn't set."""
@@ -445,6 +447,9 @@ class ChannelConfig:
     autojoin_refunds: bool = False
     # Most auto join refund coins this town pays out in any 24 hours; 0 for no limit
     autojoin_refund_daily_limit: int = 0
+    # Restart the game once its typical loading freeze reaches this many seconds
+    # (bot/freezewatch.py); 0 turns it off
+    freeze_restart_seconds: int = DEFAULT_THRESHOLD_S
 
     @classmethod
     def from_dict(cls, raw: Mapping[str, Any]) -> ChannelConfig:
@@ -479,6 +484,7 @@ class ChannelConfig:
             autojoin_refunds=bool(raw.get("autojoin_refunds", defaults.autojoin_refunds)),
             autojoin_refund_daily_limit=int(raw.get(
                 "autojoin_refund_daily_limit", defaults.autojoin_refund_daily_limit)),
+            freeze_restart_seconds=int(raw.get("freeze_restart_seconds", defaults.freeze_restart_seconds)),
         )
 
 

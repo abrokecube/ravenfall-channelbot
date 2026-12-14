@@ -229,6 +229,13 @@ class Channels(unittest.TestCase):
         self.assertEqual(config.clan_name, "hexahedrons")
         self.assertIs(config.autojoin_refunds, False)
         self.assertEqual(config.autojoin_refund_daily_limit, 0)
+        self.assertEqual(config.freeze_restart_seconds, 25)
+
+    def test_freeze_restarts_can_be_turned_off(self):
+        config = ChannelConfig.from_dict({
+            "channel_id": "1", "channel_name": "town", "rf_query_url": "http://a", "freeze_restart_seconds": 0,
+        })
+        self.assertEqual(config.freeze_restart_seconds, 0)
 
     def test_clan_name(self):
         config = ChannelConfig.from_dict({

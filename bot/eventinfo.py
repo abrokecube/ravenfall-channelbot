@@ -96,6 +96,26 @@ def _rush_place_floor(word: str) -> int | None:
     return int(floor) if floor.isdigit() else None
 
 
+def _tower_rush_range(arguments: str) -> str | None:
+    """What follows `rush` in a `tower_command` that starts or votes for a boss rush
+    ("" for a bare `!tower rush`), or None if the command doesn't start one."""
+    text = (arguments or "").strip().lower()
+    if text.startswith("vote "):
+        text = text[5:].strip()
+    action, _, rest = text.partition(" ")
+    if action not in TOWER_RUSH_WORDS:
+        return None
+    rest = rest.strip()
+    return None if rest in TOWER_RUSH_NOT_STARTS else rest
+
+
+def tower_rush_starts(arguments: str) -> bool:
+    """Whether a `tower_command` (what followed `!tower`, as RavenBot sends it) would
+    start, or vote for, a v0.9.8.4a boss rush. `stop`, `skip`, `info` and their
+    other words don't. With a rush on, a bare `!tower rush` joins it instead."""
+    return _tower_rush_range(arguments) is not None
+
+
 def tower_rush_starts_on_floor_one(arguments: str, tower: Mapping[str, Any] | None) -> bool:
     """Whether a `tower_command` would start a v0.9.8.4a boss rush on floor 1.
 
@@ -112,14 +132,8 @@ def tower_rush_starts_on_floor_one(arguments: str, tower: Mapping[str, Any] | No
     Returns:
         True when the command would start (or vote for) a rush from floor 1.
     """
-    text = (arguments or "").strip().lower()
-    if text.startswith("vote "):
-        text = text[5:].strip()
-    action, _, rest = text.partition(" ")
-    if action not in TOWER_RUSH_WORDS:
-        return False
-    rest = rest.strip()
-    if rest in TOWER_RUSH_NOT_STARTS:
+    rest = _tower_rush_range(arguments)
+    if rest is None:
         return False
     words = [word for word in re.split(r"[ ,]+", rest) if word]
     places = [

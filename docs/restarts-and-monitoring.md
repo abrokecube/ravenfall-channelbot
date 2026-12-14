@@ -68,6 +68,7 @@ differently. `pausemon` and `resumemon` stop and start the whole `RFChannel`, wh
 | `MEMORY_USE` | `RAMUsageAlertMonitor` |
 | `GAME_UPDATE` | `RFGameUpdater` |
 | `SHUTDOWN` | `RFTownShutdown` |
+| `LONG_FREEZES` | `auto_restart_routine`, when the game's loading freezes have grown too long (see [Long loading freezes](#long-loading-freezes)) |
 | `NOT_RUNNING` | `auto_restart_routine`, on the first failed session query when the town's Sandboxie box has no `Ravenfall.exe` (`list_box_processes` in `utils/runshell.py`; a listing that fails counts as unknown and leaves the 2-minute wait). This is how towns come back after a reboot, within one check of the bot starting |
 
 ### Task lifecycle
@@ -129,6 +130,35 @@ Both are in `bot/ravenfallmanager.py` and extend `BatchAlertMonitor` from
   `ITEM_DESYNC`.
 - `RAMUsageAlertMonitor` reads Prometheus and Sandboxie process lists against
   `MAX_RAVENFALL_MIB` and `MAX_RAVENFALL_TOTAL_MIB`, for `MEMORY_USE`.
+
+### Long loading freezes
+
+The game stops answering while it loads a gate or a tower floor, which in a
+v0.9.8.4a boss rush is every minute or two, and those freezes grow the longer the
+game runs: 11 to 16 s just after a start, 25 s after 6 to 8 hours, 40 s after a
+day. `TownQuery` (`bot/clients/townquery.py`) measures each one, from the first
+unanswered request to the answer that ends the run (`recent_freezes`). It misses
+freezes shorter than its 10 s request timeout, leaves out those that began or
+ended while the town was restarting or shut down, and forgets them all when the
+game restarts.
+
+`auto_restart_routine` calls `check_freezes` after each session query. Once the
+game has run for 3 h 10 min (`MIN_UPTIME_S` in `bot/freezewatch.py`), it queues a
+`LONG_FREEZES` restart with the full 2-minute countdown when the median of the last
+5 freezes from the last 15 minutes reaches the town's `freeze_restart_seconds`
+(25 by default, 0 turns it off). The median, so one long hitch or a stall of the
+whole host doesn't count. It takes over a scheduled restart more than 2 minutes
+off, but leaves any other restart alone.
+
+A restart waits for tower bosses, and the bosses of a boss rush don't stop. So
+while the restart is pending, the bot ends the rush with `!tower rush stop` in chat
+from its own account, after a line saying why. As a moderator's, the game ends the
+rush at once (the fight under way is fought out). It says it again a minute later
+while the rush runs, 3 times at most, and again if a rush starts anyway (a vote
+that passed on its own). If the game counts the stop as a vote (`tower_rush_stop_vote`
+or `tower_enter_to_vote` sent to the bot), the bot isn't a moderator there: it logs
+an error and stops trying. Meanwhile `refuses_tower_rush` keeps every `!tower rush`
+that would start or vote for a rush from the game and tells chat why.
 
 Other routines in `RFChannel`: `dungeon_killswitch_routine` stops dungeons longer
 than `MAX_DUNGEON_LENGTH`, and `backup_state_data_routine` backs up `state-data.json`

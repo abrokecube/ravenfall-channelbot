@@ -24,6 +24,7 @@ class RestartReason(Enum):
     GAME_UPDATE = "game_update"
     SHUTDOWN = "shutdown"
     NOT_RUNNING = "not_running"  # The game's process isn't running, as after a reboot or a crash
+    LONG_FREEZES = "long_freezes"  # Its loading freezes have grown too long (bot/freezewatch.py)
 
 
 # How long a restart of a game that isn't running waits for RavenNest and the
