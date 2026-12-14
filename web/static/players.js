@@ -1165,7 +1165,7 @@
     // bot's recording rule (docs/prometheus/player-state-rules.yml; change them
     // together). Each point covers the step before it.
     var STATE_ACTIVITIES = ["", "Resting", "Sailing", "Arena", "Tower town", "Tower", "Ravebridge",
-        "Break", "Gate", "Pirates"];
+        "Break", "Gate", "Pirates", "Tower boss"];
     var STATE_ISLANDS = ["", "Home", "Away", "Ironhill", "Kyo", "Heim", "Atria", "Eldara", "Mangrove",
         "Ravebridge", "War", "Tower"];
     var STATE_SKILLS = ["", "Attack", "Defense", "Strength", "Health", "Woodcutting", "Fishing", "Mining",
@@ -1176,9 +1176,9 @@
     // 0 is plain work on an island or in the tower (and its towns), which has
     // no color: moving between islands, the tower and its towns, and changing
     // skill, are ticks, shown on the hovered row only. Events (arena,
-    // ravebridge, break, gate, pirates) also get a faint band behind the graph.
+    // ravebridge, break, gate, pirates, a tower boss) also get a faint band behind the graph.
     var STATE_GROUP_NAMES = ["", "idle", "travel", "event"];
-    var STATE_GROUP_OF = [0, 1, 2, 3, 0, 0, 3, 3, 3, 3];
+    var STATE_GROUP_OF = [0, 1, 2, 3, 0, 0, 3, 3, 3, 3, 3];
     var STATE_BAND_GROUP = 3;
     // Stretches and ticks closer than this many pixels are merged.
     var STATE_MIN_PX = 2;
@@ -1403,7 +1403,8 @@
             parts.push(STATE_ACTIVITIES[activity] || "");
         }
         var island = stateIsland(code);
-        if (island && island !== parts[0]) {
+        // Not "Tower boss · Tower".
+        if (island && !(parts[0] && parts[0].indexOf(island) === 0)) {
             parts.push(island);
         }
         var skill = STATE_SKILLS[code & 31] || "";

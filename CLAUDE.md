@@ -145,7 +145,7 @@ Sibling repos in the parent folder: `ravenfall-middleman` (Go), `ravenfall-multi
   island * 32 + training), a recording rule on pc3-server copied from
   `docs/prometheus/player-state-rules.yml`. Its tables are repeated in `web/static/players.js`
   (`STATE_ACTIVITIES`, `STATE_ISLANDS`, `STATE_SKILLS`): change both together, and add new
-  activities at the end, since recorded codes keep their numbers (9, pirates, outweighs a gate). Never read
+  activities at the end, since recorded codes keep their numbers (9, pirates, and 10, a tower boss, outweigh a gate). Never read
   `rf_player_info` over time: its `coins` label makes ~100k series a day per town.
 - Viewers of `/p/<town>` must never add game queries: the bot polls a watched town
   at most every 10 s however many viewers it has (`bot/playerfeed.py`).

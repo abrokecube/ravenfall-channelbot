@@ -21,7 +21,9 @@
 #             4 tower town, 5 tower, 6 ravebridge, 7 raid (break), 8 dungeon (gate),
 #             9 pirates (on Mangrove while the town's pirate raid runs, v0.9.8.4a;
 #             added last so the codes recorded before it keep their meaning, though
-#             it outweighs a gate in a step that has both)
+#             it outweighs a gate in a step that has both),
+#             10 tower boss (in the tower while its boss countdown or fight runs,
+#             `rf_tower_info{phase=~"Countdown|Fight"}`; added last like pirates)
 #   island:   0 none (sailing), 1 Home, 2 Away, 3 Ironhill, 4 Kyo, 5 Heim,
 #             6 Atria, 7 Eldara, 8 Mangrove, 9 Ravebridge, 10 War, 11 Tower
 #   training: 0 none, else ravenpy Skills value + 1 (Attack 1 ... Taming 18),
@@ -41,6 +43,11 @@ groups:
                  max by (session, id) (rf_player_info{session=~"[a-zA-Z]+", in_dungeon="true"}) * 8192
               or max by (session, id) (rf_player_info{session=~"[a-zA-Z]+", in_raid="true"}) * 7168
               or max by (session, id) (rf_player_info{session=~"[a-zA-Z]+", in_ravebridge="true"}) * 6144
+              or (
+                   max by (session, id) (rf_player_info{session=~"[a-zA-Z]+", in_tower="true"})
+                   * on (session) group_left ()
+                   group by (session) (rf_tower_info{session=~"[a-zA-Z]+", phase=~"Countdown|Fight"})
+                 ) * 10240
               or max by (session, id) (rf_player_info{session=~"[a-zA-Z]+", in_tower="true"}) * 5120
               or max by (session, id) (rf_player_info{session=~"[a-zA-Z]+", in_tower_town="true"}) * 4096
               or max by (session, id) (rf_player_info{session=~"[a-zA-Z]+", in_arena="true"}) * 3072
