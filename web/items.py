@@ -8,6 +8,12 @@ tabs, the list and the Armor/Weapons tier grid, search and filters, and each
 item's panel. `/items/<slug>` is the same page with that item's panel open; the
 server puts the item's name and description in it, so the link works before
 the script loads.
+
+Each town's stock comes over the page's WebSocket (`/items/events`): `StockHub`
+demands the bot's `stock` topic (`bot/stockfeed.py`) while any viewer is
+connected, and sends each viewer every town's latest counts, then each town
+again whenever the bot publishes it. A town's last counts are kept while the
+bot is away. Viewers never cause more than the bot's one read every 45 s.
 """
 
 from __future__ import annotations
@@ -15,19 +21,27 @@ from __future__ import annotations
 import gzip
 import hashlib
 import html
+import asyncio
 import json
 import os
 import threading
+import time
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from bot.itemref import SCHEMA_VERSION
+from web.livesocket import Outgoing, encode
 from web.pages import page as _page
+from web.push import PushStore
 
 # Bump when the page's HTML changes.
 ITEMS_RENDER_VERSION = 1
+STOCK_TOPIC = "stock"
+STOCK_DEMAND_KEY = "all"
+# A viewer's queue: every town's stock fits, with room for lookups.
+QUEUE_SIZE = 64
 
 
 def _esc(text: str) -> str:
@@ -100,6 +114,93 @@ class ItemReference:
             version = hashlib.sha256(body).hexdigest()[:16]
             self._loaded = LoadedItems(stamp, version, body, gzip.compress(body, 9), items)
             return self._loaded
+
+
+class StockHub:
+    """The `/items` viewers, and each town's stock as last sent to them.
+
+    Args:
+        store: The push store the bot's snapshots land in.
+        set_demand: Tells the bot whether anyone is watching (`PushListener.set_demand`).
+    """
+
+    def __init__(self, store: PushStore, set_demand: Callable[[str, set[str]], None] | None = None):
+        self.store = store
+        self.set_demand = set_demand
+        self.viewers: set[asyncio.Queue[Outgoing | None]] = set()
+        # town -> (the bot's payload, as sent): kept while the bot is away
+        self._latest: dict[str, dict[str, Any]] = {}
+        self._unsubscribe: Callable[[], None] | None = None
+
+    def start(self) -> None:
+        self._unsubscribe = self.store.subscribe(self._on_push)
+
+    def stop(self) -> None:
+        if self._unsubscribe is not None:
+            self._unsubscribe()
+            self._unsubscribe = None
+        for q in self.viewers:
+            offer(q, None)
+
+    def subscribe(self) -> asyncio.Queue[Outgoing | None]:
+        """A new viewer's queue, with every town's stock already in it."""
+        self._refresh()
+        q: asyncio.Queue[Outgoing | None] = asyncio.Queue(QUEUE_SIZE)
+        for town in sorted(self._latest):
+            offer(q, stock_frame(self._latest[town]))
+        self.viewers.add(q)
+        if len(self.viewers) == 1 and self.set_demand is not None:
+            self.set_demand(STOCK_TOPIC, {STOCK_DEMAND_KEY})
+        return q
+
+    def unsubscribe(self, q: asyncio.Queue[Outgoing | None]) -> None:
+        self.viewers.discard(q)
+        if not self.viewers and self.set_demand is not None:
+            self.set_demand(STOCK_TOPIC, set())
+
+    def stock(self, town: str) -> dict[str, Any] | None:
+        self._refresh()
+        return self._latest.get(town)
+
+    def _refresh(self) -> list[str]:
+        """Takes the store's newer payloads; returns the towns that changed."""
+        changed = []
+        for town in self.store.keys(STOCK_TOPIC):
+            payload = self.store.get(STOCK_TOPIC, town)
+            if isinstance(payload, dict) and isinstance(payload.get("items"), dict) \
+                    and payload is not self._latest.get(town):
+                self._latest[town] = payload
+                changed.append(town)
+        return changed
+
+    def _on_push(self, topic: str) -> None:
+        if topic not in (STOCK_TOPIC, "*"):
+            return
+        for town in self._refresh():
+            frame = stock_frame(self._latest[town])
+            for q in list(self.viewers):
+                offer(q, frame)
+
+
+def stock_frame(payload: dict[str, Any]) -> str:
+    """A town's `stock` message: its counts, coins, and how old they are in seconds."""
+    at = payload.get("at")
+    age = max(0.0, time.time() - at) if isinstance(at, (int, float)) else 0.0
+    return encode("stock", {"town": str(payload.get("town") or ""), "items": payload.get("items") or {},
+                            "coins": payload.get("coins"), "age": round(age, 1)})
+
+
+def offer(q: asyncio.Queue[Outgoing | None], event: Outgoing | None) -> None:
+    """Queues `event`, dropping the oldest when the viewer is far behind."""
+    while True:
+        try:
+            q.put_nowait(event)
+            return
+        except asyncio.QueueFull:
+            try:
+                q.get_nowait()
+            except asyncio.QueueEmpty:
+                pass
 
 
 def _config(loaded: LoadedItems, towns: Iterable[str], slug: str | None, events: str | None,

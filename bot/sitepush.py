@@ -34,6 +34,8 @@ Topics:
   while demanded. `players.towns` (key `all`): the towns the bot runs.
   `players.history` (key `<town>@<seconds>`): a town's graphs over a longer
   range, every 1 to 5 minutes while demanded. See `bot/playerfeed.py`.
+- `stock` (key: town name): a town's stock counts and coins for `/items`, every
+  45 s while the site demands the key `all`. See `bot/stockfeed.py`.
 """
 
 from __future__ import annotations

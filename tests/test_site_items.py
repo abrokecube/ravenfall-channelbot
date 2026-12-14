@@ -6,12 +6,14 @@ import gzip
 import json
 import re
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
 from aiohttp.test_utils import TestClient, TestServer
 
 from async_case import AsyncTestCase
+from live_socket import until, ws_messages
 
 from bot.itemref import (
     GROUPS,
@@ -207,3 +209,49 @@ class Routes(AsyncTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StockSocket(AsyncTestCase):
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = Path(self.tmp.name) / "items.json"
+        self.store = PushStore()
+        self.demand: list[tuple[str, set]] = []
+        self.site = Site(SiteConfig(self.tmp.name, 30, items_path=str(self.path)), self.store,
+                         set_demand=lambda topic, keys: self.demand.append((topic, set(keys))))
+        self.client = TestClient(TestServer(self.site.app()))
+        await self.client.start_server()
+
+    async def asyncTearDown(self):
+        await self.client.close()
+        self.tmp.cleanup()
+
+    async def test_stock_demand_and_updates(self):
+        self.store.synced()
+        self.store.put("stock", "abc", {"town": "abc", "items": {"Coal": 3}, "coins": 10, "at": time.time() - 5})
+        ws = await self.client.ws_connect("/items/events")
+        first = await ws_messages(ws, count=1)
+        self.assertEqual(first[0][0], "stock")
+        self.assertEqual(first[0][1]["items"], {"Coal": 3})
+        self.assertGreaterEqual(first[0][1]["age"], 4)
+        self.assertEqual(self.demand[-1], ("stock", {"all"}))
+        self.store.put("stock", "def", {"town": "def", "items": {"Logs": 1}, "coins": None, "at": time.time()})
+        nxt = await ws_messages(ws, count=1)
+        self.assertEqual(nxt[0][1]["town"], "def")
+        # The bot goes away: nothing is sent, and the last counts are kept for new viewers.
+        self.store.disconnected()
+        self.assertEqual(self.site.stock.stock("abc")["items"], {"Coal": 3})
+        await ws.close()
+        await until(lambda: not self.site.stock.viewers)
+        self.assertEqual(self.demand[-1], ("stock", set()))
+
+    async def test_page_points_at_socket(self):
+        save_item_reference(self.path, {"v": 1, "C": list(GROUPS), "T": [], "M": [],
+                                        "I": [{"n": "A", "u": "a", "c": 0, "lv": 1, "p": 1}]})
+        page = await (await self.client.get("/items")).text()
+        cfg = json.loads(re.search(r'id="it-data">(.*?)</script>', page, re.S).group(1))
+        self.assertEqual(cfg["events"], "/items/events")
+
+    async def test_not_a_websocket(self):
+        resp = await self.client.get("/items/events")
+        self.assertEqual(resp.status, 426)

@@ -84,6 +84,7 @@ from web.index import THREAD_ID_RE, TranscriptIndex
 from web.items import (
     ITEMS_RENDER_VERSION,
     ItemReference,
+    StockHub,
     data_response_parts,
     item_not_found_page,
     items_missing_page,
@@ -387,6 +388,7 @@ class Site:
         # show_all -> (file stamp, page, etag): the help file changes only when the bot's commands do.
         self._help_renders: dict[bool, tuple[tuple[int, int], str, str]] = {}
         self.item_ref = ItemReference(config.items_path or None)
+        self.stock = StockHub(store, set_demand)
         self.limits = limits or Limits()
         # How often live viewers are pinged, how long one may stay silent, and
         # how long closing waits for its close frame.
@@ -418,6 +420,7 @@ class Site:
         app.router.add_get("/help/all", self.help_all)
         app.router.add_get("/items", self.items)
         app.router.add_get("/items/data.json", self.items_data)
+        app.router.add_get("/items/events", self.items_events)
         app.router.add_get("/items/{slug}", self.item)
         app.router.add_get("/p/{town}", self.player_list)
         app.router.add_get("/p/{town}/events", self.player_events)
@@ -431,6 +434,7 @@ class Site:
         await asyncio.to_thread(self.index.refresh)
         self.hub.start()
         self.players.start()
+        self.stock.start()
         self._refresher = asyncio.create_task(self._refresh_loop(), name="site-index")
 
     async def _cleanup(self, _app: web.Application) -> None:
@@ -438,6 +442,7 @@ class Site:
             self._refresher.cancel()
         self.hub.stop()
         self.players.stop()
+        self.stock.stop()
 
     async def _refresh_loop(self) -> None:
         while True:
@@ -886,8 +891,8 @@ class Site:
         headers = {"ETag": etag, "Cache-Control": "no-store"}
         if _not_modified(request, etag):
             return web.Response(status=304, headers=headers)
-        return web.Response(text=items_page(loaded, towns=towns, slug=slug), content_type="text/html",
-                            headers=headers)
+        page = items_page(loaded, towns=towns, slug=slug, events="/items/events")
+        return web.Response(text=page, content_type="text/html", headers=headers)
 
     async def items(self, request: web.Request) -> web.Response:
         """`/items`: every item, with each town's stock while the bot sends it."""
@@ -913,6 +918,27 @@ class Site:
             return web.Response(status=304, headers=headers)
         body, extra = data_response_parts(loaded, request.headers.get("Accept-Encoding", ""))
         return web.Response(body=body, content_type="application/json", headers={**headers, **extra})
+
+    async def items_events(self, request: web.Request) -> web.StreamResponse:
+        """`/items/events`: a WebSocket with each town's `stock`, first all of them, then each as it changes."""
+        refused = await self._check_live(request, True)
+        if refused is not None:
+            return refused
+        ip = client_ip(request)
+        if not self.limits.open_live(ip):
+            return await self._too_many(request)
+        q = self.stock.subscribe()
+        sock: LiveSocket | None = None
+        try:
+            sock = await self._open_socket(request)
+            if await sock.pump(q):
+                await sock.close(1001, "Going away")
+        except ConnectionError:
+            pass
+        finally:
+            self.stock.unsubscribe(q)
+            self.limits.close_live(ip)
+        return sock.ws if sock is not None else web.Response(status=400)
 
     # Player lists
 

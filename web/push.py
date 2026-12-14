@@ -47,6 +47,10 @@ class PushStore:
         """The payload, or None when there is none or the bot isn't connected."""
         return self._snapshots.get((topic, key)) if self.live else None
 
+    def keys(self, topic: str) -> list[str]:
+        """The keys `topic` has snapshots for (none while the bot isn't connected)."""
+        return sorted(k for t, k in self._snapshots if t == topic) if self.live else []
+
     def subscribe(self, listener: Listener) -> Callable[[], None]:
         """Calls `listener(topic)` on every change ("*" when everything changed). Returns the unsubscribe."""
         self._listeners.append(listener)

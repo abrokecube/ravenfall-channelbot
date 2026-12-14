@@ -346,10 +346,12 @@
     }
 
     // ---- the item page (a panel over the list) ----
-    let cur = null;
+    let cur = null, allUses = false;
+    const USES_SHOWN = 12;
     function openItem(key, push) {
         const it = byName.get(key);
         if (!it) return;
+        if (it !== cur) allUses = false;
         cur = it;
         document.title = it.n + " · Item reference";
         syncUrl(push);
@@ -414,10 +416,11 @@
             }).join("")}</ul>`;
         }
         if (it.ui) {
-            h += `<h3><span>used in</span><span>${it.ui.length}</span></h3><ul class="plain cols">${it.ui.map(n => {
+            const shown = allUses || it.ui.length <= USES_SHOWN + 2 ? it.ui : it.ui.slice(0, USES_SHOWN);
+            h += `<h3><span>used in</span><span>${it.ui.length}</span></h3><ul class="plain cols">${shown.map(n => {
                 const u = byName.get(n.toLowerCase());
                 return `<li>${u ? `<a href="${itemHref(u)}" data-open="${esc(u.key)}">${esc(n)}</a>` : esc(n)}</li>`;
-            }).join("")}</ul>`;
+            }).join("")}${shown.length < it.ui.length ? `<li><button type="button" class="more" id="more-uses">and ${it.ui.length - shown.length} more</button></li>` : ""}</ul>`;
         }
 
         if (STOCK.size) {
@@ -507,10 +510,11 @@
 
     // ---- events ----
     document.addEventListener("click", e => {
-        const t = e.target.closest("[data-town],[data-cat],[data-sort],[data-zero],[data-copy],[data-open],#close,#bcopy,#clear");
+        const t = e.target.closest("[data-town],[data-cat],[data-sort],[data-zero],[data-copy],[data-open],#close,#bcopy,#clear,#more-uses");
         if (!t || e.ctrlKey || e.metaKey || e.shiftKey || e.button) return;
         e.preventDefault();
         if (t.id === "clear") { lookUp(""); return; }
+        if (t.id === "more-uses") { allUses = true; drawItem(); return; }
         if (t.dataset.town) { town = t.dataset.town; syncUrl(); render(); refreshItem(); return; }
         if (t.dataset.cat) { state.cat = t.dataset.cat; syncUrl(); render(); return; }
         if (t.dataset.sort) {

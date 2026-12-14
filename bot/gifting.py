@@ -34,6 +34,7 @@ from bot.message_templates import RavenBotTemplates
 from bot.messageprocessor import RavenfallMessage
 from bot.models import RFChannelSubEvent
 from bot.multichat_command import get_char_coins, get_char_items, track_coin_use, track_item_use
+from bot.stockfeed import stock_counts
 
 if TYPE_CHECKING:
     from bot.ravenfallchannel import RFChannel
@@ -107,19 +108,7 @@ async def get_item_count(channel: RFChannel, item_name: str) -> Tuple[Item, int]
 async def get_all_item_count(channel: RFChannel) -> Dict[str, int]:
     """Return mapping of item name to total count available in `channel`."""
     char_items = await get_char_items(channel.channel_id)
-    total_items = {}
-    for user in char_items["data"]:
-        for user_item in user["items"]:
-            if user_item['equipped']:
-                continue
-            item = ravenpy._items_id_data.get(user_item["id"])
-            if item is None:
-                continue
-            if item.name in total_items:
-                total_items[item.name] += user_item["amount"]
-            else:
-                total_items[item.name] = user_item["amount"]
-    return total_items
+    return stock_counts(char_items["data"])
 
 
 async def query_player_item_count(channel: RFChannel, user_name: str, item: Item, timeout: int = 10, log=None) -> int | None:

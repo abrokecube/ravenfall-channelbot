@@ -19,6 +19,7 @@ from .ravenfallrestarttask import RestartReason
 from .ravenfallupdater import RFGameUpdater, fetch_latest_release
 from .ravenfallshutdown import RFTownShutdown
 from .playerfeed import PlayerFeed
+from .stockfeed import StockFeed
 from .prometheus import get_prometheus_instant
 from utils.alert_monitor import BatchAlertMonitor
 from utils.runshell import runshell
@@ -57,6 +58,7 @@ class RFChannelManager:
         self.item_alert_monitor: ItemAlertMonitor = None
         self.ram_usage_alert_monitor: RAMUsageAlertMonitor = None
         self.player_feed = PlayerFeed(self)
+        self.stock_feed = StockFeed(self)
 
 
     async def list_box_pids(self) -> Dict[str, List[str]]:
@@ -104,6 +106,7 @@ class RFChannelManager:
         await self.item_alert_monitor.start()
         await self.ram_usage_alert_monitor.start()
         self.player_feed.start()
+        self.stock_feed.start()
         self.started = True
 
     async def stop(self):
@@ -118,6 +121,7 @@ class RFChannelManager:
         await self.item_alert_monitor.stop()
         await self.ram_usage_alert_monitor.stop()
         await self.player_feed.stop()
+        await self.stock_feed.stop()
 
     async def event_twitch_message(self, message: ChatMessage):
         if not self.started:

@@ -140,6 +140,8 @@ ul.plain { list-style: none; margin: 0; padding: 0; }
 ul.plain li { display: flex; justify-content: space-between; gap: 10px; }
 ul.cols { columns: 2; }
 ul.cols li { display: block; }
+.it-drawer .more { border: 0; background: transparent; padding: 0; color: var(--focus); cursor: pointer; }
+.it-drawer .more:hover { text-decoration: underline; }
 .bar { display: inline-block; height: 0.6em; background: var(--focus); opacity: 0.55; vertical-align: 0.05em; margin-right: 0.4em; }
 .buy { margin-top: 0.4rem; padding: 8px; border: 1px solid var(--line); background: var(--field-bg); }
 .buy .row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
