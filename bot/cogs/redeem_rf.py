@@ -57,6 +57,7 @@ from twitchAPI.helper import first
 from utils.utils import upload_to_bin
 from bot.ravenfallrestarttask import RestartReason
 import re
+from urllib.parse import urlencode
 from utils.routines import routine
 from datetime import timedelta, datetime, timezone
 from bot.models import Player
@@ -101,6 +102,16 @@ def fill_whitespace(text: str, pattern: str = ". "):
     return re.sub(r' +', repl, text)
 
 
+def stock_site_url(base: str, town: str, login: str | None = None) -> str | None:
+    """The item page with `town`'s stock and only what's in stock, for `login`; None without a site."""
+    if not base:
+        return None
+    query = {"town": town.lower()}
+    if login:
+        query["u"] = login.lower()
+    return f"{base}/items?{urlencode(query)}"
+
+
 class RedeemRFCog(Cog):
     """Cog handling Twitch reward redemptions and item/coin distribution.
 
@@ -117,6 +128,7 @@ class RedeemRFCog(Cog):
     **Stock**
 
     - `!stock <item>`, `!stock coins`, and `!stock all` inspect combined sendable inventory across the town's stock characters.
+    - `!stock all site` links the item page on the bot's site instead: every item with its stats and price, and the town's live stock.
 
     **Scroll Queue**
 
@@ -511,11 +523,17 @@ class RedeemRFCog(Cog):
         """Generate a full stock and price list for a channel.
 
         Uploads a categorized list of all items, their current stock counts,
-        and credit prices to a link.
+        and credit prices to a link. `!stock all site` links the item page
+        on the bot's site instead, with the town's live stock.
 
         Args:
             channel: Ravenfall channel to list stock for.
         """
+        url = await self._upload_stock_list(channel)
+        await ctx.message.reply(f"Stock list: {url}")
+
+    async def _upload_stock_list(self, channel: RFChannel) -> str:
+        """Upload `!stock all`'s paste for `channel` and return its link."""
         item_counts = await get_all_item_count(channel)
         out_str = [
             "Stock list for channel: " + channel.channel_name,
@@ -591,8 +609,22 @@ class RedeemRFCog(Cog):
             out_str.append(f"{category_name} --- -- -- - -")
             out_str.extend(items)
             out_str.append("")        
-        url = await upload_to_bin("\n".join(out_str))
-        await ctx.message.reply(f"Stock list: {url}")
+        return await upload_to_bin("\n".join(out_str))
+
+    @command(name="stock all site")
+    @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
+    async def stock_all_site(self, ctx: CommandEvent, *, channel: RFChannel = 'this'):
+        """Link the item page on the bot's site: every item, its price, and the town's live stock.
+
+        Args:
+            channel: Ravenfall channel whose stock the page opens on.
+        """
+        url = stock_site_url(get_settings().site_link_base, channel.channel_name, ctx.message.author_login)
+        if url is None:
+            url = await self._upload_stock_list(channel)
+            await ctx.message.reply(f"Stock list: {url}")
+            return
+        await ctx.message.reply(f"Items and stock: {url}")
 
     @command(name="giftto")
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
