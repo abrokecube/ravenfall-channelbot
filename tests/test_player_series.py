@@ -145,6 +145,47 @@ class Cache(AsyncTestCase):
         got = await cache.get(["1", "2"], now=T0 + 20)
         self.assertTrue(all(t % STEP == 0 for s in got.values() for t, _ in s), got)
 
+    async def test_a_loading_freeze_fills_once_the_points_after_it_come(self):
+        # The exporter leaves a town out while its game freezes: no points from T0 + 20 on.
+        fetch = FakeFetch()
+        frozen = [T0 + 20, T0 + 80]
+
+        async def fetch_with_hole(ids, start, end):
+            got = await fetch(ids, start, end)
+            return {i: [p for p in s if not frozen[0] <= p[0] <= frozen[1]] for i, s in got.items()}
+
+        cache = SeriesCache(fetch_with_hole, 600, STEP, fill=playerseries.LINEAR)
+        await cache.get(["1"], now=T0)
+        got = await cache.get(["1"], now=T0 + 60)
+        self.assertEqual(got["1"][-1][0], T0, "a gap at the end stays open")
+        got = await cache.get(["1"], now=T0 + 120)
+        times = [t for t, _ in got["1"]]
+        self.assertEqual(times[-7:], list(range(T0, T0 + 121, STEP)), "filled on the grid")
+        a, b = value("1", T0), value("1", T0 + 100)
+        self.assertAlmostEqual(dict(map(tuple, got["1"]))[T0 + 40], a + (b - a) * 0.4)
+        self.assertEqual(cache.cached(["1"]), got)
+        self.assertNotIn(T0 + 40, [t for t, _ in cache._series["1"]], "the cache keeps what it fetched")
+
+
+class Bridge(unittest.TestCase):
+    def test_a_short_gap_gets_a_line(self):
+        s = [[0, 0.0], [20, 2.0], [80, 8.0], [100, 10.0]]
+        self.assertEqual(playerseries.bridge(s, 20), [[t, t / 10] for t in range(0, 101, 20)])
+
+    def test_hold_keeps_the_value_before(self):
+        s = [[0, 1.0], [60, 5.0]]
+        self.assertEqual(playerseries.bridge(s, 20, playerseries.HOLD), [[0, 1.0], [20, 1.0], [40, 1.0], [60, 5.0]])
+
+    def test_a_long_gap_and_the_ends_stay(self):
+        s = [[100, 1.0], [100 + playerseries.BRIDGE_S + 20, 2.0]]
+        self.assertEqual(playerseries.bridge(s, 20), s, "longer than a freeze: a restart, say")
+        self.assertEqual(playerseries.bridge([], 20), [])
+        self.assertEqual(playerseries.bridge([[0, 1.0]], 20), [[0, 1.0]])
+
+    def test_a_long_step_has_no_gaps_to_fill(self):
+        s = [[0, 1.0], [300, 2.0]]
+        self.assertEqual(playerseries.bridge(s, 150), s)
+
 
 class Recording(AsyncTestCase):
     def setUp(self):

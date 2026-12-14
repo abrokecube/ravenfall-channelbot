@@ -27,6 +27,14 @@ each refresh asks Prometheus only for the steps since the last one (plus a
 little overlap), and for the whole range only for players it hasn't fetched.
 Its points sit on a fixed grid (multiples of the step), so a refresh lines up
 with what it already has.
+
+The exporter leaves out a town's series while the game doesn't answer its
+query, which in a boss rush's loading freezes is 30 to 110 s every minute or
+two, and every graph would have a hole there. `SeriesCache` fills a gap of up
+to `BRIDGE_S` that has points on both sides (`bridge`): a straight line for
+rates, the value before it for states, codes and counts (`HOLD`). It keeps
+what Prometheus said and fills on the way out, so a gap still open at the
+graph's end fills once its points after it come in.
 """
 
 from __future__ import annotations
@@ -525,6 +533,35 @@ async def query_state(
 
 Fetch = Callable[[Sequence[str], float, float], Awaitable[Dict[str, Series] | None]]
 
+# The longest gap `bridge` fills: seconds between the points on either side.
+# A game's loading freeze leaves out up to 110 s; a restart is longer.
+BRIDGE_S = 120
+# How `bridge` fills a gap: a straight line between its ends, or the value before it.
+LINEAR = "linear"
+HOLD = "hold"
+
+
+def bridge(series: Series, step_s: int, how: str = LINEAR, max_gap_s: float = BRIDGE_S) -> Series:
+    """`series` with its gaps of up to `max_gap_s` (from the point before to the
+    point after) filled with a point each `step_s`: on the line between the two
+    (`LINEAR`), or at the value before (`HOLD`, for codes, levels and counts).
+
+    A gap at either end stays: nothing says the series goes on.
+    """
+    out: Series = []
+    for p in series:
+        if out:
+            t0, v0 = out[-1]
+            t1, v1 = p
+            gap = t1 - t0
+            if step_s < gap <= max_gap_s:
+                t = t0 + step_s
+                while t < t1 - step_s / 2:
+                    out.append([t, v0 if how == HOLD else v0 + (v1 - v0) * (t - t0) / gap])
+                    t += step_s
+        out.append(p)
+    return out
+
 
 class SeriesCache:
     """One town's series for one metric over the last `duration_s`, refreshed incrementally.
@@ -535,17 +572,20 @@ class SeriesCache:
         step_s: Seconds between points; times are multiples of it.
         overlap: Steps fetched again on each refresh, for samples that came in late.
         clock: Monotonic seconds, for `last_used` and `get`'s `reuse_s`.
+        fill: How `get` and `cached` fill short gaps (`LINEAR`, `HOLD`, see
+            `bridge`), or None to leave them.
     """
 
     def __init__(
         self, fetch: Fetch, duration_s: int, step_s: int, overlap: int = 2,
-        clock: Callable[[], float] = time.monotonic,
+        clock: Callable[[], float] = time.monotonic, fill: str | None = None,
     ):
         self._fetch = fetch
         self.duration_s = duration_s
         self.step_s = step_s
         self.overlap = overlap
         self.clock = clock
+        self.fill = fill
         self._series: Dict[str, Series] = {}
         # Players whose whole range was fetched; they get only new steps after.
         self._covered: set[str] = set()
@@ -558,7 +598,11 @@ class SeriesCache:
 
     def cached(self, ids: Iterable[str]) -> Dict[str, Series]:
         """The cached series of `ids` by id, without asking Prometheus (as of the last `get`)."""
-        return {i: self._series[i] for i in dict.fromkeys(ids) if i in self._series}
+        return {i: self._filled(self._series[i]) for i in dict.fromkeys(ids) if i in self._series}
+
+    def _filled(self, series: Series) -> Series:
+        """`series` with its short gaps filled (`fill`); the cache keeps it as fetched."""
+        return series if self.fill is None else bridge(series, self.step_s, self.fill)
 
     async def get(self, ids: Iterable[str], now: float | None = None, *, reuse_s: float = 0.0) -> Dict[str, Series]:
         """The series of `ids` by id, the cached ones if Prometheus fails.
@@ -630,4 +674,4 @@ class SeriesCache:
                 else:
                     del series[i]
         self._series = series
-        return dict(series)
+        return {i: self._filled(s) for i, s in series.items()}

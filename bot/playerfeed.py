@@ -90,6 +90,13 @@ GRAPH_CACHES = {"exp": "exp", "dps": DPS_METRIC, "hps": HPS_METRIC, "state": STA
 # `playerseries.town_series_ids`), each kind in a cache of its own.
 TOWN = "town"
 TOWN_CACHE_PREFIX = "town:"
+# Graphs whose short gaps (a game's loading freeze, `playerseries.bridge`) keep
+# the value before them: codes, levels and counts. The others, rates, get a line.
+HOLD_GRAPHS = frozenset({
+    STATE, playerseries.LEVEL,
+    *(TOWN_CACHE_PREFIX + k for k in (playerseries.TOWN_PLAYERS, playerseries.TOWN_EVENTS_KIND,
+                                       playerseries.TOWN_MULT, playerseries.TOWN_PLACES)),
+})
 # Kinds only games with the combat columns (v0.9.8.3a) have.
 COMBAT_KINDS = ("dps", "hps", playerseries.KILLS)
 # How often each town's levels gained in the last day are read again, and
@@ -106,7 +113,8 @@ async def fetch_exp_series(
     With a step over 30 s, each point is the average over its step. {} when Prometheus fails.
     """
     now = time.time()
-    return await playerseries.query_exp([c.id for c in characters], session, now - duration_s, now, step_s) or {}
+    found = await playerseries.query_exp([c.id for c in characters], session, now - duration_s, now, step_s)
+    return {i: playerseries.bridge(s, step_s) for i, s in (found or {}).items()}
 
 
 async def fetch_combat_series(
@@ -115,8 +123,8 @@ async def fetch_combat_series(
     """Each character's `metric` (`DPS_METRIC` or `HPS_METRIC`, v0.9.8.3a games) over
     the last `duration_s` (10 minutes), by character id. {} when Prometheus fails."""
     now = time.time()
-    return await playerseries.query_combat(
-        metric, [c.id for c in characters], session, now - duration_s, now, step_s) or {}
+    found = await playerseries.query_combat(metric, [c.id for c in characters], session, now - duration_s, now, step_s)
+    return {i: playerseries.bridge(s, step_s) for i, s in (found or {}).items()}
 
 
 async def fetch_tower(channel: RFChannel, characters: Iterable[Character]) -> Mapping[str, Any] | None:
@@ -364,7 +372,8 @@ class PlayerFeed:
             # before the range: every point in the window stays in each update,
             # so the site's deltas don't see a trimmed point as a change.
             margin = max(30, step_s) + 2 * step_s
-            found = self._series[key] = playerseries.SeriesCache(fetch, range_s + margin, step_s)
+            fill = playerseries.HOLD if metric in HOLD_GRAPHS else playerseries.LINEAR
+            found = self._series[key] = playerseries.SeriesCache(fetch, range_s + margin, step_s, fill=fill)
         return found
 
     async def series(
