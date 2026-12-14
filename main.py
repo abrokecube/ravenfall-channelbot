@@ -332,6 +332,8 @@ async def run():
     await event_manager.add_cog(ExchangeCog)
     from bot.cogs.loot import LootCog
     await event_manager.add_cog(LootCog)
+    from bot.cogs.tower_vote import TowerVoteCog
+    await event_manager.add_cog(TowerVoteCog)
     from bot.cogs.autojoin_refund import AutoJoinRefundCog
     await event_manager.add_cog(AutoJoinRefundCog)
     from bot.cogs.control import ControlCog

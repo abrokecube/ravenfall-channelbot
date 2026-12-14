@@ -234,7 +234,20 @@ class RavenBotTemplates:
         if return_dict:
             return a.build_dict()
         return a.build()
-    
+
+    @staticmethod
+    def tower_command(
+        sender: Dict[str, Any],
+        arguments: str,
+        correlation_id: Optional[Union[str, UUID]] = None,
+    ) -> str:
+        """`!tower <arguments>` as RavenBot sends it: what followed `!tower`, as a JSON string."""
+        return RavenBotMessageBuilder(
+            sender=sender,
+            identifier="tower_command",
+            content=arguments,
+            correlation_id=correlation_id,
+        ).build()
 
 
 class RavenfallTemplates:

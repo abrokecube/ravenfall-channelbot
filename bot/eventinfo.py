@@ -90,6 +90,48 @@ TOWER_RUSH_NOT_STARTS = frozenset((
 ))
 
 
+# `!tower close` and its other words (TowerCommand.cs Handle), and `!tower rush stop`'s
+# (TowerCommand.cs Rush). The bot takes both over with a chat vote (bot/cogs/tower_vote.py).
+TOWER_CLOSE_WORDS = ("close", "quit", "end", "stop")
+TOWER_RUSH_STOP_WORDS = ("stop", "end", "cancel", "off", "quit")
+
+
+def _tower_action(arguments: str) -> tuple[str, str]:
+    """The action word of a `tower_command` and what follows it, read as the game does."""
+    text = (arguments or "").strip().lower()
+    if text.startswith("vote "):
+        text = text[5:].strip()
+    action, _, rest = text.partition(" ")
+    return action, rest.strip()
+
+
+def tower_closes(arguments: str) -> bool:
+    """Whether a `tower_command` (what followed `!tower`) is `!tower close` or another of its words."""
+    action, _ = _tower_action(arguments)
+    return action in TOWER_CLOSE_WORDS
+
+
+def tower_rush_stops(arguments: str) -> bool:
+    """Whether a `tower_command` is `!tower rush stop` or another of its words."""
+    action, rest = _tower_action(arguments)
+    return action in TOWER_RUSH_WORDS and rest in TOWER_RUSH_STOP_WORDS
+
+
+def tower_close_aliases() -> list[str]:
+    """The chat commands the game takes for `!tower close`, without the prefix."""
+    return [f"tower {vote}{word}" for vote in ("", "vote ") for word in TOWER_CLOSE_WORDS]
+
+
+def tower_rush_stop_aliases() -> list[str]:
+    """The chat commands the game takes for `!tower rush stop`, without the prefix."""
+    return [
+        f"tower {vote}{rush} {word}"
+        for vote in ("", "vote ")
+        for rush in sorted(TOWER_RUSH_WORDS)
+        for word in TOWER_RUSH_STOP_WORDS
+    ]
+
+
 def _rush_place_floor(word: str) -> int | None:
     """The floor of a boss rush range's place: "4" floor 4, "3-1" floor 3 part 1."""
     floor = word.split("-", 1)[0]

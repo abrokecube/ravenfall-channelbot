@@ -615,6 +615,9 @@ class RFChannel:
         elif message['Identifier'] == 'get_loot':
             # The bot answers !loot from its loot log (bot/cogs/loot.py); the game never sees it
             return None
+        elif message['Identifier'] == 'tower_command' and self.tower_vote_command(message):
+            # The bot runs !tower close and !tower rush stop as chat votes (bot/cogs/tower_vote.py)
+            return None
         elif message['Identifier'] == 'tower_command' and self.refuses_tower_rush(message):
             return None
         elif message['Identifier'] == 'set_player_scale':
@@ -631,6 +634,54 @@ class RFChannel:
                     logger.info(f"{self.channel_name}: {sender['Username']} scaled {target}")
 
         return message
+
+    def tower_vote_command(self, message: RavenBotMessage) -> bool:
+        """Whether a `tower_command` is `!tower close` or `!tower rush stop` (in any of the
+        game's words), which the bot takes over with a chat vote and keeps from the game.
+
+        The bot's own account is let through: the freeze watch ends a rush with
+        `!tower rush stop` in chat (`stop_tower_rush`).
+        """
+        try:
+            arguments = json.loads(message.get('Content') or '""')
+        except (TypeError, ValueError):
+            return False
+        if not isinstance(arguments, str):
+            return False
+        if not (eventinfo.tower_closes(arguments) or eventinfo.tower_rush_stops(arguments)):
+            return False
+        bot_id = get_settings().bot_user_id
+        if bot_id and str(message['Sender'].get('PlatformId') or '') == str(bot_id):
+            return False
+        return True
+
+    async def force_tower_command(self, arguments: str, *, correlation_id: str | None = None) -> None:
+        """Send `!tower <arguments>` straight to the game as the streamer, so the game
+        carries it out at once (it only counts a viewer's as a vote). Doesn't depend on
+        the bot's account being a moderator, and the game's reply, if any, goes to chat
+        as a reply to `correlation_id`."""
+        sender = dict(await self.get_sender_data(self.channel_name) or {})
+        if not sender.get('PlatformId'):
+            sender = SenderBuilder(
+                username=self.channel_name.lower(),
+                display_name=self.channel_name,
+                platform_id=str(self.channel_id),
+            ).build()
+        sender['IsBroadcaster'] = True
+        await send_to_server(
+            self.middleman_connection_id,
+            RavenBotTemplates.tower_command(sender, arguments, correlation_id=correlation_id),
+        )
+        logger.info(f"{self.channel_name}: sent !tower {arguments} as the streamer")
+
+    async def send_tower_as(self, username: str, arguments: str = "", *, correlation_id: str | None = None) -> None:
+        """Send `!tower <arguments>` to the game as `username`, with their recorded sender
+        data (the game copies the sender onto the player, so a bare one blanks their badges)."""
+        sender = await self.get_sender_data(username.lower())
+        await send_to_server(
+            self.middleman_connection_id,
+            RavenBotTemplates.tower_command(sender, arguments, correlation_id=correlation_id),
+        )
 
     def refuses_tower_rush(self, message: RavenBotMessage) -> bool:
         """Whether to keep a `!tower rush` from the game: one that starts on floor 1,

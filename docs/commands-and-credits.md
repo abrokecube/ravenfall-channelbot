@@ -112,6 +112,7 @@ Added in this order in `main.py`:
 | `RedeemRFCog` | `bot/cogs/redeem_rf.py` | Redeems, credits, stock, scroll queue |
 | `ExchangeCog` | `bot/cogs/exchange.py` | `exchange` (craft, uncraft, cancel, pending, log) |
 | `LootCog` | `bot/cogs/loot.py` | `loot` (the loot log, in place of the game's `!loot`) and the hourly loot purge |
+| `TowerVoteCog` | `bot/cogs/tower_vote.py` | `towerrushstop` and `towerrestart`: chat votes in place of the game's `!tower rush stop` and `!tower close` |
 | `AutoJoinRefundCog` | `bot/cogs/autojoin_refund.py` | `autorefund`, `autorefund balance`, `autorefund total` (mod/admin), the *Claim auto join refund* reward, and the hourly purge |
 | `ControlCog` | `bot/cogs/control.py` | `control` (chatter control of owner characters) and admin kill switch |
 | `GameCog` | `bot/cogs/game.py` | Restarts, `rfupdate`, `rfshutdown`, `rfstart`, scroll admin, backups |
@@ -209,6 +210,32 @@ missing.
 
 `LootCog.purge` deletes rows older than 30 days every hour. The `!ask` data agent
 reads the same log with its `search_loot` tool (`make_loot_tools`).
+
+## Tower votes
+
+The game's `!tower rush stop` and `!tower close` are votes among the players in the
+tower, or act at once for the streamer and moderators. The bot takes both over
+(`bot/cogs/tower_vote.py`, the votes in `bot/towervote.py`): `!towerrushstop` ends the
+boss rush and `!towerrestart` closes the tower and opens it again. Both also answer to
+every word the game takes (`!tower rush stop`, `!tower bossrush end`, `!tower close`,
+`!tower stop`, `!tower vote close`, ...; `eventinfo.tower_rush_stop_aliases` and
+`tower_close_aliases`), and `RFChannel.tower_vote_command` drops RavenBot's
+`tower_command` for them so the game never sees it. The bot's own account is let
+through: the freeze watch says `!tower rush stop` in chat (`RFChannel.stop_tower_rush`).
+
+- Any chatter starts a 60 s vote, counted as their yes. Chat answers with a line that is
+  just `yes` or `no`; a voter's last answer counts, and the command again is a yes. One
+  vote at a time per town.
+- More yes than no passes. A loss or a tie keeps that command from starting a vote in the
+  town for 60 s.
+- The streamer and moderators skip the vote (and decide an open one of the same kind).
+- Refused up front: while the town restarts, with no rush on (`tower_rush_running`), or
+  with nobody in the tower (`players`, `intower`). Checked again when a vote passes.
+- Carried out with `RFChannel.force_tower_command`, which sends the `tower_command`
+  straight to the game as the streamer (`IsBroadcaster`), so it needn't be a moderator's.
+  A restart sends `close`, waits 5 s, then `!tower` as the chatter who started it
+  (`send_tower_as`) to open it again; players with auto join follow. If they aren't
+  playing, chat is told `!tower` opens it again.
 
 ## Reminders
 
