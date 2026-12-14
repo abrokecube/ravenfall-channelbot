@@ -611,6 +611,8 @@ class RFChannel:
         elif message['Identifier'] == 'get_loot':
             # The bot answers !loot from its loot log (bot/cogs/loot.py); the game never sees it
             return None
+        elif message['Identifier'] == 'tower_command' and self.refuses_tower_rush(message):
+            return None
         elif message['Identifier'] == 'set_player_scale':
             sender = message['Sender']
             if not (sender.get('IsModerator') or sender.get('IsBroadcaster')):
@@ -625,6 +627,30 @@ class RFChannel:
                     logger.info(f"{self.channel_name}: {sender['Username']} scaled {target}")
 
         return message
+
+    def refuses_tower_rush(self, message: RavenBotMessage) -> bool:
+        """Whether to keep a `!tower rush` that starts on floor 1 from the game.
+
+        Rushes from floor 2 on are allowed. Chat hears why, as the game says nothing.
+        """
+        try:
+            arguments = json.loads(message.get('Content') or '""')
+        except (TypeError, ValueError):
+            return False
+        if not isinstance(arguments, str):
+            return False
+        if not eventinfo.tower_rush_starts_on_floor_one(arguments, getattr(self, 'tower', None)):
+            return False
+        username = message['Sender'].get('Username', '')
+        logger.info(f"{self.channel_name}: refused {username}'s !tower {arguments} (a boss rush from floor 1)")
+        prefix = self.ravenbot_prefixes[0]
+        asyncio.create_task(self.send_chat_message(
+            f"Boss rushes from floor 1 are turned off here. Start from floor 2 or later, "
+            f"like {prefix}tower rush 2 or {prefix}tower rush 2-1 3-10.",
+            reply_id=message['CorrelationId'],
+            ignore_error=True,
+        ))
+        return True
 
     async def show_for_anyone(self, message: ChatMessage, target: str):
         """Point the camera at a named player or island for any chatter.
