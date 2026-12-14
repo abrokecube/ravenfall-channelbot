@@ -24,7 +24,7 @@ from bot.itemref import (
     save_item_reference,
 )
 from ravenpy import ravenpy
-from web.app import Site, SiteConfig
+from web.app import Limits, Site, SiteConfig
 from web.items import ItemReference, items_page
 from web.push import PushStore
 
@@ -255,3 +255,81 @@ class StockSocket(AsyncTestCase):
     async def test_not_a_websocket(self):
         resp = await self.client.get("/items/events")
         self.assertEqual(resp.status, 426)
+
+
+class LookupSocket(AsyncTestCase):
+    """`/items/events` answers `lookup` messages with the bot's reply as `viewer`."""
+
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = Path(self.tmp.name) / "items.json"
+        save_item_reference(self.path, {"v": 1, "C": list(GROUPS), "T": [], "M": [],
+                                        "I": [{"n": "A", "u": "a", "c": 0, "lv": 1, "p": 1}]})
+        self.calls: list[tuple[str, str | None]] = []
+        self.reply: dict | None = {"chars": [{"i": 1, "name": "Main"}]}
+
+        async def lookup(login, key=None):
+            self.calls.append((login, key))
+            return self.reply
+
+        self.site = Site(SiteConfig(self.tmp.name, 30, items_path=str(self.path)), PushStore(), lookup=lookup)
+        self.client = TestClient(TestServer(self.site.app()))
+        await self.client.start_server()
+
+    async def asyncTearDown(self):
+        await self.client.close()
+        self.tmp.cleanup()
+
+    async def ask(self, ws, login, k=None):
+        await ws.send_json({"type": "lookup", "login": login, **({"k": k} if k else {})})
+        return (await ws_messages(ws, until="viewer"))[-1][1]
+
+    async def test_page_turns_lookups_on(self):
+        page = await (await self.client.get("/items")).text()
+        cfg = json.loads(re.search(r'id="it-data">(.*?)</script>', page, re.S).group(1))
+        self.assertTrue(cfg["lookup"])
+
+    async def test_lookup_and_key(self):
+        ws = await self.client.ws_connect("/items/events")
+        viewer = await self.ask(ws, "@SomeOne", "1a2b.0123456789abcdef01234567")
+        self.assertEqual(viewer, {"login": "someone", "chars": [{"i": 1, "name": "Main"}]})
+        self.assertEqual(self.calls, [("someone", "1a2b.0123456789abcdef01234567")])
+        # A malformed key isn't passed on.
+        await self.ask(ws, "someone", "<script>")
+        self.assertEqual(self.calls[-1], ("someone", None))
+        await ws.close()
+
+    async def test_bad_login_never_reaches_the_bot(self):
+        ws = await self.client.ws_connect("/items/events")
+        viewer = await self.ask(ws, "not a login")
+        self.assertIn("error", viewer)
+        self.assertEqual(self.calls, [])
+        await ws.close()
+
+    async def test_no_bot_answer(self):
+        self.reply = None
+        ws = await self.client.ws_connect("/items/events")
+        viewer = await self.ask(ws, "someone")
+        self.assertEqual(viewer["login"], "someone")
+        self.assertIn("error", viewer)
+        await ws.close()
+
+    async def test_rate_limited_per_ip(self):
+        self.site.lookup_limits = Limits(per_minute=2)
+        ws = await self.client.ws_connect("/items/events")
+        for _ in range(2):
+            self.assertNotIn("error", await self.ask(ws, "someone"))
+        self.assertIn("error", await self.ask(ws, "someone"))
+        self.assertEqual(len(self.calls), 2)
+        await ws.close()
+
+    async def test_without_lookup_the_page_says_so(self):
+        site = Site(SiteConfig(self.tmp.name, 30, items_path=str(self.path)), PushStore())
+        client = TestClient(TestServer(site.app()))
+        await client.start_server()
+        try:
+            page = await (await client.get("/items")).text()
+            cfg = json.loads(re.search(r'id="it-data">(.*?)</script>', page, re.S).group(1))
+            self.assertFalse(cfg["lookup"])
+        finally:
+            await client.close()

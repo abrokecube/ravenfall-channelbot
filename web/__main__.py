@@ -49,6 +49,7 @@ async def serve() -> None:
         ),
         store,
         set_demand=listener.set_demand,
+        lookup=listener.lookup,
     )
     runner = web.AppRunner(
         site.app(), access_log=logging.getLogger("web.access"),

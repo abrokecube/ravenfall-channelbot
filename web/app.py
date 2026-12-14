@@ -45,7 +45,7 @@ from collections import OrderedDict, deque
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Awaitable, Callable
 
 from aiohttp import web
 
@@ -114,6 +114,10 @@ MAX_LIVE_TOTAL = 200
 # within PONG_TIMEOUT_S.
 MAX_LIVE_PER_IP = 12
 REQUESTS_PER_MINUTE = 120
+# `/items` character lookups per IP per minute (each is a RavenNest read for the bot).
+LOOKUPS_PER_MINUTE = 12
+_LOOKUP_LOGIN_RE = re.compile(r"^@?[A-Za-z0-9][A-Za-z0-9_]{2,24}$")
+_LOOKUP_KEY_RE = re.compile(r"^[0-9a-f]{1,12}\.[0-9a-f]{24}$")
 MAX_REQUEST_BYTES = 1024
 
 CSP = (
@@ -371,7 +375,8 @@ class Site:
                  index: TranscriptIndex | None = None, keepalive_s: float = PING_INTERVAL_S,
                  pong_timeout_s: float = PONG_TIMEOUT_S, close_timeout_s: float = CLOSE_TIMEOUT_S,
                  index_refresh_s: float = INDEX_REFRESH_S,
-                 set_demand: Callable[[str, set[str]], None] | None = None):
+                 set_demand: Callable[[str, set[str]], None] | None = None,
+                 lookup: Callable[..., Awaitable[dict[str, Any] | None]] | None = None):
         self.config = config
         self.store = store
         self.index = index or TranscriptIndex(config.transcripts_dir)
@@ -390,6 +395,9 @@ class Site:
         self.item_ref = ItemReference(config.items_path or None)
         self.stock = StockHub(store, set_demand)
         self.limits = limits or Limits()
+        # `/items` viewer lookups: the push listener's `lookup`, and their own rate per IP.
+        self.lookup = lookup
+        self.lookup_limits = Limits(per_minute=LOOKUPS_PER_MINUTE)
         # How often live viewers are pinged, how long one may stay silent, and
         # how long closing waits for its close frame.
         self.keepalive_s = keepalive_s
@@ -891,7 +899,7 @@ class Site:
         headers = {"ETag": etag, "Cache-Control": "no-store"}
         if _not_modified(request, etag):
             return web.Response(status=304, headers=headers)
-        page = items_page(loaded, towns=towns, slug=slug, events="/items/events")
+        page = items_page(loaded, towns=towns, slug=slug, events="/items/events", lookup=self.lookup is not None)
         return web.Response(text=page, content_type="text/html", headers=headers)
 
     async def items(self, request: web.Request) -> web.Response:
@@ -929,16 +937,57 @@ class Site:
             return await self._too_many(request)
         q = self.stock.subscribe()
         sock: LiveSocket | None = None
+        lookups: list[asyncio.Task[None]] = []
         try:
             sock = await self._open_socket(request)
-            if await sock.pump(q):
+            live = sock
+
+            async def answer(login: str, key: str | None) -> None:
+                reply = await self._look_up(ip, login, key)
+                try:
+                    await live.send("viewer", reply)
+                except ConnectionError:
+                    pass
+
+            async def on_message(message: dict[str, Any]) -> None:
+                if message.get("type") != "lookup":
+                    return
+                login = message.get("login")
+                if not isinstance(login, str):
+                    return
+                key = message.get("k")
+                # The newest lookup wins: the page shows only the login it asked for last.
+                for task in lookups:
+                    task.cancel()
+                lookups[:] = [asyncio.create_task(answer(login, key if isinstance(key, str) else None))]
+
+            if await sock.pump(q, on_message):
                 await sock.close(1001, "Going away")
         except ConnectionError:
             pass
         finally:
+            for task in lookups:
+                task.cancel()
             self.stock.unsubscribe(q)
             self.limits.close_live(ip)
         return sock.ws if sock is not None else web.Response(status=400)
+
+    async def _look_up(self, ip: str, login: str, key: str | None) -> dict[str, Any]:
+        """A `/items` viewer's lookup of `login`: the bot's reply, or why there's none."""
+        login = login.strip()
+        if not _LOOKUP_LOGIN_RE.match(login):
+            return {"login": login.lower(), "error": "That isn't a Twitch username."}
+        login = login.lstrip("@").lower()
+        if self.lookup is None:
+            return {"login": login, "error": "Character lookups are off."}
+        if not self.lookup_limits.allow_request(ip):
+            return {"login": login, "error": "Too many lookups; wait a minute."}
+        reply = await self.lookup(login, key if key and _LOOKUP_KEY_RE.match(key) else None)
+        if reply is None:
+            return {"login": login, "error": "The bot isn't answering lookups right now; try again soon."}
+        reply = dict(reply)
+        reply["login"] = login
+        return reply
 
     # Player lists
 

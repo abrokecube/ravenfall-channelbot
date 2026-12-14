@@ -27,6 +27,7 @@ from ..ravenfallloc import pl
 from ..exceptions import OutOfStockError
 from ..models import ScrollType, RFChannelEvent
 from bot.config import get_settings
+from bot.viewerlookup import key_secret, sign_viewer_key
 from bot.gameio import (
     CouldNotSendItemsError,
     CouldNotSendMessageError,
@@ -102,13 +103,18 @@ def fill_whitespace(text: str, pattern: str = ". "):
     return re.sub(r' +', repl, text)
 
 
-def stock_site_url(base: str, town: str, login: str | None = None) -> str | None:
-    """The item page with `town`'s stock and only what's in stock, for `login`; None without a site."""
+def stock_site_url(base: str, town: str, login: str | None = None, key: str | None = None) -> str | None:
+    """The item page with `town`'s stock and only what's in stock, for `login`; None without a site.
+
+    `key` (`bot.viewerlookup.sign_viewer_key`) lets the page show `login`'s credits.
+    """
     if not base:
         return None
     query = {"town": town.lower()}
     if login:
         query["u"] = login.lower()
+        if key:
+            query["k"] = key
     return f"{base}/items?{urlencode(query)}"
 
 
@@ -619,7 +625,10 @@ class RedeemRFCog(Cog):
         Args:
             channel: Ravenfall channel whose stock the page opens on.
         """
-        url = stock_site_url(get_settings().site_link_base, channel.channel_name, ctx.message.author_login)
+        settings = get_settings()
+        login = ctx.message.author_login
+        key = sign_viewer_key(key_secret(settings.site_push_token), login) if login and settings.site_push_token else None
+        url = stock_site_url(settings.site_link_base, channel.channel_name, login, key)
         if url is None:
             url = await self._upload_stock_list(channel)
             await ctx.message.reply(f"Stock list: {url}")

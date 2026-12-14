@@ -12,12 +12,19 @@ A snapshot is the whole current state for one (topic, key), so the site keeps th
 latest one per key and nothing is lost by coalescing or by a reconnect: after
 reconnecting the bot resends the latest snapshot of every key.
 
-The site sends one kind of line back (protocol 2): `{"type": "demand", "topic",
+The site sends lines back too. Protocol 2: `{"type": "demand", "topic",
 "keys"}`, the keys of a topic someone is watching, whenever they change and
 after each connect. The bot produces those keys only while they're demanded
 (`demand()`), and forgets all demand when the connection drops. A site that
 speaks protocol 1 never sends demand. `add_demand_listener()` hears each change
 on the main loop, whichever publisher is the process's at the time.
+
+Protocol 4: `{"type": "lookup", "id", "login", "k"}`, a `/items` viewer asking
+for a Twitch user's characters (`k` is the signed key of a `!stock all site`
+link, or absent). The bot answers `{"type": "lookup.reply", "id", "payload"}`
+with what `set_lookup_handler()`'s handler returns (see `bot/viewerlookup.py`).
+Replies are not kept: one the connection drops before sending is lost, and the
+site gives up waiting for it.
 
 `publish()` never blocks and is safe from any thread or event loop (twitchAPI
 runs commands on its own loops). It serializes the payload right away, coalesces
@@ -47,11 +54,11 @@ import random
 import threading
 import time
 from collections import OrderedDict
-from typing import Any, Callable
+from typing import Any, Awaitable, Callable
 
 logger = logging.getLogger(__name__)
 
-PROTOCOL_VERSION = 2
+PROTOCOL_VERSION = 4
 DEFAULT_MAX_PENDING = 256
 DEFAULT_MAX_KEYS = 1024
 PING_INTERVAL_S = 15.0
@@ -67,6 +74,11 @@ MAX_BACKOFF_S = 30.0
 Key = tuple[str, str]
 DemandListener = Callable[[str, frozenset[str]], None]
 MAX_DEMAND_KEYS = 256
+# Answers a lookup: (login, signed key or None) -> the reply's payload.
+LookupHandler = Callable[[str, "str | None"], Awaitable[dict[str, Any]]]
+# Lookups answered at once; more get a busy reply.
+MAX_LOOKUPS = 8
+LOOKUP_ID_MAX = 32
 
 
 class SitePublisher:
@@ -112,6 +124,9 @@ class SitePublisher:
         # topic -> the keys the site wants now (main loop only)
         self._demand: dict[str, frozenset[str]] = {}
         self._demand_listeners: list[DemandListener] = []
+        self.lookup_handler: LookupHandler | None = None
+        self._replies: list[str] = []
+        self._lookups: set[asyncio.Task[None]] = set()
 
     # Any thread
 
@@ -189,12 +204,58 @@ class SitePublisher:
         except (ValueError, UnicodeDecodeError):
             logger.warning("Site push: bad line from the site")
             return
-        if not isinstance(msg, dict) or msg.get("type") != "demand":
+        if not isinstance(msg, dict):
+            return
+        if msg.get("type") == "lookup":
+            self._lookup(msg)
+            return
+        if msg.get("type") != "demand":
             return
         topic, keys = msg.get("topic"), msg.get("keys")
         if not isinstance(topic, str) or not isinstance(keys, list):
             return
         self._set_demand(topic, frozenset(k for k in keys[:MAX_DEMAND_KEYS] if isinstance(k, str)))
+
+    def _lookup(self, msg: dict[str, Any]) -> None:
+        """Starts answering a lookup line (main loop)."""
+        req_id, login, key = msg.get("id"), msg.get("login"), msg.get("k")
+        if not isinstance(req_id, (str, int)) or len(str(req_id)) > LOOKUP_ID_MAX or not isinstance(login, str):
+            return
+        key = key if isinstance(key, str) else None
+        handler = self.lookup_handler or (_lookup_handler if self is _publisher else None)
+        if handler is None:
+            self._reply(req_id, {"login": login, "error": "The bot can't look up characters."})
+            return
+        if len(self._lookups) >= MAX_LOOKUPS:
+            self._reply(req_id, {"login": login, "error": "Too many lookups at once; try again in a moment."})
+            return
+        task = asyncio.create_task(self._answer(handler, req_id, login, key), name="site-lookup")
+        self._lookups.add(task)
+        task.add_done_callback(self._lookups.discard)
+
+    async def _answer(self, handler: LookupHandler, req_id: str | int, login: str, key: str | None) -> None:
+        try:
+            payload = await handler(login, key)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Site lookup failed")
+            payload = {"login": login, "error": "The lookup failed."}
+        self._reply(req_id, payload)
+
+    def _reply(self, req_id: str | int, payload: dict[str, Any]) -> None:
+        try:
+            line = json.dumps({"type": "lookup.reply", "id": req_id, "payload": payload},
+                              ensure_ascii=False, default=str, separators=(",", ":"))
+        except (TypeError, ValueError):
+            logger.warning("Couldn't serialize a lookup reply", exc_info=True)
+            return
+        with self._lock:
+            if len(self._replies) >= self.max_pending:
+                self.dropped += 1
+                return
+            self._replies.append(line)
+        self._signal()
 
     async def _read(self, reader: asyncio.StreamReader) -> None:
         """Reads the site's lines until it closes the connection."""
@@ -222,14 +283,19 @@ class SitePublisher:
 
     def _take_pending(self) -> list[str]:
         with self._lock:
-            lines = list(self._pending.values())
+            lines = list(self._pending.values()) + self._replies
             self._pending.clear()
+            self._replies = []
         return lines
 
     def _take_resync(self) -> list[str]:
-        """Every latest snapshot, for a new connection; what was pending goes out with it."""
+        """Every latest snapshot, for a new connection; what was pending goes out with it.
+
+        Lookup replies meant for the last connection are dropped: that site gave up on them.
+        """
         with self._lock:
             self._pending.clear()
+            self._replies = []
             return list(self._latest.values())
 
     # Main loop
@@ -250,6 +316,8 @@ class SitePublisher:
                 await task
             except (asyncio.CancelledError, Exception):
                 pass
+        for lookup in list(self._lookups):
+            lookup.cancel()
         self.connected = False
         self._clear_demand()
 
@@ -295,7 +363,7 @@ class SitePublisher:
         self.connected = True
         self.connections += 1
         logger.info("Site push connected to %s:%s", self.host, self.port)
-        # The site sends only demand lines; a read that ends means it closed the connection.
+        # The site sends demand and lookup lines; a read that ends means it closed the connection.
         closed = asyncio.create_task(self._read(reader))
         try:
             while True:
@@ -318,6 +386,8 @@ class SitePublisher:
 _publisher: SitePublisher | None = None
 # Listeners of the process's publisher, whichever it is (`add_demand_listener`).
 _demand_listeners: list[DemandListener] = []
+# What answers the process's publisher's lookups (`set_lookup_handler`).
+_lookup_handler: LookupHandler | None = None
 
 
 def publisher() -> SitePublisher | None:
@@ -361,6 +431,15 @@ def add_demand_listener(listener: DemandListener) -> Callable[[], None]:
             _demand_listeners.remove(listener)
 
     return remove
+
+
+def set_lookup_handler(handler: LookupHandler | None) -> None:
+    """Answers the site's lookups with `handler(login, key)`, whichever publisher is the process's.
+
+    Without one, every lookup gets an error reply.
+    """
+    global _lookup_handler
+    _lookup_handler = handler
 
 
 def start_publisher(settings: Any) -> SitePublisher | None:

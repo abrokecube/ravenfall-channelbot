@@ -117,12 +117,12 @@
             <label>viewing as <input id="login" placeholder="twitch username" value="${esc(who.login)}" autocomplete="off" spellcheck="false" maxlength="25"></label>
             ${who.user && who.user.chars.length ? `<select id="char" aria-label="character">${opts}</select>` : ""}
             ${who.login ? `<button type="button" class="x" id="clear">clear</button>` : ""}
-            ${who.user && who.user.credits != null ? `<span class="ichip link">from !stock all</span>` : ""}
+            ${who.user && who.user.credits != null ? `<span class="ichip link">from !stock all site</span>` : ""}
         </div>${facts}`;
     }
 
     function lookUp(login) {
-        login = login.trim().toLowerCase();
+        login = login.trim().replace(/^@/, "").toLowerCase();
         if (login !== who.login) who.key = "";
         who.login = login; who.user = null; who.char = null; who.error = ""; who.loading = !!login;
         syncUrl();

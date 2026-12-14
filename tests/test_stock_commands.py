@@ -4,6 +4,8 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
+from urllib.parse import parse_qs, urlsplit
+
 from bot.cogs import redeem_rf
 from bot.cogs.redeem_rf import RedeemRFCog, stock_site_url
 from bot.commands.dispatchers import CommandDispatcher, TwitchRedeemDispatcher
@@ -11,6 +13,7 @@ from bot.commands.enums import EventSource, UserRole
 from bot.commands.event_manager import EventManager
 from bot.commands.events import TwitchMessageEvent
 from bot.commands.global_context import GlobalContext
+from bot.viewerlookup import check_viewer_key, key_secret
 from tests.async_case import AsyncTestCase
 from tests.test_channel_bugfixes import set_env
 
@@ -33,7 +36,7 @@ class StockSiteUrl(unittest.TestCase):
 
 class StockCommands(AsyncTestCase):
     async def asyncSetUp(self):
-        set_env(self, SITE_PUBLIC_URL="https://rf.example")
+        set_env(self, SITE_PUBLIC_URL="https://rf.example", SITE_PUSH_TOKEN="")
         self.g_ctx = GlobalContext()
         self.event_manager = EventManager(self.g_ctx)
         self.dispatcher = CommandDispatcher()
@@ -115,6 +118,15 @@ class StockCommands(AsyncTestCase):
         reply = await self.dispatch("!stock all site")
         reply.assert_awaited_once_with("Items and stock: https://rf.example/items?town=town1&u=viewer")
         self.assertEqual(self.uploaded, [])
+
+    async def test_stock_all_site_signs_the_askers_key(self):
+        set_env(self, SITE_PUBLIC_URL="https://rf.example", SITE_PUSH_TOKEN="token")
+        reply = await self.dispatch("!stock all site")
+        url = urlsplit(reply.await_args.args[0].removeprefix("Items and stock: "))
+        query = parse_qs(url.query)
+        self.assertEqual((url.path, query["town"], query["u"]), ("/items", ["town1"], ["viewer"]))
+        self.assertTrue(check_viewer_key(key_secret("token"), "viewer", query["k"][0]))
+        self.assertFalse(check_viewer_key(key_secret("token"), "someone", query["k"][0]))
 
     async def test_stock_all_site_without_a_site_uploads_the_paste(self):
         set_env(self, SITE_PUBLIC_URL="")

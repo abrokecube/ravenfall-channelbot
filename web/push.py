@@ -11,12 +11,18 @@ The site also tells the bot which keys of a topic its viewers are watching
 (`set_demand`), with a `demand` line sent on every change and again to each new
 connection. Only a bot that said protocol 2 or later in its auth line gets
 them: protocol 1 bots take any line from the site as the connection closing.
+
+`lookup()` asks the bot for a Twitch user's characters for `/items` (a
+`lookup` line, answered by a `lookup.reply` line with the same id). Only a bot
+on protocol 4 or later gets them; older ones ignore lines they don't know, but
+would never answer.
 """
 
 from __future__ import annotations
 
 import asyncio
 import hmac
+import itertools
 import json
 import logging
 from typing import Any, Callable
@@ -26,6 +32,12 @@ logger = logging.getLogger(__name__)
 AUTH_TIMEOUT_S = 5.0
 # The first protocol whose bot reads demand lines.
 DEMAND_PROTOCOL = 2
+# The first protocol whose bot answers lookup lines.
+LOOKUP_PROTOCOL = 4
+# How long a lookup waits for the bot's reply.
+LOOKUP_TIMEOUT_S = 20.0
+# Lookups waiting at once; more are refused.
+MAX_PENDING_LOOKUPS = 64
 # The bot pings every 15 s; a silent connection is dead.
 IDLE_TIMEOUT_S = 60.0
 # Only the bot on this machine can connect. Its snapshots stay under
@@ -102,6 +114,51 @@ class PushListener:
         self._current: asyncio.StreamWriter | None = None
         self._current_version = 0
         self._demand: dict[str, list[str]] = {}
+        self._lookup_ids = itertools.count(1)
+        # lookup id -> the future its reply resolves
+        self._lookups: dict[str, asyncio.Future[dict[str, Any] | None]] = {}
+
+    @property
+    def can_look_up(self) -> bool:
+        """Whether a bot that answers lookups is connected."""
+        writer = self._current
+        return writer is not None and self._current_version >= LOOKUP_PROTOCOL and not writer.is_closing()
+
+    async def lookup(self, login: str, key: str | None = None, *,
+                     timeout: float = LOOKUP_TIMEOUT_S) -> dict[str, Any] | None:
+        """Asks the bot for `login`'s characters (`bot/viewerlookup.py`).
+
+        Args:
+            login: The Twitch login.
+            key: The signed key from a `!stock all site` link, which adds the user's credits.
+            timeout: How long to wait for the reply.
+
+        Returns:
+            The bot's reply, or None when no bot that answers lookups is
+            connected, too many lookups are waiting, or the reply doesn't come in time.
+        """
+        writer = self._current
+        if not self.can_look_up or writer is None or len(self._lookups) >= MAX_PENDING_LOOKUPS:
+            return None
+        req_id = str(next(self._lookup_ids))
+        msg: dict[str, Any] = {"type": "lookup", "id": req_id, "login": login}
+        if key:
+            msg["k"] = key
+        future: asyncio.Future[dict[str, Any] | None] = asyncio.get_running_loop().create_future()
+        self._lookups[req_id] = future
+        try:
+            writer.write((json.dumps(msg, separators=(",", ":")) + "\n").encode("utf-8"))
+            return await asyncio.wait_for(future, timeout)
+        except (ConnectionError, OSError, RuntimeError, asyncio.TimeoutError):
+            return None
+        finally:
+            self._lookups.pop(req_id, None)
+
+    def _end_lookups(self) -> None:
+        """The bot is gone: its replies won't come."""
+        for future in self._lookups.values():
+            if not future.done():
+                future.set_result(None)
 
     def set_demand(self, topic: str, keys: set[str] | frozenset[str]) -> None:
         """The keys of `topic` someone is watching now; sent to the bot when they change."""
@@ -173,6 +230,7 @@ class PushListener:
             previous, self._current = self._current, writer
             self._current_version = version
             if previous is not None:
+                self._end_lookups()
                 previous.close()
             self.store.begin_sync()
             logger.info("Bot connected from %s (protocol %s)", peer, version)
@@ -195,6 +253,7 @@ class PushListener:
         finally:
             if self._current is writer:
                 self._current = None
+                self._end_lookups()
                 self.store.disconnected()
                 logger.info("Bot disconnected")
             writer.close()
@@ -212,3 +271,8 @@ class PushListener:
             self.store.put(msg["topic"], msg["key"], msg.get("payload"))
         elif kind == "synced":
             self.store.synced()
+        elif kind == "lookup.reply":
+            future = self._lookups.get(str(msg.get("id")))
+            payload = msg.get("payload")
+            if future is not None and not future.done() and isinstance(payload, dict):
+                future.set_result(payload)

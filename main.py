@@ -27,6 +27,7 @@ from bot.commands.enums import Dispatcher
 
 from bot.clients.session import close_session
 from bot import sitepush
+from bot.viewerlookup import make_viewer_lookup
 from bot.config import get_settings, load_channels
 from bot.models import *
 from bot.ravenfallmanager import RFChannelManager
@@ -315,6 +316,9 @@ async def run():
     event_manager.add_dispatcher(twitch_redeem_dispatcher)
     
     global_ctx.ravennest = rf
+    if settings.site_push_token:
+        # `/items` viewers' character lookups (RavenNest only, never the game)
+        sitepush.set_lookup_handler(make_viewer_lookup(global_ctx, settings.site_push_token))
 
     from bot.cogs.help import HelpCog
     await event_manager.add_cog(HelpCog)
