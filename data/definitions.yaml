@@ -132,7 +132,9 @@ quest_chain_notyet: "{chain}: not yet. After how it ended you will have to wait 
 # v0.9.8 dual wielding (!equip offhand)
 equipped_offhand: "You now hold {itemName} in your off-hand."
 offhand_needs_twin_blades: "Dual wielding needs Twin Blades, a node of the Precision tree: !learn twin blades."
-offhand_one_handed: "Only a one-handed sword or axe can be held in the off-hand, and {itemName} is not one."
+offhand_one_handed:
+ - "Only a one-handed sword or axe can be held in the off-hand, and {itemName} is not one."
+ - "Only a one-handed sword, axe or dagger can be held in the off-hand, and {itemName} is not one."
 offhand_two_handed: "{itemName} takes both hands. Equip a one-handed weapon first."
 offhand_failed: "{itemName} could not go into your off-hand."
 
@@ -1206,7 +1208,9 @@ gem_not_owned: "You have no enchanted {gem} of that tier. !gems lists yours."
 gem_not_enough: "Combining takes three {gem} and you have fewer. !gems lists yours."
 gem_no_coins: "Combining these costs {coins} coins."
 gem_highest: "Perfect gems are as good as gems get."
-gem_no_sockets: "{itemName} has no sockets. Weapons, armor (not hats or masks), rings and amulets from item level 25 have them (2 from 150, 3 from 400; rings and amulets 1)."
+gem_no_sockets:
+ - "{itemName} has no sockets. Weapons, armor (not hats or masks), rings and amulets from item level 25 have them (2 from 150, 3 from 400; rings and amulets 1)."
+ - "{itemName} has no sockets. Weapons, armor (not hats or masks), rings and amulets from item level 25 have them (2 from 150, 3 from 400; twice as many for two-handed weapons, staves and bows; rings and amulets 1)."
 gem_full: "Every socket of {itemName} is filled ({count}). Add a socket number to replace a gem: the old one crumbles unless you are lucky, and you are told the chance first."
 gem_no_such_socket: "{itemName} has {count} socket(s)."
 gem_empty_socket: "Socket {socket} of {itemName} is empty."
@@ -1456,3 +1460,106 @@ loot_records_list: "{{loot:(?:.+ - (?:from (?:raid|dungeon) )?(?:\\d+[dhms] ?)+ 
 tower_record_damage_world: "DAMAGE WORLD RECORD! {player} hit {boss} for {dps} damage per second, the most anyone has (it was {old})."
 regatta_start_older: "The regatta boats are at the start line of the banana island! Boats: {count}. Meddle from chat: !regatta keg throws a powder keg in a racer's way, !regatta wind <name> fills a favourite's sails."
 pirates_lost_older: "The pirates got away with {bananas} of the banana island's bananas! INSUFFICIENT DEFENCE."
+
+# Added from a sweep of the game source (Localization.cs, v0.9.8.4a-alpha) and rfloc.log, 2026-12-13.
+# Keys are the game constants without MSG_ (or UI_), lowercased.
+
+# !quest stream start while the streamer's own stream goal runs
+stream_quest_goal_running: "The streamer's own stream goal is running. A stream has one goal at a time."
+
+# looks (!equip <look>, !skin): a look item worn over the gear in its slot
+look_applied: "{player}'s {itemName} now looks like {lookName}. The look stays when you change gear in that slot."
+look_kept: "Your new {itemName} kept the {lookName} look."
+look_nothing_there: "{lookName} is a look for {slot}, and you have nothing there to put it on."
+look_wrong_type: "{lookName} is a look for {lookType}, and your {itemName} is not one."
+look_removed: "{itemName} has its own look again, and {lookName} is back in your bag."
+look_list: "Your looks: {list}. !skin off <slot> takes one off."
+look_list_none: "You wear no looks. !equip a look you have, like a Santa Coat, to wear it over your gear."
+look_off_none: "You wear no look on your {slot}."
+look_off_which: "Which slot? !skin off head, chest, legs, hands, feet, weapon, off-hand or amulet."
+look_not_owned: "You have no look called {query} in your bag."
+look_not_a_look: "{itemName} is not a look. !equip {itemName} wears it."
+look_failed: "The look could not be put on your {itemName} right now. Nothing was changed."
+look_off_failed: "The look could not be taken off your {itemName} right now. Nothing was changed."
+
+# !equip daggers: the best dagger in the main hand, the next in the off-hand with Twin Blades
+equipped_daggers: "You hold {mainHand} and {offHand}. Quick, quiet work."
+equipped_daggers_already: "You already hold {mainHand} and {offHand}, your best daggers."
+equipped_dagger_only_one: "{itemName} is your only dagger, and it is in your main hand. Daggers do best in pairs."
+equipped_dagger_no_twin_blades: "You hold {itemName}. Learn Twin Blades in the Precision tree to hold a second dagger in your off-hand: !learn twin blades."
+equip_daggers_none: "You have no dagger you can wield yet. They are crafted from 2 bars and 1 Leather."
+equip_daggers_failed: "Your daggers could not be equipped right now. Try again in a moment."
+
+# the tower map, a boss vote nobody is there for, and the first DPS record of a boss
+tower_map_empty: "Nobody is in the tower right now, so there is no map to show. The tower panel and its map come up when someone climbs: !tower join."
+tower_map_event: "The tower map cannot be shown while a raid or a dungeon is on screen. Try again when it is over."
+tower_boss_vote_no_fight: "The vote for the {kind} of floor {floor}, part {part} passed, but nobody is on that part now, so {boss} stays asleep. Go back there and call it again with !tower boss."
+tower_record_dps_first: "{player} hit {boss} for {dps} damage per second, the most of anyone so far!"
+
+# the boss rush's votes, info and refusals (its announcements are at tower_rush_started)
+tower_rush_to_climb: "The group goes back to the climb on floor {floor}, part {part}."
+tower_rush_vote_opened: "{player} wants a boss rush: {count} bosses from floor {fromfloor}, part {frompart} to floor {tofloor}, part {topart}. It starts in {seconds} seconds, or at once with {needed} more !tower rush from players in the tower."
+tower_rush_vote: "You vote for the boss rush too. {needed} more !tower rush and it starts now; otherwise in {seconds} seconds."
+tower_rush_stop_vote_opened: "{player} votes to end the boss rush. {needed} more !tower rush stop within {seconds} seconds ends it (it takes most of the players who are here)."
+tower_rush_stop_vote: "You vote to end the boss rush too. {needed} more !tower rush stop within {seconds} seconds ends it."
+tower_rush_nothing_back: "No beaten boss from floor {fromfloor}, part {frompart} to floor {tofloor}, part {topart} is back yet. The next is {boss} in {wait}; !tower scroll calls them all back now."
+tower_rush_nothing_beaten: "The stream has not beaten a tower boss yet. A boss rush fights the beaten ones again, one after another."
+tower_rush_bad_range: "{range} is not a range of beaten bosses. Try !tower rush, !tower rush 4 (floor 4), !tower rush 3-1 or !tower rush 3-1 4-10. The stream has beaten up to floor {floor}, part {part}."
+tower_rush_already: "A boss rush is on already: !tower takes you to it, !tower rush info shows where it is."
+tower_rush_busy: "Not now: a boss attempt or a clear is under way. Try !tower rush again in a moment."
+tower_rush_nobody: "Nobody is in the tower to rush the bosses with. !tower first, then !tower rush."
+tower_rush_not_on: "No boss rush is on. !tower rush starts one."
+tower_rush_refuses: "A boss rush is on and calls the bosses one by one. !tower takes you to it; !tower rush stop votes to end it."
+tower_rush_skip_denied: "Only the streamer or a moderator can skip a boss of the rush."
+tower_rush_info: "Boss rush: {index}/{count}, floor {floor}, part {part}, {boss}. {wins} beaten in {time} so far, about {minutes} min left. !tower takes you to it."
+tower_rush_info_none: "No boss rush is on. !tower rush would fight {count} beaten bosses that are back, from floor {fromfloor}, part {frompart} to floor {tofloor}, part {topart}, in about {minutes} min."
+tower_rush_info_none_back: "No boss rush is on, and no beaten boss is back yet. The next is {boss} in {wait}."
+tower_rush_hint: "Every boss of the tower has fallen, and {count} of them are back. !tower rush fights them again one after another."
+tower_rush_joined: "You join the boss rush on floor {floor}, part {part}: {boss} is up."
+
+# the tower going on by itself, and !tower wait
+tower_boss_open_auto: "The objectives of floor {floor}, part {part} are done! The {kind}, {boss}, is called on its own in {minutes} min with at least {needed} players on the part. !tower boss calls it sooner, !tower wait holds it."
+tower_in_town_auto: "Everyone is in {town}, training as on their islands. Floor {floor}, part {part}, {name}, is next: everyone climbs on in {minutes} min (players resting by the campfire stay). !tower climb goes sooner, !tower wait holds the break."
+tower_climb_auto: "The break is over! {players} player(s) climb from {town} to floor {floor}, part {part}, {name}. Those resting by the campfire stay: !tower takes them up."
+tower_boss_auto_paused: "{boss} held twice in a row. It is not called on its own again until {needed} more players are on the part, or someone calls it with !tower boss."
+tower_wait_boss: "{player} asks for more time: {boss} is called on its own in {wait}."
+tower_wait_climb: "{player} asks for more time: everyone climbs on in {wait}."
+tower_wait_used: "Someone asked for more time already. !tower boss or !tower climb goes now; the streamer or a moderator can hold it with !tower wait."
+tower_wait_nothing: "Nothing waits to go on by itself right now."
+tower_wait_held: "The tower holds: nothing is called or climbed on its own until !tower boss, !tower climb or !tower wait off."
+tower_wait_held_already: "The streamer or a moderator holds the tower: nothing goes on by itself until !tower boss, !tower climb or !tower wait off."
+tower_wait_released: "The tower goes on by itself again."
+tower_wait_not_held: "The tower is not held. !tower wait holds it."
+tower_wait_denied: "Only the streamer or a moderator can let a held tower go on with !tower wait off."
+tower_wait_off: "The tower does not go on by itself on this stream: the boss and the climb are called with !tower boss and !tower climb."
+
+# an event's shop, sold only while the event runs
+redeem_season_only: "{itemName} is sold only during the {eventName}, {from} to {to}. It comes back next year."
+redeem_festival_open: "Santa's Workshop is open until {to}. Spend Christmas Tokens with !redeem <item>. The full list is on the website's festival page."
+
+# !use refusing an item whose effect is near its limit or stronger already
+use_item_effect_full: "Your {effectType} is close to its {cap} limit ({effectTime} left), so your {itemName} was kept."
+use_item_ferry_full: "The ferry boost is close to its {cap} limit ({boostTime} left), so your {itemName} was kept."
+use_item_effect_weaker: "Your {effectPercent}% {effectType} is stronger and has {effectTime} left, so your {itemName} was kept. Use it again within {seconds} seconds to swap to the weaker one anyway."
+
+# !auto use: scrolls, potions and food used one after another
+auto_use_on_scroll: "Auto use on: up to {count} {itemName}, one whenever nothing else is running. !auto use stop ends it."
+auto_use_on_item: "Auto use on: up to {count} {itemName}, the next one each time its effect runs out. !auto use stop ends it."
+auto_use_done: "Auto use done: {used} {itemName} used."
+auto_use_out: "Auto use stopped: you have no {itemName} left ({used} used)."
+auto_use_failed: "Auto use stopped: {itemName} could not be used ({used} used)."
+auto_use_no_effect: "Auto use stopped: {itemName} has no lasting effect to wait for."
+auto_use_stopped: "Auto use stopped: {list}."
+auto_use_status: "Auto use: {list}."
+auto_use_none: "Nothing is on auto use. Try !auto use raid scroll 10 or !auto use strength potion."
+auto_use_disabled: "The streamer has turned off auto use."
+auto_use_cannot: "{itemName} cannot go on auto use. It takes raid and dungeon scrolls, ferry scrolls, potions and food."
+auto_use_cleared: "{player} cleared auto use for everyone ({count} stopped)."
+
+# The boss rush's join message with the tower's join warning added (see tower_joined_warned)
+tower_rush_joined_warned: "You join the boss rush on floor {floor}, part {part}: {boss} is up. Careful: this part is made for combat level {{partLevel:\\d+}} and you are {{playerLevel:\\d+}}. !tower leave takes you back."
+
+# !use with effects: the game adds a sentence per effect to the use_item_* line, each effect's
+# placeholders numbered by the effect ({healthAmount0}, {effectTime1}), in TimedItemUse.cs.
+# "You have used {itemName}. The ferry will now move faster for {boostTime0}." stays ferry_scroll_used_item.
+use_item_effects: "{{verb:You (?:have used|drank an?|ate an?)}} {itemName}.{{effects:(?: (?:You were teleported to \\{island\\}!|The ferry will now move faster for \\{boostTime\\d+\\}\\.|The ferry boost now lasts \\{boostTime\\d+\\}\\.|You have recovered \\{healthAmount\\d+\\} HP!|You took \\{damageAmount\\d+\\} damage!|You will be healed \\{healPercent\\d+\\}% of your total health over \\{healTotalSeconds\\d+\\} seconds\\.|You gained \\{effectPercent\\d+\\}% \\{effectType\\d+\\} for \\{effectTime\\d+\\}\\.|Your \\{effectPercent\\d+\\}% \\{effectType\\d+\\} now lasts \\{effectTime\\d+\\}\\.))+}}"
