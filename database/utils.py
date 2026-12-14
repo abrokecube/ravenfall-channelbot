@@ -3,7 +3,7 @@ from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession
 from database.models import (
     User, Channel, Character, SenderData, TwitchAuth, UserCredits, UserCreditTransaction, ControlLog,
     ControlSwitch, ControlBlockedCharacter, ControlBannedUser, AiHelpSwitch, AiHelpBannedUser,
-    AiHelpTrustedUser, AiHelpMemory,
+    AiHelpTrustedUser, AiHelpMemory, AiHelpUserPreference,
 )
 from typing import Any, Iterable, Union, Optional, Tuple
 from sqlalchemy import delete, func, or_, select, update
@@ -690,3 +690,152 @@ async def delete_ai_help_memory(session: AsyncSession, memory_id: int) -> bool:
     result = await session.execute(delete(AiHelpMemory).where(AiHelpMemory.id == int(memory_id)))
     await session.flush()
     return result.rowcount > 0
+
+
+async def list_ai_help_user_prefs(session: AsyncSession, user_id: str) -> list[AiHelpUserPreference]:
+    """List one user's saved `!ask` preferences, oldest first.
+
+    Args:
+        session: Active async SQLAlchemy session.
+        user_id: The owner key (Twitch user id, or `login:<login>`).
+
+    Returns:
+        The user's rows ordered by id.
+    """
+    stmt = (
+        select(AiHelpUserPreference)
+        .where(AiHelpUserPreference.user_id == str(user_id))
+        .order_by(AiHelpUserPreference.id)
+    )
+    return list((await session.execute(stmt)).scalars())
+
+
+async def list_ai_help_user_prefs_by_login(session: AsyncSession, user_login: str) -> list[AiHelpUserPreference]:
+    """List the saved `!ask` preferences last written under a lowercase login, oldest first.
+
+    Args:
+        session: Active async SQLAlchemy session.
+        user_login: The login (any case).
+
+    Returns:
+        Matching rows ordered by id (several owners if a login changed hands).
+    """
+    stmt = (
+        select(AiHelpUserPreference)
+        .where(AiHelpUserPreference.user_login == str(user_login).lower())
+        .order_by(AiHelpUserPreference.id)
+    )
+    return list((await session.execute(stmt)).scalars())
+
+
+async def upsert_ai_help_user_pref(
+    session: AsyncSession,
+    *,
+    user_id: str,
+    user_login: Optional[str],
+    key: str,
+    key_norm: str,
+    value: str,
+    now_utc: datetime,
+) -> AiHelpUserPreference:
+    """Insert or overwrite one user's preference by its normalized key.
+
+    Also refreshes `user_login` on all of the user's rows, so a renamed user is still
+    found by their new login.
+
+    Args:
+        session: Active async SQLAlchemy session.
+        user_id: The owner key.
+        user_login: The owner's current lowercase login, or None to leave it.
+        key: The display label.
+        key_norm: The normalized key the upsert matches on.
+        value: The preference value.
+        now_utc: Current naive UTC timestamp.
+
+    Returns:
+        The saved row (flushed, with its id).
+    """
+    stmt = select(AiHelpUserPreference).where(
+        AiHelpUserPreference.user_id == str(user_id),
+        AiHelpUserPreference.key_norm == key_norm,
+    )
+    row = (await session.execute(stmt)).scalars().first()
+    login = user_login.lower() if user_login else None
+    if row is None:
+        row = AiHelpUserPreference(
+            user_id=str(user_id),
+            user_login=login,
+            key=key,
+            key_norm=key_norm,
+            value=value,
+            created_at=now_utc,
+            updated_at=now_utc,
+        )
+        session.add(row)
+    else:
+        row.key = key
+        row.value = value
+        row.updated_at = now_utc
+    await session.flush()
+    if login:
+        __ = await session.execute(
+            update(AiHelpUserPreference)
+            .where(AiHelpUserPreference.user_id == str(user_id))
+            .values(user_login=login)
+            .execution_options(synchronize_session="fetch")
+        )
+        await session.flush()
+    return row
+
+
+async def delete_ai_help_user_pref_by_id(
+    session: AsyncSession, user_id: str, pref_id: int
+) -> Optional[AiHelpUserPreference]:
+    """Delete one of a user's preferences by id (never another user's).
+
+    Returns:
+        The deleted row, or None if the user has no such preference.
+    """
+    stmt = select(AiHelpUserPreference).where(
+        AiHelpUserPreference.id == int(pref_id),
+        AiHelpUserPreference.user_id == str(user_id),
+    )
+    row = (await session.execute(stmt)).scalars().first()
+    if row is None:
+        return None
+    await session.delete(row)
+    await session.flush()
+    return row
+
+
+async def delete_ai_help_user_pref_by_key(
+    session: AsyncSession, user_id: str, key_norm: str
+) -> Optional[AiHelpUserPreference]:
+    """Delete one of a user's preferences by normalized key.
+
+    Returns:
+        The deleted row, or None if the user has no such preference.
+    """
+    stmt = select(AiHelpUserPreference).where(
+        AiHelpUserPreference.user_id == str(user_id),
+        AiHelpUserPreference.key_norm == key_norm,
+    )
+    row = (await session.execute(stmt)).scalars().first()
+    if row is None:
+        return None
+    await session.delete(row)
+    await session.flush()
+    return row
+
+
+async def clear_ai_help_user_prefs(session: AsyncSession, user_id: str) -> int:
+    """Delete all of one user's preferences.
+
+    Returns:
+        Number of deleted rows.
+    """
+    result = await session.execute(
+        delete(AiHelpUserPreference).where(AiHelpUserPreference.user_id == str(user_id))
+    )
+    await session.flush()
+    return int(result.rowcount or 0)

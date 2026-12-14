@@ -1138,6 +1138,13 @@ def _memory_update(args: dict[str, Any]) -> list[str]:
     return [f"#{args['id']}" + (f" ({topic})" if topic else "")]
 
 
+def _user_pref_delete(args: dict[str, Any]) -> list[str]:
+    if args.get("id") is not None and str(args["id"]).strip():
+        return [f"#{str(args['id']).lstrip('#')}"]
+    key = _q(args.get("key"))
+    return [key] if key else []
+
+
 def _chat_range(args: dict[str, Any]) -> list[str]:
     since, until = _epoch(args.get("since")), _epoch(args.get("until"))
     if since is None:
@@ -1186,6 +1193,15 @@ TOOL_DESCRIPTIONS: dict[str, ToolDescription] = {
         "Deleted memory {}", "Deleting memory {}", "Deleted a memory", "Deleting a memory",
         plural_past="Deleted memories {}", plural_present="Deleting memories {}", details=_memory_ids,
     ),
+    "user_pref_set": ToolDescription(
+        "Saved a preference: {}", "Saving a preference: {}", "Saved a preference", "Saving a preference",
+        plural_past="Saved preferences: {}", plural_present="Saving preferences: {}", details=_key("key"),
+    ),
+    "user_pref_delete": ToolDescription(
+        "Deleted a preference {}", "Deleting a preference {}", "Deleted a preference", "Deleting a preference",
+        plural_past="Deleted preferences {}", plural_present="Deleting preferences {}", details=_user_pref_delete,
+    ),
+    "user_pref_delete:all": ToolDescription("Deleted all saved preferences", "Deleting all saved preferences"),
     "session_list": ToolDescription(
         "Looked through earlier conversations for {}", "Looking through earlier conversations for {}",
         "Looked through earlier conversations", "Looking through earlier conversations", details=_query,
@@ -1308,6 +1324,8 @@ def _description_key(call: ToolCall) -> str:
         action = str(call.arguments.get("action") or "")
         key = f"{call.tool}:{action}"
         return key if key in TOOL_DESCRIPTIONS else call.tool
+    if call.tool == "user_pref_delete" and call.arguments.get("clear_all"):
+        return "user_pref_delete:all"
     if call.tool == "task_done":
         key = f"task_done:{call.arguments.get('agent') or ''}"
         return key if key in TOOL_DESCRIPTIONS else "task_done"

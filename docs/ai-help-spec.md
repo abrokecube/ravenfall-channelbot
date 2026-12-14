@@ -66,6 +66,14 @@ flowchart TD
 - **Trusted context injected automatically:** The cog passes `caller_username`, `caller_user_id`, `caller_role`, `channel_name`, and `is_managed_town` as structured metadata (separate from the user's raw question text) so relative questions ("my level", "this town") resolve reliably.
 - **Conversations belong to the chatter, not the channel:** The bot runs only in its owner's channels, so the service keys sessions by caller alone (`_session_key`). A follow-up in any channel can steer a running conversation or resume a saved one started in another, Twitch replies find their session in any channel, and a thread being resumed in one channel can't be resumed in another at the same time. The router sees each session's last channel (`channel=#a`) and where the new message was asked. A resumed turn in a new channel gets a trusted note ("This conversation moved from #a to #b; earlier answers about the town refer to #a"), #b's stream memories (#a's no longer apply), and #b's recent chat with the new-session window; a running session steered from #b gets the same note with the steer and posts its updates and answer in #b. Saved threads keep their last channel (`channel_key`/`channel_name`), and late research answers go where the conversation is now. Per channel still: the channel rate limit, the on/off switch, `!aistatus` counts and stream memories.
 
+### Personal Preferences (`!aiprefs`, `!aiforgetpref`)
+
+Any chatter can ask `!ask` to remember things about themselves: pronouns, a nickname, their timezone or clock, their default character/alt/town, or how short or detailed they like replies (`!ask remember I'm in EST`). The orchestrator saves them with `user_pref_set` and removes them with `user_pref_delete` (by key, `#id`, or `clear_all`); both act only on the caller, have the same schemas for every caller, and refuse nothing by trust. They are stored in `ai_help_user_preferences` (`AiHelpUserPreference`, `bot/ai_help/user_prefs.py` `UserPreferenceStore`), apart from stream memories, keyed by Twitch user id (`login:<login>` only without one; the latest login is kept for mod lookups) and apply in every channel. Caps: 10 per user, key 60 chars, value 200, 1200 chars in all (overwriting a key at the cap works).
+
+- **Prompts:** A fresh turn adds the caller's preferences as a fenced (`<<<...>>>`, embedded fences neutralized) system message after the metadata and channel memories, so `messages[0]` stays shared and compaction keeps it. A resumed turn compares a fingerprint (`ResumableSession.user_prefs_digest`) and, when they changed in between, says so in the follow-up (after a compaction, the leading message is rewritten instead). The `ChatWriter` gets the caller's current preferences (saves this turn included); a researcher job with a single requester gets them for its chat reply only, never KB notes. They rank below safety, Twitch formatting, verified facts and stream memories, and the prompt says to save only on explicit requests or standing statements, never one-off lookups or rule changes.
+- **`!aiprefs` (aliases `!aipreferences`, `!aipref`) `[@user]`:** Lists the caller's preferences (`#id key: value`), or a paste link when long. `@user` is for mods and up.
+- **`!aiforgetpref` (alias `!aiclearprefs`) `<#id|key|all>`:** Deletes one of the caller's preferences, or all. Mods and up can start with `@user`. Both follow the `!ask` switch and ban checks and have a 5 s per-user cooldown, and neither calls the model.
+
 ### Conversation History (`!aisessions`, `!aisession`)
 
 Code checks can take a few minutes, so chatters can look up what is running and read back what the bot said. Both commands cover every channel (a conversation can move between channels), follow the `!ask` switch and ban checks of the channel they're used in, and have a 10 s per-user cooldown. Conversations are named by their UTC start time, never by session or task ids. The paste and status come from `bot/ai_help/chat_transcript.py`, which reads the `ask`, `research` and `audit` transcripts of the last 7 days (`ChatTranscriptIndex`, cached by file mtime and size) plus the service's `live_state()` (open `!ask` turns and queued or running research jobs).
@@ -481,7 +489,7 @@ Optional per-channel opt-in/opt-out can also be added to `ChannelConfig` in `cha
 ```text
 bot/
 ├── cogs/
-│   └── ai_help.py            # AiHelpCog: !ask, !aisessions/!aisession, and mod commands (!aion, !aioff, !aiban, !aiunban, !aibanlist, !aisync, !aistatus)
+│   └── ai_help.py            # AiHelpCog: !ask, !aisessions/!aisession, !aiprefs/!aiforgetpref, and mod commands (!aion, !aioff, !aiban, !aiunban, !aibanlist, !aisync, !aistatus)
 └── ai_help/
     ├── __init__.py
     ├── client.py             # OpenCode Go/Zen async HTTP clients (uses bot/clients/session.py)
@@ -493,6 +501,7 @@ bot/
     ├── sandbox.py            # Path validation, safe glob/grep/read, AST math evaluator
     ├── orchestrator.py       # Chat Orchestrator reactive turn loop & prompt
     ├── subagents.py          # T3-style SubagentManager: delegate_task/task_status/task_message/task_wait/task_cancel
+    ├── user_prefs.py         # UserPreferenceStore: each chatter's own preferences, their prompt blocks and user_pref_* tools
     ├── session_store.py      # SessionHistoryStore: hot ring buffer + disk backfill, session_list/session_read
     ├── document.py           # DraftDocument (Markdown + widgets), the document/document_widget tools, lint, publishing
     ├── doc_store.py          # DocumentStore: published site documents (<doc_id>.json) and their revisions, chart spec validation

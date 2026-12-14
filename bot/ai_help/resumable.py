@@ -61,6 +61,9 @@ class ResumableSession:
         metadata: The trusted request metadata the latest turn saw (without
             `recent_sessions`), so the next turn mentions only what changed.
         last_session_id: The latest turn's transcript session id.
+        user_prefs_digest: Fingerprint of the caller's saved preferences the
+            conversation reflects (`user_prefs_digest`), so the next turn notices
+            changes made in between.
     """
 
     thread_id: str
@@ -79,6 +82,7 @@ class ResumableSession:
     history_cutoff: float = 0.0
     metadata: dict[str, Any] = field(default_factory=dict)
     last_session_id: str = ""
+    user_prefs_digest: str = ""
 
     @property
     def prompt_tokens(self) -> int:
@@ -156,6 +160,7 @@ class ResumableSession:
         session.subagents = [s for s in session.subagents or [] if isinstance(s, dict)]
         session.context = dict(session.context or {})
         session.metadata = dict(session.metadata or {})
+        session.user_prefs_digest = str(session.user_prefs_digest or "")
         return session
 
 

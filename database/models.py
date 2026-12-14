@@ -327,6 +327,30 @@ class AiHelpMemory(Base):
     expires_at = Column(DateTime, nullable=True, index=True)
 
 
+class AiHelpUserPreference(Base):
+    """One chatter's saved personal preference for `!ask` (pronouns, timezone, main character, style).
+
+    Kept apart from `AiHelpMemory`: these are untrusted, per-user rows that apply in
+    every channel. `user_id` is the Twitch user id (or `login:<login>` without one),
+    so a rename keeps them; `user_login` is the latest lowercase login, for mod lookups.
+    `key_norm` is the lowercased, whitespace-collapsed `key` the upsert matches on.
+    Times are naive UTC.
+    """
+    __tablename__ = 'ai_help_user_preferences'
+    __table_args__ = (
+        Index('ix_ai_help_user_prefs_user_key', 'user_id', 'key_norm', unique=True),
+    )
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    user_id = Column(String, nullable=False, index=True)
+    user_login = Column(String, nullable=True, index=True)
+    key = Column(String, nullable=False)
+    key_norm = Column(String, nullable=False)
+    value = Column(String, nullable=False)
+    created_at = Column(DateTime, nullable=False)
+    updated_at = Column(DateTime, nullable=False)
+
+
 class LootRecord(Base):
     """One player's loot from one event, as announced in chat (bot/lootlog.py). Kept 30 days.
 

@@ -57,6 +57,7 @@ from bot.ai_help.service import (
     quote_reply,
 )
 from bot.ai_help.types import AskContext, AskSession, RouteDecision
+from bot.ai_help.user_prefs import UserPrefError, pref_owner
 from bot.commands.checks import MinPermissionLevel
 from bot.commands.cog import Cog
 from bot.commands.converters import RFChannelConverter, TwitchUsername
@@ -258,6 +259,7 @@ class AiHelpCog(Cog):
         - **Source-code checks:** If a mechanic isn't known yet or looks outdated, it checks the game/bot source code in the background and pings you when the verified answer is ready. You can also ask it to double-check something (or use `!aiaudit` if trusted).
         - **Follow-ups & long answers:** Remembers your recent `!ask` conversations — send another `!ask`, or reply to one of its answers on Twitch, to follow up or adjust an in-progress question. Follow-ups work in any of the bot's channels: a conversation started in one channel carries on in another, and the answer comes where you asked. Long tables, charts, or guides are shared as a web link.
         - **Stream memories:** Mods and trusted regulars (`!aitrust`) can ask the bot to remember channel-specific or global stream notes, and inspect or remove them with `!aimemories` and `!aiforget`.
+        - **Your preferences:** Anyone can ask it to remember things about themselves, in every channel: pronouns, a nickname, your timezone, your main character or town, or how short you like answers (`!ask remember I'm in EST`). See them with `!aiprefs` and remove one (or `all`) with `!aiforgetpref`.
         - **Past conversations & memories:** `!aisessions` shows running questions and links a live page of your `!ask` conversations from the last 24 hours across all channels (including tool steps; stays live for 24 hours). Filter with `--since=3d` (up to 7 days), `--search=sailing`, `@user`, or `--all`. `!aisession` opens your latest conversation (or pass a UTC start time like `!aisession 14:32`). `!aimemories` links the channel's saved bot memories.
 
         **Limits & Controls**
@@ -271,6 +273,9 @@ class AiHelpCog(Cog):
         !ask how does dungeon loot work?
         !ask what's my woodcutting level and what boost is active in this town?
         !ask check the game code for the exact sailing exp formula
+        !ask remember my pronouns are they/them
+        !aiprefs
+        !aiforgetpref timezone
         !aisessions --since=3d
         !aisession
         ```
@@ -991,6 +996,136 @@ class AiHelpCog(Cog):
             return
         logger.info(f"!aiforget #{memory_id} in {msg.room_name} (by {msg.author_login})")
         await msg.reply(f"Forgot memory #{memory_id}.")
+
+    # Personal preferences
+
+    @staticmethod
+    def _is_mod(msg: MessageEvent) -> bool:
+        return _highest_role(msg.author_roles).level() >= UserRole.MODERATOR.level()
+
+    async def _pref_target(self, msg: MessageEvent, user: str | None) -> tuple[str | None, str, bool] | None:
+        """Whose preferences a command acts on: `(owner key, login, own)`.
+
+        Replies and returns None when `user` isn't a username or the caller can't
+        act on someone else's (moderators+ only).
+        """
+        own_login = msg.author_login.lower()
+        if not user:
+            return pref_owner(msg.author_id, own_login), own_login, True
+        login = user.lstrip("@").lower()
+        if not TWITCH_LOGIN_RE.match(login):
+            await msg.reply(f"'{user}' is not a Twitch username.")
+            return None
+        if login == own_login:
+            return pref_owner(msg.author_id, own_login), own_login, True
+        if not self._is_mod(msg):
+            await msg.reply("Only moderators can manage other users' preferences.")
+            return None
+        user_id = await self._lookup_twitch_id(login)
+        owner = await self.service.user_prefs.resolve_user_id(user_id, login)
+        return owner, login, False
+
+    @command(name="aiprefs", aliases=["aipreferences", "aipref"])
+    @cooldown(1, 5, BucketType.USER)
+    async def aiprefs(self, ctx: CommandEvent, user: Optional[str] = None):
+        """Show the personal preferences !ask remembers about you (pronouns, timezone, main character, reply style...).
+
+        Save one by telling !ask, e.g. `!ask remember my pronouns are they/them`; remove one with `!aiforgetpref`.
+
+        Args:
+            user: Moderators: show another user's preferences.
+        """
+        msg = ctx.message
+        if not await self._history_checks(msg):
+            return
+        if user and not self._is_mod(msg) and user.lstrip("@").lower() != msg.author_login.lower():
+            await msg.reply("Only moderators can inspect other users' preferences.")
+            return
+        target = await self._pref_target(msg, user)
+        if target is None:
+            return
+        owner, login, own = target
+        entries = await self.service.user_prefs.list_for_user(owner) if owner else []
+        if not entries:
+            if own:
+                await msg.reply(
+                    "You have no saved preferences. Tell me in !ask "
+                    '(e.g. "!ask remember my pronouns are they/them") to save one.'
+                )
+            else:
+                await msg.reply(f"{login} has no saved preferences.")
+            return
+        head = f"Your preferences ({len(entries)}): " if own else f"{login}'s preferences ({len(entries)}): "
+        items = [f"#{e.id} {e.key}: {e.value}" for e in entries]
+        inline = "; ".join(items)
+        if len(head) + len(inline) <= BANLIST_INLINE_CHARS:
+            await msg.reply(head + inline)
+            return
+        detail = [f"# !ask preferences of {login}", ""] + [f"- **#{e.id} {e.key}**: {e.value}" for e in entries]
+        try:
+            url = await upload_to_bin("\n".join(detail), markdown=True, title=f"Preferences: {login}")
+        except Exception:
+            logger.exception("Couldn't upload !aiprefs")
+            url = None
+        room = BANLIST_INLINE_CHARS - len(head) - (len(url) + 1 if url else 0)
+        await msg.reply(head + _cut_items(items, room) + "…" + (f" {url}" if url else ""))
+
+    @command(name="aiforgetpref", aliases=["aiclearprefs"])
+    @parameter("target", raw=True)
+    @cooldown(1, 5, BucketType.USER)
+    async def aiforgetpref(self, ctx: CommandEvent, target: Optional[str] = None):
+        """Delete one of your saved !ask preferences by #id or key, or `all` of them.
+
+        Examples: `!aiforgetpref #3`, `!aiforgetpref timezone`, `!aiforgetpref all`.
+        Moderators can name a user first: `!aiforgetpref @user all`.
+
+        Args:
+            target: `#id`, a key, or `all`; moderators may start with `@user`.
+        """
+        msg = ctx.message
+        if not await self._history_checks(msg):
+            return
+        words = str(target or "").split()
+        user: str | None = None
+        if words and words[0].startswith("@"):
+            user = words.pop(0)
+        what = " ".join(words)
+        if not what:
+            await msg.reply("Say which preference to forget: !aiforgetpref #id, !aiforgetpref <key>, or !aiforgetpref all.")
+            return
+        resolved = await self._pref_target(msg, user)
+        if resolved is None:
+            return
+        owner, login, own = resolved
+        whose = "your" if own else f"{login}'s"
+        store = self.service.user_prefs
+        if owner is None:
+            await msg.reply("No saved preferences to forget.")
+            return
+        if what.lower() == "all":
+            count = await store.clear(owner)
+            logger.info(f"!aiforgetpref all for {login} ({count}) (by {msg.author_login})")
+            if count:
+                await msg.reply(f"Forgot all {count} of {whose} saved preferences.")
+            else:
+                await msg.reply("You have no saved preferences." if own else f"{login} has no saved preferences.")
+            return
+        id_text = what.lstrip("#")
+        try:
+            if id_text.isdigit():
+                entry = await store.delete(owner, pref_id=int(id_text))
+                label = f"#{id_text}"
+            else:
+                entry = await store.delete(owner, key=what)
+                label = f"'{what}'"
+        except UserPrefError as exc:
+            await msg.reply(str(exc))
+            return
+        if entry is None:
+            await msg.reply(f"No saved preference {label} in {whose} preferences.")
+            return
+        logger.info(f"!aiforgetpref #{entry.id} {entry.key!r} for {login} (by {msg.author_login})")
+        await msg.reply(f"Forgot {whose} preference #{entry.id} {entry.key}.")
 
     @command(name="aiaudit")
     @parameter("topic", raw=True)

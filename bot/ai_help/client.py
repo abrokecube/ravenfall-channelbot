@@ -1437,7 +1437,7 @@ TOOL_RESULTS: ContextVar[dict[str, Any] | None] = ContextVar("ai_help_tool_resul
 UNNAMED_TOOLS = frozenset({
     "compute", "eval_math", "document", "get_current_time", "leave_feedback", "send_chat_update",
     "delegate_task", "task_status", "task_message", "task_wait", "task_cancel",
-    "memory_save", "memory_update", "memory_delete",
+    "memory_save", "memory_update", "memory_delete", "user_pref_set", "user_pref_delete",
 })
 # Tools that can run for a while: the transcript also gets a `tool_start` line for them, so
 # a live transcript shows what a session is waiting on.

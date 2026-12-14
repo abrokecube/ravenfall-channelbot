@@ -44,6 +44,7 @@ from bot.ai_help.document import (
 )
 from bot.ai_help.kb import KBStore, PLAYER_TERMS_HEADING, make_feedback_tool
 from bot.ai_help.memory import MemoryStore, format_always_for_researcher
+from bot.ai_help.user_prefs import UserPreferenceStore, format_user_prefs_for_researcher, pref_owner
 from bot.ai_help.prometheus import PROMETHEUS_RESEARCHER_PROMPT
 from bot.lootlog import LOOT_RESEARCHER_PROMPT
 from bot.ai_help.sandbox import HISTORY_REPO_NAMES, MAX_READ_LINES, REPO_NAMES, SourceSandbox, SourceSession, make_compute_tool
@@ -1178,10 +1179,12 @@ class CodeResearcher:
         transcripts_dir: str | None = None,
         data_agent: DataAgent | None = None,
         context_limit: int = DEFAULT_CONTEXT_LIMIT_TOKENS,
+        user_prefs: UserPreferenceStore | None = None,
     ):
         self.client = client
         self.model = model
         self.kb = kb
+        self.user_prefs = user_prefs
         self.context_limit = context_limit
         self.sandbox = sandbox
         self.versions = versions
@@ -1528,6 +1531,25 @@ class CodeResearcher:
             tools.extend(_track_item_lookups(t, looked_up) for t in self.data_agent.live_data_tools(ctx))
         return tools
 
+    async def _requester_prefs_block(self, job: ResearchJob) -> str:
+        """The single requester's fenced preferences for the chat reply, or `""`.
+
+        A job several chatters asked for (deduplicated) gets none: its one reply
+        goes to all of them.
+        """
+        if self.user_prefs is None or not job.requesters:
+            return ""
+        owners = {pref_owner(r.context.caller_user_id, r.context.caller_username) for r in job.requesters}
+        owners.discard(None)
+        if len(owners) != 1:
+            return ""
+        try:
+            entries = await self.user_prefs.list_for_user(next(iter(owners)))  # type: ignore[arg-type]
+        except Exception:
+            logger.warning("Couldn't load the requester's preferences for researcher reply", exc_info=True)
+            return ""
+        return format_user_prefs_for_researcher(entries)
+
     async def run(self, job: ResearchJob) -> str:
         """Researches or audits the job's topic. Returns the chat answer (unsanitized).
 
@@ -1629,6 +1651,9 @@ class CodeResearcher:
                     messages.append({"role": "system", "content": style_block})
             except Exception:
                 logger.warning("Couldn't load always-on memories for researcher reply", exc_info=True)
+        prefs_block = await self._requester_prefs_block(job)
+        if prefs_block:
+            messages.append({"role": "system", "content": prefs_block})
         messages.append({"role": "user", "content": "\n\n".join(user_parts)})
         doc = DraftDocument() if self.paste is not None or self.publish_document is not None else None
         tools = self.tools(

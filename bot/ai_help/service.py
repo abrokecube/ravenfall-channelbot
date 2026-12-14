@@ -63,6 +63,7 @@ from bot.ai_help.memory_pages import MemoryPages
 from bot.ai_help.document import DocumentPublication
 from bot.ai_help.kb import KBStore
 from bot.ai_help.memory import GLOBAL_SCOPE, MemoryStore
+from bot.ai_help.user_prefs import UserPreferenceStore
 from bot.ai_help.orchestrator import AskResult, Orchestrator
 from bot.ai_help.prometheus import PrometheusReader
 from bot.ai_help.researcher import CodeResearcher, ResearchQueue
@@ -293,6 +294,7 @@ class AiHelpService:
         syncer: Overrides the source syncer (tests).
         event_manager: The bot's event manager, for live bot command helptext.
         help_store: Overrides the bot helptext store (tests).
+        user_prefs: Overrides the per-user preference store (tests).
     """
 
     def __init__(
@@ -307,6 +309,7 @@ class AiHelpService:
         wiki_fetcher: AsyncWikiFetcher | None = None,
         event_manager: EventManager | None = None,
         help_store: BotHelpStore | None = None,
+        user_prefs: UserPreferenceStore | None = None,
     ):
         self.settings = settings
         self.global_context = global_context
@@ -424,6 +427,8 @@ class AiHelpService:
         # The channels `!ask` is on in, as `(login or "", room id)` pairs; set by the cog.
         self.ai_channels: Callable[[], list[tuple[str, str | None]]] | None = None
         self.memory = memory if memory is not None else MemoryStore()
+        # Each chatter's own preferences, apart from the trusted stream memories.
+        self.user_prefs = user_prefs if user_prefs is not None else UserPreferenceStore()
         # `!aisessions` and `!aimemories` pages on the site (`/h/<id>`, `/m/<id>`), when it's on.
         site_on = bool(s.site_public_url)
         self.history_pages: HistoryStore | None = (
@@ -474,7 +479,7 @@ class AiHelpService:
             self.researcher = CodeResearcher(
                 self.client, s.ai_help_researcher_model, self.kb, self.sandbox,
                 versions=self.syncer.stamps, paste=doc_paste, publish_document=publish_document,
-                memory=self.memory, wiki=self.wiki,
+                memory=self.memory, wiki=self.wiki, user_prefs=self.user_prefs,
                 max_steps=s.ai_help_researcher_max_steps,
                 steps_per_steer=s.ai_help_researcher_steps_per_steer,
                 transcripts_dir=self.transcripts_dir,
@@ -527,6 +532,7 @@ class AiHelpService:
                 own_channels=self.own_channels,
                 context_limit=s.ai_help_context_limit_tokens,
                 writer=self.writer,
+                user_prefs=self.user_prefs,
             )
             if self.client is not None and self.kb is not None and s.ai_help_orchestrator_model else None
         )
@@ -1790,6 +1796,7 @@ class AiHelpService:
             history_cutoff=float(result.state.get("history_cutoff") or 0.0),
             metadata=dict(result.state.get("metadata") or {}),
             last_session_id=transcript.session_id,
+            user_prefs_digest=str(result.state.get("user_prefs_digest") or ""),
         )
         self.resumable.put(thread)
         transcript.event(
