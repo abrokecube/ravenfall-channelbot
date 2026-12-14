@@ -1128,6 +1128,16 @@ def build_history_payload(
             "town_graphs": town_points(town_series, now_ts, range_s, slack)}
 
 
+def mangrove_header(mangrove: Mapping[str, Any] | None) -> list[str]:
+    """The banana island lines for `/p/`'s header: `!event`'s text for each event
+    going on, else one line saying it's quiet, with the banana pile when the
+    `mangrove` row has it (None on older games or when the town didn't answer)."""
+    if texts := eventinfo.mangrove_texts(mangrove):
+        return texts
+    bananas = eventinfo.bananas_text(mangrove)
+    return [f"No pirates or treasure – Bananas: {bananas}" if bananas else "No pirates or treasure"]
+
+
 def build_player_payload(
     channel_name: str,
     players: Sequence[Character],
@@ -1152,7 +1162,8 @@ def build_player_payload(
     rank it opens (`gate_rank_summary`), for the page's rank bar.
     `header.mangrove` has a line for each banana island event going on, a pirate
     raid or a treasure hunt (`eventinfo.mangrove_texts`, from the v0.9.8.4a
-    `mangrove` row), the same text as `!event`.
+    `mangrove` row), the same text as `!event`, and one quiet line when none is
+    (`mangrove_header`), so the page always shows the island.
 
     `town` has the town's own graphs over the last 10 minutes (`town_points`,
     from `town_series`, `playerseries.query_town`'s series by name).
@@ -1324,7 +1335,7 @@ def build_player_payload(
             "event": event_text,
             "tower": tower_summary(tower),
             "rank": gate_rank_summary(players, tower),
-            "mangrove": eventinfo.mangrove_texts(mangrove),
+            "mangrove": mangrove_header(mangrove),
         },
         "count": len(rows),
         "town_graphs": town_points(town_series, now_ts),

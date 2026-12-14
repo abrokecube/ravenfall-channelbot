@@ -203,7 +203,7 @@ class Fetch(FeedCase):
     async def test_banana_island_events_in_the_header(self):
         payload = await self.feed.fetch(self.town)
         self.assertNotIn("mangrove", self.town.tables(), "older games have no mangrove table")
-        self.assertEqual(payload["header"]["mangrove"], [])
+        self.assertEqual(payload["header"]["mangrove"], ["No pirates or treasure"])
         self.town.has_mangrove_table = True
         self.town.answers["mangrove"] = {"treasure": {"running": True, "finder": "amy", "diggers": 2,
                                                       "digging": 2, "progress": 0.5}}

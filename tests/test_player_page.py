@@ -192,8 +192,14 @@ class PayloadTest(unittest.TestCase):
         page = players_page("town1", payload, {"state": "live", "reason": ""})
         for text in lines:
             self.assertIn(f'<span class="muted">Banana island:</span> {html.escape(text)}', page)
-        self.assertEqual(_payload()["header"]["mangrove"], [])
-        self.assertNotIn("Banana island", players_page("town1", _payload(), {"state": "live", "reason": ""}))
+        # Always a line, quiet or not.
+        self.assertEqual(_payload()["header"]["mangrove"], ["No pirates or treasure"])
+        self.assertIn('<span class="muted">Banana island:</span> No pirates or treasure',
+                      players_page("town1", _payload(), {"state": "live", "reason": ""}))
+        quiet = {"bananas": 812, "bananasmost": 1000, "bananamood": "Abundant",
+                 "pirates": {"running": False}, "treasure": {"running": False}}
+        self.assertEqual(_payload(mangrove=quiet)["header"]["mangrove"],
+                         ["No pirates or treasure – Bananas: 812/1,000 (Abundant)"])
 
     def test_multiplier_summary(self):
         off = playerlist.multiplier_summary(MULT)
