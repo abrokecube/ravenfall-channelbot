@@ -14,8 +14,8 @@
     const CFG = JSON.parse($("it-data").textContent);
     const CATS = ["All", "Raw Materials", "Materials", "Armor", "Weapons", "Accessories", "Pets", "Food", "Potions",
         "Cosmetics", "Scrolls", "Other"];
-    const GRID_CATS = new Set(["Armor", "Weapons"]);
-    // The gear sets the tier grid shows one at a time. A material number says both the set and
+    const TIER_CATS = new Set(["Armor", "Weapons"]);
+    // The gear sets the tiers view shows one at a time. A material number says both the set and
     // the tier: the metals are 1-28, then each class line has 8, in this order (RavenNest's
     // ItemLines). Event outfits' colors start at 1000. A line newer than this list is named
     // after its first tier.
@@ -83,7 +83,7 @@
     function keepPlace(fn) {
         if (window.scrollY <= 0) { fn(); return; }
         const top = barHeight(), seen = [];
-        for (const r of document.querySelectorAll("#view tbody tr")) {
+        for (const r of document.querySelectorAll("#view tbody tr, #view .tile")) {
             const b = r.getBoundingClientRect();
             if (b.top >= window.innerHeight) break;
             if (b.bottom > top) seen.push([r, b.top]);
@@ -144,7 +144,7 @@
             it.st = stats(it);
             const mn = it.m ? words(it.m) : "";
             it.slot = mn && it.n.startsWith(mn + " ") ? it.n.slice(mn.length + 1) : null;
-            it.set = GRID_CATS.has(it.c) ? setOf(it, raw) : null;
+            it.set = TIER_CATS.has(it.c) ? setOf(it, raw) : null;
             it.req = it.rq ? { skill: it.rq[0], level: it.rq[1] } : null;
             it.main = it.st.filter(s => !s.pct).reduce((a, s) => a + s.v, 0);
             it.blob = it.key + " " + (it.gs || "").toLowerCase().replace(/_/g, " ") + " "
@@ -282,10 +282,14 @@
     }
 
     // ---- list ----
-    const ROWS_STEP = 250;
+    const ROWS_STEP = 250, TILES_STEP = 600;
+    // The views: the list, the grid (every item's picture), and the tiers (Armor and Weapons:
+    // one gear set, a row a tier). The tiers came first, as `view=grid`, so they keep that
+    // in links. `browse` is the view of the two that work on every tab, for tabs without tiers.
+    const VIEW_PARAMS = { grid: "tiles", tiers: "grid" };
     const state = {
         cat: "All", q: "", inStock: params.has("stock") ? params.get("stock") === "1" : !!params.get("town"),
-        redeemOnly: false, equipOnly: false, other: params.get("other") === "1", view: "list",
+        redeemOnly: false, equipOnly: false, other: params.get("other") === "1", view: "list", browse: "list",
         set: (params.get("set") || "metal").toLowerCase(),
         sort: { k: "default", d: 1 }, showZero: {}, levels: false,
         // Rows drawn of each part of the list (in stock, and the group that isn't), and
@@ -294,7 +298,8 @@
     };
     const catParam = (params.get("cat") || "").toLowerCase();
     for (const c of CATS) if (c.toLowerCase().replace(/ /g, "-") === catParam) state.cat = c;
-    if (params.get("view") === "grid") state.view = "grid";
+    function setView(v) { state.view = v; if (v !== "tiers") state.browse = v; }
+    for (const v in VIEW_PARAMS) if (params.get("view") === VIEW_PARAMS[v]) setView(v);
     const inStockOn = () => state.inStock && stockKnown();
 
     function visible(it) {
@@ -396,11 +401,25 @@
             ${nums}${who.char ? `<td class="num own">${o ? fmt(o) : ""}</td>` : ""}
             <td class="c-copy">${it.redeem && (!known || s) ? `<button type="button" class="copy" data-copy="${esc(it.key)}" title="copy !credits buy ${esc(it.key)} 1">copy</button>` : ""}</td></tr>`;
     }
-    // The rows of one part of the list, up to its limit. Scrolling near the row after them
-    // (`moreSeen`) adds the next ones.
+    // An item in the grid: its picture and stock. The rest is in the hover card, and in the
+    // item window.
+    function tile(it) {
+        const s = stock(it), n = fmt(s);
+        const cls = ["tile", stockKnown() && !s ? "zero" : "", canEquip(it) === false ? "noequip" : ""].filter(Boolean).join(" ");
+        return `<a class="${cls}" href="${itemHref(it)}" data-k="${esc(it.key)}" data-open="${esc(it.key)}" aria-label="${esc(it.n)}${stockKnown() ? `, ${n} in stock` : ""}">`
+            + (it.im ? pic(it) : `<span class="nopic">${esc(it.n)}</span>`)
+            + (isWorn(it) ? `<span class="eq">E</span>` : "")
+            + (stockKnown() ? `<span class="n${n.length > 9 ? " long" : ""}">${n}</span>` : "") + "</a>";
+    }
+    // The rows (or the grid's tiles) of one part of the list, up to its limit. Scrolling near
+    // the row after them (`moreSeen`) adds the next ones.
+    let tiled = false;
+    const step = () => tiled ? TILES_STEP : ROWS_STEP;
+    const groupHtml = (attrs, text, ncol) => tiled ? `<button type="button" class="group" ${attrs}>${text}</button>`
+        : `<tr class="group" ${attrs}><td colspan="${ncol}">${text}</td></tr>`;
     function partHtml(part, rows, ncol) {
         const had = state.had[part];
-        let limit = state.limit[part] || ROWS_STEP;
+        let limit = state.limit[part] || step();
         if (had) {
             // Items that came into the list must not push out rows already shown.
             const kept = Math.min(limit, rows.filter(it => had.has(it.key)).length);
@@ -411,21 +430,37 @@
         state.limit[part] = limit;
         state.had[part] = new Set(rows.map(it => it.key));
         state.rows[part] = rows;
-        return rows.slice(0, limit).map(row).join("") + (rows.length > limit
-            ? `<tr class="group" data-k="@more-${part}" data-more="${part}"><td colspan="${ncol}">loading more…</td></tr>`
+        return rows.slice(0, limit).map(tiled ? tile : row).join("") + (rows.length > limit
+            ? groupHtml(`data-k="@more-${part}" data-more="${part}"`, "loading more…", ncol)
             : "");
     }
     // Adds a part's next rows before its "loading more" row. Only those are drawn: redrawing
     // the whole list takes long enough to be felt while scrolling.
     function addRows(more) {
         const part = more.dataset.more, rows = state.rows[part], from = state.limit[part];
-        state.limit[part] = from + ROWS_STEP;
-        more.insertAdjacentHTML("beforebegin", rows.slice(from, from + ROWS_STEP).map(row).join(""));
-        if (rows.length <= from + ROWS_STEP) more.remove();
+        const to = state.limit[part] = from + step();
+        more.insertAdjacentHTML("beforebegin", rows.slice(from, to).map(tiled ? tile : row).join(""));
+        if (rows.length <= to) more.remove();
     }
-    function listHtml(set) {
+    // The rows or tiles the filters leave, and after them those that aren't in stock, folded.
+    function bodyHtml(set, ncol) {
         const inCat = it => state.q || state.cat === "All" || it.c === state.cat && (!set || it.set === set);
-        const rows = ITEMS.filter(it => inCat(it) && visible(it)), small = narrow.matches;
+        const rows = ITEMS.filter(it => inCat(it) && visible(it));
+        const none = text => tiled ? `<p data-k="@none" class="empty">${text}</p>`
+            : `<tr data-k="@none"><td colspan="${ncol}" class="empty">${text}</td></tr>`;
+        if (!inStockOn()) return partHtml("main", sortRows(rows), ncol) || none("No items match.");
+        const zero = sortRows(rows.filter(it => stock(it) === 0));
+        let body = partHtml("main", sortRows(rows.filter(it => stock(it) > 0)), ncol) || none("Nothing in stock matches.");
+        const zk = state.q ? "_q" : state.cat, open = state.showZero[zk];
+        if (zero.length) {
+            body += groupHtml(`data-k="@zero" data-zero="${esc(zk)}"`, `${open ? "▾" : "▸"} not in stock here (${fmt(zero.length)})`, ncol);
+            if (open) body += partHtml("zero", zero, ncol);
+        }
+        return body;
+    }
+    const tilesHtml = set => `<div class="tiles" data-k="tiles">${bodyHtml(set, 0)}</div>`;
+    function listHtml(set) {
+        const small = narrow.matches;
         const cols = [["name", "item", "c-name"]];
         if (!small) cols.push(["req", "needs", "c-req"], ["stats", "stats / effect", "c-stats"]);
         if (stockKnown()) cols.push(["stock", "stock", "num c-stock"]);
@@ -434,20 +469,9 @@
         const head = cols.map(([k, l, cls]) => `<th class="${cls}" data-k="${k}" data-sort="${k}">${l}${state.sort.k === k ? ` <span class="arrow">${state.sort.d > 0 ? "▲" : "▼"}</span>` : ""}</th>`).join("")
             + (small ? "" : `<th class="c-copy" data-k="copy"></th>`);
         const ncol = cols.length + (small ? 0 : 1);
-        const none = text => `<tr data-k="@none"><td colspan="${ncol}" class="empty">${text}</td></tr>`;
-        let body;
-        if (inStockOn()) {
-            const zero = sortRows(rows.filter(it => stock(it) === 0));
-            body = partHtml("main", sortRows(rows.filter(it => stock(it) > 0)), ncol) || none("Nothing in stock matches.");
-            const zk = state.q ? "_q" : state.cat, open = state.showZero[zk];
-            if (zero.length) {
-                body += `<tr class="group" data-k="@zero" data-zero="${esc(zk)}"><td colspan="${ncol}">${open ? "▾" : "▸"} not in stock here (${fmt(zero.length)})</td></tr>`;
-                if (open) body += partHtml("zero", zero, ncol);
-            }
-        } else body = partHtml("main", sortRows(rows), ncol) || none("No items match.");
-        return `<table class="list ${small ? "small" : "wide"}" data-k="list"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`;
+        return `<table class="list ${small ? "small" : "wide"}" data-k="list"><thead><tr>${head}</tr></thead><tbody>${bodyHtml(set, ncol)}</tbody></table>`;
     }
-    function gridHtml() {
+    function tiersHtml() {
         const items = ITEMS.filter(it => it.c === state.cat && it.set === state.set && visible(it));
         // The columns are the pieces' own names (a mage's Robe, a samurai's Yoroi), in the
         // order they're worn; of two for the same place, the one more tiers have comes first.
@@ -485,11 +509,11 @@
             const tierOk = slots.some(sl => { const it = cell.get(mv + "|" + sl); return it && canEquip(it) !== false; });
             const tds = slots.map(sl => {
                 const it = cell.get(mv + "|" + sl);
-                if (!it) return `<td class="na"></td>`;
-                const s = stock(it), w = wornFor(it), d = w && w !== it ? it.main - w.main : null;
+                if (!it) return `<td class="na" data-k="${esc(sl)}"></td>`;
+                const s = stock(it);
                 const cls = [known ? (s >= 10 ? "lots" : s ? "has" : "none") : "", cr != null && it.p > cr ? "cant" : "",
                     canEquip(it) === false ? "locked" : "", best.has(it.key) ? "best" : "", isWorn(it) ? "worn" : ""].join(" ");
-                return `<td class="cell ${cls}" data-open="${esc(it.key)}" title="${esc(it.n)} · ${esc(it.st.map(statStr).join(", "))}${d != null ? ` · ${d > 0 ? "+" : ""}${d} vs yours` : ""}">`
+                return `<td class="cell ${cls}" data-k="${esc(sl)}" data-open="${esc(it.key)}">`
                     + pic(it) + (known ? `<span class="s">${s ? fmt(s) + "x" : "·"}</span>` : "")
                     + `<span class="p">${it.redeem ? `${fmt(it.p)}<span class="u">credit${it.p === 1 ? "" : "s"}</span>` : "–"}</span></td>`;
             }).join("");
@@ -501,12 +525,12 @@
             + (who.char ? `<span class="l3"></span>above your level<span class="l5">E</span> worn<span class="l4"></span>best you can get` : "");
         if (!rows) return `<p class="empty" data-k="none">No tiers match.</p>`;
         // The header is a table of its own: it sticks to the page, which it couldn't from
-        // inside the box that scrolls sideways. `gridLayout` gives both the same columns.
+        // inside the box that scrolls sideways. `tiersLayout` gives both the same columns.
         return `<div class="ghead" id="ghead" data-k="ghead"><table class="grid" data-slots="${slots.length}"><thead><tr><th class="tier">tier · level</th>${head}</tr></thead></table></div>
             <div class="gbody" id="gbody" data-k="gbody"><table class="grid" data-slots="${slots.length}"><tbody>${rows}</tbody></table></div>
             <div class="grid-legend" data-k="legend">${legend}</div>`;
     }
-    function gridLayout() {
+    function tiersLayout() {
         for (const t of document.querySelectorAll("#view .grid")) {
             const n = +t.dataset.slots;
             let [tier, cell] = narrow.matches ? [104, 84] : [160, 92];
@@ -522,11 +546,11 @@
         }
         if ($("gbody")) $("ghead").scrollLeft = $("gbody").scrollLeft;
     }
-    // The set picker over the grid: each set with how many of its items the tab would count.
-    function renderSets(grid) {
+    // The set picker over the tiers: each set with how many of its items the tab would count.
+    function renderSets(shown) {
         const el = $("sets");
-        el.hidden = !grid;
-        if (!grid) return;
+        el.hidden = !shown;
+        if (!shown) return;
         const n = new Map();
         for (const it of ITEMS) {
             if (it.c !== state.cat) continue;
@@ -540,6 +564,18 @@
             $("set").value = state.set;
         } else draw(el, sets.map(s =>
             `<button type="button" data-set="${esc(s)}" aria-pressed="${s === state.set}">${esc(SET_NAMES.get(s))} <span class="n">${fmt(n.get(s))}</span></button>`).join(""));
+    }
+    // What the list's headers sort by, for the grid, which has none. The button turns it around.
+    function renderSort(shown) {
+        const el = $("sort"), { k, d } = state.sort;
+        el.hidden = !shown;
+        if (!shown) return;
+        const by = [["default", "level"], ["name", "name"], ["req", "needs"], ["stats", "stats"],
+            ["stock", "stock", stockKnown()], ["price", "credits"], ["own", "have", !!who.char]]
+            .filter(([id, , on]) => on !== false || id === k);
+        draw(el, `<label>sort <select id="sort-by">${by.map(([id, l]) => `<option value="${id}">${l}</option>`).join("")}</select></label>
+            <button type="button" id="sort-dir" title="turn the order around" aria-label="${d > 0 ? "lowest" : "highest"} first">${d > 0 ? "▲" : "▼"}</button>`);
+        $("sort-by").value = k;
     }
     function renderTowns() {
         const el = $("towns");
@@ -556,11 +592,11 @@
             const n = ITEMS.filter(it => (c === "All" || it.c === c) && visible(it) && (!inStockOn() || stock(it) > 0)).length;
             return `<button type="button" data-cat="${esc(c)}" aria-selected="${c === state.cat}">${c} <span class="n">${n}</span></button>`;
         })).join(""));
-        const gridOk = !state.q && GRID_CATS.has(state.cat);
-        $("v-grid").disabled = !gridOk;
-        const view = gridOk ? state.view : "list";
-        $("v-list").setAttribute("aria-pressed", view === "list");
-        $("v-grid").setAttribute("aria-pressed", view === "grid");
+        const tiersOk = !state.q && TIER_CATS.has(state.cat);
+        $("v-tiers").disabled = !tiersOk;
+        $("v-tiers").title = tiersOk ? "" : "for armor and weapons";
+        const view = state.view === "tiers" && !tiersOk ? state.browse : state.view;
+        for (const v of ["list", "grid", "tiers"]) $("v-" + v).setAttribute("aria-pressed", view === v);
         $("instock").disabled = !stockKnown();
         $("instock-l").className = stockKnown() ? "" : "off";
         $("instock").checked = state.inStock && stockKnown();
@@ -574,13 +610,16 @@
         if (fresh) { state.limit = {}; state.had = {}; state.rows = {}; }
         renderTowns();
         renderTicker();
-        const grid = renderTabs() === "grid";
-        renderSets(grid);
-        // One-offs have no tiers: the grid lists them.
-        const tiers = grid && state.set !== "other";
-        draw($("view"), tiers ? gridHtml() : listHtml(grid ? "other" : null), fresh);
-        if (tiers) gridLayout();
+        const view = renderTabs();
+        renderSets(view === "tiers");
+        // One-offs have no tiers: they're shown as on the other tabs.
+        const tiers = view === "tiers" && state.set !== "other", set = view === "tiers" ? "other" : null;
+        renderSort(!tiers);
+        tiled = !tiers && (view === "tiers" ? state.browse : view) === "grid";
+        draw($("view"), tiers ? tiersHtml() : tiled ? tilesHtml(set) : listHtml(set), fresh);
+        if (tiers) tiersLayout();
         watchMore();
+        refreshCard();
     }
     // Observed anew each time: one that's still near is reported again.
     function watchMore() {
@@ -598,6 +637,40 @@
     // Another list (tab, search, sort, filter): from its top.
     function relist() { render(true); toListTop(); }
 
+    // ---- the hover card: an item's main facts, beside its tile or tier cell ----
+    const card = $("card"), CARD_SPOTS = "#view .tile, #view .grid td.cell";
+    let cardAt = null, cardT = 0;
+    function cardHtml(it) {
+        const facts = [], cr = credits(), s = stock(it);
+        if (it.req) facts.push(["needs", reqHtml(it)]);
+        const w = wornFor(it), mine = w && w !== it ? new Map(w.st.map(x => [x.k, x.v])) : null;
+        const lines = it.st.map(x => `<b>${x.pct ? pctStr(x) : x.v}</b> ${STAT_LABEL(x.k)}`
+            + (mine && !x.pct ? " " + deltaHtml(x.v - (mine.get(x.k) || 0)) : "")).concat((it.ef || []).map(effectStr));
+        if (lines.length) facts.push(["stats", lines.join("<br>")]);
+        if (stockKnown()) facts.push(["stock", s ? fmt(s) + "x" : "none"]);
+        facts.push(["price", !it.redeem ? "not sold"
+            : `<span class="${cr != null && it.p > cr ? "cant" : ""}"><span class="coin">${fmt(it.p)}</span> credit${it.p === 1 ? "" : "s"}</span>`]);
+        return `<b class="name">${esc(it.n)}</b><dl>${facts.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join("")}</dl>`;
+    }
+    function showCard(el) {
+        clearTimeout(cardT);
+        cardAt = el;
+        draw(card, cardHtml(byName.get(el.dataset.open)));
+        card.hidden = false;
+        // To the right of it, or the left where there's no room, and always all on screen.
+        const at = el.getBoundingClientRect(), w = card.offsetWidth, h = card.offsetHeight, room = document.documentElement.clientWidth;
+        const x = at.right + 6 + w <= room - 4 ? at.right + 6 : Math.max(4, at.left - 6 - w);
+        const y = Math.max(barHeight() + 4, Math.min(at.top, window.innerHeight - h - 8));
+        card.style.left = x + window.scrollX + "px";
+        card.style.top = y + window.scrollY + "px";
+    }
+    function hideCard() { clearTimeout(cardT); cardAt = null; card.hidden = true; }
+    // After a redraw: the same card with the new numbers, if its item is still there.
+    function refreshCard() {
+        if (!cardAt) return;
+        if (cardAt.isConnected && byName.has(cardAt.dataset.open)) showCard(cardAt); else hideCard();
+    }
+
     // ---- the URL: /items or /items/<slug>, and the page's choices ----
     function query() {
         const p = new URLSearchParams();
@@ -606,8 +679,8 @@
         if (who.login && who.char) p.set("c", who.char.i);
         if (who.login && who.key) p.set("k", who.key);
         if (state.cat !== "All") p.set("cat", state.cat.toLowerCase().replace(/ /g, "-"));
-        if (state.view === "grid") p.set("view", "grid");
-        if (state.view === "grid" && GRID_CATS.has(state.cat) && state.set !== "metal") p.set("set", state.set);
+        if (VIEW_PARAMS[state.view]) p.set("view", VIEW_PARAMS[state.view]);
+        if (state.view === "tiers" && TIER_CATS.has(state.cat) && state.set !== "metal") p.set("set", state.set);
         if (state.inStock !== !!p.get("town")) p.set("stock", state.inStock ? "1" : "0");
         if (state.other) p.set("other", "1");
         const s = p.toString();
@@ -651,6 +724,7 @@
         if (closing) { queued = key; return; }
         const other = it !== cur;
         cur = it;
+        hideCard();
         document.title = it.n + " · Item reference";
         syncUrl(push);
         drawItem(other);
@@ -832,18 +906,21 @@
     }
 
     // ---- events ----
+    // Names and levels start from the lowest, counts from the highest.
+    function sortBy(k) { state.sort = { k, d: k === "name" || k === "default" ? 1 : -1 }; }
     document.addEventListener("click", e => {
-        const t = e.target.closest("[data-town],[data-cat],[data-set],[data-sort],[data-zero],[data-copy],[data-open],#close,#bcopy,#clear,#levels");
+        const t = e.target.closest("[data-town],[data-cat],[data-set],[data-sort],[data-zero],[data-copy],[data-open],#close,#bcopy,#clear,#levels,#sort-dir");
         if (!t || e.ctrlKey || e.metaKey || e.shiftKey || e.button) return;
         e.preventDefault();
         if (t.id === "clear") { lookUp(""); return; }
         if (t.id === "levels") { state.levels = !state.levels; renderViewer(); return; }
+        if (t.id === "sort-dir") { state.sort = { k: state.sort.k, d: -state.sort.d }; relist(); return; }
         if (t.dataset.town) { town = t.dataset.town; syncUrl(); update(); refreshItem(); return; }
         if (t.dataset.cat) { state.cat = t.dataset.cat; relist(); syncUrl(); return; }
         if (t.dataset.set) { state.set = t.dataset.set; syncUrl(); relist(); return; }
         if (t.dataset.sort) {
             const k = t.dataset.sort;
-            state.sort = { k, d: state.sort.k === k ? -state.sort.d : (k === "name" ? 1 : -1) };
+            if (state.sort.k === k) state.sort = { k, d: -state.sort.d }; else sortBy(k);
             relist();
             return;
         }
@@ -873,6 +950,7 @@
             syncUrl(); redrawViewer();
         }
         if (e.target.classList.contains("cred")) e.target.value = credits() != null ? fmt(credits()) : "";
+        if (e.target.id === "sort-by") { sortBy(e.target.value); relist(); }
         if (e.target.id === "set") { state.set = e.target.value; syncUrl(); relist(); }
     });
     $("q").addEventListener("input", e => { state.q = e.target.value.trim(); relist(); });
@@ -880,12 +958,29 @@
     $("redeem").addEventListener("change", e => { state.redeemOnly = e.target.checked; relist(); });
     $("equip-only").addEventListener("change", e => { state.equipOnly = e.target.checked; relist(); });
     $("other").addEventListener("change", e => { state.other = e.target.checked; syncUrl(); relist(); });
-    $("v-list").addEventListener("click", () => { state.view = "list"; syncUrl(); relist(); });
-    $("v-grid").addEventListener("click", () => { state.view = "grid"; syncUrl(); relist(); });
-    window.addEventListener("resize", gridLayout);
+    for (const v of ["list", "grid", "tiers"]) $("v-" + v).addEventListener("click", () => { setView(v); syncUrl(); relist(); });
+    window.addEventListener("resize", () => { tiersLayout(); refreshCard(); });
+    // The hover card: after a moment, so a mouse passing over the grid doesn't flash cards;
+    // once it's open, at once for the next item. Fingers get the item window instead.
+    $("view").addEventListener("pointerover", e => {
+        if (e.pointerType !== "mouse") return;
+        const el = e.target.closest(CARD_SPOTS);
+        if (el && el === cardAt) { clearTimeout(cardT); return; }
+        clearTimeout(cardT);
+        if (!el) { if (cardAt) cardT = setTimeout(hideCard, 80); return; }
+        if (cardAt) showCard(el); else cardT = setTimeout(() => { if (el.isConnected && !dlg.open) showCard(el); }, 150);
+    });
+    $("view").addEventListener("pointerleave", () => { clearTimeout(cardT); if (cardAt) cardT = setTimeout(hideCard, 80); });
+    // Keyboard: the card of the tile that has the focus.
+    $("view").addEventListener("focusin", e => {
+        const el = e.target.closest(CARD_SPOTS);
+        if (el && e.target.matches(":focus-visible")) showCard(el);
+    });
+    $("view").addEventListener("focusout", e => { if (cardAt && cardAt.contains(e.target)) hideCard(); });
+    document.addEventListener("keydown", e => { if (e.key === "Escape" && cardAt) hideCard(); });
     narrow.addEventListener("change", () => { keepPlace(() => { renderViewer(); render(); }); });
-    // The grid's header follows its body sideways.
-    document.addEventListener("scroll", e => { if (e.target.id === "gbody") $("ghead").scrollLeft = e.target.scrollLeft; }, true);
+    // The tiers' header follows its body sideways.
+    document.addEventListener("scroll", e => { if (e.target.id === "gbody") { $("ghead").scrollLeft = e.target.scrollLeft; hideCard(); } }, true);
     // A click outside closes the window (one that started inside it, like selecting text,
     // doesn't land on this layer), and so does Esc.
     $("backdrop").addEventListener("click", closeItem);

@@ -47,14 +47,20 @@ html { overflow-anchor: none; scrollbar-gutter: stable; }
 .towns .stat { margin-left: 0.8em; color: var(--muted); }
 .towns .stat b { color: var(--coin); }
 
-.controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin: 0 0 0.6rem; }
+.controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 11px; margin: 0 0 0.6rem; }
 .controls label { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
-.controls input[type=text] { width: 15em; }
+.controls input[type=text] { width: 13.5em; }
 .controls label.off { color: var(--muted); }
 .seg { display: inline-flex; border: 1px solid var(--line); }
 .seg button { border: 0; background: transparent; padding: 0 0.5em; cursor: pointer; }
 .seg button[aria-pressed=true] { background: var(--hover); font-weight: 600; }
 .seg button:disabled { color: var(--muted); cursor: not-allowed; }
+
+.sort { display: inline-flex; gap: 4px; }
+.sort[hidden] { display: none; }
+.sort select { padding: 2px 4px; border: 1px solid var(--line); border-radius: 0; background: var(--bg); }
+.sort button { border: 1px solid var(--line); background: transparent; padding: 0 0.4em; cursor: pointer; }
+.sort button:hover { background: var(--hover); }
 
 .tabs { display: flex; flex-wrap: wrap; gap: 0 2px; border-bottom: 1px solid var(--line); margin-bottom: 0.6rem; }
 .tabs button { border: 1px solid transparent; border-bottom: 0; background: transparent; padding: 2px 7px; cursor: pointer; margin-bottom: -1px; }
@@ -138,6 +144,37 @@ tr.group:hover td { background: var(--hover); }
 .pics .it-main .small td.name { position: relative; height: 44px; padding-left: 48px; }
 .pics .small td.name .pic { left: 4px; top: 3px; width: 38px; height: 38px; }
 .pics .it-main .small .c-name { padding-left: 48px; }
+
+/* The grid: a tile an item, its picture and its stock. */
+.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(58px, 1fr)); gap: 3px; }
+.tile { position: relative; display: flex; justify-content: center; height: 58px; padding-top: 2px; min-width: 0;
+    border: 1px solid var(--line); background: var(--pic); color: inherit; text-decoration: none; cursor: pointer; }
+.tile:hover, .tile:focus-visible { outline: 2px solid var(--focus); outline-offset: -1px; }
+.tile .pic { width: 40px; height: 40px; background: none; }
+.tile .nopic { height: 40px; padding: 1px 2px; overflow: hidden; overflow-wrap: anywhere; font-size: 9px; line-height: 10px; }
+.tile .n { position: absolute; right: 0; bottom: 0; padding: 0 2px; font-size: 10px; line-height: 13px; font-weight: 600; white-space: nowrap; }
+.tile .n.long { font-size: 8.5px; padding: 0; }
+.tile .eq { position: absolute; left: 2px; top: 2px; margin: 0; font-size: 9px; line-height: 11px; background: var(--pic); }
+.tile.zero .pic, .tile.zero .nopic { opacity: 0.4; }
+.tile.zero .n { color: var(--muted); font-weight: normal; }
+.tile.noequip { background-image: repeating-linear-gradient(135deg, transparent 0 5px, color-mix(in srgb, var(--error) 18%, transparent) 5px 7px); }
+.tiles .group, .tiles .empty { grid-column: 1 / -1; margin: 0; }
+.it-main .tiles .group { border: 1px solid var(--line); background: var(--field-bg); color: var(--muted); padding: 3px 7px; text-align: left; cursor: pointer; }
+.it-main .tiles .group:hover { background: var(--hover); }
+
+/* The card beside the tile or tier cell the mouse is on. */
+.it-card { position: absolute; z-index: 20; box-sizing: border-box; width: max-content; min-width: 180px; max-width: min(320px, calc(100vw - 8px)); padding: 6px 10px 7px;
+    border: 1px solid var(--focus); background: var(--bg); color: var(--text); font-size: 13px; line-height: 1.45;
+    box-shadow: 0 6px 24px rgb(0 0 0 / 0.4); pointer-events: none; }
+.it-card[hidden] { display: none; }
+.it-card .name { display: block; margin-bottom: 3px; }
+.it-card dl { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; margin: 0; }
+.it-card dt { color: var(--muted); }
+.it-card dd { margin: 0; }
+.it-card dd b { font-weight: 600; }
+.it-card .coin { color: var(--coin); font-weight: 600; }
+.it-card .cant, .it-card .cant .coin { color: var(--muted); text-decoration: line-through; }
+.it-card .req .sk { border: 0; padding: 0; font-size: 1em; }
 
 /* Two tables with the same columns: the sticky header, and the body that scrolls sideways. */
 .ghead, .gbody { width: fit-content; max-width: 100%; border-left: 1px solid var(--line); }
@@ -244,7 +281,7 @@ ul.counts li > :last-child { text-align: right; }
     .viewer, .controls, .tabs, .towns { margin-bottom: 0.4rem; }
     .viewer input { width: 9.5em; }
     .controls { gap: 3px 12px; }
-    .controls label:first-child { flex: 1 0 100%; }
+    .controls > label:first-child { flex: 1 0 100%; }
     .controls input[type=text] { flex: 1; min-width: 0; }
     .tabs button { padding: 1px 5px; }
 }

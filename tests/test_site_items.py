@@ -107,7 +107,7 @@ class Build(unittest.TestCase):
         self.assertEqual(entry("Nightfall Hood")["rq"], ["Attack", 900])
 
     def test_armor_outside_the_metals_is_class_gear_by_eights(self):
-        # The page's tier grid (items.js `LINES`) reads a set and tier from the material number.
+        # The page's tiers view (items.js `LINES`) reads a set and tier from the material number.
         data = reference()
         armor = [o for o in data["I"] if data["C"][o["c"]] == "Armor" and o.get("mv", 0) > 28]
         lines: dict[int, set[int]] = {}

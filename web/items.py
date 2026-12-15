@@ -4,7 +4,7 @@ The bot saves every item's definition and credit price as `items.json`
 (`bot/itemref.py`). The site serves that file, gzipped, at
 `/items/data.json?v=<version>` (the version is a hash of its content, so it's
 cached for a day), and `static/items.js` builds the page from it: category
-tabs, the list and the Armor/Weapons tier grid, search and filters, and each
+tabs, the list, the picture grid and the Armor/Weapons tiers, search and filters, and each
 item's window (a `<dialog>` over the list). The pictures are the bot's
 (`bot/itempictures.py`), at `/items/img/`. `/items/<slug>` is the same page
 with that item's window open; the server puts the item's name and description
@@ -38,7 +38,7 @@ from web.pages import page as _page
 from web.push import PushStore
 
 # Bump when the page's HTML changes.
-ITEMS_RENDER_VERSION = 8
+ITEMS_RENDER_VERSION = 9
 STOCK_TOPIC = "stock"
 STOCK_DEMAND_KEY = "all"
 # A viewer's queue: every town's stock fits, with room for lookups.
@@ -232,12 +232,13 @@ def items_page(loaded: LoadedItems, *, towns: Iterable[str] = (), slug: str | No
         <div class="viewer" id="viewer" hidden></div>
         <div class="towns" id="towns" hidden></div>
         <div class="controls">
-            <label>search <input type="text" id="q" placeholder="name or stat, e.g. crit" autocomplete="off" spellcheck="false"></label>
+            <label>search <input type="text" id="q" placeholder="name or stat" autocomplete="off" spellcheck="false"></label>
             <label id="instock-l" class="off"><input type="checkbox" id="instock" disabled> in stock only</label>
             <label><input type="checkbox" id="redeem"> redeemable only</label>
             <label id="equip-l" class="off" title="choose a character first"><input type="checkbox" id="equip-only" disabled> can equip</label>
             <label title="quest items, loot boxes and the like"><input type="checkbox" id="other"> other items</label>
-            <span class="seg" role="group" aria-label="view"><button type="button" id="v-list" aria-pressed="true">list</button><button type="button" id="v-grid" aria-pressed="false" disabled>tier grid</button></span>
+            <span class="seg" role="group" aria-label="view"><button type="button" id="v-list" aria-pressed="true">list</button><button type="button" id="v-grid" aria-pressed="false">grid</button><button type="button" id="v-tiers" aria-pressed="false" disabled>tiers</button></span>
+            <span class="sort" id="sort" hidden></span>
         </div>
         <div class="tabs" id="tabs" role="tablist"></div>
         <div class="sets" id="sets" role="group" aria-label="gear set" hidden></div>
@@ -248,6 +249,7 @@ def items_page(loaded: LoadedItems, *, towns: Iterable[str] = (), slug: str | No
         <div class="it-body" id="item-body" tabindex="-1" autofocus><div id="item-main">{item}</div><div id="item-uses"></div></div>
     </dialog>
     <div class="it-backdrop" id="backdrop"></div>
+    <div class="it-card" id="card" role="tooltip" hidden></div>
     <div class="toast" id="toast" role="status"></div>
     <script type="application/json" id="it-data">{_config(loaded, towns, slug if info else None, events, lookup)}</script>"""
     top_left = '<span class="item-title">Item reference</span>'

@@ -8,7 +8,7 @@ a time with a pause between them (the first time, about 1,600 in 11 minutes).
 Each is shrunk to two WebP files (`SIZES`, in pixels) in `item-images`
 next to `items.json`, named by the start of its hash (its "id"):
 
-    item-images/5f59509f17-80.webp     rows, the tier grid, ingredients
+    item-images/5f59509f17-80.webp     rows, the grid and tiers, ingredients
     item-images/5f59509f17-256.webp    the item window
     item-images/index.json             {"steel-helmet.png": "5f59509f17"}
 
