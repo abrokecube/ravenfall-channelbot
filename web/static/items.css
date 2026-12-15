@@ -213,11 +213,11 @@ ul.cols { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 
 ul.cols li { display: block; }
 .pics ul.plain li a { display: flex; align-items: center; min-width: 0; }
 ul.plain li a .pic { flex: none; }
-/* Each town's stock: the bars in a column of their own, so they start at the same place. */
+/* Each town's stock: the bars in a column of their own, so they all end at the same place. */
 ul.counts { display: grid; grid-template-columns: 1fr 80px auto; gap: 0 10px; align-items: center; }
 ul.counts li { display: contents; }
 ul.counts li > :last-child { text-align: right; }
-.bar { height: 0.6em; background: var(--focus); opacity: 0.55; }
+.bar { justify-self: end; height: 0.6em; background: var(--focus); opacity: 0.55; }
 .buy { margin-top: 0.4rem; padding: 8px; border: 1px solid var(--line); background: var(--field-bg); }
 .buy .row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .buy input { width: 5em; padding: 2px 4px; border: 1px solid var(--line); background: var(--bg); }
