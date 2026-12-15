@@ -72,14 +72,6 @@ class StockUnavailableError(Exception):
 # Sessions in these states when the bot stopped had items in flight
 OPEN_STATUSES = ("checking", "waiting", "paused", "sending")
 
-# Recipes that make more than one item per craft, by crafted item ID. RavenNest's
-# /Items/recipes doesn't send a recipe's amount, so they're listed here from its
-# source (GameData.Entities.cs, EnsureCookingRecipeGuaranteed calls with an amount).
-RECIPE_YIELDS: Dict[str, int] = {
-    "a316d9fd-a873-414d-9f89-0ce192e23e14": 10,  # Golden Leaf, from 1 Gold Nugget
-    "5278ad56-18fa-47f0-bc74-f4905df05dd6": 2,  # Raw Chicken Leg, from 1 Raw Chicken
-}
-
 
 def recipe_of(item: Item) -> Dict[Item, int]:
     """Ingredients for one craft, which makes recipe_yield(item) items."""
@@ -88,7 +80,7 @@ def recipe_of(item: Item) -> Dict[Item, int]:
 
 def recipe_yield(item: Item) -> int:
     """How many of `item` one craft makes."""
-    return RECIPE_YIELDS.get(item.id, 1)
+    return item.craft_amount
 
 
 def crafts_for(item: Item, count: int) -> int:

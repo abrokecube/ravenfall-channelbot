@@ -2329,5 +2329,9 @@
       "tier": 3,
       "slayer_requirement": 0
     }
+  },
+  "craft_amounts": {
+    "5278ad56-18fa-47f0-bc74-f4905df05dd6": 2,
+    "a316d9fd-a873-414d-9f89-0ce192e23e14": 10
   }
 }

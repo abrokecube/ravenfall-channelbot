@@ -142,6 +142,7 @@ class InternalGameData(TypedDict):
 
     item_effects: dict[str, ItemEffectsJSON]
     item_raid_drops: dict[str, ItemRaidDropJSON]
+    craft_amounts: dict[str, int]
 
 
 class Buh(TypedDict):
@@ -181,6 +182,7 @@ async def _fetch_raw_item_data(rf: RavenNest):
     await f.aclose()
     item_effects: dict[str, ItemEffectsJSON] = a["item_effects"]
     item_raid_drops: dict[str, ItemRaidDropJSON] = a["item_raid_drops"]
+    craft_amounts: dict[str, int] = a["craft_amounts"]
 
     item_effects_strings = list(item_effects.keys())
     item_raid_drops_strings = list(item_raid_drops.keys())
@@ -287,6 +289,8 @@ async def _fetch_raw_item_data(rf: RavenNest):
                 item_a["craft_ingredients"].append(
                     {"item_id": ingredient["itemId"], "amount": ingredient["amount"]}
                 )
+            if item["id"] in craft_amounts:
+                item_a["craft_amount"] = craft_amounts[item["id"]]
         if drop:
             item_a["drop_skill"] = skills[drop["requiredSkill"]]
             item_a["drop_level"] = drop["levelRequirement"]
@@ -462,6 +466,9 @@ class Item:
         self.gear_stats: str | None = data.get("gear_stats")
         self.craft_skill: Skills | None = _getenum_or_none(data["craft_skill"], Skills)
         self.craft_level: int = data.get("craft_level", 0)
+        # How many one make gives. RavenNest's recipe API leaves it out
+        # (see scripts/create_internal_game_data.py).
+        self.craft_amount: int = data.get("craft_amount", 1)
         self.min_success_rate: float = data.get("min_success_rate", 0.0)
         self.max_success_rate: float = data.get("max_success_rate", 0.0)
         self.preparation_time: int = data.get("preperation_time", 0)

@@ -75,6 +75,7 @@ class InternalItemData(TypedDict):
     is_fixed_success_rate: bool
     craft_fail_item: str | None
     craft_ingredients: list[CraftIngredientJson]
+    craft_amount: NotRequired[int]
     drop_skill: str | None
     drop_level: int
     drop_chance: float

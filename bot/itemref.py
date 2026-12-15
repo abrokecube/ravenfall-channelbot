@@ -58,10 +58,6 @@ _SLUG_RE = re.compile(r"[^a-z0-9]+")
 # the rule is in its code (ItemLines.TamingLevelFor), by these materials.
 _BEASTMASTER = (ravenpy.ItemMaterials.Fledgling.value, ravenpy.ItemMaterials.Wyrmkin.value)
 
-# How many one make gives, for the recipes that give more than one. RavenNest's public recipes
-# don't say it (`ItemRecipe.Amount`); these are in its code (GameData.Entities.cs).
-_MAKES = {"Golden Leaf": 10, "Raw Chicken Leg": 2}
-
 
 def item_group(item: Item) -> str:
     """The item's category on the page (and in `!stock all`'s paste)."""
@@ -143,8 +139,8 @@ def item_entry(item: Item, price: int, slug: str) -> dict[str, Any]:
     if item.craft_fail_item is not None and item.min_success_rate < 1:
         o["fl"] = [item.craft_fail_item.name, _num(item.min_success_rate), _num(item.max_success_rate),
                    int(item.is_fixed_success_rate)]
-    if item.name in _MAKES:
-        o["mk"] = _MAKES[item.name]
+    if item.craft_amount > 1:
+        o["mk"] = item.craft_amount
     if item.used_in:
         o["ui"] = sorted({u.name for u in item.used_in})
     if item.drop_skill is not None:

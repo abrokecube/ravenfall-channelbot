@@ -1,10 +1,11 @@
-"""Generate ravenpy/data/internal_game_data.json: item status effects and raid drops.
+"""Generate ravenpy/data/internal_game_data.json: item status effects, raid drops
+and how many a recipe makes.
 
 RavenNest's item API leaves these out, so they are copied from the RavenNest
 server source between the GAME CODE markers below: GameData.Entities.cs
-(the effects and EnsureDungeonAndRaidDrops) and GameData.DarkFortress.cs
-(gear with a DropTier), in RavenNest.BusinessLogic/Data. To update, copy the
-calls across, then run:
+(the effects, EnsureDungeonAndRaidDrops and the recipes that make more than
+one) and GameData.DarkFortress.cs (gear with a DropTier), in
+RavenNest.BusinessLogic/Data. To update, copy the calls across, then run:
 
     python -m scripts.create_internal_game_data
     python -m scripts.create_item_json
@@ -15,6 +16,7 @@ the item whose name scores above 90 against the key (thefuzz ratio, case and
 spaces ignored), and effects only to items in categories 4 and 5. A short
 key written without spaces can miss: "RedOrbPet" scores exactly 90 against
 "Red Orb Pet", so use the item's real name when that happens.
+Recipe amounts go by the item's id, not its name: !exchange trades by them.
 """
 
 import json
@@ -65,6 +67,7 @@ regularPotionDuration = 120
 greatPotionDuration = 600
 item_effects = {}
 item_raid_drops = {}
+craft_amounts = {}
 
 
 # The C# helpers below are overloaded; these pick the overload by argument count.
@@ -115,6 +118,11 @@ def EnsureDrop(*args):
         "tier": tier,
         "slayer_requirement": slayer,
     }
+
+
+def RecipeAmount(item_id, amount):
+    """How many one make gives: the amount in EnsureCookingRecipeGuaranteed's calls that have one."""
+    craft_amounts[item_id] = amount
 
 
 # ----------- GAME CODE -------------------
@@ -389,13 +397,19 @@ EnsureDrop("Sunstaff of the Inquisitor", 0.01, 0.01, 4, 70)
 EnsureDrop("Thorn Crown", 0.01, 0.01, 3, 0)
 EnsureDrop("Grinning Skull", 0.01, 0.01, 3, 0)
 
+# Recipes that make more than one. The API's recipes leave out the amount.
+RecipeAmount("5278ad56-18fa-47f0-bc74-f4905df05dd6", 2)  # Raw Chicken Leg, from 1 Raw Chicken
+RecipeAmount("a316d9fd-a873-414d-9f89-0ce192e23e14", 10)  # Golden Leaf, from 1 Gold Nugget
+
 # ----------- END GAME CODE ---------------
 
 
 def main():
     with open(PATH, "w", encoding="utf-8") as f:
-        json.dump({"item_effects": item_effects, "item_raid_drops": item_raid_drops}, f, indent=2)
-    print(f"Wrote {len(item_effects)} item effects and {len(item_raid_drops)} raid drops to {PATH}")
+        json.dump({"item_effects": item_effects, "item_raid_drops": item_raid_drops,
+                   "craft_amounts": craft_amounts}, f, indent=2)
+    print(f"Wrote {len(item_effects)} item effects, {len(item_raid_drops)} raid drops and "
+          f"{len(craft_amounts)} recipe amounts to {PATH}")
 
 
 if __name__ == "__main__":

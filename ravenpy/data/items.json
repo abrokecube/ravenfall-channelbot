@@ -41860,7 +41860,8 @@
     "raid_max_drop": 0,
     "raid_drop_tier": 0,
     "drop_slayer_requirement": 0,
-    "redeemables": []
+    "redeemables": [],
+    "craft_amount": 10
   },
   {
     "id": "a92b90a0-0f51-46f2-9165-b0645abf2e1b",
@@ -65070,7 +65071,8 @@
     "raid_max_drop": 0,
     "raid_drop_tier": 0,
     "drop_slayer_requirement": 0,
-    "redeemables": []
+    "redeemables": [],
+    "craft_amount": 2
   },
   {
     "id": "0ae8d63f-8a66-43e9-b9f6-bf9ba405e294",

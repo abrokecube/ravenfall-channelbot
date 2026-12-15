@@ -116,6 +116,38 @@ def _make_legacy_internal_item(item_id: str, name: str) -> InternalItemData:
     }
 
 
+class CraftAmountTests(AsyncTestCase):
+    def tearDown(self) -> None:
+        ravenpy.load_local_item_data()
+
+    async def test_downloaded_recipes_get_their_amount(self) -> None:
+        """RavenNest's recipes don't say how many they make: it comes from internal_game_data.json."""
+        leaf_id = "a316d9fd-a873-414d-9f89-0ce192e23e14"
+        nugget_id = "fee5e07e-4397-44a9-9e3a-ed0465ce29fc"
+        bar_id = "11111111-1111-1111-1111-111111111111"
+
+        def recipe(item_id: str) -> dict[str, object]:
+            return {
+                "itemId": item_id, "failedItemId": None, "minSuccessRate": 1, "maxSuccessRate": 1,
+                "preparationTime": 0, "fixedSuccessRate": True, "requiredLevel": 1, "requiredSkill": 6,
+                "ingredients": [{"itemId": nugget_id, "amount": 1}],
+            }
+
+        items = [_make_rf_item(leaf_id, "Golden Leaf"), _make_rf_item(nugget_id, "Gold Nugget"),
+                 _make_rf_item(bar_id, "Some Bar")]
+        rf = RavenNest()
+        with (
+            mock.patch.object(rf, "_items", new=mock.AsyncMock(return_value=items)),
+            mock.patch.object(rf, "_recipes", new=mock.AsyncMock(return_value=[recipe(leaf_id), recipe(bar_id)])),
+            mock.patch.object(rf, "_drops", new=mock.AsyncMock(return_value=[])),
+            mock.patch.object(rf, "_redeemables", new=mock.AsyncMock(return_value=[])),
+        ):
+            _load_item_data(await _fetch_raw_item_data(rf))
+
+        amounts = {i.name: i.craft_amount for i in ravenpy.get_all_items()}
+        self.assertEqual(amounts, {"Golden Leaf": 10, "Gold Nugget": 1, "Some Bar": 1})
+
+
 class RedeemablePersistenceTests(AsyncTestCase):
     """Tests for redeemable persistence in _fetch_raw_item_data and _load_item_data."""
 
