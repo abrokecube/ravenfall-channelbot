@@ -94,7 +94,7 @@ html { overflow-anchor: none; scrollbar-gutter: stable; }
 .it-main th.num, .it-main td.num { text-align: right; white-space: nowrap; }
 th .arrow { color: var(--muted); }
 .list tbody tr { cursor: pointer; }
-.list tbody tr:hover td { background: var(--hover); }
+.list tbody tr:hover { background: var(--hover); }
 .list td.name a { text-decoration: none; }
 tr.zero td.stock { color: var(--muted); }
 tr.noequip td.name { color: var(--muted); }
