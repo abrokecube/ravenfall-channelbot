@@ -116,8 +116,8 @@ td .ichip { margin-left: 0.35em; }
 .up { color: var(--success); } .down { color: var(--error); }
 .copy { border: 1px solid var(--line); background: transparent; cursor: pointer; padding: 0 0.4em; }
 .copy:hover { background: var(--hover); }
-.it-main .more, .it-dialog .more { border: 0; background: transparent; padding: 0; color: var(--focus); cursor: pointer; }
-.it-main .more:hover, .it-dialog .more:hover { text-decoration: underline; }
+.it-main .more { border: 0; background: transparent; padding: 0; color: var(--focus); cursor: pointer; }
+.it-main .more:hover { text-decoration: underline; }
 tr.group td { background: var(--field-bg); color: var(--muted); padding: 3px 7px; }
 tr.group:hover td { background: var(--hover); }
 .empty { padding: 1em; color: var(--muted); }
@@ -209,8 +209,10 @@ ul.plain { list-style: none; margin: 0; padding: 0; }
 ul.plain li { display: flex; justify-content: space-between; gap: 10px; }
 ul.plain .pic { display: inline-block; width: 26px; height: 26px; margin: 1px 6px 1px 0; vertical-align: -8px; }
 .pics ul.plain li { align-items: center; }
-ul.cols { columns: 3; }
+ul.cols { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 10px; }
 ul.cols li { display: block; }
+.pics ul.plain li a { display: flex; align-items: center; min-width: 0; }
+ul.plain li a .pic { flex: none; }
 .bar { display: inline-block; height: 0.6em; background: var(--focus); opacity: 0.55; vertical-align: 0.05em; margin-right: 0.4em; }
 .buy { margin-top: 0.4rem; padding: 8px; border: 1px solid var(--line); background: var(--field-bg); }
 .buy .row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
@@ -237,6 +239,14 @@ ul.cols li { display: block; }
     .controls input[type=text] { flex: 1; min-width: 0; }
     .tabs button { padding: 1px 5px; }
 }
+/* A long "used in" list scrolls on its own, in the room left below the rest. */
+@media (min-width: 641px) {
+    .it-body { display: flex; flex-direction: column; }
+    #item-main, #item-uses { flex: none; }
+    #item-uses.long { flex: 0 1 auto; min-height: 190px; display: flex; flex-direction: column; }
+    .long section { display: flex; flex-direction: column; min-height: 0; }
+    .long ul { max-height: 340px; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+}
 /* The item window fills a phone's screen, in one column. */
 @media (max-width: 640px) {
     .it-dialog { width: 100%; max-width: none; height: 100dvh; max-height: none; margin: 0; border: 0; box-shadow: none; }
@@ -244,6 +254,6 @@ ul.cols li { display: block; }
     .it-cols { grid-template-columns: minmax(0, 1fr); }
     .it-body { padding: 8px 12px 20px; }
     .buy input { font-size: 16px; } /* iOS zooms in on smaller ones */
-    ul.cols { columns: 2; }
+    ul.cols { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .toast { white-space: normal; width: max-content; max-width: calc(100% - 24px); }
 }

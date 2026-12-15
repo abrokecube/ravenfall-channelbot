@@ -279,15 +279,15 @@
     }
 
     // ---- list ----
-    const ROWS_STEP = 500;
+    const ROWS_STEP = 250;
     const state = {
         cat: "All", q: "", inStock: params.has("stock") ? params.get("stock") === "1" : !!params.get("town"),
         redeemOnly: false, equipOnly: false, other: params.get("other") === "1", view: "list",
         set: (params.get("set") || "metal").toLowerCase(),
         sort: { k: "default", d: 1 }, showZero: {}, levels: false,
         // Rows drawn of each part of the list (in stock, and the group that isn't), and
-        // the items each part had when last drawn.
-        limit: {}, had: {},
+        // the items each part had when last drawn, in order.
+        limit: {}, had: {}, rows: {},
     };
     const catParam = (params.get("cat") || "").toLowerCase();
     for (const c of CATS) if (c.toLowerCase().replace(/ /g, "-") === catParam) state.cat = c;
@@ -378,7 +378,8 @@
             ${nums}${who.char ? `<td class="num own">${o ? fmt(o) : ""}</td>` : ""}
             <td class="c-copy">${it.redeem && (!known || s) ? `<button type="button" class="copy" data-copy="${esc(it.key)}" title="copy !credits buy ${esc(it.key)} 1">copy</button>` : ""}</td></tr>`;
     }
-    // The rows of one part of the list, up to its limit, and "show more" for the rest.
+    // The rows of one part of the list, up to its limit. Scrolling near the row after them
+    // (`moreSeen`) adds the next ones.
     function partHtml(part, rows, ncol) {
         const had = state.had[part];
         let limit = state.limit[part] || ROWS_STEP;
@@ -391,10 +392,18 @@
         }
         state.limit[part] = limit;
         state.had[part] = new Set(rows.map(it => it.key));
-        const rest = rows.length - limit;
-        return rows.slice(0, limit).map(row).join("") + (rest > 0
-            ? `<tr class="group" data-k="@more-${part}" data-more="${part}"><td colspan="${ncol}"><button type="button" class="more">show ${fmt(Math.min(ROWS_STEP, rest))} more</button> (${fmt(limit)} of ${fmt(rows.length)} shown)</td></tr>`
+        state.rows[part] = rows;
+        return rows.slice(0, limit).map(row).join("") + (rows.length > limit
+            ? `<tr class="group" data-k="@more-${part}" data-more="${part}"><td colspan="${ncol}">loading more…</td></tr>`
             : "");
+    }
+    // Adds a part's next rows before its "loading more" row. Only those are drawn: redrawing
+    // the whole list takes long enough to be felt while scrolling.
+    function addRows(more) {
+        const part = more.dataset.more, rows = state.rows[part], from = state.limit[part];
+        state.limit[part] = from + ROWS_STEP;
+        more.insertAdjacentHTML("beforebegin", rows.slice(from, from + ROWS_STEP).map(row).join(""));
+        if (rows.length <= from + ROWS_STEP) more.remove();
     }
     function listHtml(set) {
         const inCat = it => state.q || state.cat === "All" || it.c === state.cat && (!set || it.set === set);
@@ -544,7 +553,7 @@
     }
     function render(fresh) {
         if (!ITEMS.length) return;
-        if (fresh) { state.limit = {}; state.had = {}; }
+        if (fresh) { state.limit = {}; state.had = {}; state.rows = {}; }
         renderTowns();
         renderTicker();
         const grid = renderTabs() === "grid";
@@ -553,7 +562,19 @@
         const tiers = grid && state.set !== "other";
         draw($("view"), tiers ? gridHtml() : listHtml(grid ? "other" : null), fresh);
         if (tiers) gridLayout();
+        watchMore();
     }
+    // Observed anew each time: one that's still near is reported again.
+    function watchMore() {
+        moreSeen.disconnect();
+        for (const r of document.querySelectorAll("#view [data-more]")) moreSeen.observe(r);
+    }
+    const moreSeen = new IntersectionObserver(seen => {
+        const near = seen.filter(e => e.isIntersecting && e.target.isConnected);
+        if (!near.length) return;
+        keepPlace(() => near.forEach(e => addRows(e.target)));
+        watchMore();
+    }, { rootMargin: "0px 0px 2000px" });
     // New numbers for the same list: drawn in place.
     const update = () => keepPlace(() => render());
     // Another list (tab, search, sort, filter): from its top.
@@ -574,7 +595,7 @@
         const s = p.toString();
         return s ? "?" + s : "";
     }
-    const itemHref = it => "/items/" + encodeURIComponent(it.u) + query();
+    const itemHref = (it, q = query()) => "/items/" + encodeURIComponent(it.u) + q;
     // How many entries items opened on this page have added to the browser's history
     // since the list: closing goes back over them, so Back never reopens an item.
     const depth = () => (history.state && history.state.depth) || 0;
@@ -592,10 +613,11 @@
     // with all of them shown). And the page keeps its scrollbar, so nothing moves sideways.
     // So the dimmed layer, the focus and the scrolling are kept in hand here (see the events).
     const dlg = $("item"), itemBody = $("item-body");
-    let cur = null, allUses = false;
+    let cur = null;
+    // "Used in" lists longer than this scroll on their own (not on phones: items.css).
+    const USES_SHORT = 24;
     // Between closing an item and the browser having gone back to the list's entry.
     let closing = false, queued = null;
-    const USES_SHOWN = 12;
     function showDialog() {
         if (!dlg.open) dlg.show();
     }
@@ -609,7 +631,6 @@
         if (!it) return;
         if (closing) { queued = key; return; }
         const other = it !== cur;
-        if (other) allUses = false;
         cur = it;
         document.title = it.n + " · Item reference";
         syncUrl(push);
@@ -680,11 +701,11 @@
             }).join("")}</ul>`);
         }
         if (it.ui) {
-            const shown = allUses || it.ui.length <= USES_SHOWN + 2 ? it.ui : it.ui.slice(0, USES_SHOWN);
-            wide = sec("uses", `<h3><span>used in</span><span>${it.ui.length}</span></h3><ul class="plain cols">${shown.map(n => {
+            const q = query();
+            wide = sec("uses", `<h3><span>used in</span><span>${it.ui.length}</span></h3><ul class="plain cols">${it.ui.map(n => {
                 const u = byName.get(n.toLowerCase());
-                return `<li>${u ? `<a href="${itemHref(u)}" data-open="${esc(u.key)}">${pic(u)}${esc(n)}</a>` : esc(n)}</li>`;
-            }).join("")}${shown.length < it.ui.length ? `<li><button type="button" class="more" id="more-uses">and ${it.ui.length - shown.length} more</button></li>` : ""}</ul>`);
+                return `<li>${u ? `<a href="${itemHref(u, q)}" data-open="${esc(u.key)}">${pic(u)}${esc(n)}</a>` : esc(n)}</li>`;
+            }).join("")}</ul>`);
         }
 
         if (STOCK.size) {
@@ -712,8 +733,11 @@
         $("item-name").textContent = it.n;
         draw($("item-pic"), pic(it, true), fresh);
         draw($("item-chips"), chips.join(" "), fresh);
-        draw(itemBody, `${it.d ? `<div class="desc" data-k="desc">${esc(it.d)}</div>` : ""}
-            <div data-k="cols" class="it-cols${left ? "" : " one"}">${left ? `<div data-k="left">${left}</div>` : ""}<div data-k="right">${right}</div></div>${wide}`, fresh);
+        draw($("item-main"), `${it.d ? `<div class="desc" data-k="desc">${esc(it.d)}</div>` : ""}
+            <div data-k="cols" class="it-cols${left ? "" : " one"}">${left ? `<div data-k="left">${left}</div>` : ""}<div data-k="right">${right}</div></div>`, fresh);
+        // Apart, so a new stock count or amount to buy leaves it alone: Leather has 474.
+        draw($("item-uses"), wide, fresh);
+        $("item-uses").className = it.ui && it.ui.length > USES_SHORT ? "long" : "";
         for (const b of itemBody.querySelectorAll(".bar")) b.style.width = b.dataset.w + "px";
         fillCredits();
     }
@@ -771,16 +795,14 @@
 
     // ---- events ----
     document.addEventListener("click", e => {
-        const t = e.target.closest("[data-town],[data-cat],[data-set],[data-sort],[data-zero],[data-copy],[data-more],[data-open],#close,#bcopy,#clear,#more-uses,#levels");
+        const t = e.target.closest("[data-town],[data-cat],[data-set],[data-sort],[data-zero],[data-copy],[data-open],#close,#bcopy,#clear,#levels");
         if (!t || e.ctrlKey || e.metaKey || e.shiftKey || e.button) return;
         e.preventDefault();
         if (t.id === "clear") { lookUp(""); return; }
-        if (t.id === "more-uses") { allUses = true; drawItem(); return; }
         if (t.id === "levels") { state.levels = !state.levels; renderViewer(); return; }
         if (t.dataset.town) { town = t.dataset.town; syncUrl(); update(); refreshItem(); return; }
         if (t.dataset.cat) { state.cat = t.dataset.cat; relist(); syncUrl(); return; }
         if (t.dataset.set) { state.set = t.dataset.set; syncUrl(); relist(); return; }
-        if (t.dataset.more) { state.limit[t.dataset.more] += ROWS_STEP; update(); return; }
         if (t.dataset.sort) {
             const k = t.dataset.sort;
             state.sort = { k, d: state.sort.k === k ? -state.sort.d : (k === "name" ? 1 : -1) };
@@ -830,6 +852,9 @@
     // doesn't land on this layer), and so does Esc.
     $("backdrop").addEventListener("click", closeItem);
     dlg.addEventListener("close", () => { if (!dlg.open && cur) closeItem(); });
+    // What scrolling at `t` moves in the window: a long "used in" list, or all its text.
+    const scroller = t => itemBody.contains(t)
+        && [t.closest(".long ul"), itemBody].find(x => x && x.scrollHeight > x.clientHeight + 1);
     document.addEventListener("keydown", e => {
         if (!dlg.open || e.isComposing) return;
         if (e.key === "Escape") { e.preventDefault(); closeItem(); return; }
@@ -847,15 +872,15 @@
         if (!["PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown", " "].includes(e.key)) return;
         if (e.target.closest("input, button, a") && !e.key.startsWith("Page")) return;
         const down = ["PageDown", "End", "ArrowDown"].includes(e.key) || (e.key === " " && !e.shiftKey);
-        const edge = down ? itemBody.scrollTop + itemBody.clientHeight >= itemBody.scrollHeight - 1 : itemBody.scrollTop <= 0;
-        if (edge || !itemBody.contains(e.target)) e.preventDefault();
+        const box = scroller(e.target);
+        if (!box || (down ? box.scrollTop + box.clientHeight >= box.scrollHeight - 1 : box.scrollTop <= 0)) e.preventDefault();
     });
     document.addEventListener("focusin", e => { if (dlg.open && !dlg.contains(e.target)) itemBody.focus({ preventScroll: true }); });
     for (const el of [dlg, $("backdrop")]) {
-        // The window's text keeps its own scrolling to itself (overscroll-behavior), when it has any.
+        // What scrolls in the window keeps it to itself (overscroll-behavior).
         const hold = e => {
             if (e.ctrlKey || (e.touches && e.touches.length > 1)) return; // zooming
-            if (!itemBody.contains(e.target) || itemBody.scrollHeight <= itemBody.clientHeight) e.preventDefault();
+            if (!scroller(e.target)) e.preventDefault();
         };
         el.addEventListener("wheel", hold, { passive: false });
         el.addEventListener("touchmove", hold, { passive: false });
