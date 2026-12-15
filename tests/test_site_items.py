@@ -153,6 +153,17 @@ class Page(unittest.TestCase):
         self.assertEqual(cfg["towns"], ["borkedcube"])
         self.assertTrue(cfg["data"].startswith("/items/data.json?v="))
 
+        # The item's window is open, with its name and description, before any script runs.
+        dialog = re.search(r"<dialog ([^>]*)>(.*?)</dialog>", page, re.S)
+        self.assertRegex(dialog.group(1), r"\bopen$")
+        self.assertIn("Bad &lt;b&gt;</h2>", dialog.group(2))
+        self.assertIn("&lt;/script&gt;&lt;x&gt;", dialog.group(2))
+        self.assertIn('<form method="dialog"><button class="close"', dialog.group(2))
+        # The list alone has it closed and empty.
+        dialog = re.search(r"<dialog ([^>]*)>(.*?)</dialog>", items_page(loaded), re.S)
+        self.assertNotRegex(dialog.group(1), r"\bopen\b")
+        self.assertIn('<h2 id="item-name"></h2>', dialog.group(2))
+
 
 class Routes(AsyncTestCase):
     async def asyncSetUp(self):
@@ -186,7 +197,7 @@ class Routes(AsyncTestCase):
 
         resp = await self.client.get("/items/abraxas-2h-axe")
         self.assertEqual(resp.status, 200)
-        self.assertIn("<h2>Abraxas 2H Axe</h2>", await resp.text())
+        self.assertIn('<h2 id="item-name">Abraxas 2H Axe</h2>', await resp.text())
         for bad in ("/items/no-such-item", "/items/Abraxas", "/items/a..b"):
             resp = await self.client.get(bad)
             self.assertEqual(resp.status, 404, bad)

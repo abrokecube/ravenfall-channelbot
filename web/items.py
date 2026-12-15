@@ -5,9 +5,9 @@ The bot saves every item's definition and credit price as `items.json`
 `/items/data.json?v=<version>` (the version is a hash of its content, so it's
 cached for a day), and `static/items.js` builds the page from it: category
 tabs, the list and the Armor/Weapons tier grid, search and filters, and each
-item's panel. `/items/<slug>` is the same page with that item's panel open; the
-server puts the item's name and description in it, so the link works before
-the script loads.
+item's window (a `<dialog>` over the list). `/items/<slug>` is the same page
+with that item's window open; the server puts the item's name and description
+in it, so the link works before the script loads.
 
 Each town's stock comes over the page's WebSocket (`/items/events`): `StockHub`
 demands the bot's `stock` topic (`bot/stockfeed.py`) while any viewer is
@@ -37,7 +37,7 @@ from web.pages import page as _page
 from web.push import PushStore
 
 # Bump when the page's HTML changes.
-ITEMS_RENDER_VERSION = 3
+ITEMS_RENDER_VERSION = 4
 STOCK_TOPIC = "stock"
 STOCK_DEMAND_KEY = "all"
 # A viewer's queue: every town's stock fits, with room for lookups.
@@ -213,21 +213,21 @@ def _config(loaded: LoadedItems, towns: Iterable[str], slug: str | None, events:
 
 def items_page(loaded: LoadedItems, *, towns: Iterable[str] = (), slug: str | None = None,
                events: str | None = None, lookup: bool = False) -> str:
-    """The whole page, with the item `slug`'s panel open if given (it must be in `loaded`).
+    """The whole page, with the item `slug`'s window open if given (it must be in `loaded`).
 
     Args:
         loaded: The item file.
         towns: The bot's towns, for the stock links.
-        slug: The item whose panel starts open.
+        slug: The item whose window starts open.
         events: The live socket's path, or None when there's no stock to show.
         lookup: Whether the socket answers viewer lookups.
     """
     info = loaded.items.get(slug) if slug else None
     title = f"{info.name} · Item reference" if info else "Item reference"
-    drawer = ""
+    item = ""
     if info:
-        drawer = (f'<h2>{_esc(info.name)}</h2><div><span class="ichip">{_esc(info.category)}</span></div>'
-                  + (f'<div class="desc">{_esc(info.description)}</div>' if info.description else ""))
+        item = (f'<div><span class="ichip">{_esc(info.category)}</span></div>'
+                + (f'<div class="desc">{_esc(info.description)}</div>' if info.description else ""))
     body = f"""    <main class="it-main">
         <h1>Item reference</h1>
         <div class="viewer" id="viewer" hidden></div>
@@ -243,7 +243,10 @@ def items_page(loaded: LoadedItems, *, towns: Iterable[str] = (), slug: str | No
         <div class="tabs" id="tabs" role="tablist"></div>
         <div id="view"><p class="empty">Loading items…</p></div>
     </main>
-    <aside class="it-drawer{" open" if info else ""}" id="drawer" aria-hidden="{"false" if info else "true"}">{drawer}</aside>
+    <dialog class="it-dialog" id="item" aria-labelledby="item-name"{" open" if info else ""}>
+        <div class="it-head"><h2 id="item-name">{_esc(info.name) if info else ""}</h2><form method="dialog"><button class="close" id="close" aria-label="close">✕</button></form></div>
+        <div class="it-body" id="item-body" tabindex="-1" autofocus>{item}</div>
+    </dialog>
     <div class="toast" id="toast" role="status"></div>
     <script type="application/json" id="it-data">{_config(loaded, towns, slug if info else None, events, lookup)}</script>"""
     top_left = '<span class="item-title">Item reference</span>'

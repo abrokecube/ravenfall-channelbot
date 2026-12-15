@@ -14,9 +14,9 @@
 /* items.js keeps the rows in place itself when the page is redrawn. */
 html { overflow-anchor: none; scrollbar-gutter: stable; }
 .it-main { max-width: 1100px; margin: 0 auto; padding: calc(1.5rem + 12px) 16px 16px; font-size: 13px; box-sizing: border-box; }
-.it-main * , .it-drawer * { box-sizing: border-box; }
-.it-main button, .it-main input, .it-main select, .it-drawer button, .it-drawer input { font: inherit; color: inherit; }
-.it-main .muted, .it-drawer .muted { font-size: inherit; }
+.it-main *, .it-dialog, .it-dialog * { box-sizing: border-box; }
+.it-main button, .it-main input, .it-main select, .it-dialog button, .it-dialog input { font: inherit; color: inherit; }
+.it-main .muted, .it-dialog .muted { font-size: inherit; }
 .it-main h1 { margin: 0 0 0.5rem; font-size: 1.2em; }
 .ichip { display: inline-block; padding: 0 0.35em; border: 1px solid var(--line); color: var(--muted); font-size: 0.85em; white-space: nowrap; line-height: 1.5; }
 .ichip.bad { color: var(--error); border-color: color-mix(in srgb, var(--error) 40%, transparent); }
@@ -96,8 +96,8 @@ td .ichip { margin-left: 0.35em; }
 .up { color: var(--success); } .down { color: var(--error); }
 .copy { border: 1px solid var(--line); background: transparent; cursor: pointer; padding: 0 0.4em; }
 .copy:hover { background: var(--hover); }
-.it-main .more, .it-drawer .more { border: 0; background: transparent; padding: 0; color: var(--focus); cursor: pointer; }
-.it-main .more:hover, .it-drawer .more:hover { text-decoration: underline; }
+.it-main .more, .it-dialog .more { border: 0; background: transparent; padding: 0; color: var(--focus); cursor: pointer; }
+.it-main .more:hover, .it-dialog .more:hover { text-decoration: underline; }
 tr.group td { background: var(--field-bg); color: var(--muted); padding: 3px 7px; }
 tr.group:hover td { background: var(--hover); }
 .empty { padding: 1em; color: var(--muted); }
@@ -139,18 +139,25 @@ tr.group:hover td { background: var(--hover); }
 .grid-legend .l4 { outline: 2px solid var(--focus); outline-offset: -2px; }
 .grid-legend .l5 { border: 0; width: auto; height: auto; color: var(--focus); font-weight: 700; font-size: 0.85em; }
 
-/* The item page: a panel over the list */
-.it-drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(460px, 100%); background: var(--bg); font-size: 13px;
-    border-left: 1px solid var(--line); box-shadow: -8px 0 24px rgb(0 0 0 / 0.25); padding: 12px 14px 24px;
-    overflow-y: auto; z-index: 200; transform: translateX(105%); transition: transform 0.18s ease; }
-.it-drawer.open { transform: none; }
-.it-drawer h2 { margin: 0 1.6em 0.3rem 0; font-size: 1.15em; }
-.it-drawer .close { position: absolute; top: 8px; right: 10px; border: 0; background: transparent; cursor: pointer; font-size: 1.1em; }
-.it-drawer .close:hover { background: var(--hover); }
-.it-drawer .perma { color: var(--muted); font-size: 0.85em; margin: 0.25rem 0; overflow-wrap: anywhere; }
-.it-drawer .perma a { text-decoration: none; }
-.it-drawer .desc { margin: 0.45rem 0 0; font-style: italic; }
-.it-drawer h3 { margin: 0.95rem 0 0.3rem; font-size: 0.95em; color: var(--muted); font-weight: normal; border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; }
+/* The item window: a modal dialog over the list. Its name and close button stay put, the rest scrolls. */
+.it-dialog { position: fixed; inset: 0; margin: auto; width: min(720px, calc(100% - 32px)); height: fit-content; max-height: calc(100dvh - 64px);
+    padding: 0; border: 1px solid var(--line); background: var(--bg); color: var(--text); font-size: 13px; box-shadow: 0 8px 32px rgb(0 0 0 / 0.35);
+    overflow: hidden; z-index: 200; }
+.it-dialog[open] { display: flex; flex-direction: column; }
+.it-dialog::backdrop { background: rgb(0 0 0 / 0.5); }
+html.it-locked { overflow: hidden; }
+.it-head { flex: none; display: flex; align-items: flex-start; gap: 10px; padding: 8px 8px 6px 14px; border-bottom: 1px solid var(--line); }
+.it-head h2 { flex: 1; min-width: 0; margin: 0; font-size: 1.15em; line-height: 1.6; overflow-wrap: anywhere; }
+.it-head form { margin: 0; }
+.it-dialog .close { border: 0; background: transparent; cursor: pointer; font-size: 1.1em; padding: 2px 8px; }
+.it-dialog .close:hover { background: var(--hover); }
+.it-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 10px 14px 16px; outline: 0; }
+.it-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 24px; }
+.it-cols.one { grid-template-columns: minmax(0, 1fr); }
+.it-dialog .perma { color: var(--muted); font-size: 0.85em; margin: 0.25rem 0; overflow-wrap: anywhere; }
+.it-dialog .perma a { text-decoration: none; }
+.it-dialog .desc { margin: 0.45rem 0 0; font-style: italic; }
+.it-dialog h3 { margin: 0.95rem 0 0.3rem; font-size: 0.95em; color: var(--muted); font-weight: normal; border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; }
 .kv { display: grid; grid-template-columns: auto 1fr; gap: 1px 12px; }
 .kv .k { color: var(--muted); }
 .st { width: 100%; border-collapse: collapse; }
@@ -159,7 +166,7 @@ tr.group:hover td { background: var(--hover); }
 .st th { font-weight: normal; color: var(--muted); }
 ul.plain { list-style: none; margin: 0; padding: 0; }
 ul.plain li { display: flex; justify-content: space-between; gap: 10px; }
-ul.cols { columns: 2; }
+ul.cols { columns: 3; }
 ul.cols li { display: block; }
 .bar { display: inline-block; height: 0.6em; background: var(--focus); opacity: 0.55; vertical-align: 0.05em; margin-right: 0.4em; }
 .buy { margin-top: 0.4rem; padding: 8px; border: 1px solid var(--line); background: var(--field-bg); }
@@ -185,5 +192,14 @@ ul.cols li { display: block; }
     .controls label:first-child { flex: 1 0 100%; }
     .controls input[type=text] { flex: 1; min-width: 0; }
     .tabs button { padding: 1px 5px; }
-    ul.cols { columns: 1; }
+}
+/* The item window fills a phone's screen, in one column. */
+@media (max-width: 640px) {
+    .it-dialog { width: 100%; max-width: none; height: 100dvh; max-height: none; margin: 0; border: 0; box-shadow: none; }
+    .it-dialog .close { padding: 6px 14px; margin: -4px -4px -4px 0; }
+    .it-cols { grid-template-columns: minmax(0, 1fr); }
+    .it-body { padding: 8px 12px 20px; }
+    .buy input { font-size: 16px; } /* iOS zooms in on smaller ones */
+    ul.cols { columns: 2; }
+    .toast { white-space: normal; width: max-content; max-width: calc(100% - 24px); }
 }

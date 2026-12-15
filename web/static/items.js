@@ -479,30 +479,58 @@
         return s ? "?" + s : "";
     }
     const itemHref = it => "/items/" + encodeURIComponent(it.u) + query();
+    // How many entries items opened on this page have added to the browser's history
+    // since the list: closing goes back over them, so Back never reopens an item.
+    const depth = () => (history.state && history.state.depth) || 0;
     function syncUrl(push) {
+        if (closing) return;
         const url = (cur ? "/items/" + encodeURIComponent(cur.u) : "/items") + query();
         if (url === location.pathname + location.search) return;
-        try { push ? history.pushState(null, "", url) : history.replaceState(null, "", url); } catch (e) { /* a sandboxed preview */ }
+        try {
+            if (push) history.pushState({ depth: depth() + 1 }, "", url); else history.replaceState(history.state, "", url);
+        } catch (e) { /* a sandboxed preview */ }
     }
 
-    // ---- the item page (a panel over the list) ----
+    // ---- the item window (a modal dialog over the list) ----
+    const dlg = $("item"), itemBody = $("item-body"), root = document.documentElement;
     let cur = null, allUses = false;
+    // Between closing an item and the browser having gone back to the list's entry.
+    let closing = false, queued = null;
     const USES_SHOWN = 12;
+    function showDialog() {
+        if (!dlg.open) dlg.showModal();
+        root.classList.add("it-locked"); // the page behind doesn't scroll
+        dlg.append($("toast")); // the dialog is above everything outside it
+    }
+    function hideDialog() {
+        cur = null;
+        document.title = "Item reference";
+        root.classList.remove("it-locked");
+        document.body.append($("toast"));
+        if (dlg.open) dlg.close();
+    }
     function openItem(key, push) {
         const it = byName.get(key);
         if (!it) return;
-        if (it !== cur) allUses = false;
+        if (closing) { queued = key; return; }
+        const other = it !== cur;
+        if (other) allUses = false;
         cur = it;
         document.title = it.n + " · Item reference";
         syncUrl(push);
-        drawItem();
-        const d = $("drawer");
-        d.classList.add("open");
-        d.setAttribute("aria-hidden", "false");
-        d.scrollTop = 0;
+        drawItem(other);
+        showDialog();
+        if (other) { itemBody.scrollTop = 0; itemBody.focus({ preventScroll: true }); }
+    }
+    function closeItem() {
+        const back = depth();
+        hideDialog();
+        if (back) { closing = true; history.go(-back); } else syncUrl();
     }
     function refreshItem() { if (cur) drawItem(); }
-    function drawItem() {
+    // Draws the open item: from scratch when it's another one, else in place, which keeps
+    // the amount to buy, the focus and the scroll.
+    function drawItem(fresh) {
         const it = cur, known = stockKnown();
         const s = stock(it), o = owns(it), c = who.char, worn = wornFor(it), cr = credits();
         const chips = [`<span class="ichip">${it.c}</span>`];
@@ -510,17 +538,17 @@
         if (it.m) chips.push(`<span class="ichip">${esc(words(it.m))}</span>`);
         if (it.sb) chips.push(`<span class="ichip bad">soulbound</span>`);
         else if (it.redeem) chips.push(`<span class="ichip ok">redeemable</span>`);
-        let h = `<button type="button" class="close" id="close" aria-label="close">✕</button>
-            <h2>${esc(it.n)}</h2><div>${chips.join(" ")}</div>
-            <div class="perma"><a href="/items/${encodeURIComponent(it.u)}">${esc(location.host)}/items/${esc(it.u)}</a></div>
-            ${it.d ? `<div class="desc">${esc(it.d)}</div>` : ""}`;
+        // Two columns where there's room: what the item is, and what it costs. Sections
+        // come and go with the stock and the viewer, so each has a key.
+        let left = "", right = "", wide = "";
+        const sec = (k, html) => `<section data-k="${k}">${html}</section>`;
 
         if (it.req) {
             const have = c ? c.lv[it.req.skill] || 0 : null;
-            h += `<h3>to equip</h3><div>${reqHtml(it)} <span class="muted">${skill(it.req.skill)}${have != null ? ` · ${esc(c.name)} has ${have}${have < it.req.level ? `, ${it.req.level - have} short` : ""}` : ""}</span>
-                ${it.en ? `<br><span class="muted">${it.en} enchantment slot${it.en > 1 ? "s" : ""}</span>` : ""}</div>`;
+            left += sec("equip", `<h3>to equip</h3><div>${reqHtml(it)} <span class="muted">${skill(it.req.skill)}${have != null ? ` · ${esc(c.name)} has ${have}${have < it.req.level ? `, ${it.req.level - have} short` : ""}` : ""}</span>
+                ${it.en ? `<br><span class="muted">${it.en} enchantment slot${it.en > 1 ? "s" : ""}</span>` : ""}</div>`);
         } else if (it.en) {
-            h += `<h3>enchantments</h3><div class="muted">${it.en} enchantment slot${it.en > 1 ? "s" : ""}</div>`;
+            left += sec("equip", `<h3>enchantments</h3><div class="muted">${it.en} enchantment slot${it.en > 1 ? "s" : ""}</div>`);
         }
         if (it.st.length) {
             const ws = worn && worn !== it ? new Map(worn.st.map(x => [x.k, x])) : null;
@@ -531,12 +559,12 @@
                 return `<tr><td>${STAT_LABEL(k)}</td><td class="num">${a ? a.v + (pct ? "%" : "") : "–"}</td>${ws ? `<td class="num muted">${b ? b.v + (pct ? "%" : "") : "–"}</td>
                     <td class="num ${d > 0 ? "up" : d < 0 ? "down" : "muted"}">${d > 0 ? "+" : ""}${d}${pct ? "%" : ""}</td>` : ""}</tr>`;
             }).join("");
-            h += `<h3><span>stats</span>${ws ? `<span>vs your ${esc(worn.n)}</span>` : ""}</h3>
-                <table class="st"><thead><tr><th></th><th class="num">this</th>${ws ? `<th class="num">yours</th><th class="num">Δ</th>` : ""}</tr></thead><tbody>${rowsH}</tbody></table>`;
+            left += sec("stats", `<h3><span>stats</span>${ws ? `<span>vs your ${esc(worn.n)}</span>` : ""}</h3>
+                <table class="st"><thead><tr><th></th><th class="num">this</th>${ws ? `<th class="num">yours</th><th class="num">Δ</th>` : ""}</tr></thead><tbody>${rowsH}</tbody></table>`);
         }
         if (it.ef) {
-            h += `<h3>effects</h3><ul class="plain">${it.ef.map(e => `<li><span>${e[2] ? "+" + Math.round(e[2] * 100) + "% " : ""}${words(e[0]).toLowerCase()}</span>
-                <span class="muted">${e[1] ? dur(e[1]) : "instant"}${e[3] ? ` · at least ${e[3]}` : ""}</span></li>`).join("")}</ul>`;
+            left += sec("effects", `<h3>effects</h3><ul class="plain">${it.ef.map(e => `<li><span>${e[2] ? "+" + Math.round(e[2] * 100) + "% " : ""}${words(e[0]).toLowerCase()}</span>
+                <span class="muted">${e[1] ? dur(e[1]) : "instant"}${e[3] ? ` · at least ${e[3]}` : ""}</span></li>`).join("")}</ul>`);
         }
 
         const how = [];
@@ -546,62 +574,53 @@
             <span class="muted">${+(it.dr[2] * 100).toFixed(2)}% chance${it.dr[3] ? ` · cooldown ${dur(it.dr[3])}` : ""}</span></li>`);
         if (it.rd) how.push(`<li><span>raid and dungeon drop${it.rd[0] ? `, tier ${it.rd[0]}` : ""}</span><span class="muted">${+(it.rd[1] * 100).toFixed(2)}%${it.rd[4] ? ` · slayer ${it.rd[4]}` : ""}${it.rd[3] ? " · seasonal" : ""}</span></li>`);
         if (it.bp) how.push(`<li><span>vendor</span><span class="muted">${fmt(it.bp)} coins</span></li>`);
-        if (how.length) h += `<h3>how to get it</h3><ul class="plain">${how.join("")}</ul>`;
+        if (how.length) left += sec("how", `<h3>how to get it</h3><ul class="plain">${how.join("")}</ul>`);
         if (it.cr && it.cr[2].length) {
             const cols = [known ? "stock here" : "", c ? "you have" : ""].filter(Boolean).join(" · ");
-            h += `<h3><span>recipe</span><span>${cols}</span></h3><ul class="plain">${it.cr[2].map(([n, a]) => {
+            right += sec("recipe", `<h3><span>recipe</span><span>${cols}</span></h3><ul class="plain">${it.cr[2].map(([n, a]) => {
                 const ing = byName.get(n.toLowerCase());
                 const nums = [known && ing ? fmt(stock(ing)) : "", c && ing ? fmt(owns(ing)) : ""].filter(Boolean).join(" · ");
                 return `<li>${ing ? `<a href="${itemHref(ing)}" data-open="${esc(ing.key)}">${a}× ${esc(n)}</a>` : `<span>${a}× ${esc(n)}</span>`}<span class="muted">${nums}</span></li>`;
-            }).join("")}</ul>`;
+            }).join("")}</ul>`);
         }
         if (it.ui) {
             const shown = allUses || it.ui.length <= USES_SHOWN + 2 ? it.ui : it.ui.slice(0, USES_SHOWN);
-            h += `<h3><span>used in</span><span>${it.ui.length}</span></h3><ul class="plain cols">${shown.map(n => {
+            wide = sec("uses", `<h3><span>used in</span><span>${it.ui.length}</span></h3><ul class="plain cols">${shown.map(n => {
                 const u = byName.get(n.toLowerCase());
                 return `<li>${u ? `<a href="${itemHref(u)}" data-open="${esc(u.key)}">${esc(n)}</a>` : esc(n)}</li>`;
-            }).join("")}${shown.length < it.ui.length ? `<li><button type="button" class="more" id="more-uses">and ${it.ui.length - shown.length} more</button></li>` : ""}</ul>`;
+            }).join("")}${shown.length < it.ui.length ? `<li><button type="button" class="more" id="more-uses">and ${it.ui.length - shown.length} more</button></li>` : ""}</ul>`);
         }
 
         if (STOCK.size) {
             const mx = Math.max(1, ...TOWNS.map(t => stockIn(it, t)));
-            h += `<h3><span>stock</span>${c ? `<span>${esc(c.name)} has ${fmt(o)}</span>` : ""}</h3><ul class="plain">${TOWNS.map(t => {
+            right += sec("stock", `<h3><span>stock</span>${c ? `<span>${esc(c.name)} has ${fmt(o)}</span>` : ""}</h3><ul class="plain">${TOWNS.map(t => {
                 const n = stockIn(it, t), there = STOCK.has(t);
                 return `<li><a href="?town=${encodeURIComponent(t)}" data-town="${esc(t)}">${t === town ? "<b>" + esc(t) + "</b>" : esc(t)}</a><span>${there ? `<span class="bar" data-w="${Math.round(80 * n / mx)}"></span>${fmt(n)}` : `<span class="muted">unknown</span>`}</span></li>`;
-            }).join("")}</ul>`;
+            }).join("")}</ul>`);
         } else if (c) {
-            h += `<h3><span>you have</span><span>${fmt(o)}</span></h3>`;
+            right += sec("have", `<h3><span>you have</span><span>${fmt(o)}</span></h3>`);
         }
-        h += `<h3>value</h3><div class="kv">
+        right += sec("value", `<h3>value</h3><div class="kv">
             <span class="k">credits</span><span>${it.redeem ? fmt(it.p) + " each" : it.sb ? "soulbound: can't be redeemed" : "no price: can't be redeemed"}</span>
             ${it.sp ? `<span class="k">vendor buys it for</span><span>${fmt(it.sp)} coins</span>` : ""}
-            ${it.bp ? `<span class="k">vendor sells it for</span><span>${fmt(it.bp)} coins</span>` : ""}</div>`;
+            ${it.bp ? `<span class="k">vendor sells it for</span><span>${fmt(it.bp)} coins</span>` : ""}</div>`);
         if (it.redeem) {
             const where = known ? ` in ${esc(town)}` : "";
-            h += `<div class="buy"><div class="row">buy <input type="number" id="cnt" min="1" max="${Math.max(1, known ? s : 9999)}" value="1">${where}
-                <span class="total" id="total"></span><button type="button" class="big-copy" id="bcopy"${known && !s ? " disabled" : ""}>copy command</button></div><code id="cmd"></code>
+            const n = fresh ? 1 : amount(), tot = n * it.p;
+            right += sec("buy", `<div class="buy"><div class="row">buy <input type="number" id="cnt" aria-label="amount" min="1" max="${Math.max(1, known ? s : 9999)}" value="1">${where}
+                <span class="total${cr != null && tot > cr ? " cant" : ""}" id="total">= ${fmt(tot)} credits${cr != null ? ` of ${fmt(cr)}` : ""}</span>
+                <button type="button" class="big-copy" id="bcopy"${known && !s ? " disabled" : ""}>copy command</button></div><code id="cmd">!credits buy ${esc(it.key)} ${n}</code>
                 ${known && !s ? `<div class="muted">None in stock here.</div>` : ""}
-                ${cr == null && who.char ? `<div class="muted">Open from your <code>!stock all site</code> link to check it against your credits.</div>` : ""}</div>`;
+                ${cr == null && c ? `<div class="muted">Open from your <code>!stock all site</code> link to check it against your credits.</div>` : ""}</div>`);
         }
-        const d = $("drawer");
-        d.innerHTML = h;
-        for (const b of d.querySelectorAll(".bar")) b.style.width = b.dataset.w + "px";
-        updateBuy();
+        $("item-name").textContent = it.n;
+        draw(itemBody, `<div data-k="top"><div>${chips.join(" ")}</div>
+            <div class="perma"><a href="/items/${encodeURIComponent(it.u)}">${esc(location.host)}/items/${esc(it.u)}</a></div>
+            ${it.d ? `<div class="desc">${esc(it.d)}</div>` : ""}</div>
+            <div data-k="cols" class="it-cols${left ? "" : " one"}">${left ? `<div data-k="left">${left}</div>` : ""}<div data-k="right">${right}</div></div>${wide}`, fresh);
+        for (const b of itemBody.querySelectorAll(".bar")) b.style.width = b.dataset.w + "px";
     }
-    function updateBuy() {
-        if (!cur || !cur.redeem || !$("cnt")) return;
-        const n = Math.max(1, Math.floor(+$("cnt").value) || 1), tot = n * cur.p, cr = credits();
-        $("total").textContent = `= ${fmt(tot)} credits${cr != null ? ` of ${fmt(cr)}` : ""}`;
-        $("total").className = "total" + (cr != null && tot > cr ? " cant" : "");
-        $("cmd").textContent = `!credits buy ${cur.key} ${n}`;
-    }
-    function closeItem(push) {
-        $("drawer").classList.remove("open");
-        $("drawer").setAttribute("aria-hidden", "true");
-        cur = null;
-        document.title = "Item reference";
-        syncUrl(push);
-    }
+    const amount = () => Math.max(1, Math.floor(+($("cnt") || {}).value) || 1);
     let toastT;
     function copy(text) {
         try { navigator.clipboard.writeText(text).catch(() => {}); } catch (e) { /* no clipboard */ }
@@ -672,13 +691,13 @@
         }
         if (t.dataset.zero) { state.showZero[t.dataset.zero] = !state.showZero[t.dataset.zero]; update(); return; }
         if (t.dataset.copy) { copy(`!credits buy ${t.dataset.copy} 1`); return; }
-        if (t.id === "close") { closeItem(true); return; }
+        if (t.id === "close") { closeItem(); return; }
         if (t.id === "bcopy") { copy($("cmd").textContent); return; }
         if (t.dataset.open) openItem(t.dataset.open, true);
     });
     let loginT;
     document.addEventListener("input", e => {
-        if (e.target.id === "cnt") updateBuy();
+        if (e.target.id === "cnt") refreshItem();
         if (e.target.id === "login") {
             clearTimeout(loginT);
             const v = e.target.value;
@@ -705,11 +724,25 @@
     narrow.addEventListener("change", () => { keepPlace(() => { renderViewer(); render(); }); });
     // The grid's header follows its body sideways.
     document.addEventListener("scroll", e => { if (e.target.id === "gbody") $("ghead").scrollLeft = e.target.scrollLeft; }, true);
-    document.addEventListener("keydown", e => { if (e.key === "Escape" && cur) closeItem(true); });
+    // Esc (and Android's back gesture), then a click outside. A press that started inside,
+    // like selecting text, isn't one.
+    dlg.addEventListener("cancel", e => { if (e.target === dlg) { e.preventDefault(); closeItem(); } });
+    dlg.addEventListener("close", () => { if (!dlg.open && root.classList.contains("it-locked")) closeItem(); });
+    let pressedOutside = false;
+    dlg.addEventListener("pointerdown", e => { pressedOutside = e.target === dlg; });
+    dlg.addEventListener("click", e => { if (e.target === dlg && pressedOutside) closeItem(); });
     window.addEventListener("popstate", () => {
+        if (closing) {
+            closing = false;
+            syncUrl();
+            const key = queued;
+            queued = null;
+            if (key) openItem(key, true);
+            return;
+        }
         const m = /^\/items\/([^/]+)$/.exec(location.pathname);
         const it = m ? bySlug.get(decodeURIComponent(m[1])) : null;
-        if (it) openItem(it.key, false); else if (cur) closeItem(false);
+        if (it) openItem(it.key, false); else { hideDialog(); syncUrl(); }
     });
 
     // ---- start ----
@@ -717,13 +750,18 @@
     new ResizeObserver(() => document.documentElement.style.setProperty("--bar", barHeight() + "px"))
         .observe(document.querySelector(".top-bar"));
     $("other").checked = state.other;
+    // The list stays where it is when an item opens or closes.
+    history.scrollRestoration = "manual";
+    // The server opened the item's window without a script; make it a modal one.
+    if (dlg.open) { dlg.removeAttribute("open"); showDialog(); }
     renderViewer();
     fetch(CFG.data, { credentials: "same-origin" })
         .then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
         .then(raw => {
             unpack(raw);
             render(true);
-            if (CFG.item && bySlug.has(CFG.item)) openItem(bySlug.get(CFG.item).key, false);
+            // Unless it was closed while the items loaded.
+            if (dlg.open && bySlug.has(CFG.item)) openItem(bySlug.get(CFG.item).key, false);
             startSocket();
             if (who.login && CFG.lookup) { who.loading = true; renderViewer(); }
         })
