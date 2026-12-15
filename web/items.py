@@ -38,7 +38,7 @@ from web.pages import page as _page
 from web.push import PushStore
 
 # Bump when the page's HTML changes.
-ITEMS_RENDER_VERSION = 9
+ITEMS_RENDER_VERSION = 10
 STOCK_TOPIC = "stock"
 STOCK_DEMAND_KEY = "all"
 # A viewer's queue: every town's stock fits, with room for lookups.
@@ -232,11 +232,14 @@ def items_page(loaded: LoadedItems, *, towns: Iterable[str] = (), slug: str | No
         <div class="viewer" id="viewer" hidden></div>
         <div class="towns" id="towns" hidden></div>
         <div class="controls">
-            <label>search <input type="text" id="q" placeholder="name or stat" autocomplete="off" spellcheck="false"></label>
+            <label>search <input type="text" id="q" placeholder="name or stat, e.g. crit" autocomplete="off" spellcheck="false"></label>
             <label id="instock-l" class="off"><input type="checkbox" id="instock" disabled> in stock only</label>
             <label><input type="checkbox" id="redeem"> redeemable only</label>
             <label id="equip-l" class="off" title="choose a character first"><input type="checkbox" id="equip-only" disabled> can equip</label>
             <label title="quest items, loot boxes and the like"><input type="checkbox" id="other"> other items</label>
+        </div>
+        <div class="controls view-row">
+            <span class="view-label">view</span>
             <span class="seg" role="group" aria-label="view"><button type="button" id="v-list" aria-pressed="true">list</button><button type="button" id="v-grid" aria-pressed="false">grid</button><button type="button" id="v-tiers" aria-pressed="false" disabled>tiers</button></span>
             <span class="sort" id="sort" hidden></span>
         </div>

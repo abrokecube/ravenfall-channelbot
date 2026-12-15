@@ -47,10 +47,13 @@ html { overflow-anchor: none; scrollbar-gutter: stable; }
 .towns .stat { margin-left: 0.8em; color: var(--muted); }
 .towns .stat b { color: var(--coin); }
 
-.controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 11px; margin: 0 0 0.6rem; }
+.controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin: 0 0 0.6rem; }
 .controls label { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
-.controls input[type=text] { width: 13.5em; }
+.controls input[type=text] { width: 15em; }
 .controls label.off { color: var(--muted); }
+/* As tall with the sort menu as without (the tiers), and "view" as near its buttons as "sort". */
+.view-row { min-height: 25px; }
+.view-label { margin-right: -9px; }
 .seg { display: inline-flex; border: 1px solid var(--line); }
 .seg button { border: 0; background: transparent; padding: 0 0.5em; cursor: pointer; }
 .seg button[aria-pressed=true] { background: var(--hover); font-weight: 600; }
