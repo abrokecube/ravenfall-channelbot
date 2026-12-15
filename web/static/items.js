@@ -21,12 +21,82 @@
     const TOWNS = (CFG.towns || []).slice();
 
     const fmt = n => Math.round(n).toLocaleString("en-US");
-    const short = n => n >= 1e6 ? (n / 1e6).toFixed(n >= 1e7 ? 0 : 1) + "M" : n >= 1e4 ? Math.round(n / 1e3) + "k" : fmt(n);
     const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
     const words = s => s.replace(/([a-z])([A-Z])/g, "$1 $2");
     const skill = s => s.toLowerCase();
     function dur(s) { return s >= 3600 ? (s / 3600).toFixed(s % 3600 ? 1 : 0) + " h" : s >= 60 ? Math.round(s / 60) + " min" : s + " s"; }
     function ago(s) { return s < 60 ? Math.max(0, Math.round(s)) + "s" : s < 3600 ? Math.round(s / 60) + " min" : Math.round(s / 3600) + " h"; }
+
+    // ---- drawing: HTML strings patched into the page in place ----
+    // A live update must not disturb what the reader is doing, so the elements
+    // already there stay (with their focus, typed text and scroll) and only
+    // what differs changes. Siblings that come and go carry a `data-k` key.
+    const keyOf = n => n.nodeType === 1 ? n.getAttribute("data-k") : null;
+    function morph(from, to) {
+        if (from.nodeType !== 1) { if (from.nodeValue !== to.nodeValue) from.nodeValue = to.nodeValue; return; }
+        for (const a of to.attributes) if (from.getAttribute(a.name) !== a.value) from.setAttribute(a.name, a.value);
+        // `style` is only ever set from here (the CSP allows no style attributes in the HTML).
+        for (const a of [...from.attributes]) if (a.name !== "style" && !to.hasAttribute(a.name)) from.removeAttribute(a.name);
+        morphChildren(from, to);
+    }
+    function morphChildren(from, to) {
+        const want = [...to.childNodes], wanted = new Set(want.map(keyOf)), keyed = new Map();
+        for (const n of [...from.childNodes]) {
+            const k = keyOf(n);
+            if (k == null) continue;
+            if (wanted.has(k)) keyed.set(k, n); else n.remove();
+        }
+        let at = from.firstChild;
+        for (const w of want) {
+            const k = keyOf(w);
+            const m = k != null ? keyed.get(k) : at && keyOf(at) == null ? at : null;
+            if (!m || m.nodeName !== w.nodeName) { from.insertBefore(w, at); continue; }
+            // One row that moved down: take it out of the way rather than move all the others up past it.
+            if (at && m === at.nextSibling) { from.appendChild(at); at = m; }
+            if (m === at) at = at.nextSibling; else from.insertBefore(m, at);
+            morph(m, w);
+        }
+        while (at) { const next = at.nextSibling; at.remove(); at = next; }
+    }
+    const drawn = new WeakMap();
+    function draw(el, html, fresh) {
+        if (fresh) el.innerHTML = html;
+        else if (drawn.get(el) !== html) {
+            const t = document.createElement("template"), focused = document.activeElement;
+            t.innerHTML = html;
+            morphChildren(el, t.content);
+            // Moving an element drops its focus.
+            if (focused && focused !== document.activeElement && el.contains(focused)) focused.focus({ preventScroll: true });
+        }
+        drawn.set(el, html);
+    }
+    const barHeight = () => document.querySelector(".top-bar").offsetHeight;
+    // Runs `fn`, which redraws, and keeps the rows on screen where they were.
+    function keepPlace(fn) {
+        if (window.scrollY <= 0) { fn(); return; }
+        const top = barHeight(), seen = [];
+        for (const r of document.querySelectorAll("#view tbody tr")) {
+            const b = r.getBoundingClientRect();
+            if (b.top >= window.innerHeight) break;
+            if (b.bottom > top) seen.push([r, b.top]);
+        }
+        fn();
+        const moved = seen.filter(([r]) => r.isConnected).map(([r, t]) => r.getBoundingClientRect().top - t);
+        const mid = [...moved].sort((a, b) => a - b)[moved.length >> 1];
+        // Hold the topmost row that moved along with the rest (they can differ a little: a
+        // lookup makes some rows taller). Rows that moved far apart were sorted anew: then
+        // the page stays where it is.
+        const along = moved.filter(d => Math.abs(d - mid) < 200);
+        if (along.length * 2 >= moved.length && along[0]) window.scrollBy(0, along[0]);
+    }
+    // Back to the list's first row, if the page is scrolled past it.
+    function toListTop() {
+        const y = $("view").getBoundingClientRect().top + window.scrollY - barHeight();
+        if (window.scrollY > y) window.scrollTo(0, y);
+    }
+
+    // Phones and small windows get three columns: item, stock, credits.
+    const narrow = window.matchMedia("(max-width: 900px)");
 
     let ITEMS = [];
     const byName = new Map();
@@ -107,18 +177,24 @@
             const combat = COMBAT.map(s => `<span class="lv"><span class="sk sk-${s}">${skill(s)}</span>${c.lv[s] || 0}</span>`).join("");
             const prof = PROFESSIONS.filter(s => c.lv[s] != null)
                 .map(s => `<span class="lv"><span class="sk">${skill(s)}</span>${c.lv[s]}</span>`).join("");
+            const open = !narrow.matches || state.levels;
             facts = `<div class="facts">${cr != null ? `<span class="credits"><b>${fmt(cr)}</b> credits</span>`
                 : `<span class="muted" title="Credits show when you open the page from your own !stock all site link">credits: open from <code>!stock all site</code></span>`}
-                <span class="lvs">${combat}</span></div><div class="facts muted"><span class="lvs">${prof}</span></div>`;
+                ${narrow.matches ? `<button type="button" class="more" id="levels" aria-expanded="${open}">${open ? "▾" : "▸"} levels</button>` : ""}
+                ${open ? `<span class="lvs">${combat}</span>` : ""}</div>${open ? `<div class="facts muted"><span class="lvs">${prof}</span></div>` : ""}`;
         }
         const opts = who.user ? who.user.chars.map(c =>
             `<option value="${c.i}"${who.char === c ? " selected" : ""}>#${c.i} ${esc(c.name)} · combat ${c.combat}${c.town ? " · in " + esc(c.town) : ""}</option>`).join("") : "";
-        v.innerHTML = `<div class="row">
+        draw(v, `<div class="row">
             <label>viewing as <input id="login" placeholder="twitch username" value="${esc(who.login)}" autocomplete="off" spellcheck="false" maxlength="25"></label>
-            ${who.user && who.user.chars.length ? `<select id="char" aria-label="character">${opts}</select>` : ""}
-            ${who.login ? `<button type="button" class="x" id="clear">clear</button>` : ""}
-            ${who.user && who.user.credits != null ? `<span class="ichip link">from !stock all site</span>` : ""}
-        </div>${facts}`;
+            ${who.user && who.user.chars.length ? `<select id="char" data-k="char" aria-label="character">${opts}</select>` : ""}
+            ${who.login ? `<button type="button" class="x" id="clear" data-k="clear">clear</button>` : ""}
+            ${who.user && who.user.credits != null ? `<span class="ichip link" data-k="from">from !stock all site</span>` : ""}
+        </div>${facts}`);
+        // Drawing leaves what was typed or picked alone.
+        const login = $("login");
+        if (login !== document.activeElement) login.value = who.login;
+        if ($("char") && who.char) $("char").value = who.char.i;
     }
 
     function lookUp(login) {
@@ -127,8 +203,10 @@
         who.login = login; who.user = null; who.char = null; who.error = ""; who.loading = !!login;
         syncUrl();
         if (login && !sendLookup()) { who.loading = false; who.error = "Can't look up characters while disconnected."; }
-        renderViewer(); render(); refreshItem();
+        redrawViewer();
     }
+    // Who is viewing changed: everything that compares with them, in place.
+    function redrawViewer() { keepPlace(() => { renderViewer(); render(); }); refreshItem(); }
     function sendLookup() {
         return !!sock && sock.send({ type: "lookup", login: who.login, k: who.key || undefined });
     }
@@ -142,14 +220,18 @@
             who.char = who.user.chars.find(c => c.i === who.charIndex) || who.user.chars[0] || null;
             if (who.user.credits == null) who.key = "";
         }
-        syncUrl(); renderViewer(); render(); refreshItem();
+        syncUrl(); redrawViewer();
     }
 
     // ---- list ----
+    const ROWS_STEP = 500;
     const state = {
         cat: "All", q: "", inStock: params.has("stock") ? params.get("stock") === "1" : !!params.get("town"),
         redeemOnly: false, equipOnly: false, other: params.get("other") === "1", view: "list",
-        sort: { k: "default", d: 1 }, showZero: {},
+        sort: { k: "default", d: 1 }, showZero: {}, levels: false,
+        // Rows drawn of each part of the list (in stock, and the group that isn't), and
+        // the items each part had when last drawn.
+        limit: {}, had: {},
     };
     const catParam = (params.get("cat") || "").toLowerCase();
     for (const c of CATS) if (c.toLowerCase().replace(/ /g, "-") === catParam) state.cat = c;
@@ -179,13 +261,14 @@
         return "";
     }
     function effectStr(e) { return `<b>${e[2] ? "+" + Math.round(e[2] * 100) + "%" : ""}</b> ${words(e[0]).toLowerCase()}${e[1] ? " · " + dur(e[1]) : ""}`; }
+    const deltaHtml = d => `<span class="${d > 0 ? "up" : d < 0 ? "down" : "muted"}">${d > 0 ? "▲+" : d < 0 ? "▼" : "="}${d || ""}</span>`;
     function summary(it) {
         if (it.st.length) {
             const worn = wornFor(it);
             const flat = it.st.filter(s => !s.pct), pct = it.st.filter(s => s.pct);
             const delta = worn && worn !== it ? it.main - worn.main : null;
             return flat.map(s => `<b>${s.v}</b> ${STAT_LABEL(s.k).replace("melee ", "")}`).join(" ")
-                + (delta != null ? ` <span class="${delta > 0 ? "up" : delta < 0 ? "down" : "muted"}">${delta > 0 ? "▲+" : delta < 0 ? "▼" : "="}${delta || ""}</span>` : "")
+                + (delta != null ? " " + deltaHtml(delta) : "")
                 + (pct.length ? " · " + pct.map(s => `+${s.v}% ${STAT_LABEL(s.k)}`).join(", ") : "");
         }
         if (it.ef) return it.ef.map(effectStr).join(", ");
@@ -206,41 +289,82 @@
             : (x < y ? -1 : x > y ? 1 : 0);
         return rows.sort((a, b) => cmp(key(a), key(b)) * d || a.key.localeCompare(b.key));
     }
+    // A phone row's second line: what matters of the columns it has no room for
+    // (percentage bonuses, the category and the copy button are in the item window).
+    function subHtml(it) {
+        const parts = [sourceHtml(it)];
+        if (it.st.length) {
+            const worn = wornFor(it), d = worn && worn !== it ? it.main - worn.main : null;
+            parts.push(it.st.filter(s => !s.pct).map(s => `${STAT_LABEL(s.k).replace("melee ", "")} ${s.v}`).join(" · ")
+                + (d != null ? " " + deltaHtml(d) : ""));
+        } else if (it.ef) parts.push(it.ef.map(effectStr).join(", "));
+        if (it.sb) parts.push(`<span class="down">soulbound</span>`);
+        const o = owns(it);
+        if (o) parts.push(`<span class="own">have ${fmt(o)}</span>`);
+        return parts.filter(Boolean).join(" · ");
+    }
     function row(it) {
-        const known = stockKnown(), s = stock(it), cr = credits(), o = owns(it);
+        const known = stockKnown(), s = stock(it), cr = credits(), small = narrow.matches;
         const cant = cr != null && it.redeem && it.p > cr;
-        const badge = it.sb ? `<span class="ichip bad">soulbound</span>` : "";
-        return `<tr data-open="${esc(it.key)}" class="${known && !s ? "zero" : ""} ${cant ? "cant" : ""} ${canEquip(it) === false ? "noequip" : ""}">
-            <td class="name"><a href="${itemHref(it)}" data-open="${esc(it.key)}">${esc(it.n)}</a>${isWorn(it) ? `<span class="eq">E</span>` : ""}${badge}${state.cat === "All" || state.q ? ` <span class="muted">· ${it.c}</span>` : ""}</td>
+        const cls = [known && !s ? "zero" : "", cant ? "cant" : "", canEquip(it) === false ? "noequip" : ""].filter(Boolean).join(" ");
+        const name = `<a href="${itemHref(it)}" data-open="${esc(it.key)}">${esc(it.n)}</a>${isWorn(it) ? `<span class="eq" title="worn">E</span>` : ""}`;
+        const nums = (known ? `<td class="num stock">${s ? `<b class="${s < 5 ? "low" : ""}">${fmt(s)}</b>` : "0"}</td>` : "")
+            + `<td class="num price">${it.redeem ? fmt(it.p) : "–"}</td>`;
+        const open = `<tr data-k="${esc(it.key)}" data-open="${esc(it.key)}" class="${cls}">`;
+        if (small) {
+            const sub = subHtml(it);
+            return `${open}<td class="name">${name}${sub ? `<div class="sub">${sub}</div>` : ""}</td>${nums}</tr>`;
+        }
+        const o = owns(it);
+        return `${open}<td class="name">${name}${it.sb ? `<span class="ichip bad">soulbound</span>` : ""}${state.cat === "All" || state.q ? ` <span class="muted">· ${esc(it.c)}</span>` : ""}</td>
             <td>${sourceHtml(it)}</td>
-            <td class="stats hide-sm">${summary(it)}</td>
-            ${known ? `<td class="num stock">${s ? `<b class="${s < 5 ? "low" : ""}">${fmt(s)}</b>` : "0"}</td>` : ""}
-            <td class="num price">${it.redeem ? fmt(it.p) : "–"}</td>
-            ${who.char ? `<td class="num own">${o ? fmt(o) : ""}</td>` : ""}
+            <td class="stats">${summary(it)}</td>
+            ${nums}${who.char ? `<td class="num own">${o ? fmt(o) : ""}</td>` : ""}
             <td>${it.redeem && (!known || s) ? `<button type="button" class="copy" data-copy="${esc(it.key)}" title="copy !credits buy ${esc(it.key)} 1">copy</button>` : ""}</td></tr>`;
     }
-    function renderList() {
+    // The rows of one part of the list, up to its limit, and "show more" for the rest.
+    function partHtml(part, rows, ncol) {
+        const had = state.had[part];
+        let limit = state.limit[part] || ROWS_STEP;
+        if (had) {
+            // Items that came into the list must not push out rows already shown.
+            const kept = Math.min(limit, rows.filter(it => had.has(it.key)).length);
+            let i = 0;
+            for (let n = 0; n < kept; i++) if (had.has(rows[i].key)) n++;
+            limit = Math.max(limit, i);
+        }
+        state.limit[part] = limit;
+        state.had[part] = new Set(rows.map(it => it.key));
+        const rest = rows.length - limit;
+        return rows.slice(0, limit).map(row).join("") + (rest > 0
+            ? `<tr class="group" data-k="@more-${part}" data-more="${part}"><td colspan="${ncol}"><button type="button" class="more">show ${fmt(Math.min(ROWS_STEP, rest))} more</button> (${fmt(limit)} of ${fmt(rows.length)} shown)</td></tr>`
+            : "");
+    }
+    function listHtml() {
         const inCat = it => state.q || state.cat === "All" || it.c === state.cat;
-        const rows = ITEMS.filter(it => inCat(it) && visible(it));
-        const cols = [["name", "item"], ["req", "needs"], ["stats", "stats / effect", "hide-sm"]];
-        if (stockKnown()) cols.push(["stock", "stock", "num"]);
-        cols.push(["price", "credits", "num"]);
-        if (who.char) cols.push(["own", "have", "num"]);
-        const head = cols.map(([k, l, cls]) => `<th class="${cls || ""}" data-sort="${k}">${l}${state.sort.k === k ? ` <span class="arrow">${state.sort.d > 0 ? "▲" : "▼"}</span>` : ""}</th>`).join("") + "<th></th>";
-        const ncol = cols.length + 1;
+        const rows = ITEMS.filter(it => inCat(it) && visible(it)), small = narrow.matches;
+        const cols = [["name", "item", "c-name"]];
+        if (!small) cols.push(["req", "needs", "c-req"], ["stats", "stats / effect", "c-stats"]);
+        if (stockKnown()) cols.push(["stock", "stock", "num c-stock"]);
+        cols.push(["price", "credits", "num c-price"]);
+        if (who.char && !small) cols.push(["own", "have", "num c-own"]);
+        const head = cols.map(([k, l, cls]) => `<th class="${cls}" data-k="${k}" data-sort="${k}">${l}${state.sort.k === k ? ` <span class="arrow">${state.sort.d > 0 ? "▲" : "▼"}</span>` : ""}</th>`).join("")
+            + (small ? "" : `<th class="c-copy" data-k="copy"></th>`);
+        const ncol = cols.length + (small ? 0 : 1);
+        const none = text => `<tr data-k="@none"><td colspan="${ncol}" class="empty">${text}</td></tr>`;
         let body;
         if (inStockOn()) {
-            const inStock = sortRows(rows.filter(it => stock(it) > 0)), zero = sortRows(rows.filter(it => stock(it) === 0));
-            body = inStock.slice(0, 500).map(row).join("") || `<tr><td colspan="${ncol}" class="empty">Nothing in stock matches.</td></tr>`;
+            const zero = sortRows(rows.filter(it => stock(it) === 0));
+            body = partHtml("main", sortRows(rows.filter(it => stock(it) > 0)), ncol) || none("Nothing in stock matches.");
             const zk = state.q ? "_q" : state.cat, open = state.showZero[zk];
             if (zero.length) {
-                body += `<tr class="group" data-zero="${esc(zk)}"><td colspan="${ncol}">${open ? "▾" : "▸"} not in stock here (${zero.length})</td></tr>`;
-                if (open) body += zero.slice(0, 500).map(row).join("");
+                body += `<tr class="group" data-k="@zero" data-zero="${esc(zk)}"><td colspan="${ncol}">${open ? "▾" : "▸"} not in stock here (${fmt(zero.length)})</td></tr>`;
+                if (open) body += partHtml("zero", zero, ncol);
             }
-        } else body = sortRows(rows).slice(0, 600).map(row).join("") || `<tr><td colspan="${ncol}" class="empty">No items match.</td></tr>`;
-        $("view").innerHTML = `<div class="wrap"><table class="list"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>`;
+        } else body = partHtml("main", sortRows(rows), ncol) || none("No items match.");
+        return `<table class="list${small ? " small" : ""}" data-k="list"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`;
     }
-    function renderGrid() {
+    function gridHtml() {
         const items = ITEMS.filter(it => it.c === state.cat && it.slot && it.mv >= 1 && it.mv <= 28 && visible(it));
         const cnt = new Map();
         for (const it of items) cnt.set(it.slot, (cnt.get(it.slot) || 0) + 1);
@@ -278,32 +402,41 @@
                     canEquip(it) === false ? "locked" : "", best.has(it.key) ? "best" : "", isWorn(it) ? "worn" : ""].join(" ");
                 return `<td class="cell ${cls}" data-open="${esc(it.key)}" title="${esc(it.n)} · ${esc(it.st.map(statStr).join(", "))}${d != null ? ` · ${d > 0 ? "+" : ""}${d} vs yours` : ""}">`
                     + (known ? `<span class="s">${s ? fmt(s) : "·"}</span>` : "")
-                    + `<span class="p">${it.redeem ? short(it.p) : "–"}</span></td>`;
+                    + `<span class="p">${it.redeem ? fmt(it.p) : "–"}</span></td>`;
             }).join("");
-            return `<tr class="${tierOk ? "" : "tier-no"}"><th class="tier">${esc(words(any.m))} <span class="rl">${tierReq ? tierReq.req.level : ""}</span></th>${tds}</tr>`;
+            return `<tr data-k="${mv}" class="${tierOk ? "" : "tier-no"}"><th class="tier" scope="row">${esc(words(any.m))} <span class="rl">${tierReq ? tierReq.req.level : ""}</span></th>${tds}</tr>`;
         }).join("");
         const colSk = sl => { const it = items.find(x => x.slot === sl && x.req); return it ? it.req.skill : null; };
         const head = slots.map(sl => { const k = colSk(sl); return `<th>${esc(sl)}${k ? `<span class="colsk sk-${k}">${skill(k)}</span>` : ""}</th>`; }).join("");
         const legend = (known ? `top: stock · bottom: credits<span class="l1"></span>in stock<span class="l2"></span>10+` : "credits")
             + (who.char ? `<span class="l3"></span>above your level<span class="l5">E</span> worn<span class="l4"></span>best upgrade` : "");
-        $("view").innerHTML = `<div class="wrap"><table class="grid"><thead><tr><th class="tier">tier · level</th>${head}</tr></thead><tbody>${rows || `<tr><td class="empty">No tiers match.</td></tr>`}</tbody></table></div>
-            <div class="grid-legend">${legend}</div>`;
+        if (!rows) return `<p class="empty" data-k="none">No tiers match.</p>`;
+        // The header is a table of its own: it sticks to the page, which it couldn't from
+        // inside the box that scrolls sideways. `gridLayout` gives both the same columns.
+        return `<div class="ghead" id="ghead" data-k="ghead"><table class="grid" data-slots="${slots.length}"><thead><tr><th class="tier">tier · level</th>${head}</tr></thead></table></div>
+            <div class="gbody" id="gbody" data-k="gbody"><table class="grid" data-slots="${slots.length}"><tbody>${rows}</tbody></table></div>
+            <div class="grid-legend" data-k="legend">${legend}</div>`;
+    }
+    function gridLayout() {
+        const [tier, cell] = narrow.matches ? [104, 76] : [160, 92];
+        for (const t of document.querySelectorAll("#view .grid")) t.style.width = tier + cell * t.dataset.slots + "px";
+        if ($("gbody")) $("ghead").scrollLeft = $("gbody").scrollLeft;
     }
     function renderTowns() {
         const el = $("towns");
         if (!TOWNS.length || !STOCK.size) { el.hidden = true; return; }
         el.hidden = false;
         const s = STOCK.get(town);
-        el.innerHTML = "stock in: " + TOWNS.map(t => `<a href="?town=${encodeURIComponent(t)}" data-town="${esc(t)}" class="${t === town ? "cur" : ""}">${esc(t)}</a>`).join(" · ")
-            + (s && s.coins != null ? `<span class="stat"><b>${fmt(s.coins)}</b> coins</span>` : "");
+        draw(el, "stock in: " + TOWNS.map(t => `<a href="?town=${encodeURIComponent(t)}" data-town="${esc(t)}" class="${t === town ? "cur" : ""}">${esc(t)}</a>`).join(" · ")
+            + (s && s.coins != null ? `<span class="stat"><b>${fmt(s.coins)}</b> coins</span>` : ""));
     }
     function renderTabs() {
         const cats = CATS.filter(c => c !== "Other" || state.other);
         if (!cats.includes(state.cat)) state.cat = "All";
-        $("tabs").innerHTML = (state.q ? [`<button type="button" aria-selected="true">search results</button>`] : cats.map(c => {
+        draw($("tabs"), (state.q ? [`<button type="button" aria-selected="true">search results</button>`] : cats.map(c => {
             const n = ITEMS.filter(it => (c === "All" || it.c === c) && visible(it) && (!inStockOn() || stock(it) > 0)).length;
             return `<button type="button" data-cat="${esc(c)}" aria-selected="${c === state.cat}">${c} <span class="n">${n}</span></button>`;
-        })).join("");
+        })).join(""));
         const gridOk = !state.q && GRID_CATS.has(state.cat);
         $("v-grid").disabled = !gridOk;
         const view = gridOk ? state.view : "list";
@@ -317,12 +450,19 @@
         $("equip-l").title = who.char ? "" : "choose a character first";
         return view;
     }
-    function render() {
+    function render(fresh) {
         if (!ITEMS.length) return;
+        if (fresh) { state.limit = {}; state.had = {}; }
         renderTowns();
         renderTicker();
-        renderTabs() === "grid" ? renderGrid() : renderList();
+        const grid = renderTabs() === "grid";
+        draw($("view"), grid ? gridHtml() : listHtml(), fresh);
+        if (grid) gridLayout();
     }
+    // New numbers for the same list: drawn in place.
+    const update = () => keepPlace(() => render());
+    // Another list (tab, search, sort, filter): from its top.
+    function relist() { render(true); toListTop(); }
 
     // ---- the URL: /items or /items/<slug>, and the page's choices ----
     function query() {
@@ -482,13 +622,18 @@
     }
     function onStock(d) {
         if (!d || !d.town) return;
-        if (!d.items) { STOCK.delete(d.town); render(); refreshItem(); return; }
+        if (!d.items) { STOCK.delete(d.town); stockChanged(d.town); return; }
         const n = new Map();
         for (const [k, v] of Object.entries(d.items)) n.set(k.toLowerCase(), v);
         STOCK.set(d.town, { n, coins: d.coins, at: Date.now() - (d.age || 0) * 1000 });
         if (!TOWNS.includes(d.town)) TOWNS.push(d.town);
         if (!town) town = d.town;
-        render(); refreshItem();
+        stockChanged(d.town);
+    }
+    // The table shows only the selected town; the open item shows every town.
+    function stockChanged(t) {
+        if (t === town) update(); else if (ITEMS.length) keepPlace(renderTowns);
+        refreshItem();
     }
     function startSocket() {
         if (!CFG.events || !window.rfSocket) return;
@@ -510,20 +655,22 @@
 
     // ---- events ----
     document.addEventListener("click", e => {
-        const t = e.target.closest("[data-town],[data-cat],[data-sort],[data-zero],[data-copy],[data-open],#close,#bcopy,#clear,#more-uses");
+        const t = e.target.closest("[data-town],[data-cat],[data-sort],[data-zero],[data-copy],[data-more],[data-open],#close,#bcopy,#clear,#more-uses,#levels");
         if (!t || e.ctrlKey || e.metaKey || e.shiftKey || e.button) return;
         e.preventDefault();
         if (t.id === "clear") { lookUp(""); return; }
         if (t.id === "more-uses") { allUses = true; drawItem(); return; }
-        if (t.dataset.town) { town = t.dataset.town; syncUrl(); render(); refreshItem(); return; }
-        if (t.dataset.cat) { state.cat = t.dataset.cat; syncUrl(); render(); return; }
+        if (t.id === "levels") { state.levels = !state.levels; renderViewer(); return; }
+        if (t.dataset.town) { town = t.dataset.town; syncUrl(); update(); refreshItem(); return; }
+        if (t.dataset.cat) { state.cat = t.dataset.cat; syncUrl(); relist(); return; }
+        if (t.dataset.more) { state.limit[t.dataset.more] += ROWS_STEP; update(); return; }
         if (t.dataset.sort) {
             const k = t.dataset.sort;
             state.sort = { k, d: state.sort.k === k ? -state.sort.d : (k === "name" ? 1 : -1) };
-            render();
+            relist();
             return;
         }
-        if (t.dataset.zero) { state.showZero[t.dataset.zero] = !state.showZero[t.dataset.zero]; render(); return; }
+        if (t.dataset.zero) { state.showZero[t.dataset.zero] = !state.showZero[t.dataset.zero]; update(); return; }
         if (t.dataset.copy) { copy(`!credits buy ${t.dataset.copy} 1`); return; }
         if (t.id === "close") { closeItem(true); return; }
         if (t.id === "bcopy") { copy($("cmd").textContent); return; }
@@ -538,8 +685,6 @@
             loginT = setTimeout(() => {
                 if (v.trim().toLowerCase() === who.login) return;
                 lookUp(v);
-                const i = $("login");
-                if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); }
             }, 700);
         }
     });
@@ -547,16 +692,19 @@
         if (e.target.id === "char" && who.user) {
             who.char = who.user.chars.find(c => c.i === +e.target.value) || null;
             who.charIndex = who.char ? who.char.i : 0;
-            syncUrl(); renderViewer(); render(); refreshItem();
+            syncUrl(); redrawViewer();
         }
     });
-    $("q").addEventListener("input", e => { state.q = e.target.value.trim(); render(); });
-    $("instock").addEventListener("change", e => { state.inStock = e.target.checked; syncUrl(); render(); });
-    $("redeem").addEventListener("change", e => { state.redeemOnly = e.target.checked; render(); });
-    $("equip-only").addEventListener("change", e => { state.equipOnly = e.target.checked; render(); });
-    $("other").addEventListener("change", e => { state.other = e.target.checked; syncUrl(); render(); });
-    $("v-list").addEventListener("click", () => { state.view = "list"; syncUrl(); render(); });
-    $("v-grid").addEventListener("click", () => { state.view = "grid"; syncUrl(); render(); });
+    $("q").addEventListener("input", e => { state.q = e.target.value.trim(); relist(); });
+    $("instock").addEventListener("change", e => { state.inStock = e.target.checked; syncUrl(); relist(); });
+    $("redeem").addEventListener("change", e => { state.redeemOnly = e.target.checked; relist(); });
+    $("equip-only").addEventListener("change", e => { state.equipOnly = e.target.checked; relist(); });
+    $("other").addEventListener("change", e => { state.other = e.target.checked; syncUrl(); relist(); });
+    $("v-list").addEventListener("click", () => { state.view = "list"; syncUrl(); relist(); });
+    $("v-grid").addEventListener("click", () => { state.view = "grid"; syncUrl(); relist(); });
+    narrow.addEventListener("change", () => { keepPlace(() => { renderViewer(); render(); }); });
+    // The grid's header follows its body sideways.
+    document.addEventListener("scroll", e => { if (e.target.id === "gbody") $("ghead").scrollLeft = e.target.scrollLeft; }, true);
     document.addEventListener("keydown", e => { if (e.key === "Escape" && cur) closeItem(true); });
     window.addEventListener("popstate", () => {
         const m = /^\/items\/([^/]+)$/.exec(location.pathname);
@@ -565,14 +713,16 @@
     });
 
     // ---- start ----
+    // Where the table headers stick: right below the top bar.
+    new ResizeObserver(() => document.documentElement.style.setProperty("--bar", barHeight() + "px"))
+        .observe(document.querySelector(".top-bar"));
     $("other").checked = state.other;
     renderViewer();
     fetch(CFG.data, { credentials: "same-origin" })
         .then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
         .then(raw => {
             unpack(raw);
-            $("view").innerHTML = "";
-            render();
+            render(true);
             if (CFG.item && bySlug.has(CFG.item)) openItem(bySlug.get(CFG.item).key, false);
             startSocket();
             if (who.login && CFG.lookup) { who.loading = true; renderViewer(); }

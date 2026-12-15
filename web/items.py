@@ -37,7 +37,7 @@ from web.pages import page as _page
 from web.push import PushStore
 
 # Bump when the page's HTML changes.
-ITEMS_RENDER_VERSION = 2
+ITEMS_RENDER_VERSION = 3
 STOCK_TOPIC = "stock"
 STOCK_DEMAND_KEY = "all"
 # A viewer's queue: every town's stock fits, with room for lookups.

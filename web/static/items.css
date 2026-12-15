@@ -11,7 +11,9 @@
     --sk-Slayer: light-dark(#9a6b00, #e0bd5c);
 }
 
-.it-main { padding: calc(1.5rem + 12px) 16px 16px; font-size: 13px; }
+/* items.js keeps the rows in place itself when the page is redrawn. */
+html { overflow-anchor: none; scrollbar-gutter: stable; }
+.it-main { max-width: 1100px; margin: 0 auto; padding: calc(1.5rem + 12px) 16px 16px; font-size: 13px; box-sizing: border-box; }
 .it-main * , .it-drawer * { box-sizing: border-box; }
 .it-main button, .it-main input, .it-main select, .it-drawer button, .it-drawer input { font: inherit; color: inherit; }
 .it-main .muted, .it-drawer .muted { font-size: inherit; }
@@ -59,11 +61,18 @@
 .tabs button[aria-selected=true] { border-color: var(--line); background: var(--bg); font-weight: 600; }
 .tabs .n { color: var(--muted); font-weight: normal; }
 
-.it-main .wrap { max-height: calc(100vh - 14rem); min-height: 12rem; overflow: auto; border: 1px solid var(--line); }
-.it-main table { border-collapse: collapse; width: 100%; }
-.it-main th, .it-main td { padding: 2px 7px; white-space: nowrap; text-align: left; }
-.it-main th { position: sticky; top: 0; background: var(--bg); border-bottom: 1px solid var(--line); font-weight: 600; cursor: pointer; user-select: none; z-index: 3; }
-.it-main th.num, .it-main td.num { text-align: right; }
+/* The page scrolls, not the table, so the headers stick below the fixed top
+   bar (--bar, its height, is set by items.js). An ancestor with `overflow`
+   would break that. Separate borders, since collapsed ones scroll away from
+   under a stuck header. */
+.it-main table { border-collapse: separate; border-spacing: 0; }
+.it-main th, .it-main td { padding: 2px 7px; text-align: left; }
+.it-main .list { width: 100%; table-layout: fixed; border: 1px solid var(--line); }
+.list th { position: sticky; top: var(--bar, 1.8rem); background: var(--bg); border-bottom: 1px solid var(--line); font-weight: 600; cursor: pointer; user-select: none; white-space: nowrap; z-index: 3; }
+/* Fixed widths, so tabs don't shift the columns; "stats / effect" takes the rest. */
+.c-name { width: 290px; } .c-req { width: 145px; } .c-stock { width: 92px; } .c-price { width: 88px; } .c-own { width: 88px; } .c-copy { width: 58px; }
+@media (max-width: 1040px) { .c-name { width: 235px; } }
+.it-main th.num, .it-main td.num { text-align: right; white-space: nowrap; }
 th .arrow { color: var(--muted); }
 .list tbody tr { cursor: pointer; }
 .list tbody tr:hover td { background: var(--hover); }
@@ -71,8 +80,14 @@ th .arrow { color: var(--muted); }
 tr.zero td.stock { color: var(--muted); }
 tr.noequip td.name { color: var(--muted); }
 tr.cant td.price { color: var(--muted); text-decoration: line-through; }
-td.name { max-width: 17em; overflow: hidden; text-overflow: ellipsis; }
-td.stats { max-width: 19em; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
+td.name { overflow-wrap: anywhere; }
+td.stats { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.list.small td { vertical-align: top; padding-top: 3px; padding-bottom: 3px; }
+.list.small tbody tr + tr td { border-top: 1px solid color-mix(in srgb, var(--line) 50%, transparent); }
+.list.small .c-name { width: auto; } .list.small .c-stock { width: 86px; } .list.small .c-price { width: 82px; }
+.sub { color: var(--muted); font-size: 0.9em; line-height: 1.35; }
+.sub .req .sk { border: 0; padding: 0; font-size: 1em; }
+.sub b { font-weight: normal; }
 td.stats b { color: var(--text); font-weight: 600; }
 td .ichip { margin-left: 0.35em; }
 .low { color: var(--warning); }
@@ -81,6 +96,8 @@ td .ichip { margin-left: 0.35em; }
 .up { color: var(--success); } .down { color: var(--error); }
 .copy { border: 1px solid var(--line); background: transparent; cursor: pointer; padding: 0 0.4em; }
 .copy:hover { background: var(--hover); }
+.it-main .more, .it-drawer .more { border: 0; background: transparent; padding: 0; color: var(--focus); cursor: pointer; }
+.it-main .more:hover, .it-drawer .more:hover { text-decoration: underline; }
 tr.group td { background: var(--field-bg); color: var(--muted); padding: 3px 7px; }
 tr.group:hover td { background: var(--hover); }
 .empty { padding: 1em; color: var(--muted); }
@@ -91,14 +108,18 @@ tr.group:hover td { background: var(--hover); }
 .req.yes .lvl::after { content: " ✓"; color: var(--success); }
 .src { color: var(--muted); }
 
-.it-main .grid td, .it-main .grid th { text-align: center; padding: 1px 3px; border: 1px solid var(--line); }
-.it-main .grid th { cursor: default; font-weight: normal; color: var(--muted); font-size: 0.9em; }
+/* Two tables with the same columns: the sticky header, and the body that scrolls sideways. */
+.ghead, .gbody { width: fit-content; max-width: 100%; border-left: 1px solid var(--line); }
+.ghead { position: sticky; top: var(--bar, 1.8rem); z-index: 5; overflow: hidden; background: var(--bg); border-top: 1px solid var(--line); }
+.gbody { overflow-x: auto; overflow-y: hidden; }
+.it-main .grid { table-layout: fixed; }
+.it-main .grid td, .it-main .grid th { text-align: center; padding: 1px 3px; border: solid var(--line); border-width: 0 1px 1px 0; }
+.grid th { font-weight: normal; color: var(--muted); font-size: 0.9em; }
 .grid th .colsk { display: block; font-size: 0.8em; }
-.it-main .grid th.tier { text-align: left; color: var(--text); position: sticky; left: 0; z-index: 2; background: var(--bg); }
-.it-main .grid thead th.tier { z-index: 4; }
+.it-main .grid th.tier { width: 160px; text-align: left; color: var(--text); position: sticky; left: 0; z-index: 2; background: var(--bg); }
 .grid th.tier .rl { color: var(--muted); }
 .grid tr.tier-no th.tier .rl { color: var(--error); }
-.grid td.cell { min-width: 4.3em; cursor: pointer; line-height: 1.15; padding: 2px 3px; position: relative; }
+.grid td.cell { cursor: pointer; line-height: 1.15; padding: 2px 3px; position: relative; }
 .grid td.cell:hover { outline: 1px solid var(--focus); outline-offset: -1px; }
 .grid td.has { background: var(--cell-in); }
 .grid td.lots { background: var(--cell-hot); }
@@ -140,8 +161,6 @@ ul.plain { list-style: none; margin: 0; padding: 0; }
 ul.plain li { display: flex; justify-content: space-between; gap: 10px; }
 ul.cols { columns: 2; }
 ul.cols li { display: block; }
-.it-drawer .more { border: 0; background: transparent; padding: 0; color: var(--focus); cursor: pointer; }
-.it-drawer .more:hover { text-decoration: underline; }
 .bar { display: inline-block; height: 0.6em; background: var(--focus); opacity: 0.55; vertical-align: 0.05em; margin-right: 0.4em; }
 .buy { margin-top: 0.4rem; padding: 8px; border: 1px solid var(--line); background: var(--field-bg); }
 .buy .row { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
@@ -154,4 +173,17 @@ ul.cols li { display: block; }
 .toast { position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%); background: var(--text); color: var(--bg);
     padding: 3px 10px; font-size: 0.9em; opacity: 0; transition: opacity 0.15s; pointer-events: none; z-index: 300; white-space: nowrap; }
 .toast.on { opacity: 1; }
-@media (max-width: 560px) { .hide-sm { display: none; } .controls input[type=text] { width: 100%; } ul.cols { columns: 1; } }
+@media (max-width: 900px) {
+    .it-main .grid th.tier { width: 104px; }
+}
+@media (max-width: 600px) {
+    .it-main { padding-left: 8px; padding-right: 8px; }
+    .it-main h1 { display: none; } /* the top bar says it */
+    .viewer, .controls, .tabs, .towns { margin-bottom: 0.4rem; }
+    .viewer input { width: 9.5em; }
+    .controls { gap: 3px 12px; }
+    .controls label:first-child { flex: 1 0 100%; }
+    .controls input[type=text] { flex: 1; min-width: 0; }
+    .tabs button { padding: 1px 5px; }
+    ul.cols { columns: 1; }
+}
