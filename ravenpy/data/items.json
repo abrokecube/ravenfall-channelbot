@@ -228,6 +228,7 @@
       "82418a42-9c40-fd3e-a0bc-a15dad7c5267",
       "eb89cb51-d84b-47cf-aa64-7ecd3c4e9c88",
       "239939d6-28da-8734-84c3-e9122eaa3437",
+      "08656cbd-dcd2-863d-8807-69f2ffda13a9",
       "a49bc45e-3296-4939-a885-b18ab602c0d2",
       "83f7574c-bf45-8f39-8306-96c6f9a2a145",
       "73183638-94cd-1730-ad97-57316878a60d",
@@ -459,6 +460,67 @@
       {
         "item_id": "65a2ad87-c211-440a-b4be-f02473124d67",
         "amount": 5
+      }
+    ],
+    "drop_skill": null,
+    "drop_level": 0,
+    "drop_chance": 0,
+    "drop_cooldown": 0,
+    "used_in": [],
+    "effects": [],
+    "raid_drop_month_start": 0,
+    "raid_drop_month_length": 0,
+    "raid_min_drop": 0,
+    "raid_max_drop": 0,
+    "raid_drop_tier": 0,
+    "drop_slayer_requirement": 0,
+    "redeemables": []
+  },
+  {
+    "id": "08656cbd-dcd2-863d-8807-69f2ffda13a9",
+    "name": "Abraxas Dagger",
+    "description": "An Abraxas dagger: lighter blows than a sword, but quicker, and enemies mind it less. Best in pairs.",
+    "stats": [
+      {
+        "stat": 0,
+        "level": 74
+      },
+      {
+        "stat": 1,
+        "level": 63
+      }
+    ],
+    "level": 154,
+    "equip_requirements": [
+      {
+        "skill": 0,
+        "level": 120
+      }
+    ],
+    "type": 2,
+    "category": 0,
+    "material": 9,
+    "sell_price": 2104,
+    "buy_price": 0,
+    "enchantments": 3,
+    "soulbound": false,
+    "modified": "2026-12-13T12:29:17.067",
+    "gear_stats": "MELEE_POWER:63;MELEE_ACCURACY:74;POISON_DAMAGE:25%;THREAT:-10%;ATTACK_SPEED:7.5%",
+    "craft_skill": "Crafting",
+    "craft_level": 154,
+    "min_success_rate": 1,
+    "max_success_rate": 1,
+    "preperation_time": 0,
+    "is_fixed_success_rate": true,
+    "craft_fail_item": null,
+    "craft_ingredients": [
+      {
+        "item_id": "65a2ad87-c211-440a-b4be-f02473124d67",
+        "amount": 2
+      },
+      {
+        "item_id": "6820ff28-0112-405a-b994-6a611de66237",
+        "amount": 1
       }
     ],
     "drop_skill": null,
@@ -1991,6 +2053,7 @@
     "used_in": [
       "f31cc585-2ebb-4a9d-8251-38651fb281ab",
       "de47392c-cbe2-4c09-83f2-33da6091a367",
+      "d48cafed-73cc-de3f-ad32-ca8b6d7a4f6a",
       "c1b89996-c7c0-4114-96de-e543c4eee722",
       "4bf6e644-eda2-4fe9-aa24-42faa045d95f",
       "67f578a8-51c5-4173-a58f-a797f9d7d8b7",
@@ -2165,6 +2228,67 @@
       {
         "item_id": "e261e59b-a681-413f-97a3-eb176a206219",
         "amount": 5
+      }
+    ],
+    "drop_skill": null,
+    "drop_level": 0,
+    "drop_chance": 0,
+    "drop_cooldown": 0,
+    "used_in": [],
+    "effects": [],
+    "raid_drop_month_start": 0,
+    "raid_drop_month_length": 0,
+    "raid_min_drop": 0,
+    "raid_max_drop": 0,
+    "raid_drop_tier": 0,
+    "drop_slayer_requirement": 0,
+    "redeemables": []
+  },
+  {
+    "id": "d48cafed-73cc-de3f-ad32-ca8b6d7a4f6a",
+    "name": "Adamantite Dagger",
+    "description": "An Adamantite dagger: lighter blows than a sword, but quicker, and enemies mind it less. Best in pairs.",
+    "stats": [
+      {
+        "stat": 0,
+        "level": 32
+      },
+      {
+        "stat": 1,
+        "level": 27
+      }
+    ],
+    "level": 74,
+    "equip_requirements": [
+      {
+        "skill": 0,
+        "level": 50
+      }
+    ],
+    "type": 2,
+    "category": 0,
+    "material": 6,
+    "sell_price": 819,
+    "buy_price": 0,
+    "enchantments": 1,
+    "soulbound": false,
+    "modified": "2026-12-13T12:29:17.06",
+    "gear_stats": "MELEE_POWER:27;MELEE_ACCURACY:32;THREAT:-10%;ATTACK_SPEED:7.5%",
+    "craft_skill": "Crafting",
+    "craft_level": 74,
+    "min_success_rate": 1,
+    "max_success_rate": 1,
+    "preperation_time": 0,
+    "is_fixed_success_rate": true,
+    "craft_fail_item": null,
+    "craft_ingredients": [
+      {
+        "item_id": "e261e59b-a681-413f-97a3-eb176a206219",
+        "amount": 2
+      },
+      {
+        "item_id": "6820ff28-0112-405a-b994-6a611de66237",
+        "amount": 1
       }
     ],
     "drop_skill": null,
@@ -3050,6 +3174,44 @@
     "redeemables": []
   },
   {
+    "id": "a604b313-c864-4253-900b-09cb3578ca47",
+    "name": "Admirals Spyglass",
+    "description": "Admiral Ner's brass spyglass. Look through it and you spot what is broken before anyone else does. He has filed a report about the scratch on the lens.",
+    "stats": [],
+    "level": 1,
+    "equip_requirements": [],
+    "type": 0,
+    "category": 12,
+    "material": 0,
+    "sell_price": 1,
+    "buy_price": 0,
+    "enchantments": 0,
+    "soulbound": false,
+    "modified": null,
+    "gear_stats": "",
+    "craft_skill": null,
+    "craft_level": 0,
+    "min_success_rate": 0,
+    "max_success_rate": 0,
+    "preperation_time": 0,
+    "is_fixed_success_rate": true,
+    "craft_fail_item": null,
+    "craft_ingredients": [],
+    "drop_skill": null,
+    "drop_level": 0,
+    "drop_chance": 0,
+    "drop_cooldown": 0,
+    "used_in": [],
+    "effects": [],
+    "raid_drop_month_start": 0,
+    "raid_drop_month_length": 0,
+    "raid_min_drop": 0,
+    "raid_max_drop": 0,
+    "raid_drop_tier": 0,
+    "drop_slayer_requirement": 0,
+    "redeemables": []
+  },
+  {
     "id": "32ebbe1f-f24b-bb3d-a056-be6dd04bdfb4",
     "name": "Aegis Cuirass",
     "description": "Heavy plate for those who train Defense and stand in front: the armor of plate, with more health, more threat and less damage taken.",
@@ -3654,6 +3816,7 @@
       "598999f1-e3d6-4170-a7c8-4a273619c023",
       "a89943e3-033e-4554-85cc-3ef9aef6d60d",
       "fca2b936-942e-4810-a612-86b09ef8b730",
+      "64d5ba67-b90f-9734-91f8-acf8280a0c26",
       "43741cc5-492d-4ef9-9a54-25fcfc2e97ec",
       "72f6dbe1-0480-4191-848b-fee1f34f9f6d",
       "8488a6ee-9f0d-4565-99e3-8111a1efd694",
@@ -3861,6 +4024,67 @@
         "available_date_range": null
       }
     ]
+  },
+  {
+    "id": "64d5ba67-b90f-9734-91f8-acf8280a0c26",
+    "name": "Ancient Dagger",
+    "description": "An Ancient dagger: lighter blows than a sword, but quicker, and enemies mind it less. Best in pairs.",
+    "stats": [
+      {
+        "stat": 0,
+        "level": 178
+      },
+      {
+        "stat": 1,
+        "level": 151
+      }
+    ],
+    "level": 304,
+    "equip_requirements": [
+      {
+        "skill": 0,
+        "level": 340
+      }
+    ],
+    "type": 2,
+    "category": 0,
+    "material": 13,
+    "sell_price": 6846,
+    "buy_price": 0,
+    "enchantments": 6,
+    "soulbound": false,
+    "modified": "2026-12-13T12:29:17.067",
+    "gear_stats": "MELEE_POWER:151;MELEE_ACCURACY:178;THREAT:-10%;ATTACK_SPEED:7.5%",
+    "craft_skill": "Crafting",
+    "craft_level": 304,
+    "min_success_rate": 1,
+    "max_success_rate": 1,
+    "preperation_time": 0,
+    "is_fixed_success_rate": true,
+    "craft_fail_item": null,
+    "craft_ingredients": [
+      {
+        "item_id": "6820ff28-0112-405a-b994-6a611de66237",
+        "amount": 1
+      },
+      {
+        "item_id": "a76259b7-6838-4e66-bb39-de466712c608",
+        "amount": 2
+      }
+    ],
+    "drop_skill": null,
+    "drop_level": 0,
+    "drop_chance": 0,
+    "drop_cooldown": 0,
+    "used_in": [],
+    "effects": [],
+    "raid_drop_month_start": 0,
+    "raid_drop_month_length": 0,
+    "raid_min_drop": 0,
+    "raid_max_drop": 0,
+    "raid_drop_tier": 0,
+    "drop_slayer_requirement": 0,
+    "redeemables": []
   },
   {
     "id": "892aeed8-9336-4d16-8fda-390ed95bd271",
@@ -6747,7 +6971,7 @@
   {
     "id": "cb6d6a93-a1aa-5134-a747-71091985e363",
     "name": "Assassin Boots",
-    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion.",
+    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion, and enemies mind you less. Made for daggers.",
     "stats": [
       {
         "stat": 6,
@@ -6768,8 +6992,8 @@
     "buy_price": 0,
     "enchantments": 8,
     "soulbound": false,
-    "modified": "2026-11-29T15:34:26.08",
-    "gear_stats": "ARMOR:80;EVASION:11;CRIT_CHANCE:0.7%;ATTACK_SPEED:0.9%;MELEE_POWER_BONUS:0.9%",
+    "modified": "2026-12-13T12:29:17.04",
+    "gear_stats": "ARMOR:80;EVASION:11;CRIT_CHANCE:0.7%;THREAT:-0.9%;ATTACK_SPEED:0.9%;MELEE_POWER_BONUS:0.9%",
     "craft_skill": "Crafting",
     "craft_level": 400,
     "min_success_rate": 1,
@@ -6804,7 +7028,7 @@
   {
     "id": "355a28a2-83ab-8c3b-a635-2e38fe795d18",
     "name": "Assassin Breeches",
-    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion.",
+    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion, and enemies mind you less. Made for daggers.",
     "stats": [
       {
         "stat": 6,
@@ -6825,8 +7049,8 @@
     "buy_price": 0,
     "enchantments": 8,
     "soulbound": false,
-    "modified": "2026-11-29T15:34:26.08",
-    "gear_stats": "ARMOR:109;EVASION:18;CRIT_CHANCE:1.1%;ATTACK_SPEED:1.5%;MELEE_POWER_BONUS:1.5%",
+    "modified": "2026-12-13T12:29:17.04",
+    "gear_stats": "ARMOR:109;EVASION:18;CRIT_CHANCE:1.1%;THREAT:-1.5%;ATTACK_SPEED:1.5%;MELEE_POWER_BONUS:1.5%",
     "craft_skill": "Crafting",
     "craft_level": 400,
     "min_success_rate": 1,
@@ -6861,7 +7085,7 @@
   {
     "id": "c955b29c-8cc9-1437-abf5-f8048391c0b5",
     "name": "Assassin Gloves",
-    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion.",
+    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion, and enemies mind you less. Made for daggers.",
     "stats": [
       {
         "stat": 6,
@@ -6882,8 +7106,8 @@
     "buy_price": 0,
     "enchantments": 8,
     "soulbound": false,
-    "modified": "2026-11-29T15:34:26.08",
-    "gear_stats": "ARMOR:90;EVASION:11;CRIT_CHANCE:0.7%;ATTACK_SPEED:0.9%;MELEE_POWER_BONUS:0.9%",
+    "modified": "2026-12-13T12:29:17.04",
+    "gear_stats": "ARMOR:90;EVASION:11;CRIT_CHANCE:0.7%;THREAT:-0.9%;ATTACK_SPEED:0.9%;MELEE_POWER_BONUS:0.9%",
     "craft_skill": "Crafting",
     "craft_level": 400,
     "min_success_rate": 1,
@@ -6918,7 +7142,7 @@
   {
     "id": "e7beb2ed-ea99-d73d-b170-8fb51842a640",
     "name": "Assassin Hood",
-    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion.",
+    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion, and enemies mind you less. Made for daggers.",
     "stats": [
       {
         "stat": 6,
@@ -6939,8 +7163,8 @@
     "buy_price": 0,
     "enchantments": 8,
     "soulbound": false,
-    "modified": "2026-11-29T15:34:26.077",
-    "gear_stats": "ARMOR:114;EVASION:11;CRIT_CHANCE:0.7%;ATTACK_SPEED:0.9%;MELEE_POWER_BONUS:0.9%",
+    "modified": "2026-12-13T12:29:17.037",
+    "gear_stats": "ARMOR:114;EVASION:11;CRIT_CHANCE:0.7%;THREAT:-0.9%;ATTACK_SPEED:0.9%;MELEE_POWER_BONUS:0.9%",
     "craft_skill": "Crafting",
     "craft_level": 400,
     "min_success_rate": 1,
@@ -6975,7 +7199,7 @@
   {
     "id": "2832c10f-073a-e433-a1ea-7a5dfd5b1706",
     "name": "Assassin Mask",
-    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion.",
+    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion, and enemies mind you less. Made for daggers.",
     "stats": [
       {
         "stat": 6,
@@ -6996,8 +7220,8 @@
     "buy_price": 0,
     "enchantments": 8,
     "soulbound": false,
-    "modified": "2026-11-29T15:34:26.077",
-    "gear_stats": "ARMOR:114;EVASION:11;CRIT_CHANCE:0.7%;ATTACK_SPEED:0.9%;MELEE_POWER_BONUS:0.9%",
+    "modified": "2026-12-13T12:29:17.037",
+    "gear_stats": "ARMOR:114;EVASION:11;CRIT_CHANCE:0.7%;THREAT:-0.9%;ATTACK_SPEED:0.9%;MELEE_POWER_BONUS:0.9%",
     "craft_skill": "Crafting",
     "craft_level": 400,
     "min_success_rate": 1,
@@ -7032,7 +7256,7 @@
   {
     "id": "a2296ecb-2196-fd3c-92d2-af42c1ec061c",
     "name": "Assassin Tunic",
-    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion.",
+    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion, and enemies mind you less. Made for daggers.",
     "stats": [
       {
         "stat": 6,
@@ -7053,8 +7277,8 @@
     "buy_price": 0,
     "enchantments": 8,
     "soulbound": false,
-    "modified": "2026-11-29T15:34:26.077",
-    "gear_stats": "ARMOR:125;EVASION:21;CRIT_CHANCE:1.3%;ATTACK_SPEED:1.8%;MELEE_POWER_BONUS:1.8%",
+    "modified": "2026-12-13T12:29:17.037",
+    "gear_stats": "ARMOR:125;EVASION:21;CRIT_CHANCE:1.3%;THREAT:-1.8%;ATTACK_SPEED:1.8%;MELEE_POWER_BONUS:1.8%",
     "craft_skill": "Crafting",
     "craft_level": 400,
     "min_success_rate": 1,
@@ -7362,6 +7586,7 @@
       "2d4311d9-f442-4c8e-a55d-2c33fdee6911",
       "c955b29c-8cc9-1437-abf5-f8048391c0b5",
       "24a8f0b7-aa76-f737-bde6-7792b3d21bfd",
+      "b4e24ef4-d455-c23a-884a-c6a47a058ba7",
       "439d94d2-5058-4769-8b86-86969b14767f",
       "a2296ecb-2196-fd3c-92d2-af42c1ec061c",
       "dc3a5084-8943-45d4-a395-21bc548bb664",
@@ -7556,6 +7781,67 @@
       {
         "item_id": "3a5cbeed-13e9-4906-bfd6-cdc18f1048b0",
         "amount": 5
+      }
+    ],
+    "drop_skill": null,
+    "drop_level": 0,
+    "drop_chance": 0,
+    "drop_cooldown": 0,
+    "used_in": [],
+    "effects": [],
+    "raid_drop_month_start": 0,
+    "raid_drop_month_length": 0,
+    "raid_min_drop": 0,
+    "raid_max_drop": 0,
+    "raid_drop_tier": 0,
+    "drop_slayer_requirement": 0,
+    "redeemables": []
+  },
+  {
+    "id": "b4e24ef4-d455-c23a-884a-c6a47a058ba7",
+    "name": "Atlarus Dagger",
+    "description": "An Atlarus dagger: lighter blows than a sword, but quicker, and enemies mind it less. Best in pairs.",
+    "stats": [
+      {
+        "stat": 0,
+        "level": 220
+      },
+      {
+        "stat": 1,
+        "level": 187
+      }
+    ],
+    "level": 404,
+    "equip_requirements": [
+      {
+        "skill": 0,
+        "level": 400
+      }
+    ],
+    "type": 2,
+    "category": 0,
+    "material": 14,
+    "sell_price": 9051,
+    "buy_price": 0,
+    "enchantments": 8,
+    "soulbound": false,
+    "modified": "2026-12-13T12:29:17.067",
+    "gear_stats": "MELEE_POWER:187;MELEE_ACCURACY:220;THREAT:-10%;ATTACK_SPEED:7.5%",
+    "craft_skill": "Crafting",
+    "craft_level": 404,
+    "min_success_rate": 1,
+    "max_success_rate": 1,
+    "preperation_time": 0,
+    "is_fixed_success_rate": true,
+    "craft_fail_item": null,
+    "craft_ingredients": [
+      {
+        "item_id": "6820ff28-0112-405a-b994-6a611de66237",
+        "amount": 1
+      },
+      {
+        "item_id": "3a5cbeed-13e9-4906-bfd6-cdc18f1048b0",
+        "amount": 2
       }
     ],
     "drop_skill": null,
@@ -9882,6 +10168,58 @@
     "redeemables": []
   },
   {
+    "id": "884ff4bd-ef96-c23e-85f8-2fd7e414b054",
+    "name": "Black Dagger",
+    "description": "A Black dagger: lighter blows than a sword, but quicker, and enemies mind it less. Best in pairs.",
+    "stats": [
+      {
+        "stat": 0,
+        "level": 20
+      },
+      {
+        "stat": 1,
+        "level": 14
+      }
+    ],
+    "level": 1,
+    "equip_requirements": [
+      {
+        "skill": 0,
+        "level": 20
+      }
+    ],
+    "type": 2,
+    "category": 0,
+    "material": 4,
+    "sell_price": 96,
+    "buy_price": 0,
+    "enchantments": 1,
+    "soulbound": false,
+    "modified": "2026-12-15T22:58:04.0638745Z",
+    "gear_stats": "MELEE_POWER:14;MELEE_ACCURACY:20;THREAT:-10%;ATTACK_SPEED:7.5%",
+    "craft_skill": null,
+    "craft_level": 0,
+    "min_success_rate": 0,
+    "max_success_rate": 0,
+    "preperation_time": 0,
+    "is_fixed_success_rate": true,
+    "craft_fail_item": null,
+    "craft_ingredients": [],
+    "drop_skill": null,
+    "drop_level": 0,
+    "drop_chance": 0,
+    "drop_cooldown": 0,
+    "used_in": [],
+    "effects": [],
+    "raid_drop_month_start": 0,
+    "raid_drop_month_length": 0,
+    "raid_min_drop": 0.05,
+    "raid_max_drop": 0.05,
+    "raid_drop_tier": 0,
+    "drop_slayer_requirement": 0,
+    "redeemables": []
+  },
+  {
     "id": "28653827-3edd-498a-8bb6-1d02583015c2",
     "name": "Black Gloves",
     "description": null,
@@ -10244,7 +10582,7 @@
       {
         "id": "96b91c27-c41c-4de7-9fd7-5d49bd409c6c",
         "currency_item_id": "061edf28-ca3f-4a00-992e-ba8b8a949631",
-        "cost": 25,
+        "cost": 40,
         "amount": 1,
         "available_date_range": null
       }
@@ -12184,6 +12522,7 @@
       "bbd996dc-0742-8635-a2f7-e1433cb71822",
       "f042a0af-004c-dd31-b2e0-698936e999ee",
       "a9e12751-d9f8-e836-a0ed-c3461389f197",
+      "a3da3501-30fd-2f3e-bd9a-67fb85511d2e",
       "f1e35bff-86e4-9832-b5a1-35bc12bad341",
       "9a862fa0-7607-1938-9660-a8947814dc60",
       "d5bed519-a33e-cb3e-a375-1715a026113b",
@@ -12371,6 +12710,67 @@
       {
         "item_id": "f07333e4-bdd0-4f63-94f8-ef2287089945",
         "amount": 5
+      }
+    ],
+    "drop_skill": null,
+    "drop_level": 0,
+    "drop_chance": 0,
+    "drop_cooldown": 0,
+    "used_in": [],
+    "effects": [],
+    "raid_drop_month_start": 0,
+    "raid_drop_month_length": 0,
+    "raid_min_drop": 0,
+    "raid_max_drop": 0,
+    "raid_drop_tier": 0,
+    "drop_slayer_requirement": 0,
+    "redeemables": []
+  },
+  {
+    "id": "a3da3501-30fd-2f3e-bd9a-67fb85511d2e",
+    "name": "Bronze Dagger",
+    "description": "A Bronze dagger: lighter blows than a sword, but quicker, and enemies mind it less. Best in pairs.",
+    "stats": [
+      {
+        "stat": 0,
+        "level": 7
+      },
+      {
+        "stat": 1,
+        "level": 6
+      }
+    ],
+    "level": 5,
+    "equip_requirements": [
+      {
+        "skill": 0,
+        "level": 1
+      }
+    ],
+    "type": 2,
+    "category": 0,
+    "material": 1,
+    "sell_price": 14,
+    "buy_price": 0,
+    "enchantments": 1,
+    "soulbound": false,
+    "modified": "2026-12-13T12:29:17.06",
+    "gear_stats": "MELEE_POWER:6;MELEE_ACCURACY:7;THREAT:-10%;ATTACK_SPEED:7.5%",
+    "craft_skill": "Crafting",
+    "craft_level": 5,
+    "min_success_rate": 1,
+    "max_success_rate": 1,
+    "preperation_time": 0,
+    "is_fixed_success_rate": true,
+    "craft_fail_item": null,
+    "craft_ingredients": [
+      {
+        "item_id": "6820ff28-0112-405a-b994-6a611de66237",
+        "amount": 1
+      },
+      {
+        "item_id": "f07333e4-bdd0-4f63-94f8-ef2287089945",
+        "amount": 2
       }
     ],
     "drop_skill": null,
@@ -15261,6 +15661,98 @@
     "raid_drop_tier": 0,
     "drop_slayer_requirement": 0,
     "redeemables": []
+  },
+  {
+    "id": "72d7cc46-32b9-4e76-9c80-64796a6657e2",
+    "name": "Candy Cane",
+    "description": "A look for a one-handed sword. Minty. A look: !equip it to wear it over what you have on in that slot.",
+    "stats": [],
+    "level": 1,
+    "equip_requirements": [],
+    "type": 2,
+    "category": 10,
+    "material": 0,
+    "sell_price": 1,
+    "buy_price": 0,
+    "enchantments": 0,
+    "soulbound": false,
+    "modified": "2026-12-13T12:29:15.777",
+    "gear_stats": "",
+    "craft_skill": null,
+    "craft_level": 0,
+    "min_success_rate": 0,
+    "max_success_rate": 0,
+    "preperation_time": 0,
+    "is_fixed_success_rate": true,
+    "craft_fail_item": null,
+    "craft_ingredients": [],
+    "drop_skill": null,
+    "drop_level": 0,
+    "drop_chance": 0,
+    "drop_cooldown": 0,
+    "used_in": [],
+    "effects": [],
+    "raid_drop_month_start": 0,
+    "raid_drop_month_length": 0,
+    "raid_min_drop": 0,
+    "raid_max_drop": 0,
+    "raid_drop_tier": 0,
+    "drop_slayer_requirement": 0,
+    "redeemables": [
+      {
+        "id": "a04e35bb-48b5-4d57-b162-9f304141f7cd",
+        "currency_item_id": "061edf28-ca3f-4a00-992e-ba8b8a949631",
+        "cost": 20,
+        "amount": 1,
+        "available_date_range": "season:christmas"
+      }
+    ]
+  },
+  {
+    "id": "a8a7d6dd-7a65-44c7-8ee6-2759c47181ca",
+    "name": "Candy Cane Staff",
+    "description": "A look for a staff. The spells taste of peppermint. A look: !equip it to wear it over what you have on in that slot.",
+    "stats": [],
+    "level": 1,
+    "equip_requirements": [],
+    "type": 5,
+    "category": 10,
+    "material": 0,
+    "sell_price": 1,
+    "buy_price": 0,
+    "enchantments": 0,
+    "soulbound": false,
+    "modified": "2026-12-13T12:29:15.777",
+    "gear_stats": "",
+    "craft_skill": null,
+    "craft_level": 0,
+    "min_success_rate": 0,
+    "max_success_rate": 0,
+    "preperation_time": 0,
+    "is_fixed_success_rate": true,
+    "craft_fail_item": null,
+    "craft_ingredients": [],
+    "drop_skill": null,
+    "drop_level": 0,
+    "drop_chance": 0,
+    "drop_cooldown": 0,
+    "used_in": [],
+    "effects": [],
+    "raid_drop_month_start": 0,
+    "raid_drop_month_length": 0,
+    "raid_min_drop": 0,
+    "raid_max_drop": 0,
+    "raid_drop_tier": 0,
+    "drop_slayer_requirement": 0,
+    "redeemables": [
+      {
+        "id": "50ea336d-8453-4e92-a08f-3adc23975f18",
+        "currency_item_id": "061edf28-ca3f-4a00-992e-ba8b8a949631",
+        "cost": 25,
+        "amount": 1,
+        "available_date_range": "season:christmas"
+      }
+    ]
   },
   {
     "id": "1193645d-cb47-43fa-9d32-5338c3bd1265",
@@ -18498,7 +18990,7 @@
   {
     "id": "4ac23581-1b27-063b-a18e-d3fd0cd9735d",
     "name": "Cutpurse Boots",
-    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion.",
+    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion, and enemies mind you less. Made for daggers.",
     "stats": [
       {
         "stat": 6,
@@ -18519,8 +19011,8 @@
     "buy_price": 0,
     "enchantments": 1,
     "soulbound": false,
-    "modified": "2026-11-29T15:34:26.08",
-    "gear_stats": "ARMOR:6;CRIT_CHANCE:0.1%;ATTACK_SPEED:0.1%;MELEE_POWER_BONUS:0.1%",
+    "modified": "2026-12-13T12:29:17.04",
+    "gear_stats": "ARMOR:6;CRIT_CHANCE:0.1%;THREAT:-0.1%;ATTACK_SPEED:0.1%;MELEE_POWER_BONUS:0.1%",
     "craft_skill": "Crafting",
     "craft_level": 1,
     "min_success_rate": 1,
@@ -18555,7 +19047,7 @@
   {
     "id": "19db1463-09ea-0d3c-a3a8-7245bde7592e",
     "name": "Cutpurse Breeches",
-    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion.",
+    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion, and enemies mind you less. Made for daggers.",
     "stats": [
       {
         "stat": 6,
@@ -18576,8 +19068,8 @@
     "buy_price": 0,
     "enchantments": 1,
     "soulbound": false,
-    "modified": "2026-11-29T15:34:26.08",
-    "gear_stats": "ARMOR:6;CRIT_CHANCE:0.3%;ATTACK_SPEED:0.3%;MELEE_POWER_BONUS:0.3%",
+    "modified": "2026-12-13T12:29:17.04",
+    "gear_stats": "ARMOR:6;CRIT_CHANCE:0.3%;THREAT:-0.3%;ATTACK_SPEED:0.3%;MELEE_POWER_BONUS:0.3%",
     "craft_skill": "Crafting",
     "craft_level": 1,
     "min_success_rate": 1,
@@ -18612,7 +19104,7 @@
   {
     "id": "ca27badc-cb70-363c-a799-50a69ffba900",
     "name": "Cutpurse Gloves",
-    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion.",
+    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion, and enemies mind you less. Made for daggers.",
     "stats": [
       {
         "stat": 6,
@@ -18633,8 +19125,8 @@
     "buy_price": 0,
     "enchantments": 1,
     "soulbound": false,
-    "modified": "2026-11-29T15:34:26.077",
-    "gear_stats": "ARMOR:5;CRIT_CHANCE:0.1%;ATTACK_SPEED:0.1%;MELEE_POWER_BONUS:0.1%",
+    "modified": "2026-12-13T12:29:17.04",
+    "gear_stats": "ARMOR:5;CRIT_CHANCE:0.1%;THREAT:-0.1%;ATTACK_SPEED:0.1%;MELEE_POWER_BONUS:0.1%",
     "craft_skill": "Crafting",
     "craft_level": 1,
     "min_success_rate": 1,
@@ -18669,7 +19161,7 @@
   {
     "id": "f80676a3-196d-f633-b811-e9d7e359f8d9",
     "name": "Cutpurse Hood",
-    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion.",
+    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion, and enemies mind you less. Made for daggers.",
     "stats": [
       {
         "stat": 6,
@@ -18690,8 +19182,8 @@
     "buy_price": 0,
     "enchantments": 1,
     "soulbound": false,
-    "modified": "2026-11-29T15:34:26.077",
-    "gear_stats": "ARMOR:4;CRIT_CHANCE:0.1%;ATTACK_SPEED:0.1%;MELEE_POWER_BONUS:0.1%",
+    "modified": "2026-12-13T12:29:17.037",
+    "gear_stats": "ARMOR:4;CRIT_CHANCE:0.1%;THREAT:-0.1%;ATTACK_SPEED:0.1%;MELEE_POWER_BONUS:0.1%",
     "craft_skill": "Crafting",
     "craft_level": 1,
     "min_success_rate": 1,
@@ -18726,7 +19218,7 @@
   {
     "id": "c84b152c-2d05-573c-8b67-921c28d5e763",
     "name": "Cutpurse Mask",
-    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion.",
+    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion, and enemies mind you less. Made for daggers.",
     "stats": [
       {
         "stat": 6,
@@ -18747,8 +19239,8 @@
     "buy_price": 0,
     "enchantments": 1,
     "soulbound": false,
-    "modified": "2026-11-29T15:34:26.077",
-    "gear_stats": "ARMOR:4;CRIT_CHANCE:0.1%;ATTACK_SPEED:0.1%;MELEE_POWER_BONUS:0.1%",
+    "modified": "2026-12-13T12:29:17.037",
+    "gear_stats": "ARMOR:4;CRIT_CHANCE:0.1%;THREAT:-0.1%;ATTACK_SPEED:0.1%;MELEE_POWER_BONUS:0.1%",
     "craft_skill": "Crafting",
     "craft_level": 1,
     "min_success_rate": 1,
@@ -18783,7 +19275,7 @@
   {
     "id": "f843fc33-9b8f-1233-85f8-11bb35c8d2dd",
     "name": "Cutpurse Tunic",
-    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion.",
+    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion, and enemies mind you less. Made for daggers.",
     "stats": [
       {
         "stat": 6,
@@ -18804,8 +19296,8 @@
     "buy_price": 0,
     "enchantments": 1,
     "soulbound": false,
-    "modified": "2026-11-29T15:34:26.077",
-    "gear_stats": "ARMOR:12;EVASION:1;CRIT_CHANCE:0.4%;ATTACK_SPEED:0.4%;MELEE_POWER_BONUS:0.4%",
+    "modified": "2026-12-13T12:29:17.037",
+    "gear_stats": "ARMOR:12;EVASION:1;CRIT_CHANCE:0.4%;THREAT:-0.4%;ATTACK_SPEED:0.4%;MELEE_POWER_BONUS:0.4%",
     "craft_skill": "Crafting",
     "craft_level": 1,
     "min_success_rate": 1,
@@ -21776,6 +22268,7 @@
       "a11269c3-cfa8-49e7-afbe-7fab9685b691",
       "7ee44315-22c5-410a-b46a-be8585eb4963",
       "68cd8a59-3151-41b7-a45b-02dce677a844",
+      "2f501df7-403c-603f-aee6-2e6499567de1",
       "67dbf467-07df-4731-9694-1389d07e886f",
       "3010dd71-4aa2-40a2-868b-28c801c1ca60",
       "76c62f57-6102-441b-ad17-35f856c35de6",
@@ -21941,6 +22434,67 @@
       {
         "item_id": "771e6a95-36b2-4da6-b5d8-3f1ebeba5bef",
         "amount": 5
+      }
+    ],
+    "drop_skill": null,
+    "drop_level": 0,
+    "drop_chance": 0,
+    "drop_cooldown": 0,
+    "used_in": [],
+    "effects": [],
+    "raid_drop_month_start": 0,
+    "raid_drop_month_length": 0,
+    "raid_min_drop": 0,
+    "raid_max_drop": 0,
+    "raid_drop_tier": 0,
+    "drop_slayer_requirement": 0,
+    "redeemables": []
+  },
+  {
+    "id": "2f501df7-403c-603f-aee6-2e6499567de1",
+    "name": "Dragon Dagger",
+    "description": "A Dragon dagger: lighter blows than a sword, but quicker, and enemies mind it less. Best in pairs.",
+    "stats": [
+      {
+        "stat": 0,
+        "level": 61
+      },
+      {
+        "stat": 1,
+        "level": 52
+      }
+    ],
+    "level": 124,
+    "equip_requirements": [
+      {
+        "skill": 0,
+        "level": 90
+      }
+    ],
+    "type": 2,
+    "category": 0,
+    "material": 8,
+    "sell_price": 1465,
+    "buy_price": 0,
+    "enchantments": 2,
+    "soulbound": false,
+    "modified": "2026-12-13T12:29:17.067",
+    "gear_stats": "MELEE_POWER:52;MELEE_ACCURACY:61;FIRE_DAMAGE:25%;THREAT:-10%;ATTACK_SPEED:7.5%",
+    "craft_skill": "Crafting",
+    "craft_level": 124,
+    "min_success_rate": 1,
+    "max_success_rate": 1,
+    "preperation_time": 0,
+    "is_fixed_success_rate": true,
+    "craft_fail_item": null,
+    "craft_ingredients": [
+      {
+        "item_id": "771e6a95-36b2-4da6-b5d8-3f1ebeba5bef",
+        "amount": 2
+      },
+      {
+        "item_id": "6820ff28-0112-405a-b994-6a611de66237",
+        "amount": 1
       }
     ],
     "drop_skill": null,
@@ -24152,6 +24706,7 @@
       "47c54c65-513c-4214-8358-672f644bd800",
       "f21f6f37-76f0-4d04-9218-93e78ff63930",
       "43638450-ae7d-4e63-9a61-ed0b44b4721d",
+      "12e50d52-08c0-7b32-9194-73c8693bf039",
       "51286c18-8cfe-4c3e-9d13-6ca7a4707bd3",
       "62725613-0255-4bec-888e-c0ecf3a7e951",
       "05dae18e-f6dd-4e0e-8c43-05cca5643888",
@@ -24317,6 +24872,67 @@
       {
         "item_id": "44b7eba4-3539-44f8-9c70-1fefdc86b09a",
         "amount": 5
+      }
+    ],
+    "drop_skill": null,
+    "drop_level": 0,
+    "drop_chance": 0,
+    "drop_cooldown": 0,
+    "used_in": [],
+    "effects": [],
+    "raid_drop_month_start": 0,
+    "raid_drop_month_length": 0,
+    "raid_min_drop": 0,
+    "raid_max_drop": 0,
+    "raid_drop_tier": 0,
+    "drop_slayer_requirement": 0,
+    "redeemables": []
+  },
+  {
+    "id": "12e50d52-08c0-7b32-9194-73c8693bf039",
+    "name": "Elder Abraxas Dagger",
+    "description": "An Elder Abraxas dagger: lighter blows than a sword, but quicker, and enemies mind it less. Best in pairs.",
+    "stats": [
+      {
+        "stat": 0,
+        "level": 445
+      },
+      {
+        "stat": 1,
+        "level": 392
+      }
+    ],
+    "level": 804,
+    "equip_requirements": [
+      {
+        "skill": 0,
+        "level": 825
+      }
+    ],
+    "type": 2,
+    "category": 0,
+    "material": 23,
+    "sell_price": 23000,
+    "buy_price": 0,
+    "enchantments": 16,
+    "soulbound": false,
+    "modified": "2026-12-13T12:29:17.067",
+    "gear_stats": "MELEE_POWER:392;MELEE_ACCURACY:445;POISON_DAMAGE:35%;THREAT:-10%;ATTACK_SPEED:7.5%",
+    "craft_skill": "Crafting",
+    "craft_level": 804,
+    "min_success_rate": 1,
+    "max_success_rate": 1,
+    "preperation_time": 0,
+    "is_fixed_success_rate": true,
+    "craft_fail_item": null,
+    "craft_ingredients": [
+      {
+        "item_id": "44b7eba4-3539-44f8-9c70-1fefdc86b09a",
+        "amount": 2
+      },
+      {
+        "item_id": "6820ff28-0112-405a-b994-6a611de66237",
+        "amount": 1
       }
     ],
     "drop_skill": null,
@@ -25000,6 +25616,7 @@
       "4d511874-600a-47b4-a3a3-4e7258505451",
       "e2da0663-b2cc-4881-bead-fc57f91fe64c",
       "14a69300-3c02-4eab-9fc5-598a60e0b746",
+      "dbfd2243-127a-5b3b-8b4a-d96db02ca215",
       "6c4705b5-ced9-4ab2-879e-7b24fc907e53",
       "ad0773c5-1b05-4301-be90-c19399956b03",
       "6ed41220-9317-4329-9299-5bb9e34cf2cb",
@@ -25169,6 +25786,67 @@
       {
         "item_id": "d4fda7f4-926f-41c7-8065-ee9cfb850596",
         "amount": 5
+      }
+    ],
+    "drop_skill": null,
+    "drop_level": 0,
+    "drop_chance": 0,
+    "drop_cooldown": 0,
+    "used_in": [],
+    "effects": [],
+    "raid_drop_month_start": 0,
+    "raid_drop_month_length": 0,
+    "raid_min_drop": 0,
+    "raid_max_drop": 0,
+    "raid_drop_tier": 0,
+    "drop_slayer_requirement": 0,
+    "redeemables": []
+  },
+  {
+    "id": "dbfd2243-127a-5b3b-8b4a-d96db02ca215",
+    "name": "Elder Adamantite Dagger",
+    "description": "An Elder Adamantite dagger: lighter blows than a sword, but quicker, and enemies mind it less. Best in pairs.",
+    "stats": [
+      {
+        "stat": 0,
+        "level": 396
+      },
+      {
+        "stat": 1,
+        "level": 348
+      }
+    ],
+    "level": 654,
+    "equip_requirements": [
+      {
+        "skill": 0,
+        "level": 700
+      }
+    ],
+    "type": 2,
+    "category": 0,
+    "material": 20,
+    "sell_price": 12000,
+    "buy_price": 0,
+    "enchantments": 13,
+    "soulbound": false,
+    "modified": "2026-12-13T12:29:17.067",
+    "gear_stats": "MELEE_POWER:348;MELEE_ACCURACY:396;THREAT:-10%;ATTACK_SPEED:7.5%",
+    "craft_skill": "Crafting",
+    "craft_level": 654,
+    "min_success_rate": 1,
+    "max_success_rate": 1,
+    "preperation_time": 0,
+    "is_fixed_success_rate": true,
+    "craft_fail_item": null,
+    "craft_ingredients": [
+      {
+        "item_id": "6820ff28-0112-405a-b994-6a611de66237",
+        "amount": 1
+      },
+      {
+        "item_id": "d4fda7f4-926f-41c7-8065-ee9cfb850596",
+        "amount": 2
       }
     ],
     "drop_skill": null,
@@ -25854,6 +26532,7 @@
       "601b566e-ac01-4cf0-88c0-e91b955c57a4",
       "cd534ec4-34c0-4e95-ad30-d76101bc3e3c",
       "505cd5c6-9421-46e8-b2b4-49e7b408ea38",
+      "58d8550a-8d09-5331-ab50-21362cf3e7eb",
       "8ba70394-d607-4bda-9d72-62ab63ca97f3",
       "ca2e8012-b204-40ae-9435-b3cd5f6758e2",
       "1637d3b5-b1c4-426e-a203-9d85bf9ed249",
@@ -26021,6 +26700,67 @@
       {
         "item_id": "8488a6ee-9f0d-4565-99e3-8111a1efd694",
         "amount": 5
+      }
+    ],
+    "drop_skill": null,
+    "drop_level": 0,
+    "drop_chance": 0,
+    "drop_cooldown": 0,
+    "used_in": [],
+    "effects": [],
+    "raid_drop_month_start": 0,
+    "raid_drop_month_length": 0,
+    "raid_min_drop": 0,
+    "raid_max_drop": 0,
+    "raid_drop_tier": 0,
+    "drop_slayer_requirement": 0,
+    "redeemables": []
+  },
+  {
+    "id": "58d8550a-8d09-5331-ab50-21362cf3e7eb",
+    "name": "Elder Ancient Dagger",
+    "description": "An Elder Ancient dagger: lighter blows than a sword, but quicker, and enemies mind it less. Best in pairs.",
+    "stats": [
+      {
+        "stat": 0,
+        "level": 521
+      },
+      {
+        "stat": 1,
+        "level": 458
+      }
+    ],
+    "level": 954,
+    "equip_requirements": [
+      {
+        "skill": 0,
+        "level": 950
+      }
+    ],
+    "type": 2,
+    "category": 0,
+    "material": 27,
+    "sell_price": 46000,
+    "buy_price": 0,
+    "enchantments": 19,
+    "soulbound": false,
+    "modified": "2026-12-13T12:29:17.067",
+    "gear_stats": "MELEE_POWER:458;MELEE_ACCURACY:521;THREAT:-10%;ATTACK_SPEED:7.5%",
+    "craft_skill": "Crafting",
+    "craft_level": 954,
+    "min_success_rate": 1,
+    "max_success_rate": 1,
+    "preperation_time": 0,
+    "is_fixed_success_rate": true,
+    "craft_fail_item": null,
+    "craft_ingredients": [
+      {
+        "item_id": "6820ff28-0112-405a-b994-6a611de66237",
+        "amount": 1
+      },
+      {
+        "item_id": "8488a6ee-9f0d-4565-99e3-8111a1efd694",
+        "amount": 2
       }
     ],
     "drop_skill": null,
@@ -26711,7 +27451,8 @@
       "9ddcddd8-c783-41dd-845c-2a009a7b8310",
       "2fca637b-b6de-469f-8b59-44505fcc6c5c",
       "c1b81f7a-4a3d-4185-a8cd-56338601b68f",
-      "39b5a87d-6702-4f89-b6b9-eecbf9778bf9"
+      "39b5a87d-6702-4f89-b6b9-eecbf9778bf9",
+      "ce3b5ff5-69db-fb32-925d-934e975e2da9"
     ],
     "effects": [],
     "raid_drop_month_start": 0,
@@ -26873,6 +27614,67 @@
       {
         "item_id": "718ec5dc-6063-4847-8245-b53ca8848562",
         "amount": 5
+      }
+    ],
+    "drop_skill": null,
+    "drop_level": 0,
+    "drop_chance": 0,
+    "drop_cooldown": 0,
+    "used_in": [],
+    "effects": [],
+    "raid_drop_month_start": 0,
+    "raid_drop_month_length": 0,
+    "raid_min_drop": 0,
+    "raid_max_drop": 0,
+    "raid_drop_tier": 0,
+    "drop_slayer_requirement": 0,
+    "redeemables": []
+  },
+  {
+    "id": "ce3b5ff5-69db-fb32-925d-934e975e2da9",
+    "name": "Elder Atlarus Dagger",
+    "description": "An Elder Atlarus dagger: lighter blows than a sword, but quicker, and enemies mind it less. Best in pairs.",
+    "stats": [
+      {
+        "stat": 0,
+        "level": 547
+      },
+      {
+        "stat": 1,
+        "level": 481
+      }
+    ],
+    "level": 1003,
+    "equip_requirements": [
+      {
+        "skill": 0,
+        "level": 999
+      }
+    ],
+    "type": 2,
+    "category": 0,
+    "material": 28,
+    "sell_price": 60000,
+    "buy_price": 0,
+    "enchantments": 20,
+    "soulbound": false,
+    "modified": "2026-12-13T12:29:17.067",
+    "gear_stats": "MELEE_POWER:481;MELEE_ACCURACY:547;THREAT:-10%;ATTACK_SPEED:7.5%",
+    "craft_skill": "Crafting",
+    "craft_level": 1003,
+    "min_success_rate": 1,
+    "max_success_rate": 1,
+    "preperation_time": 0,
+    "is_fixed_success_rate": true,
+    "craft_fail_item": null,
+    "craft_ingredients": [
+      {
+        "item_id": "718ec5dc-6063-4847-8245-b53ca8848562",
+        "amount": 2
+      },
+      {
+        "item_id": "6820ff28-0112-405a-b994-6a611de66237",
+        "amount": 1
       }
     ],
     "drop_skill": null,
@@ -27642,6 +28444,58 @@
     "redeemables": []
   },
   {
+    "id": "bf3b1674-c451-283d-a8a2-fd7e36718685",
+    "name": "Elder Black Dagger",
+    "description": "An Elder Black dagger: lighter blows than a sword, but quicker, and enemies mind it less. Best in pairs.",
+    "stats": [
+      {
+        "stat": 0,
+        "level": 371
+      },
+      {
+        "stat": 1,
+        "level": 326
+      }
+    ],
+    "level": 1,
+    "equip_requirements": [
+      {
+        "skill": 0,
+        "level": 600
+      }
+    ],
+    "type": 2,
+    "category": 0,
+    "material": 18,
+    "sell_price": 3400,
+    "buy_price": 0,
+    "enchantments": 1,
+    "soulbound": false,
+    "modified": "2026-12-15T22:58:04.068627Z",
+    "gear_stats": "MELEE_POWER:326;MELEE_ACCURACY:371;THREAT:-10%;ATTACK_SPEED:7.5%",
+    "craft_skill": null,
+    "craft_level": 0,
+    "min_success_rate": 0,
+    "max_success_rate": 0,
+    "preperation_time": 0,
+    "is_fixed_success_rate": true,
+    "craft_fail_item": null,
+    "craft_ingredients": [],
+    "drop_skill": null,
+    "drop_level": 0,
+    "drop_chance": 0,
+    "drop_cooldown": 0,
+    "used_in": [],
+    "effects": [],
+    "raid_drop_month_start": 0,
+    "raid_drop_month_length": 0,
+    "raid_min_drop": 0.05,
+    "raid_max_drop": 0.05,
+    "raid_drop_tier": 4,
+    "drop_slayer_requirement": 100,
+    "redeemables": []
+  },
+  {
     "id": "4ddcbb89-44e6-47db-8ba6-9484a4ce2e1b",
     "name": "Elder Black Gloves",
     "description": null,
@@ -28260,6 +29114,7 @@
       "9acbcb73-2b16-4a3f-8cac-c0a16e48ba02",
       "b92c0e21-a887-4133-bd63-1e7302231dc7",
       "b900fe0a-de2f-4202-9229-1396102384a1",
+      "e143e73f-a6c8-0830-b18b-291bb0061d99",
       "eb4df273-c1c9-4ed8-a07a-bc82493de478",
       "eec8c84e-29f2-446a-8c6c-a10cb2e4d3f9",
       "20254f50-1f68-4307-bf9c-33ae13525689",
@@ -28429,6 +29284,67 @@
       {
         "item_id": "fba57798-a24b-4da2-91a1-8773f5f3935e",
         "amount": 5
+      }
+    ],
+    "drop_skill": null,
+    "drop_level": 0,
+    "drop_chance": 0,
+    "drop_cooldown": 0,
+    "used_in": [],
+    "effects": [],
+    "raid_drop_month_start": 0,
+    "raid_drop_month_length": 0,
+    "raid_min_drop": 0,
+    "raid_max_drop": 0,
+    "raid_drop_tier": 0,
+    "drop_slayer_requirement": 0,
+    "redeemables": []
+  },
+  {
+    "id": "e143e73f-a6c8-0830-b18b-291bb0061d99",
+    "name": "Elder Bronze Dagger",
+    "description": "An Elder Bronze dagger: lighter blows than a sword, but quicker, and enemies mind it less. Best in pairs.",
+    "stats": [
+      {
+        "stat": 0,
+        "level": 330
+      },
+      {
+        "stat": 1,
+        "level": 290
+      }
+    ],
+    "level": 504,
+    "equip_requirements": [
+      {
+        "skill": 0,
+        "level": 500
+      }
+    ],
+    "type": 2,
+    "category": 0,
+    "material": 15,
+    "sell_price": 5086,
+    "buy_price": 0,
+    "enchantments": 10,
+    "soulbound": false,
+    "modified": "2026-12-13T12:29:17.067",
+    "gear_stats": "MELEE_POWER:290;MELEE_ACCURACY:330;THREAT:-10%;ATTACK_SPEED:7.5%",
+    "craft_skill": "Crafting",
+    "craft_level": 504,
+    "min_success_rate": 1,
+    "max_success_rate": 1,
+    "preperation_time": 0,
+    "is_fixed_success_rate": true,
+    "craft_fail_item": null,
+    "craft_ingredients": [
+      {
+        "item_id": "6820ff28-0112-405a-b994-6a611de66237",
+        "amount": 1
+      },
+      {
+        "item_id": "fba57798-a24b-4da2-91a1-8773f5f3935e",
+        "amount": 2
       }
     ],
     "drop_skill": null,
@@ -29119,7 +30035,8 @@
       "a7347918-913b-45b1-8497-73b83edac424",
       "3be2241e-4990-4e39-90fd-f53053bed0e1",
       "bfd33087-2be9-489f-bac8-f03014c7175c",
-      "61956c9f-ff8b-4191-b362-71d023556b6e"
+      "61956c9f-ff8b-4191-b362-71d023556b6e",
+      "9d2a6cd0-8974-3835-b468-964c73bddc12"
     ],
     "effects": [],
     "raid_drop_month_start": 0,
@@ -29281,6 +30198,67 @@
       {
         "item_id": "3010dd71-4aa2-40a2-868b-28c801c1ca60",
         "amount": 5
+      }
+    ],
+    "drop_skill": null,
+    "drop_level": 0,
+    "drop_chance": 0,
+    "drop_cooldown": 0,
+    "used_in": [],
+    "effects": [],
+    "raid_drop_month_start": 0,
+    "raid_drop_month_length": 0,
+    "raid_min_drop": 0,
+    "raid_max_drop": 0,
+    "raid_drop_tier": 0,
+    "drop_slayer_requirement": 0,
+    "redeemables": []
+  },
+  {
+    "id": "9d2a6cd0-8974-3835-b468-964c73bddc12",
+    "name": "Elder Dragon Dagger",
+    "description": "An Elder Dragon dagger: lighter blows than a sword, but quicker, and enemies mind it less. Best in pairs.",
+    "stats": [
+      {
+        "stat": 0,
+        "level": 428
+      },
+      {
+        "stat": 1,
+        "level": 377
+      }
+    ],
+    "level": 754,
+    "equip_requirements": [
+      {
+        "skill": 0,
+        "level": 800
+      }
+    ],
+    "type": 2,
+    "category": 0,
+    "material": 22,
+    "sell_price": 20000,
+    "buy_price": 0,
+    "enchantments": 15,
+    "soulbound": false,
+    "modified": "2026-12-13T12:29:17.067",
+    "gear_stats": "MELEE_POWER:377;MELEE_ACCURACY:428;FIRE_DAMAGE:35%;THREAT:-10%;ATTACK_SPEED:7.5%",
+    "craft_skill": "Crafting",
+    "craft_level": 754,
+    "min_success_rate": 1,
+    "max_success_rate": 1,
+    "preperation_time": 0,
+    "is_fixed_success_rate": true,
+    "craft_fail_item": null,
+    "craft_ingredients": [
+      {
+        "item_id": "6820ff28-0112-405a-b994-6a611de66237",
+        "amount": 1
+      },
+      {
+        "item_id": "3010dd71-4aa2-40a2-868b-28c801c1ca60",
+        "amount": 2
       }
     ],
     "drop_skill": null,
@@ -30084,6 +31062,67 @@
     "redeemables": []
   },
   {
+    "id": "e0007fc0-cf39-5d37-a6cc-d4406b53b4d7",
+    "name": "Elder Ether Dagger",
+    "description": "An Elder Ether dagger: lighter blows than a sword, but quicker, and enemies mind it less. Best in pairs.",
+    "stats": [
+      {
+        "stat": 0,
+        "level": 501
+      },
+      {
+        "stat": 1,
+        "level": 441
+      }
+    ],
+    "level": 904,
+    "equip_requirements": [
+      {
+        "skill": 0,
+        "level": 900
+      }
+    ],
+    "type": 2,
+    "category": 0,
+    "material": 26,
+    "sell_price": 37000,
+    "buy_price": 0,
+    "enchantments": 18,
+    "soulbound": false,
+    "modified": "2026-12-13T12:29:17.067",
+    "gear_stats": "MELEE_POWER:441;MELEE_ACCURACY:501;LIGHTNING_DAMAGE:35%;THREAT:-10%;ATTACK_SPEED:7.5%",
+    "craft_skill": "Crafting",
+    "craft_level": 904,
+    "min_success_rate": 1,
+    "max_success_rate": 1,
+    "preperation_time": 0,
+    "is_fixed_success_rate": true,
+    "craft_fail_item": null,
+    "craft_ingredients": [
+      {
+        "item_id": "6820ff28-0112-405a-b994-6a611de66237",
+        "amount": 1
+      },
+      {
+        "item_id": "0eb5fcf5-6733-47ac-8158-f00f0e97ef3f",
+        "amount": 2
+      }
+    ],
+    "drop_skill": null,
+    "drop_level": 0,
+    "drop_chance": 0,
+    "drop_cooldown": 0,
+    "used_in": [],
+    "effects": [],
+    "raid_drop_month_start": 0,
+    "raid_drop_month_length": 0,
+    "raid_min_drop": 0,
+    "raid_max_drop": 0,
+    "raid_drop_tier": 0,
+    "drop_slayer_requirement": 0,
+    "redeemables": []
+  },
+  {
     "id": "6e850207-9408-4f91-8057-272e7979ebc8",
     "name": "Elder Ether Gloves",
     "description": null,
@@ -30625,6 +31664,7 @@
       "32ebbe1f-f24b-bb3d-a056-be6dd04bdfb4",
       "176250f6-a190-ea36-9be0-4ede91cbe6b2",
       "9b349124-21c4-4927-96fe-c20ed75843ed",
+      "e0007fc0-cf39-5d37-a6cc-d4406b53b4d7",
       "a3c01bc8-a070-5539-9eba-411bbd47e7e7",
       "9c405929-8f84-4b02-82e7-1481fc2bfc03",
       "ce5d57d8-6eb5-9237-b116-c30e530aae80",
@@ -30902,6 +31942,7 @@
       "dcf1d172-c930-4859-9ffc-cb980a576317",
       "3cfb8281-b4a7-44cf-8425-65cb760e26bf",
       "e536a1eb-02fd-42da-a992-c9e7359b71d8",
+      "361c083f-f9c0-0539-ab3c-d8ee463f646d",
       "89598885-83d7-4f9f-bbe4-28d17a3a4568",
       "19570af6-5727-4282-a0fc-1b56e3f03ceb",
       "bb96a6a4-c801-e437-a4b9-d82808e69ddc",
@@ -31070,6 +32111,67 @@
       {
         "item_id": "b232c3ab-1bcc-4a5b-830f-0f9221842cec",
         "amount": 5
+      }
+    ],
+    "drop_skill": null,
+    "drop_level": 0,
+    "drop_chance": 0,
+    "drop_cooldown": 0,
+    "used_in": [],
+    "effects": [],
+    "raid_drop_month_start": 0,
+    "raid_drop_month_length": 0,
+    "raid_min_drop": 0,
+    "raid_max_drop": 0,
+    "raid_drop_tier": 0,
+    "drop_slayer_requirement": 0,
+    "redeemables": []
+  },
+  {
+    "id": "361c083f-f9c0-0539-ab3c-d8ee463f646d",
+    "name": "Elder Iron Dagger",
+    "description": "An Elder Iron dagger: lighter blows than a sword, but quicker, and enemies mind it less. Best in pairs.",
+    "stats": [
+      {
+        "stat": 0,
+        "level": 346
+      },
+      {
+        "stat": 1,
+        "level": 304
+      }
+    ],
+    "level": 529,
+    "equip_requirements": [
+      {
+        "skill": 0,
+        "level": 525
+      }
+    ],
+    "type": 2,
+    "category": 0,
+    "material": 16,
+    "sell_price": 6909,
+    "buy_price": 0,
+    "enchantments": 10,
+    "soulbound": false,
+    "modified": "2026-12-13T12:29:17.067",
+    "gear_stats": "MELEE_POWER:304;MELEE_ACCURACY:346;THREAT:-10%;ATTACK_SPEED:7.5%",
+    "craft_skill": "Crafting",
+    "craft_level": 529,
+    "min_success_rate": 1,
+    "max_success_rate": 1,
+    "preperation_time": 0,
+    "is_fixed_success_rate": true,
+    "craft_fail_item": null,
+    "craft_ingredients": [
+      {
+        "item_id": "6820ff28-0112-405a-b994-6a611de66237",
+        "amount": 1
+      },
+      {
+        "item_id": "b232c3ab-1bcc-4a5b-830f-0f9221842cec",
+        "amount": 2
       }
     ],
     "drop_skill": null,
@@ -31588,6 +32690,7 @@
       "548bb285-ad6a-4422-9b38-3e7b4ff50181",
       "79126bda-050e-4b0b-8800-00d16982e9af",
       "28dd05a9-093f-4f5a-bc16-b96d74bf42f2",
+      "3d53a831-fa8e-bd38-8dfd-10b9161bb26a",
       "8e9ac260-f8e2-4d04-bb7a-88078b965a41",
       "2633f407-c93a-4530-9c9b-73b39aa0ca42"
     ],
@@ -31922,6 +33025,67 @@
       {
         "item_id": "a2272635-7ff8-4416-903c-33f64b962a9a",
         "amount": 5
+      }
+    ],
+    "drop_skill": null,
+    "drop_level": 0,
+    "drop_chance": 0,
+    "drop_cooldown": 0,
+    "used_in": [],
+    "effects": [],
+    "raid_drop_month_start": 0,
+    "raid_drop_month_length": 0,
+    "raid_min_drop": 0,
+    "raid_max_drop": 0,
+    "raid_drop_tier": 0,
+    "drop_slayer_requirement": 0,
+    "redeemables": []
+  },
+  {
+    "id": "3d53a831-fa8e-bd38-8dfd-10b9161bb26a",
+    "name": "Elder Lionsbane Dagger",
+    "description": "An Elder Lionsbane dagger: lighter blows than a sword, but quicker, and enemies mind it less. Best in pairs.",
+    "stats": [
+      {
+        "stat": 0,
+        "level": 481
+      },
+      {
+        "stat": 1,
+        "level": 423
+      }
+    ],
+    "level": 879,
+    "equip_requirements": [
+      {
+        "skill": 0,
+        "level": 875
+      }
+    ],
+    "type": 2,
+    "category": 0,
+    "material": 25,
+    "sell_price": 33000,
+    "buy_price": 0,
+    "enchantments": 17,
+    "soulbound": false,
+    "modified": "2026-12-13T12:29:17.067",
+    "gear_stats": "MELEE_POWER:423;MELEE_ACCURACY:481;THREAT:-10%;ATTACK_SPEED:7.5%",
+    "craft_skill": "Crafting",
+    "craft_level": 879,
+    "min_success_rate": 1,
+    "max_success_rate": 1,
+    "preperation_time": 0,
+    "is_fixed_success_rate": true,
+    "craft_fail_item": null,
+    "craft_ingredients": [
+      {
+        "item_id": "a2272635-7ff8-4416-903c-33f64b962a9a",
+        "amount": 2
+      },
+      {
+        "item_id": "6820ff28-0112-405a-b994-6a611de66237",
+        "amount": 1
       }
     ],
     "drop_skill": null,
@@ -32687,6 +33851,7 @@
       "4c210aeb-a6e2-023f-ac7e-777cdf71406e",
       "1f198be9-a11d-cb3a-872d-0b7d220d8821",
       "5d8580bd-394a-4850-bd1c-d266930746c5",
+      "c289bb27-e4e0-2b33-8917-aaf0ab632227",
       "843fd242-3764-a535-b4a1-9a24a9485747",
       "846124e0-b7b3-f231-b3d4-02afda2c56f2",
       "b80e0491-e90d-2e3c-a6d8-a471c0c24313",
@@ -32853,6 +34018,67 @@
       {
         "item_id": "5a3fff14-624c-42bf-997d-9f6a5d1f2534",
         "amount": 5
+      }
+    ],
+    "drop_skill": null,
+    "drop_level": 0,
+    "drop_chance": 0,
+    "drop_cooldown": 0,
+    "used_in": [],
+    "effects": [],
+    "raid_drop_month_start": 0,
+    "raid_drop_month_length": 0,
+    "raid_min_drop": 0,
+    "raid_max_drop": 0,
+    "raid_drop_tier": 0,
+    "drop_slayer_requirement": 0,
+    "redeemables": []
+  },
+  {
+    "id": "c289bb27-e4e0-2b33-8917-aaf0ab632227",
+    "name": "Elder Mithril Dagger",
+    "description": "An Elder Mithril dagger: lighter blows than a sword, but quicker, and enemies mind it less. Best in pairs.",
+    "stats": [
+      {
+        "stat": 0,
+        "level": 379
+      },
+      {
+        "stat": 1,
+        "level": 334
+      }
+    ],
+    "level": 604,
+    "equip_requirements": [
+      {
+        "skill": 0,
+        "level": 650
+      }
+    ],
+    "type": 2,
+    "category": 0,
+    "material": 19,
+    "sell_price": 10000,
+    "buy_price": 0,
+    "enchantments": 12,
+    "soulbound": false,
+    "modified": "2026-12-13T12:29:17.067",
+    "gear_stats": "MELEE_POWER:334;MELEE_ACCURACY:379;THREAT:-10%;ATTACK_SPEED:7.5%",
+    "craft_skill": "Crafting",
+    "craft_level": 604,
+    "min_success_rate": 1,
+    "max_success_rate": 1,
+    "preperation_time": 0,
+    "is_fixed_success_rate": true,
+    "craft_fail_item": null,
+    "craft_ingredients": [
+      {
+        "item_id": "5a3fff14-624c-42bf-997d-9f6a5d1f2534",
+        "amount": 2
+      },
+      {
+        "item_id": "6820ff28-0112-405a-b994-6a611de66237",
+        "amount": 1
       }
     ],
     "drop_skill": null,
@@ -33543,7 +34769,8 @@
       "f6aa2a83-2430-4cbe-bc39-2a2ec196c0de",
       "18570f43-fb1f-4c2d-9e4d-c6b19e05a56a",
       "a1d0434f-f029-4113-9444-c984109666a3",
-      "0d3ad955-c47a-4823-81aa-691a2f8fdc38"
+      "0d3ad955-c47a-4823-81aa-691a2f8fdc38",
+      "8532852e-826b-ef3c-921d-d0caae81c511"
     ],
     "effects": [],
     "raid_drop_month_start": 0,
@@ -33705,6 +34932,67 @@
       {
         "item_id": "94165673-9cee-4d05-b910-0b54f9ee2a56",
         "amount": 5
+      }
+    ],
+    "drop_skill": null,
+    "drop_level": 0,
+    "drop_chance": 0,
+    "drop_cooldown": 0,
+    "used_in": [],
+    "effects": [],
+    "raid_drop_month_start": 0,
+    "raid_drop_month_length": 0,
+    "raid_min_drop": 0,
+    "raid_max_drop": 0,
+    "raid_drop_tier": 0,
+    "drop_slayer_requirement": 0,
+    "redeemables": []
+  },
+  {
+    "id": "8532852e-826b-ef3c-921d-d0caae81c511",
+    "name": "Elder Phantom Dagger",
+    "description": "An Elder Phantom dagger: lighter blows than a sword, but quicker, and enemies mind it less. Best in pairs.",
+    "stats": [
+      {
+        "stat": 0,
+        "level": 461
+      },
+      {
+        "stat": 1,
+        "level": 406
+      }
+    ],
+    "level": 854,
+    "equip_requirements": [
+      {
+        "skill": 0,
+        "level": 850
+      }
+    ],
+    "type": 2,
+    "category": 0,
+    "material": 24,
+    "sell_price": 27000,
+    "buy_price": 0,
+    "enchantments": 17,
+    "soulbound": false,
+    "modified": "2026-12-13T12:29:17.067",
+    "gear_stats": "MELEE_POWER:406;MELEE_ACCURACY:461;ICE_DAMAGE:35%;THREAT:-10%;ATTACK_SPEED:7.5%",
+    "craft_skill": "Crafting",
+    "craft_level": 854,
+    "min_success_rate": 1,
+    "max_success_rate": 1,
+    "preperation_time": 0,
+    "is_fixed_success_rate": true,
+    "craft_fail_item": null,
+    "craft_ingredients": [
+      {
+        "item_id": "6820ff28-0112-405a-b994-6a611de66237",
+        "amount": 1
+      },
+      {
+        "item_id": "94165673-9cee-4d05-b910-0b54f9ee2a56",
+        "amount": 2
       }
     ],
     "drop_skill": null,
@@ -34395,7 +35683,8 @@
       "1a9fe668-8033-40a4-a2b6-5ffbf5a2e012",
       "4f5d32b8-9e34-4942-91dd-1db42fee9455",
       "e8adba25-b8e5-4933-b852-03e25a096fdd",
-      "662c0871-feae-4e3a-8b7e-1878eb27e03e"
+      "662c0871-feae-4e3a-8b7e-1878eb27e03e",
+      "73907963-be04-b232-beac-1b832c536062"
     ],
     "effects": [],
     "raid_drop_month_start": 0,
@@ -34557,6 +35846,67 @@
       {
         "item_id": "9d665830-db77-487f-b4fe-88ba6d9d8268",
         "amount": 5
+      }
+    ],
+    "drop_skill": null,
+    "drop_level": 0,
+    "drop_chance": 0,
+    "drop_cooldown": 0,
+    "used_in": [],
+    "effects": [],
+    "raid_drop_month_start": 0,
+    "raid_drop_month_length": 0,
+    "raid_min_drop": 0,
+    "raid_max_drop": 0,
+    "raid_drop_tier": 0,
+    "drop_slayer_requirement": 0,
+    "redeemables": []
+  },
+  {
+    "id": "73907963-be04-b232-beac-1b832c536062",
+    "name": "Elder Rune Dagger",
+    "description": "An Elder Rune dagger: lighter blows than a sword, but quicker, and enemies mind it less. Best in pairs.",
+    "stats": [
+      {
+        "stat": 0,
+        "level": 412
+      },
+      {
+        "stat": 1,
+        "level": 363
+      }
+    ],
+    "level": 704,
+    "equip_requirements": [
+      {
+        "skill": 0,
+        "level": 750
+      }
+    ],
+    "type": 2,
+    "category": 0,
+    "material": 21,
+    "sell_price": 16000,
+    "buy_price": 0,
+    "enchantments": 14,
+    "soulbound": false,
+    "modified": "2026-12-13T12:29:17.067",
+    "gear_stats": "MELEE_POWER:363;MELEE_ACCURACY:412;THREAT:-10%;ATTACK_SPEED:7.5%",
+    "craft_skill": "Crafting",
+    "craft_level": 704,
+    "min_success_rate": 1,
+    "max_success_rate": 1,
+    "preperation_time": 0,
+    "is_fixed_success_rate": true,
+    "craft_fail_item": null,
+    "craft_ingredients": [
+      {
+        "item_id": "9d665830-db77-487f-b4fe-88ba6d9d8268",
+        "amount": 2
+      },
+      {
+        "item_id": "6820ff28-0112-405a-b994-6a611de66237",
+        "amount": 1
       }
     ],
     "drop_skill": null,
@@ -35241,6 +36591,7 @@
       "9cb412a1-c220-43ec-9b6c-a4481c9f8a1d",
       "16fc1298-e63d-4fa9-9342-b8e7ef18f581",
       "cf4a1618-9b84-4656-9976-c5e2c6962274",
+      "88e723a5-78cb-5b35-812f-a14ca6d16d4d",
       "c40b8a2f-ae23-4b18-9055-59f3c7d5d445",
       "9c8c00e0-63ea-4e2e-8dd6-33e804ed8545",
       "a23a719d-cfe1-43a1-9034-734270199b63",
@@ -35409,6 +36760,67 @@
       {
         "item_id": "932dc5ba-3fa4-4a21-ace2-9df6aad0cdb7",
         "amount": 5
+      }
+    ],
+    "drop_skill": null,
+    "drop_level": 0,
+    "drop_chance": 0,
+    "drop_cooldown": 0,
+    "used_in": [],
+    "effects": [],
+    "raid_drop_month_start": 0,
+    "raid_drop_month_length": 0,
+    "raid_min_drop": 0,
+    "raid_max_drop": 0,
+    "raid_drop_tier": 0,
+    "drop_slayer_requirement": 0,
+    "redeemables": []
+  },
+  {
+    "id": "88e723a5-78cb-5b35-812f-a14ca6d16d4d",
+    "name": "Elder Steel Dagger",
+    "description": "An Elder Steel dagger: lighter blows than a sword, but quicker, and enemies mind it less. Best in pairs.",
+    "stats": [
+      {
+        "stat": 0,
+        "level": 363
+      },
+      {
+        "stat": 1,
+        "level": 319
+      }
+    ],
+    "level": 554,
+    "equip_requirements": [
+      {
+        "skill": 0,
+        "level": 550
+      }
+    ],
+    "type": 2,
+    "category": 0,
+    "material": 17,
+    "sell_price": 8710,
+    "buy_price": 0,
+    "enchantments": 11,
+    "soulbound": false,
+    "modified": "2026-12-13T12:29:17.067",
+    "gear_stats": "MELEE_POWER:319;MELEE_ACCURACY:363;THREAT:-10%;ATTACK_SPEED:7.5%",
+    "craft_skill": "Crafting",
+    "craft_level": 554,
+    "min_success_rate": 1,
+    "max_success_rate": 1,
+    "preperation_time": 0,
+    "is_fixed_success_rate": true,
+    "craft_fail_item": null,
+    "craft_ingredients": [
+      {
+        "item_id": "932dc5ba-3fa4-4a21-ace2-9df6aad0cdb7",
+        "amount": 2
+      },
+      {
+        "item_id": "6820ff28-0112-405a-b994-6a611de66237",
+        "amount": 1
       }
     ],
     "drop_skill": null,
@@ -36012,6 +37424,190 @@
     "raid_drop_tier": 0,
     "drop_slayer_requirement": 0,
     "redeemables": []
+  },
+  {
+    "id": "a8c1605e-e0ef-47e2-9253-fe60372b4066",
+    "name": "Elf Hat",
+    "description": "Pointy, green and with a bell on the end. A look: !equip it to wear it over what you have on in that slot.",
+    "stats": [],
+    "level": 1,
+    "equip_requirements": [],
+    "type": 30,
+    "category": 10,
+    "material": 1001,
+    "sell_price": 1,
+    "buy_price": 0,
+    "enchantments": 0,
+    "soulbound": false,
+    "modified": "2026-12-13T12:29:15.777",
+    "gear_stats": "",
+    "craft_skill": null,
+    "craft_level": 0,
+    "min_success_rate": 0,
+    "max_success_rate": 0,
+    "preperation_time": 0,
+    "is_fixed_success_rate": true,
+    "craft_fail_item": null,
+    "craft_ingredients": [],
+    "drop_skill": null,
+    "drop_level": 0,
+    "drop_chance": 0,
+    "drop_cooldown": 0,
+    "used_in": [],
+    "effects": [],
+    "raid_drop_month_start": 0,
+    "raid_drop_month_length": 0,
+    "raid_min_drop": 0,
+    "raid_max_drop": 0,
+    "raid_drop_tier": 0,
+    "drop_slayer_requirement": 0,
+    "redeemables": [
+      {
+        "id": "a9e46ce6-b39a-4108-9526-41f7b318d9a2",
+        "currency_item_id": "061edf28-ca3f-4a00-992e-ba8b8a949631",
+        "cost": 15,
+        "amount": 1,
+        "available_date_range": "season:christmas"
+      }
+    ]
+  },
+  {
+    "id": "748a3fab-8328-4fd5-9d35-1c4475089b17",
+    "name": "Elf Leggings",
+    "description": "Striped where it counts. A look: !equip it to wear it over what you have on in that slot.",
+    "stats": [],
+    "level": 1,
+    "equip_requirements": [],
+    "type": 12,
+    "category": 10,
+    "material": 1001,
+    "sell_price": 1,
+    "buy_price": 0,
+    "enchantments": 0,
+    "soulbound": false,
+    "modified": "2026-12-13T12:29:15.777",
+    "gear_stats": "",
+    "craft_skill": null,
+    "craft_level": 0,
+    "min_success_rate": 0,
+    "max_success_rate": 0,
+    "preperation_time": 0,
+    "is_fixed_success_rate": true,
+    "craft_fail_item": null,
+    "craft_ingredients": [],
+    "drop_skill": null,
+    "drop_level": 0,
+    "drop_chance": 0,
+    "drop_cooldown": 0,
+    "used_in": [],
+    "effects": [],
+    "raid_drop_month_start": 0,
+    "raid_drop_month_length": 0,
+    "raid_min_drop": 0,
+    "raid_max_drop": 0,
+    "raid_drop_tier": 0,
+    "drop_slayer_requirement": 0,
+    "redeemables": [
+      {
+        "id": "c1bba3ae-9411-4623-b4e0-b739dd8a5403",
+        "currency_item_id": "061edf28-ca3f-4a00-992e-ba8b8a949631",
+        "cost": 20,
+        "amount": 1,
+        "available_date_range": "season:christmas"
+      }
+    ]
+  },
+  {
+    "id": "9d4f86f8-7b88-49bd-af76-f22a49be3192",
+    "name": "Elf Shoes",
+    "description": "Curled at the toes. Nobody knows why. A look: !equip it to wear it over what you have on in that slot.",
+    "stats": [],
+    "level": 1,
+    "equip_requirements": [],
+    "type": 11,
+    "category": 10,
+    "material": 1001,
+    "sell_price": 1,
+    "buy_price": 0,
+    "enchantments": 0,
+    "soulbound": false,
+    "modified": "2026-12-13T12:29:15.777",
+    "gear_stats": "",
+    "craft_skill": null,
+    "craft_level": 0,
+    "min_success_rate": 0,
+    "max_success_rate": 0,
+    "preperation_time": 0,
+    "is_fixed_success_rate": true,
+    "craft_fail_item": null,
+    "craft_ingredients": [],
+    "drop_skill": null,
+    "drop_level": 0,
+    "drop_chance": 0,
+    "drop_cooldown": 0,
+    "used_in": [],
+    "effects": [],
+    "raid_drop_month_start": 0,
+    "raid_drop_month_length": 0,
+    "raid_min_drop": 0,
+    "raid_max_drop": 0,
+    "raid_drop_tier": 0,
+    "drop_slayer_requirement": 0,
+    "redeemables": [
+      {
+        "id": "c633905b-e9c3-49e1-8e60-d21766f61ec6",
+        "currency_item_id": "061edf28-ca3f-4a00-992e-ba8b8a949631",
+        "cost": 15,
+        "amount": 1,
+        "available_date_range": "season:christmas"
+      }
+    ]
+  },
+  {
+    "id": "2249dd5e-b379-40b6-a2ab-ec14b32c9418",
+    "name": "Elf Tunic",
+    "description": "Workshop green, with room in the pockets for tools and candy. A look: !equip it to wear it over what you have on in that slot.",
+    "stats": [],
+    "level": 1,
+    "equip_requirements": [],
+    "type": 9,
+    "category": 10,
+    "material": 1001,
+    "sell_price": 1,
+    "buy_price": 0,
+    "enchantments": 0,
+    "soulbound": false,
+    "modified": "2026-12-13T12:29:15.777",
+    "gear_stats": "",
+    "craft_skill": null,
+    "craft_level": 0,
+    "min_success_rate": 0,
+    "max_success_rate": 0,
+    "preperation_time": 0,
+    "is_fixed_success_rate": true,
+    "craft_fail_item": null,
+    "craft_ingredients": [],
+    "drop_skill": null,
+    "drop_level": 0,
+    "drop_chance": 0,
+    "drop_cooldown": 0,
+    "used_in": [],
+    "effects": [],
+    "raid_drop_month_start": 0,
+    "raid_drop_month_length": 0,
+    "raid_min_drop": 0,
+    "raid_max_drop": 0,
+    "raid_drop_tier": 0,
+    "drop_slayer_requirement": 0,
+    "redeemables": [
+      {
+        "id": "3fbd886f-3fc8-4900-bfd9-14784af8172b",
+        "currency_item_id": "061edf28-ca3f-4a00-992e-ba8b8a949631",
+        "cost": 25,
+        "amount": 1,
+        "available_date_range": "season:christmas"
+      }
+    ]
   },
   {
     "id": "cc9fd445-23cd-45fb-9b35-4cfc2f565467",
@@ -36922,6 +38518,67 @@
     "redeemables": []
   },
   {
+    "id": "059b4e15-ae30-da3a-882a-05e999b8a1ce",
+    "name": "Ether Dagger",
+    "description": "An Ether dagger: lighter blows than a sword, but quicker, and enemies mind it less. Best in pairs.",
+    "stats": [
+      {
+        "stat": 0,
+        "level": 144
+      },
+      {
+        "stat": 1,
+        "level": 122
+      }
+    ],
+    "level": 264,
+    "equip_requirements": [
+      {
+        "skill": 0,
+        "level": 280
+      }
+    ],
+    "type": 2,
+    "category": 0,
+    "material": 12,
+    "sell_price": 5014,
+    "buy_price": 0,
+    "enchantments": 5,
+    "soulbound": false,
+    "modified": "2026-12-13T12:29:17.067",
+    "gear_stats": "MELEE_POWER:122;MELEE_ACCURACY:144;LIGHTNING_DAMAGE:25%;THREAT:-10%;ATTACK_SPEED:7.5%",
+    "craft_skill": "Crafting",
+    "craft_level": 264,
+    "min_success_rate": 1,
+    "max_success_rate": 1,
+    "preperation_time": 0,
+    "is_fixed_success_rate": true,
+    "craft_fail_item": null,
+    "craft_ingredients": [
+      {
+        "item_id": "6820ff28-0112-405a-b994-6a611de66237",
+        "amount": 1
+      },
+      {
+        "item_id": "0ae20144-f61c-4b77-b7d8-ddf2779fd482",
+        "amount": 2
+      }
+    ],
+    "drop_skill": null,
+    "drop_level": 0,
+    "drop_chance": 0,
+    "drop_cooldown": 0,
+    "used_in": [],
+    "effects": [],
+    "raid_drop_month_start": 0,
+    "raid_drop_month_length": 0,
+    "raid_min_drop": 0,
+    "raid_max_drop": 0,
+    "raid_drop_tier": 0,
+    "drop_slayer_requirement": 0,
+    "redeemables": []
+  },
+  {
     "id": "3f53fecf-b913-4dda-8c63-08b724d4914c",
     "name": "Ether Gloves",
     "description": null,
@@ -37503,6 +39160,7 @@
       "0eb5fcf5-6733-47ac-8158-f00f0e97ef3f",
       "3f53fecf-b913-4dda-8c63-08b724d4914c",
       "6b9cc4d1-0e9c-4e90-b474-abac5548e5fd",
+      "059b4e15-ae30-da3a-882a-05e999b8a1ce",
       "f6ff9315-c473-4365-a19f-4df697049475",
       "c8ce4210-4980-432c-82eb-9f959386fc31"
     ],
@@ -38749,7 +40407,7 @@
   {
     "id": "62432569-f33c-418f-ac11-f48137884179",
     "name": "Ferry Scroll",
-    "description": "A scroll that will temporarily increase the speed of the ferry for 15 minutes. This effect cannot  be stacked.",
+    "description": "A scroll that will temporarily increase the speed of the ferry for 15 minutes. Reading another while one runs adds most of its time, up to two hours.",
     "stats": [],
     "level": 1,
     "equip_requirements": [],
@@ -38760,7 +40418,7 @@
     "buy_price": 0,
     "enchantments": 0,
     "soulbound": false,
-    "modified": null,
+    "modified": "2026-12-13T12:29:15.75",
     "gear_stats": "",
     "craft_skill": null,
     "craft_level": 0,
@@ -40180,7 +41838,7 @@
   {
     "id": "4fa03e54-9476-3c3a-a762-3cb92ffc7286",
     "name": "Footpad Boots",
-    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion.",
+    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion, and enemies mind you less. Made for daggers.",
     "stats": [
       {
         "stat": 6,
@@ -40201,8 +41859,8 @@
     "buy_price": 0,
     "enchantments": 1,
     "soulbound": false,
-    "modified": "2026-11-29T15:34:26.08",
-    "gear_stats": "ARMOR:14;CRIT_CHANCE:0.2%;ATTACK_SPEED:0.3%;MELEE_POWER_BONUS:0.3%",
+    "modified": "2026-12-13T12:29:17.04",
+    "gear_stats": "ARMOR:14;CRIT_CHANCE:0.2%;THREAT:-0.3%;ATTACK_SPEED:0.3%;MELEE_POWER_BONUS:0.3%",
     "craft_skill": "Crafting",
     "craft_level": 30,
     "min_success_rate": 1,
@@ -40237,7 +41895,7 @@
   {
     "id": "a5b527ba-048b-333a-83c4-5e9dbd30d8ab",
     "name": "Footpad Breeches",
-    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion.",
+    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion, and enemies mind you less. Made for daggers.",
     "stats": [
       {
         "stat": 6,
@@ -40258,8 +41916,8 @@
     "buy_price": 0,
     "enchantments": 1,
     "soulbound": false,
-    "modified": "2026-11-29T15:34:26.08",
-    "gear_stats": "ARMOR:14;EVASION:1;CRIT_CHANCE:0.4%;ATTACK_SPEED:0.5%;MELEE_POWER_BONUS:0.5%",
+    "modified": "2026-12-13T12:29:17.04",
+    "gear_stats": "ARMOR:14;EVASION:1;CRIT_CHANCE:0.4%;THREAT:-0.5%;ATTACK_SPEED:0.5%;MELEE_POWER_BONUS:0.5%",
     "craft_skill": "Crafting",
     "craft_level": 30,
     "min_success_rate": 1,
@@ -40294,7 +41952,7 @@
   {
     "id": "23b4d7fb-5494-0d35-8e59-eed589ccd25b",
     "name": "Footpad Gloves",
-    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion.",
+    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion, and enemies mind you less. Made for daggers.",
     "stats": [
       {
         "stat": 6,
@@ -40315,8 +41973,8 @@
     "buy_price": 0,
     "enchantments": 1,
     "soulbound": false,
-    "modified": "2026-11-29T15:34:26.077",
-    "gear_stats": "ARMOR:11;CRIT_CHANCE:0.2%;ATTACK_SPEED:0.3%;MELEE_POWER_BONUS:0.3%",
+    "modified": "2026-12-13T12:29:17.04",
+    "gear_stats": "ARMOR:11;CRIT_CHANCE:0.2%;THREAT:-0.3%;ATTACK_SPEED:0.3%;MELEE_POWER_BONUS:0.3%",
     "craft_skill": "Crafting",
     "craft_level": 30,
     "min_success_rate": 1,
@@ -40351,7 +42009,7 @@
   {
     "id": "2fa34908-2bce-a233-96fe-52e11ae11974",
     "name": "Footpad Hood",
-    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion.",
+    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion, and enemies mind you less. Made for daggers.",
     "stats": [
       {
         "stat": 6,
@@ -40372,8 +42030,8 @@
     "buy_price": 0,
     "enchantments": 1,
     "soulbound": false,
-    "modified": "2026-11-29T15:34:26.077",
-    "gear_stats": "ARMOR:8;CRIT_CHANCE:0.2%;ATTACK_SPEED:0.3%;MELEE_POWER_BONUS:0.3%",
+    "modified": "2026-12-13T12:29:17.037",
+    "gear_stats": "ARMOR:8;CRIT_CHANCE:0.2%;THREAT:-0.3%;ATTACK_SPEED:0.3%;MELEE_POWER_BONUS:0.3%",
     "craft_skill": "Crafting",
     "craft_level": 30,
     "min_success_rate": 1,
@@ -40408,7 +42066,7 @@
   {
     "id": "f5aac833-dae0-8a3d-bd65-be1724c03125",
     "name": "Footpad Mask",
-    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion.",
+    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion, and enemies mind you less. Made for daggers.",
     "stats": [
       {
         "stat": 6,
@@ -40429,8 +42087,8 @@
     "buy_price": 0,
     "enchantments": 1,
     "soulbound": false,
-    "modified": "2026-11-29T15:34:26.077",
-    "gear_stats": "ARMOR:8;CRIT_CHANCE:0.2%;ATTACK_SPEED:0.3%;MELEE_POWER_BONUS:0.3%",
+    "modified": "2026-12-13T12:29:17.037",
+    "gear_stats": "ARMOR:8;CRIT_CHANCE:0.2%;THREAT:-0.3%;ATTACK_SPEED:0.3%;MELEE_POWER_BONUS:0.3%",
     "craft_skill": "Crafting",
     "craft_level": 30,
     "min_success_rate": 1,
@@ -40465,7 +42123,7 @@
   {
     "id": "125e29e4-b6a8-0d3c-a062-1ff0f0515028",
     "name": "Footpad Tunic",
-    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion.",
+    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion, and enemies mind you less. Made for daggers.",
     "stats": [
       {
         "stat": 6,
@@ -40486,8 +42144,8 @@
     "buy_price": 0,
     "enchantments": 1,
     "soulbound": false,
-    "modified": "2026-11-29T15:34:26.077",
-    "gear_stats": "ARMOR:27;EVASION:1;CRIT_CHANCE:0.5%;ATTACK_SPEED:0.6%;MELEE_POWER_BONUS:0.6%",
+    "modified": "2026-12-13T12:29:17.037",
+    "gear_stats": "ARMOR:27;EVASION:1;CRIT_CHANCE:0.5%;THREAT:-0.6%;ATTACK_SPEED:0.6%;MELEE_POWER_BONUS:0.6%",
     "craft_skill": "Crafting",
     "craft_level": 30,
     "min_success_rate": 1,
@@ -40717,6 +42375,52 @@
     "raid_drop_tier": 0,
     "drop_slayer_requirement": 0,
     "redeemables": []
+  },
+  {
+    "id": "736b8348-8f5f-4e3b-92cf-3ac2e3d908b5",
+    "name": "Frostwing",
+    "description": "A Legendary pet. A little ice dragon whose Winter's Breath slows everything in front of it. Grows into the Frostwing Drake and the Winter Wyrm. Bound to its owner.",
+    "stats": [],
+    "level": 1,
+    "equip_requirements": [],
+    "type": 20,
+    "category": 6,
+    "material": 0,
+    "sell_price": 1000,
+    "buy_price": 5000,
+    "enchantments": 0,
+    "soulbound": true,
+    "modified": "2026-12-15T22:58:03.2213158Z",
+    "gear_stats": "",
+    "craft_skill": null,
+    "craft_level": 0,
+    "min_success_rate": 0,
+    "max_success_rate": 0,
+    "preperation_time": 0,
+    "is_fixed_success_rate": true,
+    "craft_fail_item": null,
+    "craft_ingredients": [],
+    "drop_skill": null,
+    "drop_level": 0,
+    "drop_chance": 0,
+    "drop_cooldown": 0,
+    "used_in": [],
+    "effects": [],
+    "raid_drop_month_start": 0,
+    "raid_drop_month_length": 0,
+    "raid_min_drop": 0,
+    "raid_max_drop": 0,
+    "raid_drop_tier": 0,
+    "drop_slayer_requirement": 0,
+    "redeemables": [
+      {
+        "id": "f68c8f48-215e-49bb-8fbe-288cda8bdc87",
+        "currency_item_id": "061edf28-ca3f-4a00-992e-ba8b8a949631",
+        "cost": 120,
+        "amount": 1,
+        "available_date_range": "season:christmas"
+      }
+    ]
   },
   {
     "id": "dc890864-c1ce-4b09-aa01-77e01d0e4545",
@@ -41026,6 +42730,52 @@
     "raid_drop_tier": 0,
     "drop_slayer_requirement": 0,
     "redeemables": []
+  },
+  {
+    "id": "c2ccf30b-2c5e-49b3-9e47-9e1104d9c6c9",
+    "name": "Gingerbread Man",
+    "description": "An Epic pet. A healer that throws hot crumbs and heals with its Fresh Batch. Grows into the Gingerbread Knight and the Gingerbread King. Bound to its owner.",
+    "stats": [],
+    "level": 1,
+    "equip_requirements": [],
+    "type": 20,
+    "category": 6,
+    "material": 0,
+    "sell_price": 1000,
+    "buy_price": 5000,
+    "enchantments": 0,
+    "soulbound": true,
+    "modified": "2026-12-15T22:58:03.2213108Z",
+    "gear_stats": "",
+    "craft_skill": null,
+    "craft_level": 0,
+    "min_success_rate": 0,
+    "max_success_rate": 0,
+    "preperation_time": 0,
+    "is_fixed_success_rate": true,
+    "craft_fail_item": null,
+    "craft_ingredients": [],
+    "drop_skill": null,
+    "drop_level": 0,
+    "drop_chance": 0,
+    "drop_cooldown": 0,
+    "used_in": [],
+    "effects": [],
+    "raid_drop_month_start": 0,
+    "raid_drop_month_length": 0,
+    "raid_min_drop": 0,
+    "raid_max_drop": 0,
+    "raid_drop_tier": 0,
+    "drop_slayer_requirement": 0,
+    "redeemables": [
+      {
+        "id": "0307d1a1-4f22-4eb4-8b38-b906388df927",
+        "currency_item_id": "061edf28-ca3f-4a00-992e-ba8b8a949631",
+        "cost": 80,
+        "amount": 1,
+        "available_date_range": "season:christmas"
+      }
+    ]
   },
   {
     "id": "330ffa29-d948-47cf-a647-b528f2d68ae7",
@@ -41755,7 +43505,7 @@
     "buy_price": 0,
     "enchantments": 6,
     "soulbound": true,
-    "modified": "2026-12-08T00:00:20.3034117Z",
+    "modified": "2026-12-15T22:58:04.0572376Z",
     "gear_stats": "MELEE_POWER:176;MELEE_ACCURACY:148;CRIT_DAMAGE:10%",
     "craft_skill": null,
     "craft_level": 0,
@@ -42543,7 +44293,7 @@
       {
         "id": "2514fa40-b7ac-4858-9547-052ebc3702a5",
         "currency_item_id": "061edf28-ca3f-4a00-992e-ba8b8a949631",
-        "cost": 5,
+        "cost": 35,
         "amount": 1,
         "available_date_range": null
       }
@@ -44579,6 +46329,52 @@
     "redeemables": []
   },
   {
+    "id": "40666d4a-ac9d-40fd-af82-2f0d0eaa4ea9",
+    "name": "Holly Bow",
+    "description": "A look for a bow, green with red berries. A look: !equip it to wear it over what you have on in that slot.",
+    "stats": [],
+    "level": 1,
+    "equip_requirements": [],
+    "type": 6,
+    "category": 10,
+    "material": 0,
+    "sell_price": 1,
+    "buy_price": 0,
+    "enchantments": 0,
+    "soulbound": false,
+    "modified": "2026-12-13T12:29:15.777",
+    "gear_stats": "",
+    "craft_skill": null,
+    "craft_level": 0,
+    "min_success_rate": 0,
+    "max_success_rate": 0,
+    "preperation_time": 0,
+    "is_fixed_success_rate": true,
+    "craft_fail_item": null,
+    "craft_ingredients": [],
+    "drop_skill": null,
+    "drop_level": 0,
+    "drop_chance": 0,
+    "drop_cooldown": 0,
+    "used_in": [],
+    "effects": [],
+    "raid_drop_month_start": 0,
+    "raid_drop_month_length": 0,
+    "raid_min_drop": 0,
+    "raid_max_drop": 0,
+    "raid_drop_tier": 0,
+    "drop_slayer_requirement": 0,
+    "redeemables": [
+      {
+        "id": "49bc0b23-1025-4d64-81ba-bbb6c68611b2",
+        "currency_item_id": "061edf28-ca3f-4a00-992e-ba8b8a949631",
+        "cost": 20,
+        "amount": 1,
+        "available_date_range": "season:christmas"
+      }
+    ]
+  },
+  {
     "id": "e0190014-bdd5-4729-b95e-6a4a4674dd1a",
     "name": "Holy Hand Grenade",
     "description": "Pip's thank you. Count to three, no more, no less. Five is right out.",
@@ -45329,6 +47125,52 @@
     "raid_drop_tier": 0,
     "drop_slayer_requirement": 0,
     "redeemables": []
+  },
+  {
+    "id": "95f98c42-060f-4e12-b8f4-cd82b1606b90",
+    "name": "Icicle Greatsword",
+    "description": "A look for a two-handed sword. Do not lick it. A look: !equip it to wear it over what you have on in that slot.",
+    "stats": [],
+    "level": 1,
+    "equip_requirements": [],
+    "type": 1,
+    "category": 10,
+    "material": 0,
+    "sell_price": 1,
+    "buy_price": 0,
+    "enchantments": 0,
+    "soulbound": false,
+    "modified": "2026-12-13T12:29:15.777",
+    "gear_stats": "",
+    "craft_skill": null,
+    "craft_level": 0,
+    "min_success_rate": 0,
+    "max_success_rate": 0,
+    "preperation_time": 0,
+    "is_fixed_success_rate": true,
+    "craft_fail_item": null,
+    "craft_ingredients": [],
+    "drop_skill": null,
+    "drop_level": 0,
+    "drop_chance": 0,
+    "drop_cooldown": 0,
+    "used_in": [],
+    "effects": [],
+    "raid_drop_month_start": 0,
+    "raid_drop_month_length": 0,
+    "raid_min_drop": 0,
+    "raid_max_drop": 0,
+    "raid_drop_tier": 0,
+    "drop_slayer_requirement": 0,
+    "redeemables": [
+      {
+        "id": "dc47548b-c202-48af-80e4-2a48bc5402fe",
+        "currency_item_id": "061edf28-ca3f-4a00-992e-ba8b8a949631",
+        "cost": 25,
+        "amount": 1,
+        "available_date_range": "season:christmas"
+      }
+    ]
   },
   {
     "id": "26f3b6ff-ca7f-e53a-8834-333ef093611a",
@@ -46255,6 +48097,7 @@
       "9dd3a277-99b6-43b3-ab3d-42942e83c51b",
       "9855946d-d394-4c65-9c95-40a537910808",
       "159b85fd-22e4-46cd-9f0e-0794c39ed5b7",
+      "d4fce6fd-e41e-8f34-9470-ef3111f2cd22",
       "e376f575-a366-4c4c-a794-94a81ee9a12c",
       "3044d5a0-595a-4199-a030-2a042f1eaad1",
       "8726822e-755b-49c6-93fd-b0d51170b5e7",
@@ -46422,6 +48265,67 @@
       {
         "item_id": "ba8f06fc-fba7-4012-a37a-63b69a29d933",
         "amount": 5
+      }
+    ],
+    "drop_skill": null,
+    "drop_level": 0,
+    "drop_chance": 0,
+    "drop_cooldown": 0,
+    "used_in": [],
+    "effects": [],
+    "raid_drop_month_start": 0,
+    "raid_drop_month_length": 0,
+    "raid_min_drop": 0,
+    "raid_max_drop": 0,
+    "raid_drop_tier": 0,
+    "drop_slayer_requirement": 0,
+    "redeemables": []
+  },
+  {
+    "id": "d4fce6fd-e41e-8f34-9470-ef3111f2cd22",
+    "name": "Iron Dagger",
+    "description": "An Iron dagger: lighter blows than a sword, but quicker, and enemies mind it less. Best in pairs.",
+    "stats": [
+      {
+        "stat": 0,
+        "level": 9
+      },
+      {
+        "stat": 1,
+        "level": 8
+      }
+    ],
+    "level": 14,
+    "equip_requirements": [
+      {
+        "skill": 0,
+        "level": 1
+      }
+    ],
+    "type": 2,
+    "category": 0,
+    "material": 2,
+    "sell_price": 71,
+    "buy_price": 0,
+    "enchantments": 1,
+    "soulbound": false,
+    "modified": "2026-12-13T12:29:17.06",
+    "gear_stats": "MELEE_POWER:8;MELEE_ACCURACY:9;THREAT:-10%;ATTACK_SPEED:7.5%",
+    "craft_skill": "Crafting",
+    "craft_level": 14,
+    "min_success_rate": 1,
+    "max_success_rate": 1,
+    "preperation_time": 0,
+    "is_fixed_success_rate": true,
+    "craft_fail_item": null,
+    "craft_ingredients": [
+      {
+        "item_id": "6820ff28-0112-405a-b994-6a611de66237",
+        "amount": 1
+      },
+      {
+        "item_id": "ba8f06fc-fba7-4012-a37a-63b69a29d933",
+        "amount": 2
       }
     ],
     "drop_skill": null,
@@ -48808,7 +50712,7 @@
     "buy_price": 0,
     "enchantments": 0,
     "soulbound": true,
-    "modified": "2026-12-08T00:00:20.423786Z",
+    "modified": "2026-12-15T22:58:04.1867818Z",
     "gear_stats": "",
     "craft_skill": null,
     "craft_level": 0,
@@ -48846,7 +50750,7 @@
     "buy_price": 0,
     "enchantments": 0,
     "soulbound": true,
-    "modified": "2026-12-08T00:00:20.4235056Z",
+    "modified": "2026-12-15T22:58:04.1864983Z",
     "gear_stats": "",
     "craft_skill": null,
     "craft_level": 0,
@@ -48884,7 +50788,7 @@
     "buy_price": 0,
     "enchantments": 0,
     "soulbound": true,
-    "modified": "2026-12-08T00:00:20.4229052Z",
+    "modified": "2026-12-15T22:58:04.1859364Z",
     "gear_stats": "",
     "craft_skill": null,
     "craft_level": 0,
@@ -48922,7 +50826,7 @@
     "buy_price": 0,
     "enchantments": 0,
     "soulbound": true,
-    "modified": "2026-12-08T00:00:20.4232017Z",
+    "modified": "2026-12-15T22:58:04.1862034Z",
     "gear_stats": "",
     "craft_skill": null,
     "craft_level": 0,
@@ -49187,6 +51091,7 @@
       "1438dea5-951f-ff3c-9271-00e3b2c0e0c6",
       "0bd523d3-1424-373b-9943-47b88c86de62",
       "b8d495d3-f6da-9631-88af-68430a99893d",
+      "08656cbd-dcd2-863d-8807-69f2ffda13a9",
       "a49bc45e-3296-4939-a885-b18ab602c0d2",
       "d7ed0505-ce8d-3332-940b-e93748bde30a",
       "8cbe2f9a-d64b-2b3b-ab8d-ce2ea54cd26f",
@@ -49209,6 +51114,7 @@
       "6dedd86b-829b-3531-913d-55e5fd393612",
       "228e7802-c0f5-ea34-a41a-098c49a02b89",
       "ea49b7ef-50f3-b939-957d-b03383e726f6",
+      "d48cafed-73cc-de3f-ad32-ca8b6d7a4f6a",
       "80f8b358-4d36-c731-b376-861f1ed5186e",
       "125b28fb-1861-e035-b2f5-0cd79919ec4d",
       "a0719ffb-10a5-7934-949d-e2f36b171911",
@@ -49267,9 +51173,12 @@
       "0dfd8e8a-4188-4836-8754-c0a01fc79d92",
       "4ea4827c-d8e3-843a-b282-0f93e7ef5a8d",
       "3070f509-1f63-ee39-858f-1b99888c0326",
+      "20d18fdb-7fb8-fd31-be65-74c197fd7a25",
       "ca918f1a-f82f-0f32-9b9c-7ee8e46167a1",
       "5f691681-7255-cb34-b391-674efcb3b859",
+      "80afd145-0f70-f53c-9069-e7ae8e9450db",
       "af9eaa64-d92c-c230-a263-0f86945a9274",
+      "9ccce972-8021-f732-9d97-ce365cee20a4",
       "5b23026d-fe32-483a-8336-93312d8ec1f6",
       "1062146e-ce96-863a-8bd5-ef0f532fd982",
       "e06024c5-1483-9f3a-8f31-31893f3260db",
@@ -49281,6 +51190,7 @@
       "620e5807-3b69-fa32-87eb-f9172a1be558",
       "c102376b-a982-9d35-b57b-2d2f32aaa712",
       "a6eeb51d-c10c-ac32-a537-961e5907b366",
+      "dbfd2243-127a-5b3b-8b4a-d96db02ca215",
       "977b1d98-1722-2b30-bdbd-972f36ab632f",
       "1b039f1e-d6c7-3f32-9ee2-7c914ccad6db",
       "6d7f8775-38cc-ff33-a24e-f3689271aa81",
@@ -49299,9 +51209,11 @@
       "d9078ecf-471e-573f-a22f-b67bf5dffef4",
       "088db10a-3b76-513b-9502-98793b183853",
       "4789cf0b-8858-563c-a805-8b8b53ec0e2e",
+      "88e723a5-78cb-5b35-812f-a14ca6d16d4d",
       "ed35ab2c-f775-3033-9453-8016fcae6129",
       "9d1a2409-6480-cc31-810e-75ef2cd94712",
       "c57558e8-7c53-b033-9979-022b7b49e444",
+      "e143e73f-a6c8-0830-b18b-291bb0061d99",
       "9244e16d-2628-4837-8e88-8c0835d6764c",
       "0496b298-7ba8-e235-b187-830c5f2fed6b",
       "6873aa92-5945-ac33-b6da-fa949d04b248",
@@ -49326,7 +51238,9 @@
       "1485d807-9f3f-d036-9731-ca48465e44b9",
       "cabddf76-b5d9-1835-84d2-47adbb181ffd",
       "0f151696-bb23-ae31-8d2c-5dcbbacbca6b",
+      "e0007fc0-cf39-5d37-a6cc-d4406b53b4d7",
       "f80676a3-196d-f633-b811-e9d7e359f8d9",
+      "64d5ba67-b90f-9734-91f8-acf8280a0c26",
       "01229efc-c165-a63e-9bab-3a1844834e85",
       "eeefd418-c67e-3b30-b46d-d842c7c030e3",
       "2cc4832a-4cf7-ea3b-bd08-51208d248d4e",
@@ -49383,10 +51297,12 @@
       "98392005-e9f4-7d33-903a-ba1e2888cdfa",
       "8a4bd749-e480-6936-a7a1-e007d9732dcb",
       "591cc826-9d5f-7431-bbfe-d7b7d3bc1518",
+      "58d8550a-8d09-5331-ab50-21362cf3e7eb",
       "6659d6c4-8f46-fb38-b17e-b1bbf29e41a5",
       "6eb0ca87-3509-953f-aa61-e10613185470",
       "9303961c-14ab-653a-9163-abcfb2bbf8aa",
       "6c472c28-951c-ed3f-92ab-d7539b682578",
+      "09c35bb6-9de7-e237-bd3a-ddeddb275451",
       "834c6c43-2882-7739-b455-6b97a7774ff8",
       "764de1c4-d2b5-b932-b14f-1a4f579db854",
       "7ff4878c-3e01-0938-8388-864069efc7c6",
@@ -49403,6 +51319,7 @@
       "c425a0ec-00e7-1b3b-b144-047f760fad32",
       "80af0d79-b294-7932-bea2-c75610ff19e7",
       "bbd996dc-0742-8635-a2f7-e1433cb71822",
+      "d4fce6fd-e41e-8f34-9470-ef3111f2cd22",
       "1d133d6b-709f-943d-87c1-5659bdf70af7",
       "2f26d70e-70e5-063a-aa8f-487e73807191",
       "ddfa1060-9791-3437-be7c-9d2230034940",
@@ -49413,18 +51330,22 @@
       "24a8f0b7-aa76-f737-bde6-7792b3d21bfd",
       "f9e681f3-860c-2339-a3dc-05635fa522a3",
       "196d8df1-b738-6632-b929-44eb5d5e98c0",
+      "b4e24ef4-d455-c23a-884a-c6a47a058ba7",
       "a9e12751-d9f8-e836-a0ed-c3461389f197",
       "f9ff7361-a60a-9b37-95b9-d3daf2a147b0",
       "a414359c-0f6b-e338-a5cd-d935eca480cb",
+      "a3da3501-30fd-2f3e-bd9a-67fb85511d2e",
       "f1e35bff-86e4-9832-b5a1-35bc12bad341",
       "3d436465-2d97-2c31-99f3-327fb6526ef3",
       "9a862fa0-7607-1938-9660-a8947814dc60",
+      "12e50d52-08c0-7b32-9194-73c8693bf039",
       "1859f38c-0896-5635-bf91-fef519fc73d4",
       "2f1d93de-f53a-683a-a044-e338602341cf",
       "6a7bf10b-65eb-1031-ab42-1938bc8f3159",
       "d49fb5ea-9788-1e33-bbe9-cfa2fe65e5b8",
       "08553f3d-93d5-0233-becf-945550946d6f",
       "f9dc1801-eaa6-d53c-9a7b-c6910482de46",
+      "361c083f-f9c0-0539-ab3c-d8ee463f646d",
       "d12187c1-d8f0-a23f-946c-e7ff2954c219",
       "27597ef8-b6f1-f33b-950b-fc18775f3078",
       "a2296ecb-2196-fd3c-92d2-af42c1ec061c",
@@ -49506,12 +51427,16 @@
       "a286373d-81be-ed33-89bf-40f98ea3bc34",
       "7468c80f-d224-ad34-a3bd-364b0be4fd30",
       "fdc2ba02-9cc8-443e-b3f3-afb600196ec6",
+      "059b4e15-ae30-da3a-882a-05e999b8a1ce",
+      "3d53a831-fa8e-bd38-8dfd-10b9161bb26a",
       "a67a5432-e5ec-d633-8032-77fc0c4a9356",
       "492bd643-3db3-ec3c-8f41-6aecd9a7b170",
       "095cf4f7-ea07-383e-b83d-6eab2d7462d3",
+      "2f501df7-403c-603f-aee6-2e6499567de1",
       "0e3793ec-a46b-2b33-a502-1de2638b8a0e",
       "8f78a412-29ee-c73a-9d00-d49f7ab2ee0c",
       "a2bda9ab-509f-db39-ad0e-ddac26252ca6",
+      "73907963-be04-b232-beac-1b832c536062",
       "efb79f09-77c6-643a-a9fd-64dc0f012221",
       "8838439b-7c1e-763e-bd5d-b7be7511101f",
       "f3943ece-fae2-703a-a3ef-cd194cdf26c4",
@@ -49523,6 +51448,8 @@
       "50e85356-7f76-7e30-b871-4d79fcc26585",
       "12e010dc-f9ef-ff31-b85e-ab3f25a10132",
       "b214d47f-5903-e939-8fc7-d34bbf5720d4",
+      "031bccae-16f2-a531-a3ca-3250dc96efa9",
+      "c289bb27-e4e0-2b33-8917-aaf0ab632227",
       "13a6f211-31b7-9332-9a23-441e82c518f7",
       "046a7cea-5951-a631-bca1-dd73689d5d96",
       "660b38ef-0223-423e-ba52-5845a158eaa0",
@@ -49536,6 +51463,7 @@
       "81201513-9fb2-833a-8cdf-3ce604963978",
       "b80e0491-e90d-2e3c-a6d8-a471c0c24313",
       "9cd4598b-45ab-8437-9e59-13f7a399f96c",
+      "9d2a6cd0-8974-3835-b468-964c73bddc12",
       "f0967cd7-1a0d-4a3a-8e07-80a638637563",
       "93ee53ae-3872-0039-b720-169a0858474a",
       "2050d1c5-dcbf-d73e-822d-47a863f02da7",
@@ -49544,6 +51472,7 @@
       "04487e84-ac70-763e-a9a8-45eb02b89e52",
       "eb0c7ddf-647c-7431-8c54-39ebb80234e6",
       "1cbced89-3276-5c33-bbbb-d6719fb2f462",
+      "ce3b5ff5-69db-fb32-925d-934e975e2da9",
       "da79607a-4660-cc39-b9ac-06544fa9301c",
       "2bac8309-0e98-1e3e-b0eb-937f6fcc5648",
       "7dc350af-5aa4-a937-8ab8-7ed36b2fac39",
@@ -49553,6 +51482,7 @@
       "89e51269-82da-7936-8150-ac9d2be80bad",
       "590150cb-bcce-5730-8c1b-5229c708231c",
       "9ab504d0-0dd4-193d-b904-5ce1a17677c9",
+      "8532852e-826b-ef3c-921d-d0caae81c511",
       "59d8cd4c-c05e-2337-8c2b-1ab7f098bbf6",
       "7e7cfad9-0f37-4c31-bce8-936d4bd6ccc3",
       "4aada72d-546f-f834-ba5e-123dcebf282e",
@@ -50961,6 +52891,7 @@
       "5d421ab0-6a2f-7a31-93aa-cf65432be0d5",
       "c512f4e9-d14f-4b50-9205-732c25bb2ee1",
       "5f691681-7255-cb34-b391-674efcb3b859",
+      "80afd145-0f70-f53c-9069-e7ae8e9450db",
       "25739a80-c4e2-4533-a730-f7ea0b52481e",
       "e06024c5-1483-9f3a-8f31-31893f3260db",
       "2ee07485-79da-483d-b8f4-cca7b033c109",
@@ -51412,6 +53343,67 @@
     "redeemables": []
   },
   {
+    "id": "80afd145-0f70-f53c-9069-e7ae8e9450db",
+    "name": "Lionsbane Dagger",
+    "description": "A Lionsbane dagger: lighter blows than a sword, but quicker, and enemies mind it less. Best in pairs.",
+    "stats": [
+      {
+        "stat": 0,
+        "level": 116
+      },
+      {
+        "stat": 1,
+        "level": 99
+      }
+    ],
+    "level": 224,
+    "equip_requirements": [
+      {
+        "skill": 0,
+        "level": 200
+      }
+    ],
+    "type": 2,
+    "category": 0,
+    "material": 11,
+    "sell_price": 3824,
+    "buy_price": 0,
+    "enchantments": 4,
+    "soulbound": false,
+    "modified": "2026-12-13T12:29:17.067",
+    "gear_stats": "MELEE_POWER:99;MELEE_ACCURACY:116;THREAT:-10%;ATTACK_SPEED:7.5%",
+    "craft_skill": "Crafting",
+    "craft_level": 224,
+    "min_success_rate": 1,
+    "max_success_rate": 1,
+    "preperation_time": 0,
+    "is_fixed_success_rate": true,
+    "craft_fail_item": null,
+    "craft_ingredients": [
+      {
+        "item_id": "6feab5fc-993f-4f77-b85e-b0e59a7eb1cf",
+        "amount": 2
+      },
+      {
+        "item_id": "6820ff28-0112-405a-b994-6a611de66237",
+        "amount": 1
+      }
+    ],
+    "drop_skill": null,
+    "drop_level": 0,
+    "drop_chance": 0,
+    "drop_cooldown": 0,
+    "used_in": [],
+    "effects": [],
+    "raid_drop_month_start": 0,
+    "raid_drop_month_length": 0,
+    "raid_min_drop": 0,
+    "raid_max_drop": 0,
+    "raid_drop_tier": 0,
+    "drop_slayer_requirement": 0,
+    "redeemables": []
+  },
+  {
     "id": "c512f4e9-d14f-4b50-9205-732c25bb2ee1",
     "name": "Lionsbane Gloves",
     "description": null,
@@ -51845,6 +53837,73 @@
         "amount": 3
       }
     ],
+    "drop_skill": null,
+    "drop_level": 0,
+    "drop_chance": 0,
+    "drop_cooldown": 0,
+    "used_in": [],
+    "effects": [],
+    "raid_drop_month_start": 0,
+    "raid_drop_month_length": 0,
+    "raid_min_drop": 0,
+    "raid_max_drop": 0,
+    "raid_drop_tier": 0,
+    "drop_slayer_requirement": 0,
+    "redeemables": []
+  },
+  {
+    "id": "6b9b2826-01c5-4a47-91b0-0b100c8f8d71",
+    "name": "Liraels Silver Band",
+    "description": "Warden Lirael's ring of office, from the court she was locked out of. It is cold to the touch and warm to wear, like she is.",
+    "stats": [
+      {
+        "stat": 0,
+        "level": 92
+      },
+      {
+        "stat": 1,
+        "level": 92
+      },
+      {
+        "stat": 2,
+        "level": 92
+      },
+      {
+        "stat": 3,
+        "level": 92
+      },
+      {
+        "stat": 4,
+        "level": 92
+      },
+      {
+        "stat": 5,
+        "level": 92
+      },
+      {
+        "stat": 6,
+        "level": 58
+      }
+    ],
+    "level": 1,
+    "equip_requirements": [],
+    "type": 16,
+    "category": 2,
+    "material": 0,
+    "sell_price": 67000,
+    "buy_price": 0,
+    "enchantments": 1,
+    "soulbound": false,
+    "modified": "2026-12-15T22:58:03.20383Z",
+    "gear_stats": "MELEE_POWER:92;MELEE_ACCURACY:92;RANGED_POWER:92;RANGED_ACCURACY:92;MAGIC_POWER:92;MAGIC_ACCURACY:92;ARMOR:58;LIGHTNING_DAMAGE:3%;ICE_RESISTANCE:8%;MELEE_POWER_BONUS:6%;RANGED_POWER_BONUS:6%;MAGIC_POWER_BONUS:6%",
+    "craft_skill": null,
+    "craft_level": 0,
+    "min_success_rate": 0,
+    "max_success_rate": 0,
+    "preperation_time": 0,
+    "is_fixed_success_rate": true,
+    "craft_fail_item": null,
+    "craft_ingredients": [],
     "drop_skill": null,
     "drop_level": 0,
     "drop_chance": 0,
@@ -52486,7 +54545,7 @@
       {
         "id": "633d2c68-1589-4875-884f-ec93d9640def",
         "currency_item_id": "061edf28-ca3f-4a00-992e-ba8b8a949631",
-        "cost": 30,
+        "cost": 40,
         "amount": 1,
         "available_date_range": null
       }
@@ -53241,7 +55300,7 @@
     "buy_price": 0,
     "enchantments": 0,
     "soulbound": true,
-    "modified": "2026-12-08T00:00:20.4236428Z",
+    "modified": "2026-12-15T22:58:04.1866387Z",
     "gear_stats": "",
     "craft_skill": null,
     "craft_level": 0,
@@ -53279,7 +55338,7 @@
     "buy_price": 0,
     "enchantments": 0,
     "soulbound": true,
-    "modified": "2026-12-08T00:00:20.4233872Z",
+    "modified": "2026-12-15T22:58:04.186382Z",
     "gear_stats": "",
     "craft_skill": null,
     "craft_level": 0,
@@ -53317,7 +55376,7 @@
     "buy_price": 0,
     "enchantments": 0,
     "soulbound": true,
-    "modified": "2026-12-08T00:00:20.4228437Z",
+    "modified": "2026-12-15T22:58:04.1858716Z",
     "gear_stats": "",
     "craft_skill": null,
     "craft_level": 0,
@@ -53355,7 +55414,7 @@
     "buy_price": 0,
     "enchantments": 0,
     "soulbound": true,
-    "modified": "2026-12-08T00:00:20.4230085Z",
+    "modified": "2026-12-15T22:58:04.1860501Z",
     "gear_stats": "",
     "craft_skill": null,
     "craft_level": 0,
@@ -54407,6 +56466,7 @@
       "ad545811-b776-5c32-b785-aba73f0cd876",
       "d1f82b56-44b1-1530-85e5-b403658ed4c1",
       "8a4bd749-e480-6936-a7a1-e007d9732dcb",
+      "09c35bb6-9de7-e237-bd3a-ddeddb275451",
       "6855a15d-0f55-eb31-bfaf-15196f6169f4",
       "ddfa1060-9791-3437-be7c-9d2230034940",
       "fb1ea4b7-60e0-bc3d-b992-05d732cc3c48",
@@ -54608,6 +56668,67 @@
       {
         "item_id": "2dec4e72-2698-4982-b59f-fd214caccbc6",
         "amount": 5
+      }
+    ],
+    "drop_skill": null,
+    "drop_level": 0,
+    "drop_chance": 0,
+    "drop_cooldown": 0,
+    "used_in": [],
+    "effects": [],
+    "raid_drop_month_start": 0,
+    "raid_drop_month_length": 0,
+    "raid_min_drop": 0,
+    "raid_max_drop": 0,
+    "raid_drop_tier": 0,
+    "drop_slayer_requirement": 0,
+    "redeemables": []
+  },
+  {
+    "id": "09c35bb6-9de7-e237-bd3a-ddeddb275451",
+    "name": "Mithril Dagger",
+    "description": "A Mithril dagger: lighter blows than a sword, but quicker, and enemies mind it less. Best in pairs.",
+    "stats": [
+      {
+        "stat": 0,
+        "level": 22
+      },
+      {
+        "stat": 1,
+        "level": 19
+      }
+    ],
+    "level": 54,
+    "equip_requirements": [
+      {
+        "skill": 0,
+        "level": 30
+      }
+    ],
+    "type": 2,
+    "category": 0,
+    "material": 5,
+    "sell_price": 569,
+    "buy_price": 0,
+    "enchantments": 1,
+    "soulbound": false,
+    "modified": "2026-12-13T12:29:17.06",
+    "gear_stats": "MELEE_POWER:19;MELEE_ACCURACY:22;THREAT:-10%;ATTACK_SPEED:7.5%",
+    "craft_skill": "Crafting",
+    "craft_level": 54,
+    "min_success_rate": 1,
+    "max_success_rate": 1,
+    "preperation_time": 0,
+    "is_fixed_success_rate": true,
+    "craft_fail_item": null,
+    "craft_ingredients": [
+      {
+        "item_id": "2dec4e72-2698-4982-b59f-fd214caccbc6",
+        "amount": 2
+      },
+      {
+        "item_id": "6820ff28-0112-405a-b994-6a611de66237",
+        "amount": 1
       }
     ],
     "drop_skill": null,
@@ -55852,7 +57973,7 @@
   {
     "id": "2bac8309-0e98-1e3e-b0eb-937f6fcc5648",
     "name": "Nightfall Boots",
-    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion.",
+    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion, and enemies mind you less. Made for daggers.",
     "stats": [
       {
         "stat": 6,
@@ -55873,8 +57994,8 @@
     "buy_price": 0,
     "enchantments": 18,
     "soulbound": false,
-    "modified": "2026-11-29T15:34:26.08",
-    "gear_stats": "ARMOR:182;EVASION:32;CRIT_CHANCE:0.9%;ATTACK_SPEED:1.2%;MELEE_POWER_BONUS:1.2%",
+    "modified": "2026-12-13T12:29:17.04",
+    "gear_stats": "ARMOR:182;EVASION:32;CRIT_CHANCE:0.9%;THREAT:-1.2%;ATTACK_SPEED:1.2%;MELEE_POWER_BONUS:1.2%",
     "craft_skill": "Crafting",
     "craft_level": 900,
     "min_success_rate": 1,
@@ -55909,7 +58030,7 @@
   {
     "id": "d7ed0505-ce8d-3332-940b-e93748bde30a",
     "name": "Nightfall Breeches",
-    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion.",
+    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion, and enemies mind you less. Made for daggers.",
     "stats": [
       {
         "stat": 6,
@@ -55930,8 +58051,8 @@
     "buy_price": 0,
     "enchantments": 18,
     "soulbound": false,
-    "modified": "2026-11-29T15:34:26.08",
-    "gear_stats": "ARMOR:248;EVASION:54;CRIT_CHANCE:1.5%;ATTACK_SPEED:2%;MELEE_POWER_BONUS:2%",
+    "modified": "2026-12-13T12:29:17.04",
+    "gear_stats": "ARMOR:248;EVASION:54;CRIT_CHANCE:1.5%;THREAT:-2%;ATTACK_SPEED:2%;MELEE_POWER_BONUS:2%",
     "craft_skill": "Crafting",
     "craft_level": 900,
     "min_success_rate": 1,
@@ -55966,7 +58087,7 @@
   {
     "id": "f5df6aa4-af28-d63a-9e72-997b20e9345f",
     "name": "Nightfall Gloves",
-    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion.",
+    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion, and enemies mind you less. Made for daggers.",
     "stats": [
       {
         "stat": 6,
@@ -55987,8 +58108,8 @@
     "buy_price": 0,
     "enchantments": 18,
     "soulbound": false,
-    "modified": "2026-11-29T15:34:26.08",
-    "gear_stats": "ARMOR:206;EVASION:32;CRIT_CHANCE:0.9%;ATTACK_SPEED:1.2%;MELEE_POWER_BONUS:1.2%",
+    "modified": "2026-12-13T12:29:17.04",
+    "gear_stats": "ARMOR:206;EVASION:32;CRIT_CHANCE:0.9%;THREAT:-1.2%;ATTACK_SPEED:1.2%;MELEE_POWER_BONUS:1.2%",
     "craft_skill": "Crafting",
     "craft_level": 900,
     "min_success_rate": 1,
@@ -56023,7 +58144,7 @@
   {
     "id": "7bc9d59e-6b10-be34-90a0-c1ca8543e230",
     "name": "Nightfall Hood",
-    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion.",
+    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion, and enemies mind you less. Made for daggers.",
     "stats": [
       {
         "stat": 6,
@@ -56044,8 +58165,8 @@
     "buy_price": 0,
     "enchantments": 18,
     "soulbound": false,
-    "modified": "2026-11-29T15:34:26.077",
-    "gear_stats": "ARMOR:260;EVASION:32;CRIT_CHANCE:0.9%;ATTACK_SPEED:1.2%;MELEE_POWER_BONUS:1.2%",
+    "modified": "2026-12-13T12:29:17.037",
+    "gear_stats": "ARMOR:260;EVASION:32;CRIT_CHANCE:0.9%;THREAT:-1.2%;ATTACK_SPEED:1.2%;MELEE_POWER_BONUS:1.2%",
     "craft_skill": "Crafting",
     "craft_level": 900,
     "min_success_rate": 1,
@@ -56080,7 +58201,7 @@
   {
     "id": "6659d6c4-8f46-fb38-b17e-b1bbf29e41a5",
     "name": "Nightfall Mask",
-    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion.",
+    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion, and enemies mind you less. Made for daggers.",
     "stats": [
       {
         "stat": 6,
@@ -56101,8 +58222,8 @@
     "buy_price": 0,
     "enchantments": 18,
     "soulbound": false,
-    "modified": "2026-11-29T15:34:26.077",
-    "gear_stats": "ARMOR:260;EVASION:32;CRIT_CHANCE:0.9%;ATTACK_SPEED:1.2%;MELEE_POWER_BONUS:1.2%",
+    "modified": "2026-12-13T12:29:17.037",
+    "gear_stats": "ARMOR:260;EVASION:32;CRIT_CHANCE:0.9%;THREAT:-1.2%;ATTACK_SPEED:1.2%;MELEE_POWER_BONUS:1.2%",
     "craft_skill": "Crafting",
     "craft_level": 900,
     "min_success_rate": 1,
@@ -56137,7 +58258,7 @@
   {
     "id": "1d2d226c-c30a-3d39-b3a3-72ba06dc52dc",
     "name": "Nightfall Tunic",
-    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion.",
+    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion, and enemies mind you less. Made for daggers.",
     "stats": [
       {
         "stat": 6,
@@ -56158,8 +58279,8 @@
     "buy_price": 0,
     "enchantments": 18,
     "soulbound": false,
-    "modified": "2026-11-29T15:34:26.077",
-    "gear_stats": "ARMOR:285;EVASION:66;CRIT_CHANCE:1.8%;ATTACK_SPEED:2.4%;MELEE_POWER_BONUS:2.4%",
+    "modified": "2026-12-13T12:29:17.04",
+    "gear_stats": "ARMOR:285;EVASION:66;CRIT_CHANCE:1.8%;THREAT:-2.4%;ATTACK_SPEED:2.4%;MELEE_POWER_BONUS:2.4%",
     "craft_skill": "Crafting",
     "craft_level": 900,
     "min_success_rate": 1,
@@ -56593,7 +58714,7 @@
   {
     "id": "7a61e149-bf76-933b-abd4-d3d3043dffe0",
     "name": "Nightstalker Boots",
-    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion.",
+    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion, and enemies mind you less. Made for daggers.",
     "stats": [
       {
         "stat": 6,
@@ -56614,8 +58735,8 @@
     "buy_price": 0,
     "enchantments": 4,
     "soulbound": false,
-    "modified": "2026-11-29T15:34:26.08",
-    "gear_stats": "ARMOR:64;EVASION:5;CRIT_CHANCE:0.6%;ATTACK_SPEED:0.7%;MELEE_POWER_BONUS:0.7%",
+    "modified": "2026-12-13T12:29:17.04",
+    "gear_stats": "ARMOR:64;EVASION:5;CRIT_CHANCE:0.6%;THREAT:-0.7%;ATTACK_SPEED:0.7%;MELEE_POWER_BONUS:0.7%",
     "craft_skill": "Crafting",
     "craft_level": 200,
     "min_success_rate": 1,
@@ -56650,7 +58771,7 @@
   {
     "id": "e0c8296a-0399-f03e-96ad-4f20f774694a",
     "name": "Nightstalker Breeches",
-    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion.",
+    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion, and enemies mind you less. Made for daggers.",
     "stats": [
       {
         "stat": 6,
@@ -56671,8 +58792,8 @@
     "buy_price": 0,
     "enchantments": 4,
     "soulbound": false,
-    "modified": "2026-11-29T15:34:26.08",
-    "gear_stats": "ARMOR:69;EVASION:8;CRIT_CHANCE:1%;ATTACK_SPEED:1.3%;MELEE_POWER_BONUS:1.3%",
+    "modified": "2026-12-13T12:29:17.04",
+    "gear_stats": "ARMOR:69;EVASION:8;CRIT_CHANCE:1%;THREAT:-1.3%;ATTACK_SPEED:1.3%;MELEE_POWER_BONUS:1.3%",
     "craft_skill": "Crafting",
     "craft_level": 200,
     "min_success_rate": 1,
@@ -56707,7 +58828,7 @@
   {
     "id": "046a7cea-5951-a631-bca1-dd73689d5d96",
     "name": "Nightstalker Gloves",
-    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion.",
+    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion, and enemies mind you less. Made for daggers.",
     "stats": [
       {
         "stat": 6,
@@ -56728,8 +58849,8 @@
     "buy_price": 0,
     "enchantments": 4,
     "soulbound": false,
-    "modified": "2026-11-29T15:34:26.08",
-    "gear_stats": "ARMOR:63;EVASION:5;CRIT_CHANCE:0.6%;ATTACK_SPEED:0.7%;MELEE_POWER_BONUS:0.7%",
+    "modified": "2026-12-13T12:29:17.04",
+    "gear_stats": "ARMOR:63;EVASION:5;CRIT_CHANCE:0.6%;THREAT:-0.7%;ATTACK_SPEED:0.7%;MELEE_POWER_BONUS:0.7%",
     "craft_skill": "Crafting",
     "craft_level": 200,
     "min_success_rate": 1,
@@ -56764,7 +58885,7 @@
   {
     "id": "d6ec034e-6dcd-de3e-991e-79bfb1643e1c",
     "name": "Nightstalker Hood",
-    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion.",
+    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion, and enemies mind you less. Made for daggers.",
     "stats": [
       {
         "stat": 6,
@@ -56785,8 +58906,8 @@
     "buy_price": 0,
     "enchantments": 4,
     "soulbound": false,
-    "modified": "2026-11-29T15:34:26.077",
-    "gear_stats": "ARMOR:65;EVASION:5;CRIT_CHANCE:0.6%;ATTACK_SPEED:0.7%;MELEE_POWER_BONUS:0.7%",
+    "modified": "2026-12-13T12:29:17.037",
+    "gear_stats": "ARMOR:65;EVASION:5;CRIT_CHANCE:0.6%;THREAT:-0.7%;ATTACK_SPEED:0.7%;MELEE_POWER_BONUS:0.7%",
     "craft_skill": "Crafting",
     "craft_level": 200,
     "min_success_rate": 1,
@@ -56821,7 +58942,7 @@
   {
     "id": "ad500cb8-da8b-e03d-85ff-c96a29680bc6",
     "name": "Nightstalker Mask",
-    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion.",
+    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion, and enemies mind you less. Made for daggers.",
     "stats": [
       {
         "stat": 6,
@@ -56842,8 +58963,8 @@
     "buy_price": 0,
     "enchantments": 4,
     "soulbound": false,
-    "modified": "2026-11-29T15:34:26.077",
-    "gear_stats": "ARMOR:65;EVASION:5;CRIT_CHANCE:0.6%;ATTACK_SPEED:0.7%;MELEE_POWER_BONUS:0.7%",
+    "modified": "2026-12-13T12:29:17.037",
+    "gear_stats": "ARMOR:65;EVASION:5;CRIT_CHANCE:0.6%;THREAT:-0.7%;ATTACK_SPEED:0.7%;MELEE_POWER_BONUS:0.7%",
     "craft_skill": "Crafting",
     "craft_level": 200,
     "min_success_rate": 1,
@@ -56878,7 +58999,7 @@
   {
     "id": "6b35fe6f-1008-c63b-964f-435f0e0b5379",
     "name": "Nightstalker Tunic",
-    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion.",
+    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion, and enemies mind you less. Made for daggers.",
     "stats": [
       {
         "stat": 6,
@@ -56899,8 +59020,8 @@
     "buy_price": 0,
     "enchantments": 4,
     "soulbound": false,
-    "modified": "2026-11-29T15:34:26.077",
-    "gear_stats": "ARMOR:95;EVASION:9;CRIT_CHANCE:1.2%;ATTACK_SPEED:1.6%;MELEE_POWER_BONUS:1.6%",
+    "modified": "2026-12-13T12:29:17.037",
+    "gear_stats": "ARMOR:95;EVASION:9;CRIT_CHANCE:1.2%;THREAT:-1.6%;ATTACK_SPEED:1.6%;MELEE_POWER_BONUS:1.6%",
     "craft_skill": "Crafting",
     "craft_level": 200,
     "min_success_rate": 1,
@@ -60106,6 +62227,7 @@
       "a136b318-00a6-4281-ac48-33930df47abc",
       "701ca52f-ebea-4bd2-8b1e-dd72d2076262",
       "13d98475-7be6-4f53-83e2-3125b2095c5d",
+      "031bccae-16f2-a531-a3ca-3250dc96efa9",
       "379df953-9218-43fe-9a25-38538ab2a63b",
       "691d3954-66bd-4c58-bf10-61c8dabf1a25"
     ],
@@ -60309,6 +62431,67 @@
     "is_fixed_success_rate": true,
     "craft_fail_item": null,
     "craft_ingredients": [],
+    "drop_skill": null,
+    "drop_level": 0,
+    "drop_chance": 0,
+    "drop_cooldown": 0,
+    "used_in": [],
+    "effects": [],
+    "raid_drop_month_start": 0,
+    "raid_drop_month_length": 0,
+    "raid_min_drop": 0,
+    "raid_max_drop": 0,
+    "raid_drop_tier": 0,
+    "drop_slayer_requirement": 0,
+    "redeemables": []
+  },
+  {
+    "id": "031bccae-16f2-a531-a3ca-3250dc96efa9",
+    "name": "Phantom Dagger",
+    "description": "A Phantom dagger: lighter blows than a sword, but quicker, and enemies mind it less. Best in pairs.",
+    "stats": [
+      {
+        "stat": 0,
+        "level": 93
+      },
+      {
+        "stat": 1,
+        "level": 79
+      }
+    ],
+    "level": 184,
+    "equip_requirements": [
+      {
+        "skill": 0,
+        "level": 150
+      }
+    ],
+    "type": 2,
+    "category": 0,
+    "material": 10,
+    "sell_price": 2877,
+    "buy_price": 0,
+    "enchantments": 3,
+    "soulbound": false,
+    "modified": "2026-12-13T12:29:17.067",
+    "gear_stats": "MELEE_POWER:79;MELEE_ACCURACY:93;ICE_DAMAGE:25%;THREAT:-10%;ATTACK_SPEED:7.5%",
+    "craft_skill": "Crafting",
+    "craft_level": 184,
+    "min_success_rate": 1,
+    "max_success_rate": 1,
+    "preperation_time": 0,
+    "is_fixed_success_rate": true,
+    "craft_fail_item": null,
+    "craft_ingredients": [
+      {
+        "item_id": "6820ff28-0112-405a-b994-6a611de66237",
+        "amount": 1
+      },
+      {
+        "item_id": "e8431d6f-5607-4c26-b053-c7ee83dbafe4",
+        "amount": 2
+      }
+    ],
     "drop_skill": null,
     "drop_level": 0,
     "drop_chance": 0,
@@ -61158,6 +63341,44 @@
     "enchantments": 1,
     "soulbound": false,
     "modified": "2026-11-29T15:34:26.093",
+    "gear_stats": "",
+    "craft_skill": null,
+    "craft_level": 0,
+    "min_success_rate": 0,
+    "max_success_rate": 0,
+    "preperation_time": 0,
+    "is_fixed_success_rate": true,
+    "craft_fail_item": null,
+    "craft_ingredients": [],
+    "drop_skill": null,
+    "drop_level": 0,
+    "drop_chance": 0,
+    "drop_cooldown": 0,
+    "used_in": [],
+    "effects": [],
+    "raid_drop_month_start": 0,
+    "raid_drop_month_length": 0,
+    "raid_min_drop": 0,
+    "raid_max_drop": 0,
+    "raid_drop_tier": 0,
+    "drop_slayer_requirement": 0,
+    "redeemables": []
+  },
+  {
+    "id": "572cb3e7-25c0-4468-ab45-d1fb9ee0aacd",
+    "name": "Pocket Star",
+    "description": "A fallen star the size of a marble, from Wren. It hums at night and is warm on cold mornings. It will not come when called, but it will come when you are sad.",
+    "stats": [],
+    "level": 1,
+    "equip_requirements": [],
+    "type": 0,
+    "category": 12,
+    "material": 0,
+    "sell_price": 1,
+    "buy_price": 0,
+    "enchantments": 0,
+    "soulbound": false,
+    "modified": null,
     "gear_stats": "",
     "craft_skill": null,
     "craft_level": 0,
@@ -62905,7 +65126,7 @@
   {
     "id": "62330601-d26d-eb3b-b41c-577f77d815c7",
     "name": "Prowler Boots",
-    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion.",
+    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion, and enemies mind you less. Made for daggers.",
     "stats": [
       {
         "stat": 6,
@@ -62926,8 +65147,8 @@
     "buy_price": 0,
     "enchantments": 1,
     "soulbound": false,
-    "modified": "2026-11-29T15:34:26.08",
-    "gear_stats": "ARMOR:27;EVASION:1;CRIT_CHANCE:0.4%;ATTACK_SPEED:0.4%;MELEE_POWER_BONUS:0.4%",
+    "modified": "2026-12-13T12:29:17.04",
+    "gear_stats": "ARMOR:27;EVASION:1;CRIT_CHANCE:0.4%;THREAT:-0.4%;ATTACK_SPEED:0.4%;MELEE_POWER_BONUS:0.4%",
     "craft_skill": "Crafting",
     "craft_level": 70,
     "min_success_rate": 1,
@@ -62962,7 +65183,7 @@
   {
     "id": "fd760716-6aaa-5536-b284-4f41d15c165b",
     "name": "Prowler Breeches",
-    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion.",
+    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion, and enemies mind you less. Made for daggers.",
     "stats": [
       {
         "stat": 6,
@@ -62983,8 +65204,8 @@
     "buy_price": 0,
     "enchantments": 1,
     "soulbound": false,
-    "modified": "2026-11-29T15:34:26.08",
-    "gear_stats": "ARMOR:30;EVASION:2;CRIT_CHANCE:0.6%;ATTACK_SPEED:0.8%;MELEE_POWER_BONUS:0.8%",
+    "modified": "2026-12-13T12:29:17.04",
+    "gear_stats": "ARMOR:30;EVASION:2;CRIT_CHANCE:0.6%;THREAT:-0.8%;ATTACK_SPEED:0.8%;MELEE_POWER_BONUS:0.8%",
     "craft_skill": "Crafting",
     "craft_level": 70,
     "min_success_rate": 1,
@@ -63019,7 +65240,7 @@
   {
     "id": "1cb3b2a9-1239-cf32-a0f6-fb468894ef80",
     "name": "Prowler Gloves",
-    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion.",
+    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion, and enemies mind you less. Made for daggers.",
     "stats": [
       {
         "stat": 6,
@@ -63040,8 +65261,8 @@
     "buy_price": 0,
     "enchantments": 1,
     "soulbound": false,
-    "modified": "2026-11-29T15:34:26.077",
-    "gear_stats": "ARMOR:23;EVASION:1;CRIT_CHANCE:0.4%;ATTACK_SPEED:0.4%;MELEE_POWER_BONUS:0.4%",
+    "modified": "2026-12-13T12:29:17.04",
+    "gear_stats": "ARMOR:23;EVASION:1;CRIT_CHANCE:0.4%;THREAT:-0.4%;ATTACK_SPEED:0.4%;MELEE_POWER_BONUS:0.4%",
     "craft_skill": "Crafting",
     "craft_level": 70,
     "min_success_rate": 1,
@@ -63076,7 +65297,7 @@
   {
     "id": "2f26d70e-70e5-063a-aa8f-487e73807191",
     "name": "Prowler Hood",
-    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion.",
+    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion, and enemies mind you less. Made for daggers.",
     "stats": [
       {
         "stat": 6,
@@ -63097,8 +65318,8 @@
     "buy_price": 0,
     "enchantments": 1,
     "soulbound": false,
-    "modified": "2026-11-29T15:34:26.077",
-    "gear_stats": "ARMOR:18;EVASION:1;CRIT_CHANCE:0.4%;ATTACK_SPEED:0.4%;MELEE_POWER_BONUS:0.4%",
+    "modified": "2026-12-13T12:29:17.037",
+    "gear_stats": "ARMOR:18;EVASION:1;CRIT_CHANCE:0.4%;THREAT:-0.4%;ATTACK_SPEED:0.4%;MELEE_POWER_BONUS:0.4%",
     "craft_skill": "Crafting",
     "craft_level": 70,
     "min_success_rate": 1,
@@ -63133,7 +65354,7 @@
   {
     "id": "cabddf76-b5d9-1835-84d2-47adbb181ffd",
     "name": "Prowler Mask",
-    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion.",
+    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion, and enemies mind you less. Made for daggers.",
     "stats": [
       {
         "stat": 6,
@@ -63154,8 +65375,8 @@
     "buy_price": 0,
     "enchantments": 1,
     "soulbound": false,
-    "modified": "2026-11-29T15:34:26.077",
-    "gear_stats": "ARMOR:18;EVASION:1;CRIT_CHANCE:0.4%;ATTACK_SPEED:0.4%;MELEE_POWER_BONUS:0.4%",
+    "modified": "2026-12-13T12:29:17.037",
+    "gear_stats": "ARMOR:18;EVASION:1;CRIT_CHANCE:0.4%;THREAT:-0.4%;ATTACK_SPEED:0.4%;MELEE_POWER_BONUS:0.4%",
     "craft_skill": "Crafting",
     "craft_level": 70,
     "min_success_rate": 1,
@@ -63190,7 +65411,7 @@
   {
     "id": "1ab83e57-2484-4836-90e4-8825cbf181ad",
     "name": "Prowler Tunic",
-    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion.",
+    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion, and enemies mind you less. Made for daggers.",
     "stats": [
       {
         "stat": 6,
@@ -63211,8 +65432,8 @@
     "buy_price": 0,
     "enchantments": 1,
     "soulbound": false,
-    "modified": "2026-11-29T15:34:26.077",
-    "gear_stats": "ARMOR:48;EVASION:2;CRIT_CHANCE:0.7%;ATTACK_SPEED:1%;MELEE_POWER_BONUS:1%",
+    "modified": "2026-12-13T12:29:17.037",
+    "gear_stats": "ARMOR:48;EVASION:2;CRIT_CHANCE:0.7%;THREAT:-1%;ATTACK_SPEED:1%;MELEE_POWER_BONUS:1%",
     "craft_skill": "Crafting",
     "craft_level": 70,
     "min_success_rate": 1,
@@ -63790,7 +66011,7 @@
       {
         "id": "5d74aefb-0896-47fd-83d5-ebb2b8c79b08",
         "currency_item_id": "061edf28-ca3f-4a00-992e-ba8b8a949631",
-        "cost": 10,
+        "cost": 35,
         "amount": 1,
         "available_date_range": null
       }
@@ -66558,7 +68779,7 @@
       {
         "id": "726da112-7a59-4a78-8489-843401a6151f",
         "currency_item_id": "061edf28-ca3f-4a00-992e-ba8b8a949631",
-        "cost": 15,
+        "cost": 35,
         "amount": 1,
         "available_date_range": null
       }
@@ -68178,6 +70399,7 @@
       "6d2529f1-9483-c23b-ae21-76384d8f68b8",
       "3d5df3c1-986e-422d-84d8-b2dc33de6ee7",
       "995b37bb-c520-353d-951e-e772b5c85318",
+      "20d18fdb-7fb8-fd31-be65-74c197fd7a25",
       "75032db4-32ce-0839-8753-0a0932b4e6e6",
       "5b23026d-fe32-483a-8336-93312d8ec1f6",
       "4f4bb39d-68d1-4cfb-a0db-4ff34078b0f6",
@@ -68398,6 +70620,67 @@
       {
         "item_id": "62327514-a850-43de-a16b-e43b1c3db665",
         "amount": 5
+      }
+    ],
+    "drop_skill": null,
+    "drop_level": 0,
+    "drop_chance": 0,
+    "drop_cooldown": 0,
+    "used_in": [],
+    "effects": [],
+    "raid_drop_month_start": 0,
+    "raid_drop_month_length": 0,
+    "raid_min_drop": 0,
+    "raid_max_drop": 0,
+    "raid_drop_tier": 0,
+    "drop_slayer_requirement": 0,
+    "redeemables": []
+  },
+  {
+    "id": "20d18fdb-7fb8-fd31-be65-74c197fd7a25",
+    "name": "Rune Dagger",
+    "description": "A Rune dagger: lighter blows than a sword, but quicker, and enemies mind it less. Best in pairs.",
+    "stats": [
+      {
+        "stat": 0,
+        "level": 50
+      },
+      {
+        "stat": 1,
+        "level": 43
+      }
+    ],
+    "level": 94,
+    "equip_requirements": [
+      {
+        "skill": 0,
+        "level": 70
+      }
+    ],
+    "type": 2,
+    "category": 0,
+    "material": 7,
+    "sell_price": 1113,
+    "buy_price": 0,
+    "enchantments": 1,
+    "soulbound": false,
+    "modified": "2026-12-13T12:29:17.06",
+    "gear_stats": "MELEE_POWER:43;MELEE_ACCURACY:50;THREAT:-10%;ATTACK_SPEED:7.5%",
+    "craft_skill": "Crafting",
+    "craft_level": 94,
+    "min_success_rate": 1,
+    "max_success_rate": 1,
+    "preperation_time": 0,
+    "is_fixed_success_rate": true,
+    "craft_fail_item": null,
+    "craft_ingredients": [
+      {
+        "item_id": "62327514-a850-43de-a16b-e43b1c3db665",
+        "amount": 2
+      },
+      {
+        "item_id": "6820ff28-0112-405a-b994-6a611de66237",
+        "amount": 1
       }
     ],
     "drop_skill": null,
@@ -69973,6 +72256,98 @@
     "redeemables": []
   },
   {
+    "id": "7b155239-de88-435b-b872-6ca5c776525e",
+    "name": "Santa Boots",
+    "description": "Black, shiny and a little sooty from the chimney. A look: !equip it to wear it over what you have on in that slot.",
+    "stats": [],
+    "level": 1,
+    "equip_requirements": [],
+    "type": 11,
+    "category": 10,
+    "material": 1000,
+    "sell_price": 1,
+    "buy_price": 0,
+    "enchantments": 0,
+    "soulbound": false,
+    "modified": "2026-12-13T12:29:15.777",
+    "gear_stats": "",
+    "craft_skill": null,
+    "craft_level": 0,
+    "min_success_rate": 0,
+    "max_success_rate": 0,
+    "preperation_time": 0,
+    "is_fixed_success_rate": true,
+    "craft_fail_item": null,
+    "craft_ingredients": [],
+    "drop_skill": null,
+    "drop_level": 0,
+    "drop_chance": 0,
+    "drop_cooldown": 0,
+    "used_in": [],
+    "effects": [],
+    "raid_drop_month_start": 0,
+    "raid_drop_month_length": 0,
+    "raid_min_drop": 0,
+    "raid_max_drop": 0,
+    "raid_drop_tier": 0,
+    "drop_slayer_requirement": 0,
+    "redeemables": [
+      {
+        "id": "0faf2d19-0fe1-4e28-b704-4196567ccc56",
+        "currency_item_id": "061edf28-ca3f-4a00-992e-ba8b8a949631",
+        "cost": 15,
+        "amount": 1,
+        "available_date_range": "season:christmas"
+      }
+    ]
+  },
+  {
+    "id": "6b03fdfa-d38f-4358-b190-18d6b36c63f8",
+    "name": "Santa Coat",
+    "description": "Red, warm and trimmed in white. Ho ho ho. A look: !equip it to wear it over what you have on in that slot.",
+    "stats": [],
+    "level": 1,
+    "equip_requirements": [],
+    "type": 9,
+    "category": 10,
+    "material": 1000,
+    "sell_price": 1,
+    "buy_price": 0,
+    "enchantments": 0,
+    "soulbound": false,
+    "modified": "2026-12-13T12:29:15.777",
+    "gear_stats": "",
+    "craft_skill": null,
+    "craft_level": 0,
+    "min_success_rate": 0,
+    "max_success_rate": 0,
+    "preperation_time": 0,
+    "is_fixed_success_rate": true,
+    "craft_fail_item": null,
+    "craft_ingredients": [],
+    "drop_skill": null,
+    "drop_level": 0,
+    "drop_chance": 0,
+    "drop_cooldown": 0,
+    "used_in": [],
+    "effects": [],
+    "raid_drop_month_start": 0,
+    "raid_drop_month_length": 0,
+    "raid_min_drop": 0,
+    "raid_max_drop": 0,
+    "raid_drop_tier": 0,
+    "drop_slayer_requirement": 0,
+    "redeemables": [
+      {
+        "id": "c538215f-6fa9-4d6f-a36b-51ed41d9be3e",
+        "currency_item_id": "061edf28-ca3f-4a00-992e-ba8b8a949631",
+        "cost": 30,
+        "amount": 1,
+        "available_date_range": "season:christmas"
+      }
+    ]
+  },
+  {
     "id": "cfb500cb-7916-4b2c-a17f-6048f5c6b282",
     "name": "Santa Hat",
     "description": "A festive hat worn by Santa.",
@@ -70008,7 +72383,61 @@
     "raid_max_drop": 0.05,
     "raid_drop_tier": 0,
     "drop_slayer_requirement": 0,
-    "redeemables": []
+    "redeemables": [
+      {
+        "id": "86fea2c9-5ebc-468c-8081-3196dcfc9a68",
+        "currency_item_id": "061edf28-ca3f-4a00-992e-ba8b8a949631",
+        "cost": 15,
+        "amount": 1,
+        "available_date_range": "season:christmas"
+      }
+    ]
+  },
+  {
+    "id": "c2948221-063c-4f7e-bfb4-427f0bfaa53d",
+    "name": "Santa Mittens",
+    "description": "Good for snowballs, bad for tying bows. A look: !equip it to wear it over what you have on in that slot.",
+    "stats": [],
+    "level": 1,
+    "equip_requirements": [],
+    "type": 10,
+    "category": 10,
+    "material": 1000,
+    "sell_price": 1,
+    "buy_price": 0,
+    "enchantments": 0,
+    "soulbound": false,
+    "modified": "2026-12-13T12:29:15.777",
+    "gear_stats": "",
+    "craft_skill": null,
+    "craft_level": 0,
+    "min_success_rate": 0,
+    "max_success_rate": 0,
+    "preperation_time": 0,
+    "is_fixed_success_rate": true,
+    "craft_fail_item": null,
+    "craft_ingredients": [],
+    "drop_skill": null,
+    "drop_level": 0,
+    "drop_chance": 0,
+    "drop_cooldown": 0,
+    "used_in": [],
+    "effects": [],
+    "raid_drop_month_start": 0,
+    "raid_drop_month_length": 0,
+    "raid_min_drop": 0,
+    "raid_max_drop": 0,
+    "raid_drop_tier": 0,
+    "drop_slayer_requirement": 0,
+    "redeemables": [
+      {
+        "id": "3526823f-e377-40d5-a679-60918536d2ae",
+        "currency_item_id": "061edf28-ca3f-4a00-992e-ba8b8a949631",
+        "cost": 10,
+        "amount": 1,
+        "available_date_range": "season:christmas"
+      }
+    ]
   },
   {
     "id": "59585eb9-d1d7-46b4-94f6-c2b8073b818a",
@@ -70142,9 +72571,55 @@
       {
         "id": "f41b07b5-b2bc-469d-b73f-0da72acce5d7",
         "currency_item_id": "061edf28-ca3f-4a00-992e-ba8b8a949631",
-        "cost": 20,
+        "cost": 30,
         "amount": 1,
         "available_date_range": null
+      }
+    ]
+  },
+  {
+    "id": "35fa547a-2c78-4b67-8d6d-aae8022d198d",
+    "name": "Santa Trousers",
+    "description": "Roomy, for after the cookies. A look: !equip it to wear it over what you have on in that slot.",
+    "stats": [],
+    "level": 1,
+    "equip_requirements": [],
+    "type": 12,
+    "category": 10,
+    "material": 1000,
+    "sell_price": 1,
+    "buy_price": 0,
+    "enchantments": 0,
+    "soulbound": false,
+    "modified": "2026-12-13T12:29:15.777",
+    "gear_stats": "",
+    "craft_skill": null,
+    "craft_level": 0,
+    "min_success_rate": 0,
+    "max_success_rate": 0,
+    "preperation_time": 0,
+    "is_fixed_success_rate": true,
+    "craft_fail_item": null,
+    "craft_ingredients": [],
+    "drop_skill": null,
+    "drop_level": 0,
+    "drop_chance": 0,
+    "drop_cooldown": 0,
+    "used_in": [],
+    "effects": [],
+    "raid_drop_month_start": 0,
+    "raid_drop_month_length": 0,
+    "raid_min_drop": 0,
+    "raid_max_drop": 0,
+    "raid_drop_tier": 0,
+    "drop_slayer_requirement": 0,
+    "redeemables": [
+      {
+        "id": "c60c6129-da54-4c6c-89ff-31fe0a97699c",
+        "currency_item_id": "061edf28-ca3f-4a00-992e-ba8b8a949631",
+        "cost": 20,
+        "amount": 1,
+        "available_date_range": "season:christmas"
       }
     ]
   },
@@ -71637,7 +74112,7 @@
   {
     "id": "4a5aed8f-e7c2-dd32-8da2-e4ef06bc9e2a",
     "name": "Shadowblade Boots",
-    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion.",
+    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion, and enemies mind you less. Made for daggers.",
     "stats": [
       {
         "stat": 6,
@@ -71658,8 +74133,8 @@
     "buy_price": 0,
     "enchantments": 2,
     "soulbound": false,
-    "modified": "2026-11-29T15:34:26.08",
-    "gear_stats": "ARMOR:53;EVASION:2;CRIT_CHANCE:0.4%;ATTACK_SPEED:0.6%;MELEE_POWER_BONUS:0.6%",
+    "modified": "2026-12-13T12:29:17.04",
+    "gear_stats": "ARMOR:53;EVASION:2;CRIT_CHANCE:0.4%;THREAT:-0.6%;ATTACK_SPEED:0.6%;MELEE_POWER_BONUS:0.6%",
     "craft_skill": "Crafting",
     "craft_level": 120,
     "min_success_rate": 1,
@@ -71694,7 +74169,7 @@
   {
     "id": "dd79d260-ac67-a336-88ef-8c00d7ebbcda",
     "name": "Shadowblade Breeches",
-    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion.",
+    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion, and enemies mind you less. Made for daggers.",
     "stats": [
       {
         "stat": 6,
@@ -71715,8 +74190,8 @@
     "buy_price": 0,
     "enchantments": 2,
     "soulbound": false,
-    "modified": "2026-11-29T15:34:26.08",
-    "gear_stats": "ARMOR:50;EVASION:4;CRIT_CHANCE:0.8%;ATTACK_SPEED:1%;MELEE_POWER_BONUS:1%",
+    "modified": "2026-12-13T12:29:17.04",
+    "gear_stats": "ARMOR:50;EVASION:4;CRIT_CHANCE:0.8%;THREAT:-1%;ATTACK_SPEED:1%;MELEE_POWER_BONUS:1%",
     "craft_skill": "Crafting",
     "craft_level": 120,
     "min_success_rate": 1,
@@ -71751,7 +74226,7 @@
   {
     "id": "cd4fc72d-77bb-173a-87ce-9408d53da487",
     "name": "Shadowblade Gloves",
-    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion.",
+    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion, and enemies mind you less. Made for daggers.",
     "stats": [
       {
         "stat": 6,
@@ -71772,8 +74247,8 @@
     "buy_price": 0,
     "enchantments": 2,
     "soulbound": false,
-    "modified": "2026-11-29T15:34:26.077",
-    "gear_stats": "ARMOR:48;EVASION:2;CRIT_CHANCE:0.4%;ATTACK_SPEED:0.6%;MELEE_POWER_BONUS:0.6%",
+    "modified": "2026-12-13T12:29:17.04",
+    "gear_stats": "ARMOR:48;EVASION:2;CRIT_CHANCE:0.4%;THREAT:-0.6%;ATTACK_SPEED:0.6%;MELEE_POWER_BONUS:0.6%",
     "craft_skill": "Crafting",
     "craft_level": 120,
     "min_success_rate": 1,
@@ -71808,7 +74283,7 @@
   {
     "id": "0e39ae89-82cc-4f37-9b9e-2b5ec7007df3",
     "name": "Shadowblade Hood",
-    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion.",
+    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion, and enemies mind you less. Made for daggers.",
     "stats": [
       {
         "stat": 6,
@@ -71829,8 +74304,8 @@
     "buy_price": 0,
     "enchantments": 2,
     "soulbound": false,
-    "modified": "2026-11-29T15:34:26.077",
-    "gear_stats": "ARMOR:44;EVASION:2;CRIT_CHANCE:0.4%;ATTACK_SPEED:0.6%;MELEE_POWER_BONUS:0.6%",
+    "modified": "2026-12-13T12:29:17.037",
+    "gear_stats": "ARMOR:44;EVASION:2;CRIT_CHANCE:0.4%;THREAT:-0.6%;ATTACK_SPEED:0.6%;MELEE_POWER_BONUS:0.6%",
     "craft_skill": "Crafting",
     "craft_level": 120,
     "min_success_rate": 1,
@@ -71865,7 +74340,7 @@
   {
     "id": "98392005-e9f4-7d33-903a-ba1e2888cdfa",
     "name": "Shadowblade Mask",
-    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion.",
+    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion, and enemies mind you less. Made for daggers.",
     "stats": [
       {
         "stat": 6,
@@ -71886,8 +74361,8 @@
     "buy_price": 0,
     "enchantments": 2,
     "soulbound": false,
-    "modified": "2026-11-29T15:34:26.077",
-    "gear_stats": "ARMOR:44;EVASION:2;CRIT_CHANCE:0.4%;ATTACK_SPEED:0.6%;MELEE_POWER_BONUS:0.6%",
+    "modified": "2026-12-13T12:29:17.037",
+    "gear_stats": "ARMOR:44;EVASION:2;CRIT_CHANCE:0.4%;THREAT:-0.6%;ATTACK_SPEED:0.6%;MELEE_POWER_BONUS:0.6%",
     "craft_skill": "Crafting",
     "craft_level": 120,
     "min_success_rate": 1,
@@ -71922,7 +74397,7 @@
   {
     "id": "a4a0a500-9bbb-a930-9994-4a5763fd087b",
     "name": "Shadowblade Tunic",
-    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion.",
+    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion, and enemies mind you less. Made for daggers.",
     "stats": [
       {
         "stat": 6,
@@ -71943,8 +74418,8 @@
     "buy_price": 0,
     "enchantments": 2,
     "soulbound": false,
-    "modified": "2026-11-29T15:34:26.077",
-    "gear_stats": "ARMOR:77;EVASION:4;CRIT_CHANCE:1%;ATTACK_SPEED:1.2%;MELEE_POWER_BONUS:1.2%",
+    "modified": "2026-12-13T12:29:17.037",
+    "gear_stats": "ARMOR:77;EVASION:4;CRIT_CHANCE:1%;THREAT:-1.2%;ATTACK_SPEED:1.2%;MELEE_POWER_BONUS:1.2%",
     "craft_skill": "Crafting",
     "craft_level": 120,
     "min_success_rate": 1,
@@ -72593,7 +75068,7 @@
     "buy_price": 0,
     "enchantments": 6,
     "soulbound": true,
-    "modified": "2026-12-08T00:00:20.3035983Z",
+    "modified": "2026-12-15T22:58:04.0573387Z",
     "gear_stats": "MELEE_POWER:156;MELEE_ACCURACY:172;CRIT_CHANCE:3%",
     "craft_skill": null,
     "craft_level": 0,
@@ -72914,7 +75389,7 @@
     "buy_price": 0,
     "enchantments": 0,
     "soulbound": true,
-    "modified": "2026-12-08T00:00:20.4235726Z",
+    "modified": "2026-12-15T22:58:04.1865679Z",
     "gear_stats": "",
     "craft_skill": null,
     "craft_level": 0,
@@ -72952,7 +75427,7 @@
     "buy_price": 0,
     "enchantments": 0,
     "soulbound": true,
-    "modified": "2026-12-08T00:00:20.4232387Z",
+    "modified": "2026-12-15T22:58:04.1862414Z",
     "gear_stats": "",
     "craft_skill": null,
     "craft_level": 0,
@@ -72990,7 +75465,7 @@
     "buy_price": 0,
     "enchantments": 0,
     "soulbound": true,
-    "modified": "2026-12-08T00:00:20.4226434Z",
+    "modified": "2026-12-15T22:58:04.1856888Z",
     "gear_stats": "",
     "craft_skill": null,
     "craft_level": 0,
@@ -73028,7 +75503,7 @@
     "buy_price": 0,
     "enchantments": 0,
     "soulbound": true,
-    "modified": "2026-12-08T00:00:20.4229587Z",
+    "modified": "2026-12-15T22:58:04.1859931Z",
     "gear_stats": "",
     "craft_skill": null,
     "craft_level": 0,
@@ -74834,6 +77309,7 @@
       "7e56f5a8-a9a1-469e-b48c-d7318bc92f15",
       "4d0a5031-8198-4bd7-bccc-a9cb89a6c4ef",
       "8d3594ca-a695-4df1-b9ac-aec85ca32ddf",
+      "9ccce972-8021-f732-9d97-ce365cee20a4",
       "b4ff42e7-f68c-44e1-b609-64b929b0e5ca",
       "67ee3c04-124e-46f6-ad6a-e1da16663ff2",
       "6e87df65-96bb-4c22-be6e-4f38cc57a7db",
@@ -75010,6 +77486,67 @@
       {
         "item_id": "73ba55c2-51f5-4ceb-9d1e-6d198a3ec0d5",
         "amount": 5
+      }
+    ],
+    "drop_skill": null,
+    "drop_level": 0,
+    "drop_chance": 0,
+    "drop_cooldown": 0,
+    "used_in": [],
+    "effects": [],
+    "raid_drop_month_start": 0,
+    "raid_drop_month_length": 0,
+    "raid_min_drop": 0,
+    "raid_max_drop": 0,
+    "raid_drop_tier": 0,
+    "drop_slayer_requirement": 0,
+    "redeemables": []
+  },
+  {
+    "id": "9ccce972-8021-f732-9d97-ce365cee20a4",
+    "name": "Steel Dagger",
+    "description": "A Steel dagger: lighter blows than a sword, but quicker, and enemies mind it less. Best in pairs.",
+    "stats": [
+      {
+        "stat": 0,
+        "level": 16
+      },
+      {
+        "stat": 1,
+        "level": 14
+      }
+    ],
+    "level": 19,
+    "equip_requirements": [
+      {
+        "skill": 0,
+        "level": 10
+      }
+    ],
+    "type": 2,
+    "category": 0,
+    "material": 3,
+    "sell_price": 107,
+    "buy_price": 0,
+    "enchantments": 1,
+    "soulbound": false,
+    "modified": "2026-12-13T12:29:17.06",
+    "gear_stats": "MELEE_POWER:14;MELEE_ACCURACY:16;THREAT:-10%;ATTACK_SPEED:7.5%",
+    "craft_skill": "Crafting",
+    "craft_level": 19,
+    "min_success_rate": 1,
+    "max_success_rate": 1,
+    "preperation_time": 0,
+    "is_fixed_success_rate": true,
+    "craft_fail_item": null,
+    "craft_ingredients": [
+      {
+        "item_id": "73ba55c2-51f5-4ceb-9d1e-6d198a3ec0d5",
+        "amount": 2
+      },
+      {
+        "item_id": "6820ff28-0112-405a-b994-6a611de66237",
+        "amount": 1
       }
     ],
     "drop_skill": null,
@@ -77116,6 +79653,73 @@
     "used_in": [
       "f07333e4-bdd0-4f63-94f8-ef2287089945"
     ],
+    "effects": [],
+    "raid_drop_month_start": 0,
+    "raid_drop_month_length": 0,
+    "raid_min_drop": 0,
+    "raid_max_drop": 0,
+    "raid_drop_tier": 0,
+    "drop_slayer_requirement": 0,
+    "redeemables": []
+  },
+  {
+    "id": "a11d05b9-4383-4f0c-b30c-916b36847935",
+    "name": "Tobias Star Locket",
+    "description": "A locket with a splinter of fallen star inside, from Tobias Sweep. It still has a wish stuck to it. He says not to read it.",
+    "stats": [
+      {
+        "stat": 0,
+        "level": 92
+      },
+      {
+        "stat": 1,
+        "level": 92
+      },
+      {
+        "stat": 2,
+        "level": 92
+      },
+      {
+        "stat": 3,
+        "level": 92
+      },
+      {
+        "stat": 4,
+        "level": 92
+      },
+      {
+        "stat": 5,
+        "level": 92
+      },
+      {
+        "stat": 6,
+        "level": 62
+      }
+    ],
+    "level": 1,
+    "equip_requirements": [],
+    "type": 17,
+    "category": 3,
+    "material": 0,
+    "sell_price": 67000,
+    "buy_price": 0,
+    "enchantments": 1,
+    "soulbound": false,
+    "modified": "2026-12-15T22:58:03.2042356Z",
+    "gear_stats": "MELEE_POWER:92;MELEE_ACCURACY:92;RANGED_POWER:92;RANGED_ACCURACY:92;MAGIC_POWER:92;MAGIC_ACCURACY:92;ARMOR:62;ICE_RESISTANCE:12%;MELEE_POWER_BONUS:6%;RANGED_POWER_BONUS:6%;MAGIC_POWER_BONUS:6%",
+    "craft_skill": null,
+    "craft_level": 0,
+    "min_success_rate": 0,
+    "max_success_rate": 0,
+    "preperation_time": 0,
+    "is_fixed_success_rate": true,
+    "craft_fail_item": null,
+    "craft_ingredients": [],
+    "drop_skill": null,
+    "drop_level": 0,
+    "drop_chance": 0,
+    "drop_cooldown": 0,
+    "used_in": [],
     "effects": [],
     "raid_drop_month_start": 0,
     "raid_drop_month_length": 0,
@@ -84674,7 +87278,7 @@
   {
     "id": "764de1c4-d2b5-b932-b14f-1a4f579db854",
     "name": "Wraithwalker Boots",
-    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion.",
+    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion, and enemies mind you less. Made for daggers.",
     "stats": [
       {
         "stat": 6,
@@ -84695,8 +87299,8 @@
     "buy_price": 0,
     "enchantments": 13,
     "soulbound": false,
-    "modified": "2026-11-29T15:34:26.08",
-    "gear_stats": "ARMOR:138;EVASION:21;CRIT_CHANCE:0.8%;ATTACK_SPEED:1%;MELEE_POWER_BONUS:1%",
+    "modified": "2026-12-13T12:29:17.04",
+    "gear_stats": "ARMOR:138;EVASION:21;CRIT_CHANCE:0.8%;THREAT:-1%;ATTACK_SPEED:1%;MELEE_POWER_BONUS:1%",
     "craft_skill": "Crafting",
     "craft_level": 650,
     "min_success_rate": 1,
@@ -84731,7 +87335,7 @@
   {
     "id": "4c210aeb-a6e2-023f-ac7e-777cdf71406e",
     "name": "Wraithwalker Breeches",
-    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion.",
+    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion, and enemies mind you less. Made for daggers.",
     "stats": [
       {
         "stat": 6,
@@ -84752,8 +87356,8 @@
     "buy_price": 0,
     "enchantments": 13,
     "soulbound": false,
-    "modified": "2026-11-29T15:34:26.08",
-    "gear_stats": "ARMOR:188;EVASION:36;CRIT_CHANCE:1.4%;ATTACK_SPEED:1.8%;MELEE_POWER_BONUS:1.8%",
+    "modified": "2026-12-13T12:29:17.04",
+    "gear_stats": "ARMOR:188;EVASION:36;CRIT_CHANCE:1.4%;THREAT:-1.8%;ATTACK_SPEED:1.8%;MELEE_POWER_BONUS:1.8%",
     "craft_skill": "Crafting",
     "craft_level": 650,
     "min_success_rate": 1,
@@ -84788,7 +87392,7 @@
   {
     "id": "ab6e71a8-fb14-0833-8598-31a99f7f79ca",
     "name": "Wraithwalker Gloves",
-    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion.",
+    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion, and enemies mind you less. Made for daggers.",
     "stats": [
       {
         "stat": 6,
@@ -84809,8 +87413,8 @@
     "buy_price": 0,
     "enchantments": 13,
     "soulbound": false,
-    "modified": "2026-11-29T15:34:26.08",
-    "gear_stats": "ARMOR:155;EVASION:21;CRIT_CHANCE:0.8%;ATTACK_SPEED:1%;MELEE_POWER_BONUS:1%",
+    "modified": "2026-12-13T12:29:17.04",
+    "gear_stats": "ARMOR:155;EVASION:21;CRIT_CHANCE:0.8%;THREAT:-1%;ATTACK_SPEED:1%;MELEE_POWER_BONUS:1%",
     "craft_skill": "Crafting",
     "craft_level": 650,
     "min_success_rate": 1,
@@ -84845,7 +87449,7 @@
   {
     "id": "252c84c2-fa67-2f3e-98fb-605e37c165e0",
     "name": "Wraithwalker Hood",
-    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion.",
+    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion, and enemies mind you less. Made for daggers.",
     "stats": [
       {
         "stat": 6,
@@ -84866,8 +87470,8 @@
     "buy_price": 0,
     "enchantments": 13,
     "soulbound": false,
-    "modified": "2026-11-29T15:34:26.077",
-    "gear_stats": "ARMOR:197;EVASION:21;CRIT_CHANCE:0.8%;ATTACK_SPEED:1%;MELEE_POWER_BONUS:1%",
+    "modified": "2026-12-13T12:29:17.037",
+    "gear_stats": "ARMOR:197;EVASION:21;CRIT_CHANCE:0.8%;THREAT:-1%;ATTACK_SPEED:1%;MELEE_POWER_BONUS:1%",
     "craft_skill": "Crafting",
     "craft_level": 650,
     "min_success_rate": 1,
@@ -84902,7 +87506,7 @@
   {
     "id": "f6745030-5111-823e-8aab-82358ebdaa71",
     "name": "Wraithwalker Mask",
-    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion.",
+    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion, and enemies mind you less. Made for daggers.",
     "stats": [
       {
         "stat": 6,
@@ -84923,8 +87527,8 @@
     "buy_price": 0,
     "enchantments": 13,
     "soulbound": false,
-    "modified": "2026-11-29T15:34:26.077",
-    "gear_stats": "ARMOR:197;EVASION:21;CRIT_CHANCE:0.8%;ATTACK_SPEED:1%;MELEE_POWER_BONUS:1%",
+    "modified": "2026-12-13T12:29:17.037",
+    "gear_stats": "ARMOR:197;EVASION:21;CRIT_CHANCE:0.8%;THREAT:-1%;ATTACK_SPEED:1%;MELEE_POWER_BONUS:1%",
     "craft_skill": "Crafting",
     "craft_level": 650,
     "min_success_rate": 1,
@@ -84959,7 +87563,7 @@
   {
     "id": "414b6ac3-1a5b-de37-be3c-aadc44c53dfc",
     "name": "Wraithwalker Tunic",
-    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion.",
+    "description": "Light leather for those who train Attack and strike first: less armor than plate, but more critical hits, attack speed, melee power and evasion, and enemies mind you less. Made for daggers.",
     "stats": [
       {
         "stat": 6,
@@ -84980,8 +87584,8 @@
     "buy_price": 0,
     "enchantments": 13,
     "soulbound": false,
-    "modified": "2026-11-29T15:34:26.077",
-    "gear_stats": "ARMOR:215;EVASION:44;CRIT_CHANCE:1.7%;ATTACK_SPEED:2.2%;MELEE_POWER_BONUS:2.2%",
+    "modified": "2026-12-13T12:29:17.037",
+    "gear_stats": "ARMOR:215;EVASION:44;CRIT_CHANCE:1.7%;THREAT:-2.2%;ATTACK_SPEED:2.2%;MELEE_POWER_BONUS:2.2%",
     "craft_skill": "Crafting",
     "craft_level": 650,
     "min_success_rate": 1,
@@ -85012,6 +87616,52 @@
     "raid_drop_tier": 0,
     "drop_slayer_requirement": 0,
     "redeemables": []
+  },
+  {
+    "id": "2839f6d4-bc9f-4189-b567-b2c75f00c429",
+    "name": "Wreath Shield",
+    "description": "A look for a shield. Hang it on the door after the fight. A look: !equip it to wear it over what you have on in that slot.",
+    "stats": [],
+    "level": 1,
+    "equip_requirements": [],
+    "type": 13,
+    "category": 10,
+    "material": 0,
+    "sell_price": 1,
+    "buy_price": 0,
+    "enchantments": 0,
+    "soulbound": false,
+    "modified": "2026-12-13T12:29:15.777",
+    "gear_stats": "",
+    "craft_skill": null,
+    "craft_level": 0,
+    "min_success_rate": 0,
+    "max_success_rate": 0,
+    "preperation_time": 0,
+    "is_fixed_success_rate": true,
+    "craft_fail_item": null,
+    "craft_ingredients": [],
+    "drop_skill": null,
+    "drop_level": 0,
+    "drop_chance": 0,
+    "drop_cooldown": 0,
+    "used_in": [],
+    "effects": [],
+    "raid_drop_month_start": 0,
+    "raid_drop_month_length": 0,
+    "raid_min_drop": 0,
+    "raid_max_drop": 0,
+    "raid_drop_tier": 0,
+    "drop_slayer_requirement": 0,
+    "redeemables": [
+      {
+        "id": "dd80c6a1-0178-4e35-b533-2ec079ccc5c5",
+        "currency_item_id": "061edf28-ca3f-4a00-992e-ba8b8a949631",
+        "cost": 20,
+        "amount": 1,
+        "available_date_range": "season:christmas"
+      }
+    ]
   },
   {
     "id": "f9dc1801-eaa6-d53c-9a7b-c6910482de46",

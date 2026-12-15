@@ -671,11 +671,40 @@ def _parse_sockets(sockets: str | None) -> list[str]:
     return [x.strip() for x in sockets.split(",") if x.strip()]
 
 
+def _item_or_unknown(item_id: str) -> Item:
+    """The item with this id, or a stand-in named "Unknown item" that has only the id.
+
+    RavenNest can add items after the table was loaded, and one of those
+    shouldn't stop a whole character or the marketplace from parsing.
+    """
+    item = _items_id_data.get(item_id)
+    if item is not None:
+        return item
+    if item_id not in _unknown_item_ids:
+        _unknown_item_ids.add(item_id)
+        LOGGER.warning(f"Unknown item {item_id}: the item data is older than RavenNest's")
+    return Item(
+        cast(
+            "InternalItemData",
+            cast(
+                "object",
+                {
+                    "id": item_id,
+                    "name": "Unknown item",
+                    "craft_skill": None,
+                    "drop_skill": None,
+                    "modified": None,
+                },
+            ),
+        )
+    )
+
+
 class CharacterItem:
     """An item in a character's inventory."""
 
     def __init__(self, **kwargs: Any):  # pyright: ignore [reportExplicitAny, reportAny]
-        self.item: Item = _items_id_data[kwargs.get("itemId", "")]
+        self.item: Item = _item_or_unknown(cast("str", kwargs.get("itemId", "")))
         self.amount: int = kwargs.get("amount", 0)
         self.equipped: bool = kwargs.get("equipped", False)
         self.soulbound: bool = kwargs.get("soulbound", False)
@@ -1251,7 +1280,7 @@ class MarketplaceItem:
         self._rf_api: RavenNest = rfapi
         self.seller_char_id: str = kwargs.get("sellerCharacterId", "")
         self._seller_user_id: str = kwargs.get("sellerUserId", "")
-        self.item: Item = _items_id_data[kwargs.get("itemId", "")]
+        self.item: Item = _item_or_unknown(cast("str", kwargs.get("itemId", "")))
         self.amount: int = kwargs.get("amount", 0)
         self.price_per_item: int = kwargs.get("pricePerItem", 0)
         self.expires: datetime = _parse_time(
@@ -1881,6 +1910,7 @@ _items_name_data: dict[str, Item] = {}
 _items_id_data: dict[str, Item] = {}
 _items_names: list[str] = []
 _items_list: list[Item] = []
+_unknown_item_ids: set[str] = set()
 
 
 def _load_item_data(item_list: list[InternalItemData]):
@@ -1890,6 +1920,7 @@ def _load_item_data(item_list: list[InternalItemData]):
     _items_id_data.clear()
     _items_names.clear()
     _items_list.clear()
+    _unknown_item_ids.clear()
 
     _items = item_list
     for item in _items:

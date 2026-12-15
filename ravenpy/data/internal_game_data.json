@@ -1762,6 +1762,15 @@
       "tier": 0,
       "slayer_requirement": 0
     },
+    "Black Dagger": {
+      "name": "Black Dagger",
+      "month_start": 0,
+      "months_length": 0,
+      "min_drop": 0.05,
+      "max_drop": 0.05,
+      "tier": 0,
+      "slayer_requirement": 0
+    },
     "ArchersRing": {
       "name": "ArchersRing",
       "month_start": 0,
@@ -2277,6 +2286,15 @@
     },
     "Elder Black Spear": {
       "name": "Elder Black Spear",
+      "month_start": 0,
+      "months_length": 0,
+      "min_drop": 0.05,
+      "max_drop": 0.05,
+      "tier": 4,
+      "slayer_requirement": 100
+    },
+    "Elder Black Dagger": {
+      "name": "Elder Black Dagger",
       "month_start": 0,
       "months_length": 0,
       "min_drop": 0.05,

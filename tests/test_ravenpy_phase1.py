@@ -148,6 +148,42 @@ class CraftAmountTests(AsyncTestCase):
         self.assertEqual(amounts, {"Golden Leaf": 10, "Gold Nugget": 1, "Some Bar": 1})
 
 
+class UnknownItemTests(AsyncTestCase):
+    """Items RavenNest added after the item table was loaded."""
+
+    NEW_ID = "00000000-0000-0000-0000-00000000beef"
+
+    def test_character_item_keeps_its_id_and_amount(self) -> None:
+        with self.assertLogs("ravenpy", "WARNING") as logs:
+            items = [
+                ravenpy.CharacterItem(itemId=self.NEW_ID, amount=3, equipped=True, enchantment="POWER:5%")
+                for _ in range(2)
+            ]
+        self.assertEqual(len(logs.output), 1)  # said once
+        self.assertEqual((items[0].item.id, items[0].item.name, items[0].amount), (self.NEW_ID, "Unknown item", 3))
+        self.assertIsNone(items[0].item.type)
+        self.assertEqual(items[0].item, items[1].item)
+        self.assertEqual(list(ravenpy.CharacterEquipment(items)), [])
+        self.assertIsNone(ravenpy.get_item(self.NEW_ID))
+
+    async def test_marketplace_lists_the_rest(self) -> None:
+        known = ravenpy.get_all_items()[0]
+        listing = {"amount": 1, "pricePerItem": 5, "created": "2026-12-15T00:00:00", "expires": "2026-12-20T00:00:00"}
+        rf = RavenNest("", "")
+        rows = [{"itemId": self.NEW_ID, **listing}, {"itemId": known.id, **listing}]
+        with mock.patch.object(rf, "_get_marketplace", mock.AsyncMock(return_value=rows)):
+            listings = await rf.get_marketplace()
+        self.assertEqual({x.item.name for x in listings}, {"Unknown item", known.name})
+
+    def test_black_daggers_drop_as_their_swords(self) -> None:
+        for tier in ("Black", "Elder Black"):
+            dagger, sword = (ravenpy.get_item(f"{tier} {kind}") for kind in ("Dagger", "Sword"))
+            for field in ("raid_min_drop", "raid_max_drop", "raid_drop_tier", "drop_slayer_requirement"):
+                with self.subTest(tier=tier, field=field):
+                    self.assertEqual(getattr(dagger, field), getattr(sword, field))
+            self.assertGreater(dagger.raid_max_drop, 0)
+
+
 class RedeemablePersistenceTests(AsyncTestCase):
     """Tests for redeemable persistence in _fetch_raw_item_data and _load_item_data."""
 

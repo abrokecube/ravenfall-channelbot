@@ -4,8 +4,8 @@ and how many a recipe makes.
 RavenNest's item API leaves these out, so they are copied from the RavenNest
 server source between the GAME CODE markers below: GameData.Entities.cs
 (the effects, EnsureDungeonAndRaidDrops and the recipes that make more than
-one) and GameData.DarkFortress.cs (gear with a DropTier), in
-RavenNest.BusinessLogic/Data. To update, copy the calls across, then run:
+one), GameData.DarkFortress.cs (gear with a DropTier) and GameData.Daggers.cs
+(daggers drop as their swords do), in RavenNest.BusinessLogic/Data. To update, copy the calls across, then run:
 
     python -m scripts.create_internal_game_data
     python -m scripts.create_item_json
@@ -321,6 +321,7 @@ EnsureDrop("Black Sword", 0.05,0,0)
 EnsureDrop("Black 2h axe", 0.05,0,0)
 EnsureDrop("Black 2h sword", 0.05,0,0)
 EnsureDrop("Black Spear", 0.05,0,0)
+EnsureDrop("Black Dagger", 0.05,0,0) # GameData.Daggers.cs: a dagger drops as its sword does
 
 # Dropping non-craftables
 EnsureDrop("ArchersRing", 0.05,0,0)
@@ -389,6 +390,7 @@ EnsureDrop("Elder Black Sword", 0.05, 4, 100)
 EnsureDrop("Elder Black 2h axe", 0.05, 4, 100)
 EnsureDrop("Elder Black 2h sword", 0.05, 4, 100)
 EnsureDrop("Elder Black Spear", 0.05, 4, 100)
+EnsureDrop("Elder Black Dagger", 0.05, 4, 100) # GameData.Daggers.cs
 
 # Dark Fortress gear (GameData.DarkFortress.cs: pieces with a DropTier)
 EnsureDrop("Skullcrusher", 0.01, 0.01, 3, 30)
