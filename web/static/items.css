@@ -74,9 +74,23 @@ html { overflow-anchor: none; scrollbar-gutter: stable; }
 .it-main th, .it-main td { padding: 2px 7px; text-align: left; }
 .it-main .list { width: 100%; table-layout: fixed; border: 1px solid var(--line); }
 .list th { position: sticky; top: var(--bar, 1.8rem); background: var(--bg); border-bottom: 1px solid var(--line); font-weight: 600; cursor: pointer; user-select: none; white-space: nowrap; z-index: 3; }
-/* Fixed widths, so tabs don't shift the columns; "stats / effect" takes the rest. */
-.c-name { width: 290px; } .c-req { width: 145px; } .c-stock { width: 92px; } .c-price { width: 88px; } .c-own { width: 88px; } .c-copy { width: 58px; }
-@media (max-width: 1040px) { .c-name { width: 235px; } }
+/* Two lines a row, the header too: the columns, then "stats / effect" across the whole
+   row, so it's never cut short. Fixed widths, so tabs don't shift the columns; "needs"
+   takes the rest. The header sticks as a whole, since a cell can't leave its row. */
+.list.wide, .wide thead, .wide tbody { display: block; }
+.wide tr { display: flex; flex-wrap: wrap; align-items: baseline; }
+.wide thead { position: sticky; top: var(--bar, 1.8rem); z-index: 3; background: var(--bg); border-bottom: 1px solid var(--line); }
+.wide thead th { position: static; border: 0; }
+.wide tbody tr + tr { border-top: 1px solid color-mix(in srgb, var(--line) 55%, transparent); }
+.wide th, .wide td { flex: none; }
+.wide td[colspan] { flex: 1 0 100%; }
+.wide .c-name, .wide td.name { width: 350px; }
+.wide .c-req { flex: 1 1 0; min-width: 0; }
+.wide .c-stock, .wide td.stock { width: 92px; }
+.wide .c-price, .wide td.price, .wide .c-own, .wide td.own { width: 88px; }
+.wide .c-copy { width: 58px; }
+.it-main .wide .c-stats, .it-main .wide td.stats { order: 1; flex: 1 0 100%; padding-top: 0; }
+.wide td.stats:empty { display: none; }
 .it-main th.num, .it-main td.num { text-align: right; white-space: nowrap; }
 th .arrow { color: var(--muted); }
 .list tbody tr { cursor: pointer; }
@@ -86,7 +100,7 @@ tr.zero td.stock { color: var(--muted); }
 tr.noequip td.name { color: var(--muted); }
 tr.cant td.price { color: var(--muted); text-decoration: line-through; }
 td.name { overflow-wrap: anywhere; }
-td.stats { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+td.stats { overflow-wrap: anywhere; color: var(--muted); font-size: 0.93em; }
 .list.small td { vertical-align: top; padding-top: 3px; padding-bottom: 3px; }
 .list.small tbody tr + tr td { border-top: 1px solid color-mix(in srgb, var(--line) 50%, transparent); }
 .list.small .c-name { width: auto; } .list.small .c-stock { width: 86px; } .list.small .c-price { width: 82px; }

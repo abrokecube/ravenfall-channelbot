@@ -348,10 +348,10 @@
         }
         const o = owns(it);
         return `${open}<td class="name">${name}${it.sb ? `<span class="ichip bad">soulbound</span>` : ""}${state.cat === "All" || state.q ? ` <span class="muted">· ${esc(it.c)}</span>` : ""}</td>
-            <td>${sourceHtml(it)}</td>
+            <td class="c-req">${sourceHtml(it)}</td>
             <td class="stats">${summary(it)}</td>
             ${nums}${who.char ? `<td class="num own">${o ? fmt(o) : ""}</td>` : ""}
-            <td>${it.redeem && (!known || s) ? `<button type="button" class="copy" data-copy="${esc(it.key)}" title="copy !credits buy ${esc(it.key)} 1">copy</button>` : ""}</td></tr>`;
+            <td class="c-copy">${it.redeem && (!known || s) ? `<button type="button" class="copy" data-copy="${esc(it.key)}" title="copy !credits buy ${esc(it.key)} 1">copy</button>` : ""}</td></tr>`;
     }
     // The rows of one part of the list, up to its limit, and "show more" for the rest.
     function partHtml(part, rows, ncol) {
@@ -393,7 +393,7 @@
                 if (open) body += partHtml("zero", zero, ncol);
             }
         } else body = partHtml("main", sortRows(rows), ncol) || none("No items match.");
-        return `<table class="list${small ? " small" : ""}" data-k="list"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`;
+        return `<table class="list ${small ? "small" : "wide"}" data-k="list"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`;
     }
     function gridHtml() {
         const items = ITEMS.filter(it => it.c === state.cat && it.set === state.set && visible(it));
