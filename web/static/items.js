@@ -463,14 +463,14 @@
                 const cls = [known ? (s >= 10 ? "lots" : s ? "has" : "none") : "", cr != null && it.p > cr ? "cant" : "",
                     canEquip(it) === false ? "locked" : "", best.has(it.key) ? "best" : "", isWorn(it) ? "worn" : ""].join(" ");
                 return `<td class="cell ${cls}" data-open="${esc(it.key)}" title="${esc(it.n)} · ${esc(it.st.map(statStr).join(", "))}${d != null ? ` · ${d > 0 ? "+" : ""}${d} vs yours` : ""}">`
-                    + pic(it) + (known ? `<span class="s">${s ? fmt(s) : "·"}</span>` : "")
-                    + `<span class="p">${it.redeem ? fmt(it.p) : "–"}</span></td>`;
+                    + pic(it) + (known ? `<span class="s">${s ? fmt(s) + "x" : "·"}</span>` : "")
+                    + `<span class="p">${it.redeem ? `${fmt(it.p)}<span class="u">credit${it.p === 1 ? "" : "s"}</span>` : "–"}</span></td>`;
             }).join("");
             return `<tr data-k="${mv}" class="${tierOk ? "" : "tier-no"}"><th class="tier" scope="row">${esc(words(any.m))} <span class="rl">${tierReq ? tierReq.req.level : ""}</span></th>${tds}</tr>`;
         }).join("");
         const colSk = sl => { const it = items.find(x => x.slot === sl && x.req); return it ? it.req.skill : null; };
         const head = slots.map(sl => { const k = colSk(sl); return `<th>${esc(sl)}${k ? `<span class="colsk sk-${k}">${skill(k)}</span>` : ""}</th>`; }).join("");
-        const legend = (known ? `top: stock · bottom: credits<span class="l1"></span>in stock<span class="l2"></span>10+` : "credits")
+        const legend = (known ? `<span class="l1"></span>in stock<span class="l2"></span>10+` : "")
             + (who.char ? `<span class="l3"></span>above your level<span class="l5">E</span> worn<span class="l4"></span>best you can get` : "");
         if (!rows) return `<p class="empty" data-k="none">No tiers match.</p>`;
         // The header is a table of its own: it sticks to the page, which it couldn't from
@@ -484,10 +484,12 @@
             const n = +t.dataset.slots;
             let [tier, cell] = narrow.matches ? [104, 84] : [160, 92];
             if (havePics) {
-                // Room for the picture beside the numbers: more where the columns are few.
-                [tier, cell] = narrow.matches ? [104, 100] : [140, Math.floor(($("view").clientWidth - 2 - 140) / n)];
-                cell = Math.max(100, Math.min(118, cell));
-                t.classList.toggle("tight", cell < 112);
+                // Room for the picture beside the numbers: less where the columns are many.
+                const room = $("view").clientWidth - 2;
+                const tight = narrow.matches || room < 140 + 124 * n;
+                [tier, cell] = narrow.matches ? [104, 108] : tight ? [114, Math.floor((room - 114) / n)] : [140, 124];
+                cell = Math.max(105, Math.min(124, cell));
+                t.classList.toggle("tight", tight);
             }
             t.style.width = tier + cell * n + "px";
         }
