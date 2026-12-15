@@ -92,18 +92,14 @@ def describe(char: dict) -> str:
     return f"{char['user_name']}:{char['index']} ({char['name']}, in {char['channel_name']})"
 
 
-def build_commands(
+def list_gifts(
     items: list[dict],
     item_info: dict[str, tuple[str, bool]],
-    prefix: str,
     *,
     include_equipped: bool = False,
     exclude: set[str] = frozenset(),
 ) -> tuple[list[str], list[str]]:
-    """The commands that give `items`, and notes on what they leave behind.
-
-    `prefix` is everything before the item name, like `!gift borkedcube`.
-    """
+    """What to give, as `<item> <amount>` with one for each stack, and notes on what is left behind."""
     stacks: dict[str, list[int]] = defaultdict(list)
     soulbound_backpack: set[str] = set()
     soulbound_count = equipped_count = 0
@@ -127,8 +123,8 @@ def build_commands(
         else:
             stacks[name].append(item["amount"])
 
-    commands = [
-        f"{prefix} {name} {max(amounts) + extra}"
+    gifts = [
+        f"{name} {max(amounts) + extra}"
         for name, amounts in sorted(stacks.items())
         for extra in range(len(amounts))
     ]
@@ -144,108 +140,114 @@ def build_commands(
         notes.append(f"--exclude matched nothing for: {', '.join(sorted(missing))}")
     if blocked := sorted(soulbound_backpack & stacks.keys()):
         notes.append(f"May be refused, a soulbound one is in the inventory too: {', '.join(blocked)}")
-    return commands, notes
+    return gifts, notes
 
 
-async def main() -> int:
-    parser = argparse.ArgumentParser(
-        description="List the commands that give all of a character's items to another character."
-    )
+def add_giver_arguments(parser: argparse.ArgumentParser, out_file: str) -> None:
+    """The arguments every script that gives a character's items takes."""
     parser.add_argument("giver", type=parse_character, help="<user>:<character index>, like abrokecube:1")
-    parser.add_argument("recipient", type=parse_character, help="<user>, or <user>:<character index>")
     parser.add_argument("--equipped", action="store_true", help="also give what the giver is wearing")
     parser.add_argument("--exclude", action="append", default=[], metavar="ITEM", help="an item to keep (repeatable)")
     parser.add_argument("--prefix", default="!", help="the town's game command prefix (default: !)")
     parser.add_argument("--multichat", default=default_multichat_url(), help="ravenfall-multichat's URL")
-    parser.add_argument("--out", default=OUT_FILE, help=f"where to write the commands (default: {OUT_FILE})")
-    args = parser.parse_args()
-    if not args.multichat:
-        parser.error("no multichat address: set MULTICHAT_COMMAND_SERVER_HOST and _PORT, or pass --multichat")
-    multichat = args.multichat.rstrip("/")
-    giver_user, giver_index = args.giver
-    to_user, to_index = args.recipient
+    parser.add_argument("--out", default=out_file, help=f"where to write the commands (default: {out_file})")
 
-    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session:
-        try:
-            chars = (await get_json(session, f"{multichat}/get_char_data"))["data"]
-        except (aiohttp.ClientError, TimeoutError) as e:
-            log(f"Couldn't reach multichat at {multichat}: {e!r}")
-            return 1
 
-        giver_chars = [c for c in chars if c["user_name"].lower() == giver_user]
-        giver = next((c for c in giver_chars if c["index"] == giver_index), None)
-        if giver is None:
-            if giver_chars:
-                log(f"Say which of {giver_user}'s characters gives the items:")
-                for char in giver_chars:
-                    log(f"  {describe(char)}")
-            else:
-                log(f"{giver_user} isn't one of multichat's characters")
-            return 1
+async def get_characters(session: aiohttp.ClientSession, multichat: str | None) -> list[dict]:
+    """Every character multichat controls."""
+    if not multichat:
+        raise SystemExit("No multichat address: set MULTICHAT_COMMAND_SERVER_HOST and _PORT, or pass --multichat")
+    try:
+        return (await get_json(session, f"{multichat.rstrip('/')}/get_char_data"))["data"]
+    except (aiohttp.ClientError, TimeoutError) as e:
+        raise SystemExit(f"Couldn't reach multichat at {multichat}: {e!r}") from e
 
-        to_chars = [c for c in chars if c["user_name"].lower() == to_user]
-        if to_user == giver_user:
-            if to_index is None or to_index == giver_index:
-                log(f"Say which of {to_user}'s other characters gets the items, like {to_user}:2")
-                return 1
-            if not any(c["index"] == to_index for c in to_chars):
-                log(f"{to_user} has no character {to_index}")
-                return 1
-            command = f"{args.prefix}send {to_index}"
-            target = next(describe(c) for c in to_chars if c["index"] == to_index)
-        else:
-            command = f"{args.prefix}gift {to_user}"
-            in_town = next((c for c in to_chars if c["channel_id"] == giver["channel_id"]), None)
-            if to_chars and (in_town is None or to_index not in (None, in_town["index"])):
-                log(f"!gift only reaches a character in the giver's town, {giver['channel_name']}. {to_user} has:")
-                for char in to_chars:
-                    log(f"  {describe(char)}")
-                return 1
-            if in_town is None:
-                log(f"{to_user} isn't one of multichat's characters: check that they're in {giver['channel_name']}")
-            target = describe(in_town) if in_town else to_user
 
-        item_info, inventories = await asyncio.gather(
-            get_item_info(session),
-            get_json(session, f"{multichat}/get_char_items/{giver['channel_id']}"),
-        )
+def find_giver(chars: list[dict], user: str, index: int | None) -> dict:
+    user_chars = [c for c in chars if c["user_name"].lower() == user]
+    if not user_chars:
+        raise SystemExit(f"{user} isn't one of multichat's characters")
+    for char in user_chars:
+        if char["index"] == index:
+            return char
+    listed = "\n".join(f"  {describe(char)}" for char in user_chars)
+    raise SystemExit(f"Say which of {user}'s characters gives the items:\n{listed}")
 
-    inventory = next(
-        (
-            c
-            for c in inventories["data"]
-            if c["user_name"].lower() == giver_user and c["char_index"] == giver_index
-        ),
-        None,
+
+async def read_gifts(session: aiohttp.ClientSession, giver: dict, args: argparse.Namespace) -> list[str]:
+    """`list_gifts` for the giver's inventory, with its notes logged."""
+    item_info, inventories = await asyncio.gather(
+        get_item_info(session),
+        get_json(session, f"{args.multichat.rstrip('/')}/get_char_items/{giver['channel_id']}"),
     )
-    if inventory is None:
-        log(f"Multichat has no inventory for {describe(giver)}")
-        return 1
-
-    commands, notes = build_commands(
-        inventory["items"],
+    for char in inventories["data"]:
+        if char["user_name"] == giver["user_name"] and char["char_index"] == giver["index"]:
+            break
+    else:
+        raise SystemExit(f"Multichat has no inventory for {describe(giver)}")
+    gifts, notes = list_gifts(
+        char["items"],
         item_info,
-        command,
         include_equipped=args.equipped,
         exclude={name.strip().lower() for name in args.exclude},
     )
     for note in notes:
         log(note)
-    if not commands:
-        log("Nothing to give.")
-        return 1
+    if not gifts:
+        raise SystemExit("Nothing to give.")
+    return gifts
 
-    out_path = Path(args.out)
+
+def write_commands(commands: list[str], out: str) -> None:
+    out_path = Path(out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text("\n".join(commands) + "\n", encoding="utf-8")
     print("\n".join(commands))
-    log(f"\n{len(commands)} commands, {describe(giver)} -> {target}")
+    log(f"\nWritten to {out_path.resolve()}")
+
+
+def give_prefix(chars: list[dict], giver: dict, user: str, index: int | None, prefix: str) -> tuple[str, str]:
+    """The command up to the item name, like `!gift borkedcube`, and who it reaches."""
+    to_chars = [c for c in chars if c["user_name"].lower() == user]
+    if user == giver["user_name"].lower():
+        if index is None or index == giver["index"]:
+            raise SystemExit(f"Say which of {user}'s other characters gets the items, like {user}:2")
+        for char in to_chars:
+            if char["index"] == index:
+                return f"{prefix}send {index}", describe(char)
+        raise SystemExit(f"{user} has no character {index}")
+
+    in_town = next((c for c in to_chars if c["channel_id"] == giver["channel_id"]), None)
+    if to_chars and (in_town is None or index not in (None, in_town["index"])):
+        listed = "\n".join(f"  {describe(char)}" for char in to_chars)
+        raise SystemExit(
+            f"!gift only reaches a character in the giver's town, {giver['channel_name']}. {user} has:\n{listed}"
+        )
+    if in_town is None:
+        log(f"{user} isn't one of multichat's characters: check that they're in {giver['channel_name']}")
+    return f"{prefix}gift {user}", describe(in_town) if in_town else user
+
+
+async def main() -> None:
+    parser = argparse.ArgumentParser(
+        description="List the commands that give all of a character's items to another character."
+    )
+    add_giver_arguments(parser, OUT_FILE)
+    parser.add_argument("recipient", type=parse_character, help="<user>, or <user>:<character index>")
+    args = parser.parse_args()
+
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session:
+        chars = await get_characters(session, args.multichat)
+        giver = find_giver(chars, *args.giver)
+        command, target = give_prefix(chars, giver, *args.recipient, args.prefix)
+        gifts = await read_gifts(session, giver, args)
+
+    write_commands([f"{command} {gift}" for gift in gifts], args.out)
+    log(f"{len(gifts)} commands, {describe(giver)} -> {target}")
     log(f"Paste them in {giver['channel_name']}'s chat as {giver['user_name']}")
-    if to_user == giver_user and giver_user != giver["channel_name"].lower():
-        log(f"RavenBot only takes !send from the broadcaster, and {giver_user} isn't {giver['channel_name']}'s")
-    log(f"Written to {out_path.resolve()}")
-    return 0
+    if command.startswith(f"{args.prefix}send ") and giver["user_name"].lower() != giver["channel_name"].lower():
+        log(f"RavenBot only takes !send from the broadcaster, and {giver['user_name']} isn't {giver['channel_name']}'s")
 
 
 if __name__ == "__main__":
-    raise SystemExit(asyncio.run(main()))
+    asyncio.run(main())
