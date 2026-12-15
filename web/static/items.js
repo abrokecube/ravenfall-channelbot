@@ -699,10 +699,12 @@
         } catch (e) { /* a sandboxed preview */ }
     }
 
-    // ---- the item window (a dialog over the list) ----
-    // Not `showModal()`: that makes all the page behind inert, which restyles every row (slow
-    // with all of them shown). And the page keeps its scrollbar, so nothing moves sideways.
-    // So the dimmed layer, the focus and the scrolling are kept in hand here (see the events).
+    // ---- the item window, over the list ----
+    // Not a `<dialog>`: while one is open, Firefox for Android takes the back gesture for a
+    // request to close it, and for one opened with `show()` then does nothing at all. And
+    // `showModal()` makes all the page behind inert, which restyles every row (slow with all
+    // of them shown). The page keeps its scrollbar, so nothing moves sideways. So the dimmed
+    // layer, the focus and the scrolling are kept in hand here (see the events).
     const dlg = $("item"), itemBody = $("item-body");
     let cur = null;
     // "Used in" lists longer than this scroll on their own (not on phones: items.css).
@@ -710,13 +712,21 @@
     const MAX_LEVEL = 999;
     // Between closing an item and the browser having gone back to the list's entry.
     let closing = false, queued = null;
+    // What had the focus before the window opened gets it back.
+    let focusBefore = null;
     function showDialog() {
-        if (!dlg.open) dlg.show();
+        if (!dlg.hidden) return;
+        focusBefore = document.activeElement;
+        dlg.hidden = false;
     }
     function hideDialog() {
         cur = null;
         document.title = "Item reference";
-        if (dlg.open) dlg.close();
+        if (dlg.hidden) return;
+        const back = dlg.contains(document.activeElement) ? focusBefore : null;
+        dlg.hidden = true;
+        focusBefore = null;
+        if (back && back.isConnected) back.focus({ preventScroll: true });
     }
     function openItem(key, push) {
         const it = byName.get(key);
@@ -968,7 +978,7 @@
         if (el && el === cardAt) { clearTimeout(cardT); return; }
         clearTimeout(cardT);
         if (!el) { if (cardAt) cardT = setTimeout(hideCard, 80); return; }
-        if (cardAt) showCard(el); else cardT = setTimeout(() => { if (el.isConnected && !dlg.open) showCard(el); }, 150);
+        if (cardAt) showCard(el); else cardT = setTimeout(() => { if (el.isConnected && dlg.hidden) showCard(el); }, 150);
     });
     $("view").addEventListener("pointerleave", () => { clearTimeout(cardT); if (cardAt) cardT = setTimeout(hideCard, 80); });
     // Keyboard: the card of the tile that has the focus.
@@ -984,12 +994,11 @@
     // A click outside closes the window (one that started inside it, like selecting text,
     // doesn't land on this layer), and so does Esc.
     $("backdrop").addEventListener("click", closeItem);
-    dlg.addEventListener("close", () => { if (!dlg.open && cur) closeItem(); });
     // What scrolling at `t` moves in the window: a long "used in" list, or all its text.
     const scroller = t => itemBody.contains(t)
         && [t.closest(".long ul"), itemBody].find(x => x && x.scrollHeight > x.clientHeight + 1);
     document.addEventListener("keydown", e => {
-        if (!dlg.open || e.isComposing) return;
+        if (dlg.hidden || e.isComposing) return;
         if (e.key === "Escape") { e.preventDefault(); closeItem(); return; }
         if (e.key === "Tab") {
             // Round and round inside the window.
@@ -1008,7 +1017,7 @@
         const box = scroller(e.target);
         if (!box || (down ? box.scrollTop + box.clientHeight >= box.scrollHeight - 1 : box.scrollTop <= 0)) e.preventDefault();
     });
-    document.addEventListener("focusin", e => { if (dlg.open && !dlg.contains(e.target)) itemBody.focus({ preventScroll: true }); });
+    document.addEventListener("focusin", e => { if (!dlg.hidden && !dlg.contains(e.target)) itemBody.focus({ preventScroll: true }); });
     for (const el of [dlg, $("backdrop")]) {
         // What scrolls in the window keeps it to itself (overscroll-behavior).
         const hold = e => {
@@ -1040,7 +1049,6 @@
     $("other").checked = state.other;
     // The list stays where it is when an item opens or closes.
     history.scrollRestoration = "manual";
-    // The server opened the item's window without a script; make it a modal one.
     renderViewer();
     fetch(CFG.data, { credentials: "same-origin" })
         .then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
@@ -1048,7 +1056,7 @@
             unpack(raw);
             render(true);
             // Unless it was closed while the items loaded.
-            if (dlg.open && bySlug.has(CFG.item)) openItem(bySlug.get(CFG.item).key, false);
+            if (!dlg.hidden && bySlug.has(CFG.item)) openItem(bySlug.get(CFG.item).key, false);
             startSocket();
             if (who.login && CFG.lookup) { who.loading = true; renderViewer(); }
         })

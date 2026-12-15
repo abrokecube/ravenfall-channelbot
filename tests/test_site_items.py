@@ -186,15 +186,17 @@ class Page(unittest.TestCase):
         self.assertTrue(cfg["data"].startswith("/items/data.json?v="))
 
         # The item's window is open, with its name and description, before any script runs.
-        dialog = re.search(r"<dialog ([^>]*)>(.*?)</dialog>", page, re.S)
-        self.assertRegex(dialog.group(1), r"\bopen$")
-        self.assertIn("Bad &lt;b&gt;</h2>", dialog.group(2))
-        self.assertIn("&lt;/script&gt;&lt;x&gt;", dialog.group(2))
-        self.assertIn('<form method="dialog"><button class="close"', dialog.group(2))
+        # Not a <dialog>: an open one swallows Firefox for Android's back gesture.
+        self.assertNotIn("<dialog", page)
+        window = re.search(r'<div class="it-dialog" ([^>]*)>(.*?)<div class="it-backdrop"', page, re.S)
+        self.assertNotRegex(window.group(1), r"\bhidden\b")
+        self.assertIn("Bad &lt;b&gt;</h2>", window.group(2))
+        self.assertIn("&lt;/script&gt;&lt;x&gt;", window.group(2))
+        self.assertIn('<a class="close" id="close" href="/items"', window.group(2))
         # The list alone has it closed and empty.
-        dialog = re.search(r"<dialog ([^>]*)>(.*?)</dialog>", items_page(loaded), re.S)
-        self.assertNotRegex(dialog.group(1), r"\bopen\b")
-        self.assertIn('<h2 id="item-name"></h2>', dialog.group(2))
+        window = re.search(r'<div class="it-dialog" ([^>]*)>(.*?)<div class="it-backdrop"', items_page(loaded), re.S)
+        self.assertRegex(window.group(1), r"\bhidden$")
+        self.assertIn('<h2 id="item-name"></h2>', window.group(2))
 
 
 class Routes(AsyncTestCase):

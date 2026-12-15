@@ -5,7 +5,7 @@ The bot saves every item's definition and credit price as `items.json`
 `/items/data.json?v=<version>` (the version is a hash of its content, so it's
 cached for a day), and `static/items.js` builds the page from it: category
 tabs, the list, the picture grid and the Armor/Weapons tiers, search and filters, and each
-item's window (a `<dialog>` over the list). The pictures are the bot's
+item's window, over the list. The pictures are the bot's
 (`bot/itempictures.py`), at `/items/img/`. `/items/<slug>` is the same page
 with that item's window open; the server puts the item's name and description
 in it, so the link works before the script loads.
@@ -38,7 +38,7 @@ from web.pages import page as _page
 from web.push import PushStore
 
 # Bump when the page's HTML changes.
-ITEMS_RENDER_VERSION = 10
+ITEMS_RENDER_VERSION = 11
 STOCK_TOPIC = "stock"
 STOCK_DEMAND_KEY = "all"
 # A viewer's queue: every town's stock fits, with room for lookups.
@@ -247,10 +247,10 @@ def items_page(loaded: LoadedItems, *, towns: Iterable[str] = (), slug: str | No
         <div class="sets" id="sets" role="group" aria-label="gear set" hidden></div>
         <div id="view"><p class="empty">Loading items…</p></div>
     </main>
-    <dialog class="it-dialog" id="item" aria-labelledby="item-name" aria-modal="true"{" open" if info else ""}>
-        <div class="it-head"><div id="item-pic"></div><div class="it-title"><h2 id="item-name">{_esc(info.name) if info else ""}</h2><div id="item-chips">{chips}</div></div><form method="dialog"><button class="close" id="close" aria-label="close">✕</button></form></div>
-        <div class="it-body" id="item-body" tabindex="-1" autofocus><div id="item-main">{item}</div><div id="item-uses"></div></div>
-    </dialog>
+    <div class="it-dialog" id="item" role="dialog" aria-labelledby="item-name" aria-modal="true"{"" if info else " hidden"}>
+        <div class="it-head"><div id="item-pic"></div><div class="it-title"><h2 id="item-name">{_esc(info.name) if info else ""}</h2><div id="item-chips">{chips}</div></div><a class="close" id="close" href="/items" aria-label="close">✕</a></div>
+        <div class="it-body" id="item-body" tabindex="-1"{" autofocus" if info else ""}><div id="item-main">{item}</div><div id="item-uses"></div></div>
+    </div>
     <div class="it-backdrop" id="backdrop"></div>
     <div class="it-card" id="card" role="tooltip" hidden></div>
     <div class="toast" id="toast" role="status"></div>
