@@ -158,13 +158,13 @@ tr.group:hover td { background: var(--hover); }
 .grid-legend .l4 { outline: 2px solid var(--focus); outline-offset: -2px; }
 .grid-legend .l5 { border: 0; width: auto; height: auto; color: var(--focus); font-weight: 700; font-size: 0.85em; }
 
-/* The item window: a modal dialog over the list. Its name and close button stay put, the rest scrolls. */
+/* The item window: a dialog over the list, which the layer after it dims. Its name and close button stay put, the rest scrolls. */
 .it-dialog { position: fixed; inset: 0; margin: auto; width: min(720px, calc(100% - 32px)); height: fit-content; max-height: calc(100dvh - 64px);
     padding: 0; border: 1px solid var(--line); background: var(--bg); color: var(--text); font-size: 13px; box-shadow: 0 8px 32px rgb(0 0 0 / 0.35);
     overflow: hidden; z-index: 200; }
 .it-dialog[open] { display: flex; flex-direction: column; }
-.it-dialog::backdrop { background: rgb(0 0 0 / 0.5); }
-html.it-locked { overflow: hidden; }
+.it-backdrop { display: none; position: fixed; inset: 0; background: rgb(0 0 0 / 0.5); z-index: 199; }
+.it-dialog[open] + .it-backdrop { display: block; }
 .it-head { flex: none; display: flex; align-items: flex-start; gap: 10px; padding: 8px 8px 6px 14px; border-bottom: 1px solid var(--line); }
 .it-head h2 { flex: 1; min-width: 0; margin: 0; font-size: 1.15em; line-height: 1.6; overflow-wrap: anywhere; }
 .it-head form { margin: 0; }

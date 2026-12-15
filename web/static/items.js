@@ -568,22 +568,21 @@
         } catch (e) { /* a sandboxed preview */ }
     }
 
-    // ---- the item window (a modal dialog over the list) ----
-    const dlg = $("item"), itemBody = $("item-body"), root = document.documentElement;
+    // ---- the item window (a dialog over the list) ----
+    // Not `showModal()`: that makes all the page behind inert, which restyles every row (slow
+    // with all of them shown). And the page keeps its scrollbar, so nothing moves sideways.
+    // So the dimmed layer, the focus and the scrolling are kept in hand here (see the events).
+    const dlg = $("item"), itemBody = $("item-body");
     let cur = null, allUses = false;
     // Between closing an item and the browser having gone back to the list's entry.
     let closing = false, queued = null;
     const USES_SHOWN = 12;
     function showDialog() {
-        if (!dlg.open) dlg.showModal();
-        root.classList.add("it-locked"); // the page behind doesn't scroll
-        dlg.append($("toast")); // the dialog is above everything outside it
+        if (!dlg.open) dlg.show();
     }
     function hideDialog() {
         cur = null;
         document.title = "Item reference";
-        root.classList.remove("it-locked");
-        document.body.append($("toast"));
         if (dlg.open) dlg.close();
     }
     function openItem(key, push) {
@@ -806,13 +805,41 @@
     narrow.addEventListener("change", () => { keepPlace(() => { renderViewer(); render(); }); });
     // The grid's header follows its body sideways.
     document.addEventListener("scroll", e => { if (e.target.id === "gbody") $("ghead").scrollLeft = e.target.scrollLeft; }, true);
-    // Esc (and Android's back gesture), then a click outside. A press that started inside,
-    // like selecting text, isn't one.
-    dlg.addEventListener("cancel", e => { if (e.target === dlg) { e.preventDefault(); closeItem(); } });
-    dlg.addEventListener("close", () => { if (!dlg.open && root.classList.contains("it-locked")) closeItem(); });
-    let pressedOutside = false;
-    dlg.addEventListener("pointerdown", e => { pressedOutside = e.target === dlg; });
-    dlg.addEventListener("click", e => { if (e.target === dlg && pressedOutside) closeItem(); });
+    // A click outside closes the window (one that started inside it, like selecting text,
+    // doesn't land on this layer), and so does Esc.
+    $("backdrop").addEventListener("click", closeItem);
+    dlg.addEventListener("close", () => { if (!dlg.open && cur) closeItem(); });
+    document.addEventListener("keydown", e => {
+        if (!dlg.open || e.isComposing) return;
+        if (e.key === "Escape") { e.preventDefault(); closeItem(); return; }
+        if (e.key === "Tab") {
+            // Round and round inside the window.
+            const all = [...dlg.querySelectorAll("a[href], button:not(:disabled), input")];
+            const at = document.activeElement, end = e.shiftKey ? all[0] : all[all.length - 1];
+            if (at === end || !dlg.contains(at) || (e.shiftKey && at === itemBody)) {
+                e.preventDefault();
+                (e.shiftKey ? all[all.length - 1] : all[0]).focus();
+            }
+            return;
+        }
+        // Keys that scroll move the window's text, never the page behind.
+        if (!["PageUp", "PageDown", "Home", "End", "ArrowUp", "ArrowDown", " "].includes(e.key)) return;
+        if (e.target.closest("input, button, a") && !e.key.startsWith("Page")) return;
+        const down = ["PageDown", "End", "ArrowDown"].includes(e.key) || (e.key === " " && !e.shiftKey);
+        const edge = down ? itemBody.scrollTop + itemBody.clientHeight >= itemBody.scrollHeight - 1 : itemBody.scrollTop <= 0;
+        if (edge || !itemBody.contains(e.target)) e.preventDefault();
+    });
+    document.addEventListener("focusin", e => { if (dlg.open && !dlg.contains(e.target)) itemBody.focus({ preventScroll: true }); });
+    for (const el of [dlg, $("backdrop")]) {
+        // The window's text keeps its own scrolling to itself (overscroll-behavior), when it has any.
+        const hold = e => {
+            if (e.ctrlKey || (e.touches && e.touches.length > 1)) return; // zooming
+            if (!itemBody.contains(e.target) || itemBody.scrollHeight <= itemBody.clientHeight) e.preventDefault();
+        };
+        el.addEventListener("wheel", hold, { passive: false });
+        el.addEventListener("touchmove", hold, { passive: false });
+    }
+    $("backdrop").addEventListener("mousedown", e => { if (e.button === 1) e.preventDefault(); }); // scrolling by middle click
     window.addEventListener("popstate", () => {
         if (closing) {
             closing = false;
@@ -835,7 +862,6 @@
     // The list stays where it is when an item opens or closes.
     history.scrollRestoration = "manual";
     // The server opened the item's window without a script; make it a modal one.
-    if (dlg.open) { dlg.removeAttribute("open"); showDialog(); }
     renderViewer();
     fetch(CFG.data, { credentials: "same-origin" })
         .then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
