@@ -710,9 +710,9 @@
 
         if (STOCK.size) {
             const mx = Math.max(1, ...TOWNS.map(t => stockIn(it, t)));
-            right += sec("stock", `<h3><span>stock</span>${c ? `<span>${esc(c.name)} has ${fmt(o)}</span>` : ""}</h3><ul class="plain">${TOWNS.map(t => {
+            right += sec("stock", `<h3><span>stock</span>${c ? `<span>${esc(c.name)} has ${fmt(o)}</span>` : ""}</h3><ul class="plain counts">${TOWNS.map(t => {
                 const n = stockIn(it, t), there = STOCK.has(t);
-                return `<li><a href="?town=${encodeURIComponent(t)}" data-town="${esc(t)}">${t === town ? "<b>" + esc(t) + "</b>" : esc(t)}</a><span>${there ? `<span class="bar" data-w="${Math.round(80 * n / mx)}"></span>${fmt(n)}` : `<span class="muted">unknown</span>`}</span></li>`;
+                return `<li><a href="?town=${encodeURIComponent(t)}" data-town="${esc(t)}">${t === town ? "<b>" + esc(t) + "</b>" : esc(t)}</a><span class="bar" data-w="${Math.round(80 * n / mx)}"></span>${there ? `<span>${fmt(n)}</span>` : `<span class="muted">unknown</span>`}</li>`;
             }).join("")}</ul>`);
         } else if (c) {
             right += sec("have", `<h3><span>you have</span><span>${fmt(o)}</span></h3>`);
