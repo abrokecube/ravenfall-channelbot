@@ -159,8 +159,6 @@ html.it-locked { overflow: hidden; }
 .it-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 10px 14px 16px; outline: 0; }
 .it-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 24px; }
 .it-cols.one { grid-template-columns: minmax(0, 1fr); }
-.it-dialog .perma { color: var(--muted); font-size: 0.85em; margin: 0.25rem 0; overflow-wrap: anywhere; }
-.it-dialog .perma a { text-decoration: none; }
 .it-dialog .desc { margin: 0.45rem 0 0; font-style: italic; }
 .it-dialog h3 { margin: 0.95rem 0 0.3rem; font-size: 0.95em; color: var(--muted); font-weight: normal; border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; }
 .kv { display: grid; grid-template-columns: auto 1fr; gap: 1px 12px; }

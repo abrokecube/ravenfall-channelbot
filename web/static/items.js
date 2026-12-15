@@ -676,7 +676,6 @@
         }
         $("item-name").textContent = it.n;
         draw(itemBody, `<div data-k="top"><div>${chips.join(" ")}</div>
-            <div class="perma"><a href="/items/${encodeURIComponent(it.u)}">${esc(location.host)}/items/${esc(it.u)}</a></div>
             ${it.d ? `<div class="desc">${esc(it.d)}</div>` : ""}</div>
             <div data-k="cols" class="it-cols${left ? "" : " one"}">${left ? `<div data-k="left">${left}</div>` : ""}<div data-k="right">${right}</div></div>${wide}`, fresh);
         for (const b of itemBody.querySelectorAll(".bar")) b.style.width = b.dataset.w + "px";
