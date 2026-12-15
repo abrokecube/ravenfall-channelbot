@@ -422,9 +422,9 @@ async def gift_once(
             item.name,
             f"{recipient_name} {item.name} {count}"
         )
-        format_match = msg['Format'] in bad_messages
-        username_match = msg["Args"][0] in bad_args
-        return format_match and username_match
+        # Sees every message the town sends, and many (like loot) have no args
+        args = msg["Args"]
+        return msg["Format"] in bad_messages and bool(args) and args[0] in bad_args
 
     if warmup:
         try:

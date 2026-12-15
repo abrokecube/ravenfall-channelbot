@@ -13,6 +13,7 @@ from unittest import mock
 
 from bot import gameio, gifting
 from bot.gameio import GameTimeoutError, RavenfallResponse
+from bot.messagewaiter import BaseMessageWaiter
 from bot.models import RFChannelSubEvent
 from tests.async_case import AsyncTestCase
 
@@ -303,6 +304,40 @@ class SendItemsAllocationTests(AsyncTestCase):
     async def test_sending_all_stock_expands_across_every_character(self):
         gifts, __ = await self.send([("A", 7), ("B", 3)], -1)
         self.assertEqual(gifts, [("A", 7), ("B", 3)])
+
+
+class GiftOnceUnrelatedMessageTests(AsyncTestCase):
+    """Other game messages arrive while a gift waits for its reply."""
+
+    async def gift_during(self, message):
+        town = make_town()
+        town.ravenfall_waiter = BaseMessageWaiter()
+        town.rfloc = mock.Mock()
+        town.rfloc.identify_string.return_value = SimpleNamespace(key="gift_item_not_owned")
+        town.rfloc.translate_string.return_value = ""
+
+        async def send_ravenfall(channel, _message, timeout=15, forward=True):
+            await channel.ravenfall_waiter.process_message(message)
+            await asyncio.sleep(0.05)
+            return RavenfallResponse(response={"Args": [20]}, response_id="gift", formatted_response="")
+
+        with (
+            mock.patch.object(gifting, "get_sender_str", mock.AsyncMock(return_value="sender")),
+            mock.patch.object(gifting, "track_item_use", mock.AsyncMock()),
+            mock.patch.object(gifting, "send_ravenfall", send_ravenfall),
+            mock.patch.object(gifting.RavenBotTemplates, "gift_item", return_value="gift"),
+        ):
+            return await gifting.gift_once(town, "stock", 0, "viewer", ITEM, 20)
+
+    async def test_a_message_without_args_does_not_fail_the_gift(self):
+        delivered = await self.gift_during({"Format": "Paprika was found by someone.", "Args": []})
+        self.assertEqual(delivered, 20)
+
+    async def test_a_not_owned_message_still_ends_the_gift(self):
+        delivered = await self.gift_during(
+            {"Format": "You do not have any {itemName} to gift.", "Args": [ITEM.name]}
+        )
+        self.assertEqual(delivered, 0)
 
 
 class SendCoinsTests(AsyncTestCase):
