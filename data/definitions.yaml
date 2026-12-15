@@ -328,6 +328,9 @@ island: "You're on the island called {islandName}"
 island_dungeon: "You're currently in the dungeon."
 island_dungeon_2: "You are currently inside the dungeon."
 island_war: "You're currently in a streamer raid war."
+# v0.9.8.5a: !where in the tower (busy_in_tower before)
+island_in_tower: "You're in the tower, on floor {floor} part {part} ({floorName}). Use !tower leave to go back."
+island_in_tower_town: "You're in the tower town {town}. Use !tower leave to go back."
 island_stuck: "Uh oh. Your character may be stuck."
 rested: "You're rested and gain {expBoost}x more exp for {restedTime}"
 resting: "You're currently resting and will have {expBoost}x more exp for {restedTime}"
@@ -846,6 +849,7 @@ quest_full: "You already have three quests. Finish one or give one up with !ques
 quest_expired: "That offer is gone. New ones come tomorrow."
 stream_quest_not_running: "No stream quest is running."
 quest_no_season: "There is no seasonal quest today. They come with Halloween and Christmas."
+village_milestone: "The village reached level {level}! It earned {coins} coins and {resources} each of wood, ore, fish and wheat, and can now build the {decor}." # v0.9.8.5a
 village_decor_unlocked: "{reason} The village can now build {decor}!"
 quest_chain_in_town: "{chain} is given by {name} in {town}. Go there with !tower town, then !tower talk {key}."
 quest_chain_already_finished: "You have already finished {chain}."
@@ -1110,10 +1114,22 @@ tower_joined: "You enter floor {floor}, part {part} of the tower, {name}. Everyo
 tower_joined_attempt: "You enter floor {floor}, part {part} of the tower and join the boss attempt. It starts in {seconds} seconds."
 tower_loading: "The tower opens. You will be taken to floor {floor}, part {part}, {name}, in a moment."
 tower_cannot_join: "You cannot enter the tower right now: not from a raid, dungeon, duel, arena, war or Ravebridge, or while knocked out."
+# v0.9.8.5a: what keeps the player out, by name
+tower_cannot_join_dungeon: "You are in a dungeon now, so you cannot enter the tower yet. Use !tower when it is over."
+tower_cannot_join_raid: "You are in a raid now, so you cannot enter the tower yet. Use !tower when it is over."
+tower_cannot_join_duel: "You are in a duel now, so you cannot enter the tower yet. Use !tower when it is over."
+tower_cannot_join_arena: "You are in the arena now, so you cannot enter the tower yet. Use !tower when it is over."
+tower_cannot_join_ravebridge: "You are at Ravebridge now, so you cannot enter the tower yet. Use !tower when you are back."
+tower_cannot_join_dead: "You are knocked out. Use !tower again when you are back on your feet."
+# v0.9.8.5a: !tower while in it already, or on the way in
+tower_here: "You are in the tower already, on floor {floor}, part {part}, {name}. {more} !tower leave takes you out."
+tower_on_the_way: "You are on your way into the tower: floor {floor}, part {part}, {name}, is still opening. You go in by yourself in a moment."
 tower_fight_under_way: "A boss fight is under way in the tower (about {minutes} min left at most). Try again when it ends."
 tower_not_in: "You are not in the tower. Use !tower to enter it."
 tower_left: "You leave the tower and go back to what you were doing."
-tower_info: "The tower: floor {floor} of {floors}, part {part} of {parts}, {name} (made for combat level {level}, everyone synced to {sync} at most). Objectives: {quests}. {boss} Players in the tower: {players}. !tower to enter."
+tower_info:
+ - "The tower: floor {floor} of {floors}, part {part} of {parts}, {name} (made for combat level {level}, everyone synced to {sync} at most). Objectives: {quests}. {boss} Players in the tower: {players}. !tower to enter."
+ - "The tower: floor {floor} of {floors}, part {part} of {parts}, {name} (made for combat level {level}, everyone synced to {sync} at most). Objectives: {quests}. {boss} Players in the tower: {players}. {you}" # v0.9.8.5a
 tower_advice: "Floor {floor}, {floorname}, deals {element} damage: {resist} resistance helps there (you have {own}%). Its monsters are weak to {weak}."
 tower_advice_plain: "Floor {floor}, {floorname}, deals {element} damage: {resist} resistance helps there (you have {own}%)."
 tower_floor_advice: "Good to know about floor {floor}: its monsters deal {element} damage, so {resist} resistance helps, and they are weak to {weak}."
@@ -1449,7 +1465,9 @@ tower_trip_warned: "You go to floor {floor}, part {part} of the tower, {name}, t
 tower_trip_loading_warned: "Floor {floor}, part {part} of the tower, {name}, opens for you to train there: you will be taken there in a moment. The climb is on floor {currentfloor}, part {currentpart}: !tower takes you there. Careful: this part is made for combat level {{partLevel:\\d+}} and you are {{playerLevel:\\d+}}. !tower leave takes you back."
 
 # Pieces the game puts together before sending
-tower_left_auto: "You leave the tower and go back to what you were doing. Auto tower leaves you out until the tower has emptied."
+tower_left_auto:
+ - "You leave the tower and go back to what you were doing. Auto tower leaves you out until the tower has emptied."
+ - "You leave the tower and go back to what you were doing. Auto tower leaves you out until the tower has emptied or a boss rush starts." # v0.9.8.5a
 tower_all_cleared_more: "Every floor is cleared for now. More come with later updates."
 dps_stats_tower: "🗼 {fight}: {damage} DMG, {healing} healed, rank {rank} of {players} ⚔️ {DPS} DPS ⚔️ {highestDPS} Max DPS 💥 {highestDamage} Max DMG 💥 {totalDamage} Total"
 dps_stats_tower_healing: "🗼 {fight}: {damage} DMG, {healing} healed, rank {rank} of {players} 🧙 {HPS} HPS 🧙 {highestHPS} Max HPS ❤️ {highestHeal} Max HEAL ❤️ {totalHealing} Total"
@@ -1498,6 +1516,7 @@ tower_record_dps_first: "{player} hit {boss} for {dps} damage per second, the mo
 
 # the boss rush's votes, info and refusals (its announcements are at tower_rush_started)
 tower_rush_to_climb: "The group goes back to the climb on floor {floor}, part {part}."
+tower_rush_stay: "Everyone can stay on floor {floor}, part {part} and train. !tower town takes you to the town, !tower leave takes you out of the tower." # v0.9.8.5a
 tower_rush_vote_opened: "{player} wants a boss rush: {count} bosses from floor {fromfloor}, part {frompart} to floor {tofloor}, part {topart}. It starts in {seconds} seconds, or at once with {needed} more !tower rush from players in the tower."
 tower_rush_vote: "You vote for the boss rush too. {needed} more !tower rush and it starts now; otherwise in {seconds} seconds."
 tower_rush_stop_vote_opened: "{player} votes to end the boss rush. {needed} more !tower rush stop within {seconds} seconds ends it (it takes most of the players who are here)."

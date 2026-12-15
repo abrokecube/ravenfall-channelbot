@@ -117,6 +117,32 @@ class DefinitionMatchingTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(loc.identify_string(text).key, key)
 
+    def test_strings_of_0_9_8_5a_are_identified(self):
+        loc = RavenfallLocalization("data/definitions.yaml")
+        info = (
+            "The tower: floor {floor} of {floors}, part {part} of {parts}, {name} (made for combat level {level}, "
+            "everyone synced to {sync} at most). Objectives: {quests}. {boss} Players in the tower: {players}. ")
+        left = (
+            "You leave the tower and go back to what you were doing. "
+            "Auto tower leaves you out until the tower has emptied")
+        for text, key in [
+            # older games' wording too
+            (info + "!tower to enter.", "tower_info"),
+            (info + "{you}", "tower_info"),
+            (left + ".", "tower_left_auto"),
+            (left + " or a boss rush starts.", "tower_left_auto"),
+            ("You are in the tower already, on floor {floor}, part {part}, {name}. {more} !tower leave takes you out.",
+             "tower_here"),
+            ("You are in a raid now, so you cannot enter the tower yet. Use !tower when it is over.",
+             "tower_cannot_join_raid"),
+            ("You're in the tower, on floor {floor} part {part} ({floorName}). Use !tower leave to go back.",
+             "island_in_tower"),
+            ("The village reached level {level}! It earned {coins} coins and {resources} each of wood, ore, fish and "
+             "wheat, and can now build the {decor}.", "village_milestone"),
+        ]:
+            with self.subTest(text=text):
+                self.assertEqual(loc.identify_string(text).key, key)
+
 
 class BrokenFilesTest(unittest.TestCase):
     GOOD_DEFS = "hello: 'Hello {name}!'\nscrolls: 'You have {{count:\\d+}} scrolls.'\n"

@@ -684,32 +684,23 @@ class RFChannel:
         )
 
     def refuses_tower_rush(self, message: RavenBotMessage) -> bool:
-        """Whether to keep a `!tower rush` from the game: one that starts on floor 1,
-        and while a restart over long freezes is pending, any that starts a rush (a
-        restart waits for tower bosses, and a rush's don't stop; bot/freezewatch.py).
-
-        Rushes from floor 2 on are allowed otherwise. Chat hears why, as the game says nothing.
+        """Whether to keep a `!tower rush` from the game: any that starts a rush while a
+        restart over long freezes is pending (a restart waits for tower bosses, and a
+        rush's don't stop; bot/freezewatch.py). Chat hears why, as the game says nothing.
         """
+        if not self.freeze_restart_pending():
+            return False
         try:
             arguments = json.loads(message.get('Content') or '""')
         except (TypeError, ValueError):
             return False
-        if not isinstance(arguments, str):
-            return False
-        prefix = self.ravenbot_prefixes[0]
-        if self.freeze_restart_pending() and eventinfo.tower_rush_starts(arguments):
-            why = "a restart over long freezes is pending"
-            reply = "Boss rushes are off until Ravenfall restarts: its loading freezes have gotten long."
-        elif eventinfo.tower_rush_starts_on_floor_one(arguments, getattr(self, 'tower', None)):
-            why = "a boss rush from floor 1"
-            reply = (
-                f"Boss rushes from floor 1 are turned off here. Start from floor 2 or later, "
-                f"like {prefix}tower rush 2 or {prefix}tower rush 2-1 3-10."
-            )
-        else:
+        if not isinstance(arguments, str) or not eventinfo.tower_rush_starts(arguments):
             return False
         username = message['Sender'].get('Username', '')
-        logger.info(f"{self.channel_name}: refused {username}'s !tower {arguments} ({why})")
+        logger.info(
+            f"{self.channel_name}: refused {username}'s !tower {arguments} (a restart over long freezes is pending)"
+        )
+        reply = "Boss rushes are off until Ravenfall restarts: its loading freezes have gotten long."
         asyncio.create_task(self.send_chat_message(reply, reply_id=message['CorrelationId'], ignore_error=True))
         return True
 

@@ -287,6 +287,7 @@ class RefusingRushes(AsyncTestCase):
         town = freeze_town()
         town.tower = {"step": 30, "allcleared": False}
         self.assertFalse(await self.refuses(town, "rush 2"))
+        self.assertFalse(await self.refuses(town, "rush 1"))
         town.restart_task = FakeTask(RestartReason.LONG_FREEZES)
         for arguments in ("rush 2", "rush", "vote rush 3-1 4-10", "bossrush all"):
             with self.subTest(arguments=arguments), self.assertLogs("bot.ravenfallchannel", "INFO"):
@@ -299,14 +300,6 @@ class RefusingRushes(AsyncTestCase):
         for arguments in ("rush stop", "rush info", "", "part 7"):
             with self.subTest(arguments=arguments):
                 self.assertFalse(await self.refuses(town, arguments))
-
-    async def test_floor_one_is_still_refused_on_its_own(self):
-        town = freeze_town()
-        town.tower = {"step": 30, "allcleared": False}
-        with self.assertLogs("bot.ravenfallchannel", "INFO") as logs:
-            self.assertTrue(await self.refuses(town, "rush 1"))
-        self.assertIn("a boss rush from floor 1", logs.output[0])
-        self.assertIn("floor 1 are turned off", town.send_chat_message.await_args.args[0])
 
     async def test_once_the_restart_is_over_rushes_are_back(self):
         town = freeze_town()

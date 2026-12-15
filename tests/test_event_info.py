@@ -790,50 +790,5 @@ class TowerRushStarts(unittest.TestCase):
                 self.assertFalse(eventinfo.tower_rush_starts(arguments))
 
 
-class TowerRushFromFloorOne(unittest.TestCase):
-    """Which `!tower rush` forms start a boss rush on floor 1 (TowerRush.TryParseRange)."""
-
-    PAST_3_1 = {"step": 22, "allcleared": False}
-    ON_3_1 = {"step": 21, "allcleared": False}
-
-    def starts(self, arguments, tower=PAST_3_1):
-        return eventinfo.tower_rush_starts_on_floor_one(arguments, tower)
-
-    def test_ranges_on_floor_one(self):
-        for arguments in (
-            "rush 1", "rush 1-1", "rush 1-5", "rush floor 1", "rush f 1", "rush all", "RUSH ALL",
-            "bossrush 1", "vote rush 1", "rush 1-3 2-10", "rush 3-1 to 1-4", "rush 2-1, 1-10",
-            "rush 1 .. 3",
-        ):
-            with self.subTest(arguments=arguments):
-                self.assertTrue(self.starts(arguments))
-
-    def test_ranges_from_floor_two(self):
-        for arguments in (
-            "rush 2", "rush 2-1", "rush 3-1 4-10", "rush floor 3", "rush 2-1 to 3-10", "rush 10",
-            "rush 11", "rush 12-1",
-        ):
-            with self.subTest(arguments=arguments):
-                self.assertFalse(self.starts(arguments))
-
-    def test_rush_words_that_start_nothing(self):
-        for arguments in ("rush stop", "rush skip", "rush info", "rush status", "rush time", "bossrush end"):
-            with self.subTest(arguments=arguments):
-                self.assertFalse(self.starts(arguments))
-
-    def test_other_tower_commands(self):
-        for arguments in ("", "1", "part 1", "floor 1", "all part 1", "1-3", "rushing 1"):
-            with self.subTest(arguments=arguments):
-                self.assertFalse(self.starts(arguments))
-
-    def test_bare_rush_follows_the_climb(self):
-        self.assertTrue(self.starts("rush", self.ON_3_1))
-        self.assertTrue(self.starts("  vote  rush ", {"step": 5}))
-        self.assertFalse(self.starts("rush", self.PAST_3_1))
-        self.assertFalse(self.starts("rush", {"step": 30, "allcleared": True}))
-        self.assertFalse(self.starts("rush", None))
-        self.assertFalse(self.starts("rush", {}))
-
-
 if __name__ == "__main__":
     unittest.main()

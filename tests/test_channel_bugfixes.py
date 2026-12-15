@@ -686,8 +686,8 @@ class ShowCommand(AsyncTestCase):
         self.assertIs(await town.process_ravenfall_message(message, None), message)
 
 
-class TowerRushFloorOne(AsyncTestCase):
-    """`!tower rush` from floor 1 never reaches the game; from floor 2 on it does."""
+class TowerRushPassesThrough(AsyncTestCase):
+    """`!tower rush` from any floor reaches the game (a pending freeze restart aside, see test_freeze_watch.py)."""
 
     def town(self) -> RFChannel:
         town = make_town()
@@ -703,27 +703,14 @@ class TowerRushFloorOne(AsyncTestCase):
             "Content": json.dumps(arguments),
         }
 
-    async def test_floor_one_is_blocked_with_a_reply(self):
-        town = self.town()
-        self.assertIsNone(await town.process_ravenbot_message(self.ravenbot("rush 1-1 3-10"), None))
-        await asyncio.sleep(0)
-        town.send_chat_message.assert_awaited_once()
-        self.assertEqual(town.send_chat_message.await_args.kwargs["reply_id"], "msg1")
-        self.assertIn("floor 2", town.send_chat_message.await_args.args[0])
-
-    async def test_floor_two_goes_through(self):
-        town = self.town()
-        message = self.ravenbot("rush 2")
-        self.assertIs(await town.process_ravenbot_message(message, None), message)
-        town.send_chat_message.assert_not_awaited()
-
-    async def test_bare_rush_is_blocked_before_3_1_is_beaten(self):
+    async def test_rushes_go_through(self):
         town = self.town()
         town.tower = {"step": 15, "allcleared": False}
-        self.assertIsNone(await town.process_ravenbot_message(self.ravenbot("rush"), None))
-        town.tower = {"step": 22, "allcleared": False}
-        message = self.ravenbot("rush")
-        self.assertIs(await town.process_ravenbot_message(message, None), message)
+        for arguments in ("rush", "rush 1", "rush 1-1 3-10", "rush all", "rush 3 1", "rush 2"):
+            with self.subTest(arguments=arguments):
+                message = self.ravenbot(arguments)
+                self.assertIs(await town.process_ravenbot_message(message, None), message)
+        town.send_chat_message.assert_not_awaited()
 
     async def test_other_tower_commands_go_through(self):
         town = self.town()

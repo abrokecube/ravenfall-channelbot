@@ -78,11 +78,6 @@ TOWER_RUSH_END_KEYS = frozenset({
 })
 TOWER_RUSH_IDLE_SECONDS = 5 * 60
 
-# Where a bare `!tower rush` starts (RavenNest.Combat.TowerRush.DefaultFrom):
-# 3-1, the first Legendary part, once the stream has beaten it, else 1-1. The
-# game's highest beaten part is the climb's step less one, so it starts on
-# floor 1 while the `tower` table's step is at most 3-1's.
-TOWER_RUSH_DEFAULT_STEP = 21
 TOWER_RUSH_WORDS = frozenset(("rush", "bossrush"))
 # `!tower rush stop`, `skip`, `info` and their other words start nothing (TowerCommand.cs Rush).
 TOWER_RUSH_NOT_STARTS = frozenset((
@@ -132,65 +127,13 @@ def tower_rush_stop_aliases() -> list[str]:
     ]
 
 
-def _rush_place_floor(word: str) -> int | None:
-    """The floor of a boss rush range's place: "4" floor 4, "3-1" floor 3 part 1."""
-    floor = word.split("-", 1)[0]
-    return int(floor) if floor.isdigit() else None
-
-
-def _tower_rush_range(arguments: str) -> str | None:
-    """What follows `rush` in a `tower_command` that starts or votes for a boss rush
-    ("" for a bare `!tower rush`), or None if the command doesn't start one."""
-    text = (arguments or "").strip().lower()
-    if text.startswith("vote "):
-        text = text[5:].strip()
-    action, _, rest = text.partition(" ")
-    if action not in TOWER_RUSH_WORDS:
-        return None
-    rest = rest.strip()
-    return None if rest in TOWER_RUSH_NOT_STARTS else rest
-
-
 def tower_rush_starts(arguments: str) -> bool:
     """Whether a `tower_command` (what followed `!tower`, as RavenBot sends it) would
     start, or vote for, a v0.9.8.4a boss rush. `stop`, `skip`, `info` and their
     other words don't. With a rush on, a bare `!tower rush` joins it instead."""
-    return _tower_rush_range(arguments) is not None
+    action, rest = _tower_action(arguments)
+    return action in TOWER_RUSH_WORDS and rest not in TOWER_RUSH_NOT_STARTS
 
-
-def tower_rush_starts_on_floor_one(arguments: str, tower: Mapping[str, Any] | None) -> bool:
-    """Whether a `tower_command` would start a v0.9.8.4a boss rush on floor 1.
-
-    Reads the words as the game's TowerCommand.cs and
-    `RavenNest.Combat.TowerRush.TryParseRange` do: `!tower rush all` and any
-    range with a place on floor 1 (`1`, `floor 1`, `1-5`, `3-1 1-4`) start
-    there, and a bare `!tower rush` does until the stream has beaten 3-1. A
-    bare one counts as allowed when the tower is unknown.
-
-    Args:
-        arguments: What followed `!tower`, as RavenBot sends it.
-        tower: Row from the `tower` query table, or None.
-
-    Returns:
-        True when the command would start (or vote for) a rush from floor 1.
-    """
-    rest = _tower_rush_range(arguments)
-    if rest is None:
-        return False
-    words = [word for word in re.split(r"[ ,]+", rest) if word]
-    places = [
-        word for i, word in enumerate(words)
-        if word not in ("to", "until", "-", "..")
-        and not (word in ("floor", "f") and i + 1 < len(words))
-    ]
-    if not places:
-        if not isinstance(tower, Mapping) or tower.get("allcleared"):
-            return False
-        step = _int(tower.get("step"))
-        return step is not None and 0 < step <= TOWER_RUSH_DEFAULT_STEP
-    if places == ["all"]:
-        return True
-    return any(_rush_place_floor(place) == 1 for place in places)
 
 GOAL_BOSS = "boss"
 GOAL_WAVES = "waves"
