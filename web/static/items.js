@@ -185,7 +185,24 @@
         const lv = who.char.lv, s = it.req.skill;
         return Math.max(lv[s] || 0, s === "Magic" ? lv.Healing || 0 : 0);
     }
-    const credits = () => who.user && who.user.credits != null ? who.user.credits : null;
+    // The credits to check prices against: what the reader typed (kept for the tab, so a
+    // reload doesn't lose it), else what the bot said for a signed !stock all site link. A
+    // fresh link's count replaces what was typed before it.
+    const TYPED_KEY = "rf-items-credits";
+    let typed = null;
+    try { if (!who.key) typed = parseCredits(sessionStorage.getItem(TYPED_KEY) || ""); } catch (e) { /* no storage */ }
+    function parseCredits(s) { const d = s.replace(/\D/g, "").slice(0, 12); return d ? +d : null; }
+    function setCredits(n) {
+        typed = n;
+        try { n == null ? sessionStorage.removeItem(TYPED_KEY) : sessionStorage.setItem(TYPED_KEY, n); } catch (e) { /* no storage */ }
+    }
+    const credits = () => typed != null ? typed : who.user && who.user.credits != null ? who.user.credits : null;
+    // Both places to type them (the viewer box and an item's buy box) show the same count.
+    const creditsInput = `<label data-k="credits">credits <input type="text" class="cred" inputmode="numeric" placeholder="how many?" autocomplete="off" maxlength="15"></label>`;
+    function fillCredits() {
+        const n = credits();
+        for (const i of document.querySelectorAll(".cred")) if (i !== document.activeElement) i.value = n != null ? fmt(n) : "";
+    }
     function wornFor(it) { const s = wearSlot(it); return s && who.char && who.char.worn[s] ? byName.get(who.char.worn[s]) : null; }
     function owns(it) {
         if (!who.char) return 0;
@@ -203,13 +220,12 @@
         else if (who.error) facts = `<div class="facts muted">${esc(who.error)}</div>`;
         else if (who.login && who.user && !who.char) facts = `<div class="facts muted">No Ravenfall characters for ${esc(who.login)}.</div>`;
         else if (who.char) {
-            const c = who.char, cr = credits();
+            const c = who.char;
             const combat = COMBAT.map(s => `<span class="lv"><span class="sk sk-${s}">${skill(s)}</span>${c.lv[s] || 0}</span>`).join("");
             const prof = PROFESSIONS.filter(s => c.lv[s] != null)
                 .map(s => `<span class="lv"><span class="sk">${skill(s)}</span>${c.lv[s]}</span>`).join("");
             const open = !narrow.matches || state.levels;
-            facts = `<div class="facts">${cr != null ? `<span class="credits"><b>${fmt(cr)}</b> credits</span>`
-                : `<span class="muted" title="Credits show when you open the page from your own !stock all site link">credits: open from <code>!stock all site</code></span>`}
+            facts = `<div class="facts">
                 ${narrow.matches ? `<button type="button" class="more" id="levels" aria-expanded="${open}">${open ? "▾" : "▸"} levels</button>` : ""}
                 ${open ? `<span class="lvs">${combat}</span>` : ""}</div>${open ? `<div class="facts muted"><span class="lvs">${prof}</span></div>` : ""}`;
         }
@@ -219,12 +235,13 @@
             <label>viewing as <input id="login" placeholder="twitch username" value="${esc(who.login)}" autocomplete="off" spellcheck="false" maxlength="25"></label>
             ${who.user && who.user.chars.length ? `<select id="char" data-k="char" aria-label="character">${opts}</select>` : ""}
             ${who.login ? `<button type="button" class="x" id="clear" data-k="clear">clear</button>` : ""}
-            ${who.user && who.user.credits != null ? `<span class="ichip link" data-k="from">from !stock all site</span>` : ""}
+            ${creditsInput}
         </div>${facts}`);
         // Drawing leaves what was typed or picked alone.
         const login = $("login");
         if (login !== document.activeElement) login.value = who.login;
         if ($("char") && who.char) $("char").value = who.char.i;
+        fillCredits();
     }
 
     function lookUp(login) {
@@ -669,16 +686,17 @@
             const where = known ? ` in ${esc(town)}` : "";
             const n = fresh ? 1 : amount(), tot = n * it.p;
             right += sec("buy", `<div class="buy"><div class="row">buy <input type="number" id="cnt" aria-label="amount" min="1" max="${Math.max(1, known ? s : 9999)}" value="1">${where}
-                <span class="total${cr != null && tot > cr ? " cant" : ""}" id="total">= ${fmt(tot)} credits${cr != null ? ` of ${fmt(cr)}` : ""}</span>
+                <span class="total${cr != null && tot > cr ? " cant" : ""}" id="total">= ${fmt(tot)} credits</span>
                 <button type="button" class="big-copy" id="bcopy"${known && !s ? " disabled" : ""}>copy command</button></div><code id="cmd">!credits buy ${esc(it.key)} ${n}</code>
-                ${known && !s ? `<div class="muted">None in stock here.</div>` : ""}
-                ${cr == null && c ? `<div class="muted">Open from your <code>!stock all site</code> link to check it against your credits.</div>` : ""}</div>`);
+                ${known && !s ? `<div class="muted" data-k="none">None in stock here.</div>` : ""}
+                <div class="row have" data-k="have">your ${creditsInput}${cr != null && tot > cr ? `<span class="down" data-k="short">${fmt(tot - cr)} short</span>` : ""}</div></div>`);
         }
         $("item-name").textContent = it.n;
         draw(itemBody, `<div data-k="top"><div>${chips.join(" ")}</div>
             ${it.d ? `<div class="desc">${esc(it.d)}</div>` : ""}</div>
             <div data-k="cols" class="it-cols${left ? "" : " one"}">${left ? `<div data-k="left">${left}</div>` : ""}<div data-k="right">${right}</div></div>${wide}`, fresh);
         for (const b of itemBody.querySelectorAll(".bar")) b.style.width = b.dataset.w + "px";
+        fillCredits();
     }
     const amount = () => Math.max(1, Math.floor(+($("cnt") || {}).value) || 1);
     let toastT;
@@ -759,6 +777,7 @@
     let loginT;
     document.addEventListener("input", e => {
         if (e.target.id === "cnt") refreshItem();
+        if (e.target.classList.contains("cred")) { setCredits(parseCredits(e.target.value)); redrawViewer(); }
         if (e.target.id === "login") {
             clearTimeout(loginT);
             const v = e.target.value;
@@ -774,6 +793,7 @@
             who.charIndex = who.char ? who.char.i : 0;
             syncUrl(); redrawViewer();
         }
+        if (e.target.classList.contains("cred")) e.target.value = credits() != null ? fmt(credits()) : "";
         if (e.target.id === "set") { state.set = e.target.value; syncUrl(); relist(); }
     });
     $("q").addEventListener("input", e => { state.q = e.target.value.trim(); relist(); });
