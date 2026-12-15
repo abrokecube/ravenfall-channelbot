@@ -54,6 +54,7 @@ from bot.ai_help.doc_store import DOC_ID_RE, WIDGET_ID_RE, DocumentStore, Publis
 from bot.ai_help.history_pages import HistoryStore
 from bot.ai_help.memory_pages import MemoryPages
 from bot.helppage import help_stamp, load_help
+from bot.itempictures import PICTURE_FILE_RE, pictures_dir
 from web.conversations import (
     RenderCache,
     View,
@@ -134,6 +135,8 @@ RAW_CSP = "default-src 'none'; sandbox"
 DOC_CACHE_SIZE = 256
 # Vendored libraries: widgets load them from an opaque origin, so their fonts need CORS.
 VENDOR_PREFIX = "/static/vendor/"
+# The bot's item pictures (`bot/itempictures.py`).
+PICTURE_PREFIX = "/items/img/"
 
 
 def widget_csp(origin: str) -> str:
@@ -170,7 +173,8 @@ class SiteConfig:
         public_url: The site's public origin (`SITE_PUBLIC_URL`), for widget
             pages; empty to use the request's own scheme and host.
         help_path: The bot's `help.json` (`site_help_path`), or empty for no `/help`.
-        items_path: The bot's `items.json` (`site_items_path`), or empty for no `/items`.
+        items_path: The bot's `items.json` (`site_items_path`), or empty for no `/items`. The
+            item pictures are in the folder next to it.
     """
 
     transcripts_dir: str
@@ -429,6 +433,7 @@ class Site:
         app.router.add_get("/items", self.items)
         app.router.add_get("/items/data.json", self.items_data)
         app.router.add_get("/items/events", self.items_events)
+        app.router.add_get(PICTURE_PREFIX + "{name}", self.item_picture)
         app.router.add_get("/items/{slug}", self.item)
         app.router.add_get("/p/{town}", self.player_list)
         app.router.add_get("/p/{town}/events", self.player_events)
@@ -467,9 +472,11 @@ class Site:
             return web.Response(status=405, text="Method not allowed", headers={"Allow": "GET, HEAD"})
         if request.content_length:
             return web.Response(status=413, text="Request body not allowed")
-        # A document page can load a dozen vendored files at once; they're cached and cheap.
+        # A document page can load a dozen vendored files at once, and scrolling `/items` loads
+        # hundreds of pictures; they're cached and cheap.
         vendor = request.path.startswith(VENDOR_PREFIX)
-        if not vendor and not self.limits.allow_request(client_ip(request)):
+        free = vendor or request.path.startswith(PICTURE_PREFIX)
+        if not free and not self.limits.allow_request(client_ip(request)):
             return web.Response(status=429, text="Too many requests", headers={"Retry-After": "60"})
         try:
             response = await handler(request)
@@ -926,6 +933,15 @@ class Site:
             return web.Response(status=304, headers=headers)
         body, extra = data_response_parts(loaded, request.headers.get("Accept-Encoding", ""))
         return web.Response(body=body, content_type="application/json", headers={**headers, **extra})
+
+    async def item_picture(self, request: web.Request) -> web.StreamResponse:
+        """`/items/img/<id>-<size>.webp`: an item's picture. Its id changes with it, so it's cached for good."""
+        name = request.match_info.get("name", "")
+        path = pictures_dir(self.config.items_path) / name if self.config.items_path else None
+        if path is None or not PICTURE_FILE_RE.match(name) or not await asyncio.to_thread(path.is_file):
+            return web.Response(status=404, text="No such picture")
+        return web.FileResponse(path, headers={
+            "Content-Type": "image/webp", "Cache-Control": "public, max-age=31536000, immutable"})
 
     async def items_events(self, request: web.Request) -> web.StreamResponse:
         """`/items/events`: a WebSocket with each town's `stock`, first all of them, then each as it changes."""

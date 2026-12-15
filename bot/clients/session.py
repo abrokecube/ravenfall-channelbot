@@ -13,7 +13,8 @@ Cookies were never kept between calls, so they aren't kept here either.
 
 `get_keepalive_session()` is the same but keeps connections open between
 requests. It is for Prometheus, which the player feed asks every few seconds:
-a new TCP connection for each of those adds latency for nothing.
+a new TCP connection for each of those adds latency for nothing. And for GitHub,
+where the first download of the item pictures is about 1,600 requests in a row.
 
 The default timeout is aiohttp's. Pass `timeout=` on a request to change it.
 """
@@ -53,7 +54,7 @@ def get_session() -> aiohttp.ClientSession:
 
 
 def get_keepalive_session() -> aiohttp.ClientSession:
-    """Returns this event loop's session that reuses connections (for Prometheus).
+    """Returns this event loop's session that reuses connections (for Prometheus and GitHub).
 
     Must be called from a running event loop. Never use it for game queries.
     """

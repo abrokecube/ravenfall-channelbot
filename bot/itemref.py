@@ -22,6 +22,7 @@ category, type and material names are listed once (`C`, `T`, `M`) and each item
     cr  [craft skill or "", craft level, [[ingredient, amount]]]
     ui  the items it's used in    dr  [gather skill, level, chance, cooldown seconds]
     rd  [raid tier, chance, season start month, season months, slayer level]
+    im  its picture's id (`bot/itempictures.py`)
     en  enchantment slots         sp  vendor sell price   bp  vendor buy price
 """
 
@@ -37,6 +38,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from bot.itempictures import load_picture_ids, picture_id, pictures_dir
 from ravenpy import ravenpy
 from ravenpy.ravenpy import Item
 from utils.atomicfile import replace_text
@@ -147,12 +149,14 @@ def item_entry(item: Item, price: int, slug: str) -> dict[str, Any]:
     return o
 
 
-def build_item_reference(items: Iterable[Item], prices: Mapping[str, int]) -> dict[str, Any]:
+def build_item_reference(items: Iterable[Item], prices: Mapping[str, int],
+                         pictures: Mapping[str, str] | None = None) -> dict[str, Any]:
     """The packed file's content (without `updated_at`), items sorted by name.
 
     Args:
         items: Every item definition (`ravenpy.get_all_items()`).
         prices: Credit prices by lowercase name (`load_item_prices`).
+        pictures: The saved pictures' ids (`load_picture_ids`).
     """
     entries = []
     used: set[str] = set()
@@ -163,7 +167,10 @@ def build_item_reference(items: Iterable[Item], prices: Mapping[str, int]) -> di
             slug = f"{base}-{n}"
             n += 1
         used.add(slug)
-        entries.append(item_entry(item, prices.get(item.name.lower(), 0), slug))
+        entry = item_entry(item, prices.get(item.name.lower(), 0), slug)
+        if pid := picture_id(item, pictures or {}):
+            entry["im"] = pid
+        entries.append(entry)
     lists: dict[str, list[str]] = {"c": list(GROUPS), "t": [], "m": []}
     for o in entries:
         for key, names in lists.items():
@@ -242,7 +249,8 @@ def publish_item_reference(path: str, prices_path: str) -> bool:
     if not path:
         return False
     try:
-        content = build_item_reference(ravenpy.get_all_items(), load_item_prices(prices_path))
+        content = build_item_reference(ravenpy.get_all_items(), load_item_prices(prices_path),
+                                       load_picture_ids(pictures_dir(path)))
         if save_item_reference(path, content):
             logger.info("Saved the item reference (%d items) to %s", len(content["I"]), path)
         return True

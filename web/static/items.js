@@ -151,7 +151,15 @@
             byName.set(it.key, it);
             bySlug.set(it.u, it);
         }
+        havePics = ITEMS.some(it => it.im);
+        document.body.classList.toggle("pics", havePics);
     }
+    // An item's picture (bot/itempictures.py) on its tile: the small one, or the window's. An
+    // item without one gets the bare tile; with no pictures at all the page leaves no room.
+    let havePics = false;
+    const pic = (it, big) => !havePics ? "" : it && it.im
+        ? `<img class="pic" src="/items/img/${esc(it.im)}-${big ? 256 : 80}.webp" alt="" ${big ? "" : `loading="lazy" `}decoding="async">`
+        : `<span class="pic"></span>`;
     // Which slot an item fills on a character: melee weapons, bows and staves apart. Hoods,
     // hats and masks go where a helmet does; looks are worn over gear, so they fill none.
     function wearSlot(it) {
@@ -355,7 +363,7 @@
         const known = stockKnown(), s = stock(it), cr = credits(), small = narrow.matches;
         const cant = cr != null && it.redeem && it.p > cr;
         const cls = [known && !s ? "zero" : "", cant ? "cant" : "", canEquip(it) === false ? "noequip" : ""].filter(Boolean).join(" ");
-        const name = `<a href="${itemHref(it)}" data-open="${esc(it.key)}">${esc(it.n)}</a>${isWorn(it) ? `<span class="eq" title="worn">E</span>` : ""}`;
+        const name = `${pic(it)}<a href="${itemHref(it)}" data-open="${esc(it.key)}">${esc(it.n)}</a>${isWorn(it) ? `<span class="eq" title="worn">E</span>` : ""}`;
         const nums = (known ? `<td class="num stock">${s ? `<b class="${s < 5 ? "low" : ""}">${fmt(s)}</b>` : "0"}</td>` : "")
             + `<td class="num price">${it.redeem ? fmt(it.p) : "–"}</td>`;
         const open = `<tr data-k="${esc(it.key)}" data-open="${esc(it.key)}" class="${cls}">`;
@@ -455,7 +463,7 @@
                 const cls = [known ? (s >= 10 ? "lots" : s ? "has" : "none") : "", cr != null && it.p > cr ? "cant" : "",
                     canEquip(it) === false ? "locked" : "", best.has(it.key) ? "best" : "", isWorn(it) ? "worn" : ""].join(" ");
                 return `<td class="cell ${cls}" data-open="${esc(it.key)}" title="${esc(it.n)} · ${esc(it.st.map(statStr).join(", "))}${d != null ? ` · ${d > 0 ? "+" : ""}${d} vs yours` : ""}">`
-                    + (known ? `<span class="s">${s ? fmt(s) : "·"}</span>` : "")
+                    + pic(it) + (known ? `<span class="s">${s ? fmt(s) : "·"}</span>` : "")
                     + `<span class="p">${it.redeem ? fmt(it.p) : "–"}</span></td>`;
             }).join("");
             return `<tr data-k="${mv}" class="${tierOk ? "" : "tier-no"}"><th class="tier" scope="row">${esc(words(any.m))} <span class="rl">${tierReq ? tierReq.req.level : ""}</span></th>${tds}</tr>`;
@@ -472,8 +480,17 @@
             <div class="grid-legend" data-k="legend">${legend}</div>`;
     }
     function gridLayout() {
-        const [tier, cell] = narrow.matches ? [104, 84] : [160, 92];
-        for (const t of document.querySelectorAll("#view .grid")) t.style.width = tier + cell * t.dataset.slots + "px";
+        for (const t of document.querySelectorAll("#view .grid")) {
+            const n = +t.dataset.slots;
+            let [tier, cell] = narrow.matches ? [104, 84] : [160, 92];
+            if (havePics) {
+                // Room for the picture beside the numbers: more where the columns are few.
+                [tier, cell] = narrow.matches ? [104, 100] : [140, Math.floor(($("view").clientWidth - 2 - 140) / n)];
+                cell = Math.max(100, Math.min(118, cell));
+                t.classList.toggle("tight", cell < 112);
+            }
+            t.style.width = tier + cell * n + "px";
+        }
         if ($("gbody")) $("ghead").scrollLeft = $("gbody").scrollLeft;
     }
     // The set picker over the grid: each set with how many of its items the tab would count.
@@ -657,14 +674,14 @@
             right += sec("recipe", `<h3><span>recipe</span><span>${cols}</span></h3><ul class="plain">${it.cr[2].map(([n, a]) => {
                 const ing = byName.get(n.toLowerCase());
                 const nums = [known && ing ? fmt(stock(ing)) : "", c && ing ? fmt(owns(ing)) : ""].filter(Boolean).join(" · ");
-                return `<li>${ing ? `<a href="${itemHref(ing)}" data-open="${esc(ing.key)}">${a}× ${esc(n)}</a>` : `<span>${a}× ${esc(n)}</span>`}<span class="muted">${nums}</span></li>`;
+                return `<li>${ing ? `<a href="${itemHref(ing)}" data-open="${esc(ing.key)}">${pic(ing)}${a}× ${esc(n)}</a>` : `<span>${a}× ${esc(n)}</span>`}<span class="muted">${nums}</span></li>`;
             }).join("")}</ul>`);
         }
         if (it.ui) {
             const shown = allUses || it.ui.length <= USES_SHOWN + 2 ? it.ui : it.ui.slice(0, USES_SHOWN);
             wide = sec("uses", `<h3><span>used in</span><span>${it.ui.length}</span></h3><ul class="plain cols">${shown.map(n => {
                 const u = byName.get(n.toLowerCase());
-                return `<li>${u ? `<a href="${itemHref(u)}" data-open="${esc(u.key)}">${esc(n)}</a>` : esc(n)}</li>`;
+                return `<li>${u ? `<a href="${itemHref(u)}" data-open="${esc(u.key)}">${pic(u)}${esc(n)}</a>` : esc(n)}</li>`;
             }).join("")}${shown.length < it.ui.length ? `<li><button type="button" class="more" id="more-uses">and ${it.ui.length - shown.length} more</button></li>` : ""}</ul>`);
         }
 
@@ -691,8 +708,9 @@
                 <div class="row have" data-k="have">your ${creditsInput}${cr != null && tot > cr ? `<span class="down" data-k="short">${fmt(tot - cr)} short</span>` : ""}</div></div>`);
         }
         $("item-name").textContent = it.n;
-        draw(itemBody, `<div data-k="top"><div>${chips.join(" ")}</div>
-            ${it.d ? `<div class="desc">${esc(it.d)}</div>` : ""}</div>
+        draw($("item-pic"), pic(it, true), fresh);
+        draw($("item-chips"), chips.join(" "), fresh);
+        draw(itemBody, `${it.d ? `<div class="desc" data-k="desc">${esc(it.d)}</div>` : ""}
             <div data-k="cols" class="it-cols${left ? "" : " one"}">${left ? `<div data-k="left">${left}</div>` : ""}<div data-k="right">${right}</div></div>${wide}`, fresh);
         for (const b of itemBody.querySelectorAll(".bar")) b.style.width = b.dataset.w + "px";
         fillCredits();
@@ -802,6 +820,7 @@
     $("other").addEventListener("change", e => { state.other = e.target.checked; syncUrl(); relist(); });
     $("v-list").addEventListener("click", () => { state.view = "list"; syncUrl(); relist(); });
     $("v-grid").addEventListener("click", () => { state.view = "grid"; syncUrl(); relist(); });
+    window.addEventListener("resize", gridLayout);
     narrow.addEventListener("change", () => { keepPlace(() => { renderViewer(); render(); }); });
     // The grid's header follows its body sideways.
     document.addEventListener("scroll", e => { if (e.target.id === "gbody") $("ghead").scrollLeft = e.target.scrollLeft; }, true);

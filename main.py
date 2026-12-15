@@ -378,6 +378,9 @@ async def run():
     # And every item for /items, again whenever RavenNest's items or the prices change
     from bot.itemref import keep_item_reference
     item_reference_task = asyncio.create_task(keep_item_reference(), name="item-reference")
+    # And their pictures, from RavenNest's repository
+    from bot.itempictures import keep_item_pictures
+    item_pictures_task = asyncio.create_task(keep_item_pictures(), name="item-pictures")
 
     await setup_twitch(global_ctx, event_manager)
 
