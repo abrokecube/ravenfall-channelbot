@@ -18,6 +18,7 @@ from live_socket import until, ws_messages
 from bot.itemref import (
     GROUPS,
     build_item_reference,
+    item_entry,
     item_slug,
     load_item_prices,
     load_item_reference,
@@ -86,6 +87,19 @@ class Build(unittest.TestCase):
         staff = entry("Batwing Staff")
         self.assertEqual(staff["sb"], 1)
         self.assertEqual(staff["p"], 0)
+
+    def test_burned_food_and_makes(self):
+        by_name = {i.name: i for i in ravenpy.get_all_items()}
+        chicken = item_entry(by_name["Roasted Chicken"], 1, "x")
+        self.assertEqual(chicken["fl"], ["Burned Chicken", 0.2, 1, 0])
+        # What can't fail says nothing, and neither does what only comes from failing.
+        self.assertNotIn("fl", entry("Abraxas Bar"))
+        self.assertNotIn("fl", entry("Burned Chicken"))
+        self.assertNotIn("cr", entry("Burned Chicken"))
+        # RavenNest's public recipes leave out how many one try makes.
+        self.assertEqual(entry("Golden Leaf")["mk"], 10)
+        self.assertEqual(entry("Raw Chicken Leg")["mk"], 2)
+        self.assertEqual(sum("mk" in o for o in reference()["I"]), 2)
 
     def test_beastmaster_gear_needs_taming(self):
         self.assertEqual(entry("Primal Hide Vest")["rq"], ["Taming", 650])

@@ -109,6 +109,8 @@
     let ITEMS = [];
     const byName = new Map();
     const bySlug = new Map();
+    // What a failed try gives (burned food) -> the item that was tried.
+    const failedFrom = new Map();
 
     // ---- item data ----
     const STAT_LABEL = k => k.replace(/_BONUS$/, "").toLowerCase().replace(/_/g, " ");
@@ -150,6 +152,7 @@
                 + (it.set && it.set !== "other" ? " " + SET_NAMES.get(it.set).toLowerCase() : "");
             byName.set(it.key, it);
             bySlug.set(it.u, it);
+            if (it.fl) failedFrom.set(it.fl[0].toLowerCase(), it);
         }
         havePics = ITEMS.some(it => it.im);
         document.body.classList.toggle("pics", havePics);
@@ -304,6 +307,19 @@
         }
         return true;
     }
+    // The chance that a try at `it` fails at a level of its skill (RavenNest's CalculateSuccessRate).
+    function failChance(it, level) {
+        const [, min, max, fixed] = it.fl;
+        return 1 - (fixed ? Math.max(min, max) : Math.min(max, min + 0.95 * (1 - Math.exp(-0.01 * (level - it.cr[1])))));
+    }
+    // The level from which it never fails, or null when there's none.
+    function sureLevel(it) {
+        const [, min, max, fixed] = it.fl;
+        return fixed || max < 1 || max - min >= 0.95 ? null : it.cr[1] + Math.ceil(-100 * Math.log(1 - (max - min) / 0.95));
+    }
+    const burns = it => it.fl[0].startsWith("Burned ");
+    const chanceStr = x => x <= 0 ? "never" : x < 0.01 ? "under 1%" : Math.round(x * 100) + "%";
+    const MAKE_COMMANDS = { Cooking: "!cook", Alchemy: "!brew" };
     function reqHtml(it) {
         if (!it.req) return "";
         const ok = canEquip(it);
@@ -313,6 +329,8 @@
         if (it.req) return reqHtml(it);
         if (it.dr) return `<span class="src">${skill(it.dr[0])} ${it.dr[1]}</span>`;
         if (it.cr && it.cr[0]) return `<span class="src">${skill(it.cr[0])} ${it.cr[1]}</span>`;
+        const tried = failedFrom.get(it.key);
+        if (tried) return sourceHtml(tried);
         if (it.rd) return `<span class="src">${it.rd[0] ? "raid tier " + it.rd[0] : "raid drop"}</span>`;
         return "";
     }
@@ -616,6 +634,7 @@
     let cur = null;
     // "Used in" lists longer than this scroll on their own (not on phones: items.css).
     const USES_SHORT = 24;
+    const MAX_LEVEL = 999;
     // Between closing an item and the browser having gone back to the list's entry.
     let closing = false, queued = null;
     function showDialog() {
@@ -684,27 +703,46 @@
                 <span class="muted">${e[1] ? dur(e[1]) : "instant"}${e[3] ? ` · at least ${e[3]}` : ""}</span></li>`).join("")}</ul>`);
         }
 
+        const link = x => `<a href="${itemHref(x)}" data-open="${esc(x.key)}">${pic(x)}${esc(x.n)}</a>`;
+        // Each way to get it: what and its main fact, and the lesser facts under them.
         const how = [];
-        const mark = (sk, lvl) => c && c.lv[sk] != null ? (c.lv[sk] >= lvl ? ` <span class="up">✓</span>` : ` <span class="down">✗ ${c.lv[sk]}</span>`) : "";
-        if (it.cr) how.push(`<li><span>${it.cr[0] ? `${skill(it.cr[0])} ${it.cr[1]}${mark(it.cr[0], it.cr[1])}` : "crafted"}</span><span class="muted">!craft</span></li>`);
-        if (it.dr) how.push(`<li><span>${skill(it.dr[0])} ${it.dr[1]}${mark(it.dr[0], it.dr[1])}</span>
-            <span class="muted">${+(it.dr[2] * 100).toFixed(2)}% chance${it.dr[3] ? ` · cooldown ${dur(it.dr[3])}` : ""}</span></li>`);
-        if (it.rd) how.push(`<li><span>raid and dungeon drop${it.rd[0] ? `, tier ${it.rd[0]}` : ""}</span><span class="muted">${+(it.rd[1] * 100).toFixed(2)}%${it.rd[4] ? ` · slayer ${it.rd[4]}` : ""}${it.rd[3] ? " · seasonal" : ""}</span></li>`);
-        if (it.bp) how.push(`<li><span>vendor</span><span class="muted">${fmt(it.bp)} coins</span></li>`);
-        if (how.length) left += sec("how", `<h3>how to get it</h3><ul class="plain">${how.join("")}</ul>`);
-        if (it.cr && it.cr[2].length) {
+        const way = (what, fact, under, facts) => how.push(`<li><div>${what}${under ? `<div class="muted">${under}</div>` : ""}</div>
+            <div class="muted">${[fact, ...(facts || [])].filter(Boolean).map(f => `<div>${f}</div>`).join("")}</div></li>`);
+        const short = (sk, lvl) => c && c.lv[sk] != null && c.lv[sk] < lvl;
+        const needs = (sk, lvl) => `${skill(sk)} ${lvl}${c && c.lv[sk] != null ? (short(sk, lvl) ? ` <span class="down">✗</span>` : ` <span class="up">✓</span>`) : ""}`;
+        const has = (sk, lvl) => short(sk, lvl) ? `${esc(c.name)} has ${c.lv[sk]}` : "";
+        // Burned food comes from trying the real thing, so it shows that recipe.
+        const tried = failedFrom.get(it.key), made = it.cr ? it : tried;
+        if (made) {
+            const [sk, lvl] = made.cr;
+            if (made === tried) how.push(`<li class="tried">${link(tried)}<span class="muted">when it ${burns(tried) ? "burns" : "fails"}</span></li>`);
+            way(sk ? needs(sk, lvl) : "crafted", MAKE_COMMANDS[sk] || "!craft", sk ? has(sk, lvl) : "");
+        }
+        if (it.dr) way(needs(it.dr[0], it.dr[1]), `${+(it.dr[2] * 100).toFixed(2)}% chance`, has(it.dr[0], it.dr[1]), [it.dr[3] ? `${dur(it.dr[3])} cooldown` : ""]);
+        if (it.rd) way("raid and dungeon drop", `${+(it.rd[1] * 100).toFixed(2)}%`,
+            [it.rd[0] ? `tier ${it.rd[0]}` : "", it.rd[4] ? `slayer ${it.rd[4]}` : "", it.rd[3] ? "seasonal" : ""].filter(Boolean).join(" · "));
+        if (it.bp) way("vendor", `${fmt(it.bp)} coins`);
+        if (how.length) left += sec("how", `<h3>how to get it</h3><ul class="plain ways">${how.join("")}</ul>`);
+        if (made && made.fl) {
+            const [sk, lvl] = made.cr, sure = sureLevel(made), lv = c ? c.lv[sk] : null, failed = byName.get(made.fl[0].toLowerCase());
+            const at = made.fl[3] ? [lvl] : [lvl, lvl + 50, lvl + 100, lvl + 150].filter(l => l <= MAX_LEVEL && (sure == null || l < sure));
+            left += sec("fail", `<h3><span>chance to ${burns(made) ? "burn" : "fail"}</span>${lv >= lvl ? `<span>${esc(c.name)}, ${skill(sk)} ${lv}: <b>${chanceStr(failChance(made, lv))}</b></span>` : ""}</h3>
+                <ul class="plain">${made === it && failed ? `<li>${link(failed)}</li>` : ""}${at.map(l => `<li><span>${skill(sk)} ${l}</span><span class="muted">${chanceStr(failChance(made, l))}</span></li>`).join("")}
+                ${sure != null && sure <= MAX_LEVEL ? `<li><span>${skill(sk)} ${sure} and up</span><span class="muted">never</span></li>` : ""}</ul>`);
+        }
+        if (made && made.cr[2].length) {
             const cols = [known ? "stock here" : "", c ? "you have" : ""].filter(Boolean).join(" · ");
-            right += sec("recipe", `<h3><span>recipe</span><span>${cols}</span></h3><ul class="plain">${it.cr[2].map(([n, a]) => {
+            right += sec("recipe", `<h3><span>recipe</span><span>${cols}</span></h3><ul class="plain">${made.cr[2].map(([n, a]) => {
                 const ing = byName.get(n.toLowerCase());
                 const nums = [known && ing ? fmt(stock(ing)) : "", c && ing ? fmt(owns(ing)) : ""].filter(Boolean).join(" · ");
                 return `<li>${ing ? `<a href="${itemHref(ing)}" data-open="${esc(ing.key)}">${pic(ing)}${a}× ${esc(n)}</a>` : `<span>${a}× ${esc(n)}</span>`}<span class="muted">${nums}</span></li>`;
-            }).join("")}</ul>`);
+            }).join("")}${made.mk ? `<li><span class="makes">${pic(made)}makes ${made.mk}× ${esc(made.n)}</span></li>` : ""}</ul>`);
         }
         if (it.ui) {
             const q = query();
             wide = sec("uses", `<h3><span>used in</span><span>${it.ui.length}</span></h3><ul class="plain cols">${it.ui.map(n => {
                 const u = byName.get(n.toLowerCase());
-                return `<li>${u ? `<a href="${itemHref(u, q)}" data-open="${esc(u.key)}">${pic(u)}${esc(n)}</a>` : esc(n)}</li>`;
+                return `<li>${u ? `<a href="${itemHref(u, q)}" data-open="${esc(u.key)}">${pic(u)}<span>${esc(n)}${u.mk ? ` <span class="muted">(makes ${u.mk})</span>` : ""}</span></a>` : esc(n)}</li>`;
             }).join("")}</ul>`);
         }
 

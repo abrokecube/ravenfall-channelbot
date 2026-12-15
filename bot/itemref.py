@@ -20,6 +20,9 @@ category, type and material names are listed once (`C`, `T`, `M`) and each item
     d   description               gs  gear stats, `MELEE_POWER:112;POISON_DAMAGE:25%`
     ef  [[effect, seconds (0: instant), share, at least]]
     cr  [craft skill or "", craft level, [[ingredient, amount]]]
+    fl  [what a failed try gives, lowest and highest chance to succeed,
+         1 if the chance doesn't rise with the level]
+    mk  how many one try makes, when more than one
     ui  the items it's used in    dr  [gather skill, level, chance, cooldown seconds]
     rd  [raid tier, chance, season start month, season months, slayer level]
     im  its picture's id (`bot/itempictures.py`)
@@ -54,6 +57,10 @@ _SLUG_RE = re.compile(r"[^a-z0-9]+")
 # Beastmaster gear needs Taming at the item's level. RavenNest's items have no column for it:
 # the rule is in its code (ItemLines.TamingLevelFor), by these materials.
 _BEASTMASTER = (ravenpy.ItemMaterials.Fledgling.value, ravenpy.ItemMaterials.Wyrmkin.value)
+
+# How many one make gives, for the recipes that give more than one. RavenNest's public recipes
+# don't say it (`ItemRecipe.Amount`); these are in its code (GameData.Entities.cs).
+_MAKES = {"Golden Leaf": 10, "Raw Chicken Leg": 2}
 
 
 def item_group(item: Item) -> str:
@@ -133,6 +140,11 @@ def item_entry(item: Item, price: int, slug: str) -> dict[str, Any]:
     if item.craft_ingredients or item.craft_skill is not None:
         o["cr"] = [_name(item.craft_skill), item.craft_level,
                    [[ing.item.name, ing.amount] for ing in item.craft_ingredients]]
+    if item.craft_fail_item is not None and item.min_success_rate < 1:
+        o["fl"] = [item.craft_fail_item.name, _num(item.min_success_rate), _num(item.max_success_rate),
+                   int(item.is_fixed_success_rate)]
+    if item.name in _MAKES:
+        o["mk"] = _MAKES[item.name]
     if item.used_in:
         o["ui"] = sorted({u.name for u in item.used_in})
     if item.drop_skill is not None:

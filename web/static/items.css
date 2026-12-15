@@ -211,8 +211,13 @@ ul.plain .pic { display: inline-block; width: 26px; height: 26px; margin: 1px 6p
 .pics ul.plain li { align-items: center; }
 ul.cols { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 10px; }
 ul.cols li { display: block; }
-.pics ul.plain li a { display: flex; align-items: center; min-width: 0; }
-ul.plain li a .pic { flex: none; }
+.pics ul.plain li a, .pics .makes { display: flex; align-items: center; min-width: 0; }
+ul.plain li .pic { flex: none; }
+/* Ways to get an item: the facts in a column on the right, never broken mid-fact. */
+.pics ul.ways li:not(.tried) { align-items: flex-start; }
+ul.ways li + li { margin-top: 3px; }
+ul.ways li > :last-child:not(:first-child) { flex: none; text-align: right; }
+.it-dialog h3 b { color: var(--text); font-weight: 600; }
 /* Each town's stock: the bars in a column of their own, so they all end at the same place. */
 ul.counts { display: grid; grid-template-columns: 1fr 80px auto; gap: 0 10px; align-items: center; }
 ul.counts li { display: contents; }
