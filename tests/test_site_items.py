@@ -87,6 +87,24 @@ class Build(unittest.TestCase):
         self.assertEqual(staff["sb"], 1)
         self.assertEqual(staff["p"], 0)
 
+    def test_beastmaster_gear_needs_taming(self):
+        self.assertEqual(entry("Primal Hide Vest")["rq"], ["Taming", 650])
+        self.assertEqual(entry("Fledgling Pelt Hood")["rq"], ["Taming", 1])
+        self.assertEqual(entry("Nightfall Hood")["rq"], ["Attack", 900])
+
+    def test_armor_outside_the_metals_is_class_gear_by_eights(self):
+        # The page's tier grid (items.js `LINES`) reads a set and tier from the material number.
+        data = reference()
+        armor = [o for o in data["I"] if data["C"][o["c"]] == "Armor" and o.get("mv", 0) > 28]
+        lines: dict[int, set[int]] = {}
+        for o in armor:
+            lines.setdefault((o["mv"] - 29) // 8, set()).add(o["mv"])
+            self.assertTrue(o["n"].startswith(data["M"][o["m"]] + " "), o["n"])
+        script = (Path("web/static/items.js")).read_text(encoding="utf-8")
+        names = re.findall(r'"([^"]+)"', script.split("const LINES = [", 1)[1].split("]", 1)[0])
+        self.assertEqual(sorted(lines), list(range(len(names))))
+        self.assertTrue(all(len(tiers) == 8 for tiers in lines.values()))
+
     def test_other_group_counts(self):
         data = reference()
         other = sum(1 for o in data["I"] if data["C"][o["c"]] == "Other")

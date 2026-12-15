@@ -15,9 +15,17 @@
     const CATS = ["All", "Raw Materials", "Materials", "Armor", "Weapons", "Accessories", "Pets", "Food", "Potions",
         "Cosmetics", "Scrolls", "Other"];
     const GRID_CATS = new Set(["Armor", "Weapons"]);
+    // The gear sets the tier grid shows one at a time. A material number says both the set and
+    // the tier: the metals are 1-28, then each class line has 8, in this order (RavenNest's
+    // ItemLines). Event outfits' colors start at 1000. A line newer than this list is named
+    // after its first tier.
+    const METALS = 28, LINE_TIERS = 8, EVENT_COLORS = 1000;
+    const LINES = ["Mage", "Healer", "Ranger", "Melee", "Tank", "Rogue", "Barbarian", "Samurai", "Paladin",
+        "Dark Knight", "Witch Hunter", "Monk", "Beastmaster"];
+    const setId = name => name.toLowerCase().replace(/ /g, "-");
     const COMBAT = ["Attack", "Defense", "Strength", "Health", "Magic", "Ranged", "Healing", "Slayer"];
     const PROFESSIONS = ["Crafting", "Alchemy", "Cooking", "Gathering", "Mining", "Woodcutting", "Fishing", "Farming",
-        "Sailing"];
+        "Sailing", "Taming"];
     const TOWNS = (CFG.towns || []).slice();
 
     const fmt = n => Math.round(n).toLocaleString("en-US");
@@ -111,7 +119,20 @@
             return { k, v: parseFloat(v), pct: v.endsWith("%") };
         });
     }
-    const statStr = s => (s.pct ? `+${s.v}% ` : `${s.v} `) + STAT_LABEL(s.k);
+    const pctStr = s => `${s.v > 0 ? "+" : ""}${s.v}%`;
+    const statStr = s => (s.pct ? `${pctStr(s)} ` : `${s.v} `) + STAT_LABEL(s.k);
+    // The set an armor piece or weapon is in: "metal", a class line, or "other" (one-offs).
+    const SET_NAMES = new Map([["metal", "Metal"], ...LINES.map(n => [setId(n), n]), ["other", "Other"]]);
+    function setOf(it, raw) {
+        if (it.mv < 1 || it.mv >= EVENT_COLORS || !it.slot) return "other";
+        if (it.mv <= METALS) return "metal";
+        const i = Math.floor((it.mv - METALS - 1) / LINE_TIERS);
+        if (LINES[i]) return setId(LINES[i]);
+        const first = raw.I.filter(o => o.mv > METALS + i * LINE_TIERS).sort((a, b) => a.mv - b.mv)[0];
+        const name = words(raw.M[first.m]);
+        SET_NAMES.set(setId(name), name);
+        return setId(name);
+    }
     function unpack(raw) {
         ITEMS = raw.I.map(o => ({ ...o, c: raw.C[o.c], t: o.t != null ? raw.T[o.t] : null, m: o.m != null ? raw.M[o.m] : null,
             mv: o.mv || 0, sb: !!o.sb }));
@@ -121,17 +142,21 @@
             it.st = stats(it);
             const mn = it.m ? words(it.m) : "";
             it.slot = mn && it.n.startsWith(mn + " ") ? it.n.slice(mn.length + 1) : null;
+            it.set = GRID_CATS.has(it.c) ? setOf(it, raw) : null;
             it.req = it.rq ? { skill: it.rq[0], level: it.rq[1] } : null;
             it.main = it.st.filter(s => !s.pct).reduce((a, s) => a + s.v, 0);
             it.blob = it.key + " " + (it.gs || "").toLowerCase().replace(/_/g, " ") + " "
-                + (it.ef || []).map(e => words(e[0]).toLowerCase()).join(" ");
+                + (it.ef || []).map(e => words(e[0]).toLowerCase()).join(" ")
+                + (it.set && it.set !== "other" ? " " + SET_NAMES.get(it.set).toLowerCase() : "");
             byName.set(it.key, it);
             bySlug.set(it.u, it);
         }
     }
-    // Which slot an item fills on a character: melee weapons, bows and staves apart.
+    // Which slot an item fills on a character: melee weapons, bows and staves apart. Hoods,
+    // hats and masks go where a helmet does; looks are worn over gear, so they fill none.
     function wearSlot(it) {
-        if (!it.t) return null;
+        if (!it.t || it.c === "Cosmetics") return null;
+        if (/^(Hat|Mask|HeadCovering)$/.test(it.t)) return "Helmet";
         if (/Sword|Axe|Spear|Katana|Dagger/.test(it.t)) return "melee";
         return { TwoHandedBow: "bow", TwoHandedStaff: "staff" }[it.t]
             || (["Helmet", "Chest", "Leggings", "Gloves", "Boots", "Shield", "Ring", "Amulet"].includes(it.t) ? it.t : null);
@@ -153,7 +178,12 @@
     function canEquip(it) {
         if (!it.req) return true;
         if (!who.char) return null;
-        return (who.char.lv[it.req.skill] || 0) >= it.req.level;
+        return levelFor(it) >= it.req.level;
+    }
+    // The chosen character's level for what an item needs. Healing counts for magic gear.
+    function levelFor(it) {
+        const lv = who.char.lv, s = it.req.skill;
+        return Math.max(lv[s] || 0, s === "Magic" ? lv.Healing || 0 : 0);
     }
     const credits = () => who.user && who.user.credits != null ? who.user.credits : null;
     function wornFor(it) { const s = wearSlot(it); return s && who.char && who.char.worn[s] ? byName.get(who.char.worn[s]) : null; }
@@ -228,6 +258,7 @@
     const state = {
         cat: "All", q: "", inStock: params.has("stock") ? params.get("stock") === "1" : !!params.get("town"),
         redeemOnly: false, equipOnly: false, other: params.get("other") === "1", view: "list",
+        set: (params.get("set") || "metal").toLowerCase(),
         sort: { k: "default", d: 1 }, showZero: {}, levels: false,
         // Rows drawn of each part of the list (in stock, and the group that isn't), and
         // the items each part had when last drawn.
@@ -269,7 +300,7 @@
             const delta = worn && worn !== it ? it.main - worn.main : null;
             return flat.map(s => `<b>${s.v}</b> ${STAT_LABEL(s.k).replace("melee ", "")}`).join(" ")
                 + (delta != null ? " " + deltaHtml(delta) : "")
-                + (pct.length ? " · " + pct.map(s => `+${s.v}% ${STAT_LABEL(s.k)}`).join(", ") : "");
+                + (pct.length ? " · " + pct.map(statStr).join(", ") : "");
         }
         if (it.ef) return it.ef.map(effectStr).join(", ");
         if (it.d) return esc(it.d);
@@ -340,8 +371,8 @@
             ? `<tr class="group" data-k="@more-${part}" data-more="${part}"><td colspan="${ncol}"><button type="button" class="more">show ${fmt(Math.min(ROWS_STEP, rest))} more</button> (${fmt(limit)} of ${fmt(rows.length)} shown)</td></tr>`
             : "");
     }
-    function listHtml() {
-        const inCat = it => state.q || state.cat === "All" || it.c === state.cat;
+    function listHtml(set) {
+        const inCat = it => state.q || state.cat === "All" || it.c === state.cat && (!set || it.set === set);
         const rows = ITEMS.filter(it => inCat(it) && visible(it)), small = narrow.matches;
         const cols = [["name", "item", "c-name"]];
         if (!small) cols.push(["req", "needs", "c-req"], ["stats", "stats / effect", "c-stats"]);
@@ -365,18 +396,24 @@
         return `<table class="list${small ? " small" : ""}" data-k="list"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`;
     }
     function gridHtml() {
-        const items = ITEMS.filter(it => it.c === state.cat && it.slot && it.mv >= 1 && it.mv <= 28 && visible(it));
-        const cnt = new Map();
-        for (const it of items) cnt.set(it.slot, (cnt.get(it.slot) || 0) + 1);
-        const order = ["Helmet", "Chest", "Leggings", "Gloves", "Boots", "Shield", "Sword", "2H Sword", "Katana", "Dagger",
-            "Axe", "2H Axe", "Spear", "Bow", "Staff"];
-        const slots = [...cnt.keys()].filter(s => cnt.get(s) >= 6)
-            .sort((a, b) => (order.indexOf(a) + 1 || 99) - (order.indexOf(b) + 1 || 99));
+        const items = ITEMS.filter(it => it.c === state.cat && it.set === state.set && visible(it));
+        // The columns are the pieces' own names (a mage's Robe, a samurai's Yoroi), in the
+        // order they're worn; of two for the same place, the one more tiers have comes first.
+        const cnt = new Map(), rank = new Map();
+        const worn = ["Helmet", "Chest", "Leggings", "Gloves", "Boots", "Shield"];
+        const weapons = ["Sword", "2H Sword", "Katana", "Dagger", "Axe", "2H Axe", "Spear", "Bow", "Staff"];
+        for (const it of items) {
+            cnt.set(it.slot, (cnt.get(it.slot) || 0) + 1);
+            const i = state.cat === "Armor" ? worn.indexOf(wearSlot(it)) : weapons.indexOf(it.slot);
+            rank.set(it.slot, i < 0 ? 99 : i);
+        }
+        const slots = [...cnt.keys()].sort((a, b) => rank.get(a) - rank.get(b) || cnt.get(b) - cnt.get(a) || a.localeCompare(b));
         const tiers = [...new Set(items.map(it => it.mv))].sort((a, b) => a - b);
         const cell = new Map(items.map(it => [it.mv + "|" + it.slot, it]));
         const cr = credits(), known = stockKnown();
-        // The best upgrade per column: the highest tier the character can equip,
-        // can buy (in stock here, and affordable when credits are known), that beats what's worn.
+        // The best per column: the highest tier the character can equip, can buy (in stock
+        // here, and affordable when credits are known), that beats what's worn. Only a piece of
+        // the same set is compared: class gear trades armor for other bonuses.
         const best = new Set();
         if (who.char) {
             for (const sl of slots) {
@@ -384,7 +421,7 @@
                     const it = cell.get(mv + "|" + sl);
                     if (it && (!known || stock(it) > 0) && it.redeem && canEquip(it) && (cr == null || it.p <= cr)) {
                         const w = wornFor(it);
-                        if (!w || it.main > w.main) best.add(it.key);
+                        if (!w || w.set !== it.set || it.main > w.main) best.add(it.key);
                         break;
                     }
                 }
@@ -409,7 +446,7 @@
         const colSk = sl => { const it = items.find(x => x.slot === sl && x.req); return it ? it.req.skill : null; };
         const head = slots.map(sl => { const k = colSk(sl); return `<th>${esc(sl)}${k ? `<span class="colsk sk-${k}">${skill(k)}</span>` : ""}</th>`; }).join("");
         const legend = (known ? `top: stock · bottom: credits<span class="l1"></span>in stock<span class="l2"></span>10+` : "credits")
-            + (who.char ? `<span class="l3"></span>above your level<span class="l5">E</span> worn<span class="l4"></span>best upgrade` : "");
+            + (who.char ? `<span class="l3"></span>above your level<span class="l5">E</span> worn<span class="l4"></span>best you can get` : "");
         if (!rows) return `<p class="empty" data-k="none">No tiers match.</p>`;
         // The header is a table of its own: it sticks to the page, which it couldn't from
         // inside the box that scrolls sideways. `gridLayout` gives both the same columns.
@@ -418,9 +455,28 @@
             <div class="grid-legend" data-k="legend">${legend}</div>`;
     }
     function gridLayout() {
-        const [tier, cell] = narrow.matches ? [104, 76] : [160, 92];
+        const [tier, cell] = narrow.matches ? [104, 84] : [160, 92];
         for (const t of document.querySelectorAll("#view .grid")) t.style.width = tier + cell * t.dataset.slots + "px";
         if ($("gbody")) $("ghead").scrollLeft = $("gbody").scrollLeft;
+    }
+    // The set picker over the grid: each set with how many of its items the tab would count.
+    function renderSets(grid) {
+        const el = $("sets");
+        el.hidden = !grid;
+        if (!grid) return;
+        const n = new Map();
+        for (const it of ITEMS) {
+            if (it.c !== state.cat) continue;
+            n.set(it.set, (n.get(it.set) || 0) + (visible(it) && (!inStockOn() || stock(it) > 0) ? 1 : 0));
+        }
+        const sets = [...SET_NAMES.keys()].filter(s => n.has(s) && s !== "other").concat(n.has("other") ? ["other"] : []);
+        if (!sets.includes(state.set)) state.set = sets[0];
+        if (narrow.matches) {
+            draw(el, `<label>set <select id="set" data-k="set">${sets.map(s =>
+                `<option value="${esc(s)}">${esc(SET_NAMES.get(s))} (${fmt(n.get(s))})</option>`).join("")}</select></label>`);
+            $("set").value = state.set;
+        } else draw(el, sets.map(s =>
+            `<button type="button" data-set="${esc(s)}" aria-pressed="${s === state.set}">${esc(SET_NAMES.get(s))} <span class="n">${fmt(n.get(s))}</span></button>`).join(""));
     }
     function renderTowns() {
         const el = $("towns");
@@ -456,8 +512,11 @@
         renderTowns();
         renderTicker();
         const grid = renderTabs() === "grid";
-        draw($("view"), grid ? gridHtml() : listHtml(), fresh);
-        if (grid) gridLayout();
+        renderSets(grid);
+        // One-offs have no tiers: the grid lists them.
+        const tiers = grid && state.set !== "other";
+        draw($("view"), tiers ? gridHtml() : listHtml(grid ? "other" : null), fresh);
+        if (tiers) gridLayout();
     }
     // New numbers for the same list: drawn in place.
     const update = () => keepPlace(() => render());
@@ -473,6 +532,7 @@
         if (who.login && who.key) p.set("k", who.key);
         if (state.cat !== "All") p.set("cat", state.cat.toLowerCase().replace(/ /g, "-"));
         if (state.view === "grid") p.set("view", "grid");
+        if (state.view === "grid" && GRID_CATS.has(state.cat) && state.set !== "metal") p.set("set", state.set);
         if (state.inStock !== !!p.get("town")) p.set("stock", state.inStock ? "1" : "0");
         if (state.other) p.set("other", "1");
         const s = p.toString();
@@ -536,6 +596,7 @@
         const chips = [`<span class="ichip">${it.c}</span>`];
         if (it.t) chips.push(`<span class="ichip">${esc(words(it.t).toLowerCase())}</span>`);
         if (it.m) chips.push(`<span class="ichip">${esc(words(it.m))}</span>`);
+        if (it.set && it.set !== "metal" && it.set !== "other") chips.push(`<span class="ichip">${esc(SET_NAMES.get(it.set))} set</span>`);
         if (it.sb) chips.push(`<span class="ichip bad">soulbound</span>`);
         else if (it.redeem) chips.push(`<span class="ichip ok">redeemable</span>`);
         // Two columns where there's room: what the item is, and what it costs. Sections
@@ -544,8 +605,8 @@
         const sec = (k, html) => `<section data-k="${k}">${html}</section>`;
 
         if (it.req) {
-            const have = c ? c.lv[it.req.skill] || 0 : null;
-            left += sec("equip", `<h3>to equip</h3><div>${reqHtml(it)} <span class="muted">${skill(it.req.skill)}${have != null ? ` · ${esc(c.name)} has ${have}${have < it.req.level ? `, ${it.req.level - have} short` : ""}` : ""}</span>
+            const have = c ? levelFor(it) : null;
+            left += sec("equip", `<h3>to equip</h3><div>${reqHtml(it)} <span class="muted">${it.req.skill === "Magic" ? "magic or healing" : skill(it.req.skill)}${have != null ? ` · ${esc(c.name)} has ${have}${have < it.req.level ? `, ${it.req.level - have} short` : ""}` : ""}</span>
                 ${it.en ? `<br><span class="muted">${it.en} enchantment slot${it.en > 1 ? "s" : ""}</span>` : ""}</div>`);
         } else if (it.en) {
             left += sec("equip", `<h3>enchantments</h3><div class="muted">${it.en} enchantment slot${it.en > 1 ? "s" : ""}</div>`);
@@ -674,14 +735,15 @@
 
     // ---- events ----
     document.addEventListener("click", e => {
-        const t = e.target.closest("[data-town],[data-cat],[data-sort],[data-zero],[data-copy],[data-more],[data-open],#close,#bcopy,#clear,#more-uses,#levels");
+        const t = e.target.closest("[data-town],[data-cat],[data-set],[data-sort],[data-zero],[data-copy],[data-more],[data-open],#close,#bcopy,#clear,#more-uses,#levels");
         if (!t || e.ctrlKey || e.metaKey || e.shiftKey || e.button) return;
         e.preventDefault();
         if (t.id === "clear") { lookUp(""); return; }
         if (t.id === "more-uses") { allUses = true; drawItem(); return; }
         if (t.id === "levels") { state.levels = !state.levels; renderViewer(); return; }
         if (t.dataset.town) { town = t.dataset.town; syncUrl(); update(); refreshItem(); return; }
-        if (t.dataset.cat) { state.cat = t.dataset.cat; syncUrl(); relist(); return; }
+        if (t.dataset.cat) { state.cat = t.dataset.cat; relist(); syncUrl(); return; }
+        if (t.dataset.set) { state.set = t.dataset.set; syncUrl(); relist(); return; }
         if (t.dataset.more) { state.limit[t.dataset.more] += ROWS_STEP; update(); return; }
         if (t.dataset.sort) {
             const k = t.dataset.sort;
@@ -713,6 +775,7 @@
             who.charIndex = who.char ? who.char.i : 0;
             syncUrl(); redrawViewer();
         }
+        if (e.target.id === "set") { state.set = e.target.value; syncUrl(); relist(); }
     });
     $("q").addEventListener("input", e => { state.q = e.target.value.trim(); relist(); });
     $("instock").addEventListener("change", e => { state.inStock = e.target.checked; syncUrl(); relist(); });

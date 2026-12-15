@@ -82,6 +82,18 @@ class Entry(unittest.TestCase):
             if kind in by_type:
                 self.assertEqual(wear_slot(by_type[kind]), slot, kind)
 
+    def test_worn_hood_is_in_the_helmet_slot(self):
+        items = [{"itemId": _item_id(n), "amount": 1, "equipped": True} for n in ("Prowler Hood", "Prowler Tunic")]
+        entry = character_entry(make_char(name="Main", index=0, items=items))
+        self.assertEqual(entry["worn"], {"Helmet": "prowler hood", "Chest": "prowler tunic"})
+
+    def test_class_headgear_is_worn_as_a_helmet_and_looks_are_not_worn(self):
+        for name in ("Nightfall Hood", "Nightfall Mask", "Starcaller Wizard Hat", "Archon Armet"):
+            self.assertEqual(wear_slot(ravenpy.get_item(name)), "Helmet", name)
+        looks = [i for i in ravenpy.get_all_items() if i.category and i.category.name in ("Cosmetic", "Skin")]
+        self.assertTrue(looks)
+        self.assertEqual({wear_slot(i) for i in looks}, {None})
+
 
 class Lookup(AsyncTestCase):
     def setUp(self):

@@ -49,6 +49,9 @@ ITEMS_FILE_NAME = "items.json"
 GROUPS = ("Raw Materials", "Materials", "Armor", "Weapons", "Accessories", "Pets", "Food", "Potions",
           "Cosmetics", "Scrolls", "Other")
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
+# Beastmaster gear needs Taming at the item's level. RavenNest's items have no column for it:
+# the rule is in its code (ItemLines.TamingLevelFor), by these materials.
+_BEASTMASTER = (ravenpy.ItemMaterials.Fledgling.value, ravenpy.ItemMaterials.Wyrmkin.value)
 
 
 def item_group(item: Item) -> str:
@@ -115,6 +118,8 @@ def item_entry(item: Item, price: int, slug: str) -> dict[str, Any]:
     if item.equip_requirements:
         req = max(item.equip_requirements, key=lambda r: r.level)
         o["rq"] = [req.skill.name, req.level]
+    elif item.material is not None and _BEASTMASTER[0] <= item.material.value <= _BEASTMASTER[1]:
+        o["rq"] = ["Taming", max(1, item.level)]
     if item.description:
         o["d"] = item.description
     if item.gear_stats:

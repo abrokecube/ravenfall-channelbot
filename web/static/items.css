@@ -59,7 +59,12 @@ html { overflow-anchor: none; scrollbar-gutter: stable; }
 .tabs button { border: 1px solid transparent; border-bottom: 0; background: transparent; padding: 2px 7px; cursor: pointer; margin-bottom: -1px; }
 .tabs button:hover { background: var(--hover); }
 .tabs button[aria-selected=true] { border-color: var(--line); background: var(--bg); font-weight: 600; }
-.tabs .n { color: var(--muted); font-weight: normal; }
+.tabs .n, .sets .n { color: var(--muted); font-weight: normal; }
+.sets { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 0.6rem; }
+.sets button { border: 1px solid var(--line); background: transparent; padding: 1px 7px; cursor: pointer; }
+.sets button:hover { background: var(--hover); }
+.sets button[aria-pressed=true] { background: var(--hover); font-weight: 600; }
+.sets select { padding: 2px 4px; border: 1px solid var(--line); border-radius: 0; background: var(--bg); }
 
 /* The page scrolls, not the table, so the headers stick below the fixed top
    bar (--bar, its height, is set by items.js). An ancestor with `overflow`

@@ -51,6 +51,10 @@ FetchCharacters = Callable[[str], Awaitable["tuple[str, list[Any]] | None"]]
 ReadCredits = Callable[[str], Awaitable[int]]
 
 _MELEE_TYPES = {"TwoHandedSword", "OneHandedSword", "TwoHandedAxe", "OneHandedAxe", "TwoHandedSpear"}
+# Class gear's hoods, hats and masks go where a helmet does.
+_HEAD_TYPES = {"Hat", "Mask", "HeadCovering"}
+# Looks, worn over the gear that counts.
+_LOOK_CATEGORIES = {"Cosmetic", "Skin"}
 _SLOT_TYPES = {"Helmet", "Chest", "Leggings", "Gloves", "Boots", "Shield", "Ring", "Amulet"}
 _MELEE_RE = re.compile(r"Sword|Axe|Spear|Katana|Dagger")
 
@@ -85,8 +89,10 @@ def check_viewer_key(secret: bytes, login: str, key: str | None, *, now: float |
 def wear_slot(item: Any) -> str | None:
     """The slot an item fills on the `/items` page (`items.js` `wearSlot`)."""
     kind = getattr(getattr(item, "type", None), "name", None)
-    if not kind:
+    if not kind or getattr(getattr(item, "category", None), "name", None) in _LOOK_CATEGORIES:
         return None
+    if kind in _HEAD_TYPES:
+        return "Helmet"
     if kind in _MELEE_TYPES or _MELEE_RE.search(kind):
         return "melee"
     if kind == "TwoHandedBow":
@@ -106,7 +112,8 @@ def character_entry(char: Any) -> dict[str, Any]:
     """One character as the page reads it."""
     levels = {stat.skill.name: int(stat.level) for stat in getattr(char, "stats", [])}
     worn: dict[str, str] = {}
-    for item in getattr(char, "equipment", []) or []:
+    # Every equipped item: ravenpy's `equipment` has no place for hoods, hats and masks.
+    for item in getattr(char, "_equipment", None) or getattr(char, "equipment", None) or []:
         if item is None:
             continue
         slot = wear_slot(item.item)

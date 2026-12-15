@@ -37,7 +37,7 @@ from web.pages import page as _page
 from web.push import PushStore
 
 # Bump when the page's HTML changes.
-ITEMS_RENDER_VERSION = 4
+ITEMS_RENDER_VERSION = 5
 STOCK_TOPIC = "stock"
 STOCK_DEMAND_KEY = "all"
 # A viewer's queue: every town's stock fits, with room for lookups.
@@ -241,6 +241,7 @@ def items_page(loaded: LoadedItems, *, towns: Iterable[str] = (), slug: str | No
             <span class="seg" role="group" aria-label="view"><button type="button" id="v-list" aria-pressed="true">list</button><button type="button" id="v-grid" aria-pressed="false" disabled>tier grid</button></span>
         </div>
         <div class="tabs" id="tabs" role="tablist"></div>
+        <div class="sets" id="sets" role="group" aria-label="gear set" hidden></div>
         <div id="view"><p class="empty">Loading items…</p></div>
     </main>
     <dialog class="it-dialog" id="item" aria-labelledby="item-name"{" open" if info else ""}>
