@@ -236,7 +236,7 @@ def items_page(loaded: LoadedItems, *, towns: Iterable[str] = (), slug: str | No
             <label id="instock-l" class="off"><input type="checkbox" id="instock" disabled> in stock only</label>
             <label><input type="checkbox" id="redeem"> redeemable only</label>
             <label id="equip-l" class="off" title="choose a character first"><input type="checkbox" id="equip-only" disabled> can equip</label>
-            <label title="quest items, loot boxes and the like"><input type="checkbox" id="other"> other items</label>
+            <label title="leftovers of old versions and the like"><input type="checkbox" id="other"> other items</label>
         </div>
         <div class="controls view-row">
             <span class="view-label">view</span>

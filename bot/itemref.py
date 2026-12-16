@@ -51,8 +51,18 @@ logger = logging.getLogger(__name__)
 SCHEMA_VERSION = 1
 ITEMS_FILE_NAME = "items.json"
 # The page's category tabs, in order.
-GROUPS = ("Raw Materials", "Materials", "Armor", "Weapons", "Accessories", "Pets", "Food", "Potions",
-          "Cosmetics", "Scrolls", "Other")
+GROUPS = ("Raw Materials", "Materials", "Armor", "Weapons", "Accessories", "Gems", "Pets", "Pet Eggs", "Boats",
+          "Food", "Potions", "Cosmetics", "Scrolls", "Keepsakes", "Oddities", "Other")
+# The items RavenNest has as plain resources, told apart here as it does in its code: gems by name
+# (RavenNest.Combat.Gems: the raw gem, and `<tier> <kind>` once enchanted, for a socket) and pet eggs
+# and seeds by the description it writes for them (GameData.Gems).
+_GEM_RE = re.compile(r"(?:(?:Chipped|Flawed|Polished|Flawless|Perfect) )?"
+                     r"(?:Ruby|Sapphire|Emerald|Topaz|Amethyst|Onyx|Diamond|Shadowstone)")
+_EGG_TEXT = "Hatches into a"
+# What gathering, the sea and the pirates turn up for fun (RavenNest's OddFinds, Bottles and Mangrove).
+_ODDITIES = frozenset((
+    "Old Boot", "Quackers", "Pet Rock", "Birds Nest", "Lookalike Potato", "Very Good Stick",
+    "Gavel of RavenMMO", "Tripping Pebble", "Message in a Bottle", "Golden Banana"))
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 # Beastmaster gear needs Taming at the item's level. RavenNest's items have no column for it:
 # the rule is in its code (ItemLines.TamingLevelFor), by these materials.
@@ -62,8 +72,8 @@ _BEASTMASTER = (ravenpy.ItemMaterials.Fledgling.value, ravenpy.ItemMaterials.Wyr
 def item_group(item: Item) -> str:
     """The item's category on the page (and in `!stock all --paste`'s list)."""
     cat = ravenpy.ItemCategory
-    if item.category == cat.Resource and item.used_in:
-        return "Materials" if item.craft_ingredients else "Raw Materials"
+    if item.category == cat.Resource:
+        return _resource_group(item)
     match item.category:
         case cat.Armor:
             return "Armor"
@@ -81,7 +91,25 @@ def item_group(item: Item) -> str:
             return "Cosmetics"
         case cat.Scroll:
             return "Scrolls"
+        case cat.Vehicle:
+            return "Boats"
+        case cat.QuestItem:  # the towers' quest chains give one each
+            return "Keepsakes"
     return "Other"
+
+
+def _resource_group(item: Item) -> str:
+    if _GEM_RE.fullmatch(item.name):
+        return "Gems"
+    if _EGG_TEXT in (item.description or ""):
+        return "Pet Eggs"
+    if item.name in _ODDITIES:
+        return "Oddities"
+    if item.craft_ingredients:  # also ship parts, which no item's recipe uses
+        return "Materials"
+    if item.used_in or item.drop_skill is not None:
+        return "Raw Materials"
+    return "Other"  # leftovers of old versions, like the nuggets
 
 
 def item_slug(name: str) -> str:

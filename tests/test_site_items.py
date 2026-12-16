@@ -119,10 +119,29 @@ class Build(unittest.TestCase):
         self.assertEqual(sorted(lines), list(range(len(names))))
         self.assertTrue(all(len(tiers) == 8 for tiers in lines.values()))
 
-    def test_other_group_counts(self):
+    def test_items_ravennest_has_as_plain_resources_have_groups(self):
         data = reference()
-        other = sum(1 for o in data["I"] if data["C"][o["c"]] == "Other")
-        self.assertTrue(50 < other < 300, other)
+        for name, group in {
+            "Ruby": "Gems", "Amethyst": "Gems", "Flawless Ruby": "Gems", "Chipped Shadowstone": "Gems",
+            "Diamond Raven Pet": "Pets", "Ruby Ring": "Accessories",
+            "Boar Egg": "Pet Eggs", "Bud Seed": "Pet Eggs", "Eggs": "Raw Materials",
+            "Galleon": "Boats", "Keel": "Materials", "Wood Plank": "Materials",
+            "Cabbage": "Raw Materials", "Banana": "Raw Materials",
+            "Admirals Spyglass": "Keepsakes", "Old Boot": "Oddities", "Message in a Bottle": "Oddities",
+            "Iron Nugget": "Other",
+        }.items():
+            self.assertEqual(data["C"][entry(name)["c"]], group, name)
+
+    def test_few_items_are_left_in_other(self):
+        # Many more means the game has a new kind of item, which needs a group.
+        data = reference()
+        other = [o["n"] for o in data["I"] if data["C"][o["c"]] == "Other"]
+        self.assertLess(len(other), 25, other)
+
+    def test_the_page_has_every_group_as_a_tab(self):
+        script = Path("web/static/items.js").read_text(encoding="utf-8")
+        tabs = re.findall(r'"([^"]+)"', script.split("const CATS = [", 1)[1].split("]", 1)[0])
+        self.assertEqual(tabs, ["All", *GROUPS])
 
     def test_slug(self):
         self.assertEqual(item_slug("Abraxas 2H Axe"), "abraxas-2h-axe")

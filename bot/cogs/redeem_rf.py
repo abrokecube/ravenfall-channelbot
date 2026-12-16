@@ -28,6 +28,7 @@ from ..exceptions import OutOfStockError
 from ..models import ScrollType, RFChannelEvent
 from bot import sitepush
 from bot.config import get_settings
+from bot.itemref import GROUPS, item_group
 from bot.viewerlookup import key_secret, sign_viewer_key
 from bot.gameio import (
     CouldNotSendItemsError,
@@ -554,19 +555,7 @@ class RedeemRFCog(Cog):
             "Stock list for channel: " + channel.channel_name,
             ""
         ]
-        categories = {
-            "Raw Materials": [],
-            "Materials": [],
-            "Armor": [],
-            "Weapons": [],
-            "Accessories": [],
-            "Pets": [],
-            "Food": [],
-            "Potions": [],
-            "Cosmetics": [],
-            "Scrolls": [],
-            "Other": [],
-        }
+        categories: dict[str, list[str]] = {group: [] for group in GROUPS}
         for item in ravenpy.get_all_items():
             if item.name not in item_counts:
                 item_counts[item.name] = 0
@@ -593,31 +582,7 @@ class RedeemRFCog(Cog):
             item_str = f"{item.name.ljust(item_cols)} {str(count).rjust(max(0, min(num_cols, (item_cols+6) - len(item.name) )))}  {price_str.rjust(price_cols)}"
             item_str = fill_whitespace(item_str, ".")
             item_str = f"  {item_str}{warning}"
-            if item.category == ravenpy.ItemCategory.Resource and len(item.used_in) > 0:
-                if not item.craft_ingredients:
-                    categories["Raw Materials"].append(item_str)
-                else:
-                    categories["Materials"].append(item_str)
-            else:
-                match item.category:
-                    case ravenpy.ItemCategory.Armor:
-                        categories["Armor"].append(item_str)
-                    case ravenpy.ItemCategory.Weapon:
-                        categories["Weapons"].append(item_str)
-                    case ravenpy.ItemCategory.Ring | ravenpy.ItemCategory.Amulet:
-                        categories["Accessories"].append(item_str)
-                    case ravenpy.ItemCategory.Pet:
-                        categories["Pets"].append(item_str)
-                    case ravenpy.ItemCategory.Food:
-                        categories["Food"].append(item_str)
-                    case ravenpy.ItemCategory.Potion:
-                        categories["Potions"].append(item_str)
-                    case ravenpy.ItemCategory.Cosmetic | ravenpy.ItemCategory.Skin:
-                        categories["Cosmetics"].append(item_str)
-                    case ravenpy.ItemCategory.Scroll:
-                        categories["Scrolls"].append(item_str)
-                    case _:
-                        categories["Other"].append(item_str)
+            categories[item_group(item)].append(item_str)
         for category_name, items in categories.items():
             if not items:
                 continue

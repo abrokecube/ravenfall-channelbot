@@ -12,8 +12,8 @@
 
     const $ = id => document.getElementById(id);
     const CFG = JSON.parse($("it-data").textContent);
-    const CATS = ["All", "Raw Materials", "Materials", "Armor", "Weapons", "Accessories", "Pets", "Food", "Potions",
-        "Cosmetics", "Scrolls", "Other"];
+    const CATS = ["All", "Raw Materials", "Materials", "Armor", "Weapons", "Accessories", "Gems", "Pets", "Pet Eggs",
+        "Boats", "Food", "Potions", "Cosmetics", "Scrolls", "Keepsakes", "Oddities", "Other"];
     const TIER_CATS = new Set(["Armor", "Weapons"]);
     // The gear sets the tiers view shows one at a time. A material number says both the set and
     // the tier: the metals are 1-28, then each class line has 8, in this order (RavenNest's
