@@ -26,6 +26,7 @@ from ..ravenfallmanager import RFChannelManager
 from ..ravenfallloc import pl
 from ..exceptions import OutOfStockError
 from ..models import ScrollType, RFChannelEvent
+from bot import sitepush
 from bot.config import get_settings
 from bot.viewerlookup import key_secret, sign_viewer_key
 from bot.gameio import (
@@ -133,8 +134,8 @@ class RedeemRFCog(Cog):
 
     **Stock**
 
-    - `!stock <item>`, `!stock coins`, and `!stock all` inspect combined sendable inventory across the town's stock characters.
-    - `!stock all site` links the item page on the bot's site instead: every item with its stats and price, and the town's live stock.
+    - `!stock <item>` and `!stock coins` count the combined sendable inventory across the town's stock characters.
+    - `!stock all` links the item page on the bot's site: every item with its stats and price, and the town's live stock. `!stock all --paste` uploads a text list of the stock and prices instead.
 
     **Scroll Queue**
 
@@ -525,21 +526,29 @@ class RedeemRFCog(Cog):
     
     @command(name="stock all")
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
-    async def stock_all(self, ctx: CommandEvent, *, channel: RFChannel = 'this'):
-        """Generate a full stock and price list for a channel.
-
-        Uploads a categorized list of all items, their current stock counts,
-        and credit prices to a link. `!stock all site` links the item page
-        on the bot's site instead, with the town's live stock.
+    @parameter("paste", aliases=["text"])
+    async def stock_all(self, ctx: CommandEvent, *, paste: bool = False, channel: RFChannel = 'this'):
+        """Link the item page on the bot's site: every item, its price, and the town's live stock.
 
         Args:
+            paste: Upload a text list of the stock counts and credit prices instead of
+                linking the live page.
             channel: Ravenfall channel to list stock for.
         """
+        settings = get_settings()
+        # Without the push channel the page has no stock to show.
+        if not paste and sitepush.enabled() and settings.site_public_url:
+            login = ctx.message.author_login
+            token = settings.site_push_token
+            key = sign_viewer_key(key_secret(token), login) if login and token else None
+            url = stock_site_url(settings.site_link_base, channel.channel_name, login, key)
+            await ctx.message.reply(f"Items and stock: {url}")
+            return
         url = await self._upload_stock_list(channel)
         await ctx.message.reply(f"Stock list: {url}")
 
     async def _upload_stock_list(self, channel: RFChannel) -> str:
-        """Upload `!stock all`'s paste for `channel` and return its link."""
+        """Upload `!stock all --paste`'s list for `channel` and return its link."""
         item_counts = await get_all_item_count(channel)
         out_str = [
             "Stock list for channel: " + channel.channel_name,
@@ -616,24 +625,6 @@ class RedeemRFCog(Cog):
             out_str.extend(items)
             out_str.append("")        
         return await upload_to_bin("\n".join(out_str))
-
-    @command(name="stock all site")
-    @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
-    async def stock_all_site(self, ctx: CommandEvent, *, channel: RFChannel = 'this'):
-        """Link the item page on the bot's site: every item, its price, and the town's live stock.
-
-        Args:
-            channel: Ravenfall channel whose stock the page opens on.
-        """
-        settings = get_settings()
-        login = ctx.message.author_login
-        key = sign_viewer_key(key_secret(settings.site_push_token), login) if login and settings.site_push_token else None
-        url = stock_site_url(settings.site_link_base, channel.channel_name, login, key)
-        if url is None:
-            url = await self._upload_stock_list(channel)
-            await ctx.message.reply(f"Stock list: {url}")
-            return
-        await ctx.message.reply(f"Items and stock: {url}")
 
     @command(name="giftto")
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)

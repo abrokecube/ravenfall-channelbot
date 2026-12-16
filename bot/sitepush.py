@@ -20,7 +20,7 @@ speaks protocol 1 never sends demand. `add_demand_listener()` hears each change
 on the main loop, whichever publisher is the process's at the time.
 
 Protocol 4: `{"type": "lookup", "id", "login", "k"}`, a `/items` viewer asking
-for a Twitch user's characters (`k` is the signed key of a `!stock all site`
+for a Twitch user's characters (`k` is the signed key of a `!stock all`
 link, or absent). The bot answers `{"type": "lookup.reply", "id", "payload"}`
 with what `set_lookup_handler()`'s handler returns (see `bot/viewerlookup.py`).
 Replies are not kept: one the connection drops before sending is lost, and the

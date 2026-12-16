@@ -12,6 +12,7 @@ from ravenpy import ravenpy
 from bot import sitepush
 from bot.sitepush import SitePublisher
 from bot.viewerlookup import (
+    KEY_PERIOD_S,
     ViewerLookup,
     character_entry,
     check_viewer_key,
@@ -39,17 +40,21 @@ class ViewerKey(unittest.TestCase):
         self.assertFalse(check_viewer_key(SECRET, "someone2", key, now=1000))
         self.assertFalse(check_viewer_key(key_secret("other"), "someone", key, now=1000))
 
-    def test_expired(self):
-        key = sign_viewer_key(SECRET, "someone", now=1000, ttl=60)
-        self.assertTrue(check_viewer_key(SECRET, "someone", key, now=1059))
-        self.assertFalse(check_viewer_key(SECRET, "someone", key, now=1061))
+    def test_short_and_fit_for_a_link(self):
+        self.assertRegex(sign_viewer_key(SECRET, "someone"), r"^[a-z2-7]{8}$")
 
-    def test_tampered_expiry_and_junk(self):
-        key = sign_viewer_key(SECRET, "someone", now=1000, ttl=60)
-        exp, mac = key.split(".")
-        later = f"{int(exp, 16) + 100000:x}.{mac}"
-        self.assertFalse(check_viewer_key(SECRET, "someone", later, now=1000))
-        for junk in (None, "", "abc", "zz.zz", key + "0"):
+    def test_good_for_24_to_30_hours(self):
+        hour = 3600
+        start = 1000 * KEY_PERIOD_S
+        for made, good_for in ((start, 30 * hour), (start + KEY_PERIOD_S - 1, 24 * hour + 1)):
+            key = sign_viewer_key(SECRET, "someone", now=made)
+            self.assertTrue(check_viewer_key(SECRET, "someone", key, now=made))
+            self.assertTrue(check_viewer_key(SECRET, "someone", key, now=made + good_for - 1))
+            self.assertFalse(check_viewer_key(SECRET, "someone", key, now=made + good_for))
+
+    def test_junk(self):
+        key = sign_viewer_key(SECRET, "someone", now=1000)
+        for junk in (None, "", "abc", "zz.zz", key + "a", key[:-1], key.upper() + "!", "\u00e9" * 8):
             self.assertFalse(check_viewer_key(SECRET, "someone", junk, now=1000))
 
 

@@ -118,7 +118,7 @@ REQUESTS_PER_MINUTE = 120
 # `/items` character lookups per IP per minute (each is a RavenNest read for the bot).
 LOOKUPS_PER_MINUTE = 12
 _LOOKUP_LOGIN_RE = re.compile(r"^@?[A-Za-z0-9][A-Za-z0-9_]{2,24}$")
-_LOOKUP_KEY_RE = re.compile(r"^[0-9a-f]{1,12}\.[0-9a-f]{24}$")
+_LOOKUP_KEY_RE = re.compile(r"^[a-z2-7]{8}$")  # bot/viewerlookup.py KEY_RE
 MAX_REQUEST_BYTES = 1024
 
 CSP = (

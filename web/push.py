@@ -130,7 +130,7 @@ class PushListener:
 
         Args:
             login: The Twitch login.
-            key: The signed key from a `!stock all site` link, which adds the user's credits.
+            key: The signed key from a `!stock all` link, which adds the user's credits.
             timeout: How long to wait for the reply.
 
         Returns:

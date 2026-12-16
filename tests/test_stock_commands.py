@@ -1,4 +1,4 @@
-"""`!stock <item>`, `!stock all` and `!stock all site`: the first two reply as they always have."""
+"""`!stock <item>`, `!stock all` (the site's item page) and `!stock all --paste`."""
 
 import unittest
 from types import SimpleNamespace
@@ -12,6 +12,7 @@ from bot.commands.dispatchers import CommandDispatcher, TwitchRedeemDispatcher
 from bot.commands.enums import EventSource, UserRole
 from bot.commands.event_manager import EventManager
 from bot.commands.events import TwitchMessageEvent
+from bot.commands.exceptions import UnknownArgumentError
 from bot.commands.global_context import GlobalContext
 from bot.viewerlookup import check_viewer_key, key_secret
 from tests.async_case import AsyncTestCase
@@ -36,7 +37,10 @@ class StockSiteUrl(unittest.TestCase):
 
 class StockCommands(AsyncTestCase):
     async def asyncSetUp(self):
-        set_env(self, SITE_PUBLIC_URL="https://rf.example", SITE_PUSH_TOKEN="")
+        set_env(self, SITE_PUBLIC_URL="https://rf.example", SITE_PUSH_TOKEN="token")
+        patcher = mock.patch.object(redeem_rf.sitepush, "enabled", return_value=True)
+        self.push_enabled = patcher.start()
+        self.addCleanup(patcher.stop)
         self.g_ctx = GlobalContext()
         self.event_manager = EventManager(self.g_ctx)
         self.dispatcher = CommandDispatcher()
@@ -98,8 +102,14 @@ class StockCommands(AsyncTestCase):
         await self.dispatcher.dispatch(self.g_ctx, event, respond_to_errors=False)
         return reply
 
-    async def test_stock_all_uploads_the_paste(self):
-        reply = await self.dispatch("!stock all")
+    async def test_paste_flag_forms(self):
+        for text in ("!stock all paste=yes", "!stock all --text"):
+            reply = await self.dispatch(text)
+            reply.assert_awaited_once_with(f"Stock list: {PASTE_URL}")
+        self.assertEqual(len(self.uploaded), 2)
+
+    async def test_stock_all_paste_uploads_the_list(self):
+        reply = await self.dispatch("!stock all --paste")
         reply.assert_awaited_once_with(f"Stock list: {PASTE_URL}")
         self.assertEqual(len(self.uploaded), 1)
         lines = self.uploaded[0].split("\n")
@@ -114,23 +124,35 @@ class StockCommands(AsyncTestCase):
         reply.assert_awaited_once_with("There are currently 3× Iron Ore(s) in stock.")
         self.assertEqual(self.uploaded, [])
 
-    async def test_stock_all_site_links_the_page(self):
-        reply = await self.dispatch("!stock all site")
-        reply.assert_awaited_once_with("Items and stock: https://rf.example/items?town=town1&u=viewer")
-        self.assertEqual(self.uploaded, [])
-
-    async def test_stock_all_site_signs_the_askers_key(self):
-        set_env(self, SITE_PUBLIC_URL="https://rf.example", SITE_PUSH_TOKEN="token")
-        reply = await self.dispatch("!stock all site")
+    async def test_stock_all_links_the_page_with_the_askers_key(self):
+        reply = await self.dispatch("!stock all")
+        reply.assert_awaited_once()
         url = urlsplit(reply.await_args.args[0].removeprefix("Items and stock: "))
         query = parse_qs(url.query)
-        self.assertEqual((url.path, query["town"], query["u"]), ("/items", ["town1"], ["viewer"]))
+        self.assertEqual((url.netloc, url.path), ("rf.example", "/items"))
+        self.assertEqual((query["town"], query["u"]), (["town1"], ["viewer"]))
         self.assertTrue(check_viewer_key(key_secret("token"), "viewer", query["k"][0]))
         self.assertFalse(check_viewer_key(key_secret("token"), "someone", query["k"][0]))
+        self.assertEqual(self.uploaded, [])
 
-    async def test_stock_all_site_without_a_site_uploads_the_paste(self):
-        set_env(self, SITE_PUBLIC_URL="")
-        reply = await self.dispatch("!stock all site")
+    async def test_stock_all_of_another_channel(self):
+        reply = await self.dispatch("!stock all channel=town1")
+        self.assertIn("/items?town=town1&", reply.await_args.args[0])
+
+    async def test_stock_all_site_is_gone(self):
+        with self.assertRaises(UnknownArgumentError):
+            await self.dispatch("!stock all site")
+        self.assertEqual(self.uploaded, [])
+
+    async def test_stock_all_without_a_site_uploads_the_paste(self):
+        set_env(self, SITE_PUBLIC_URL="", SITE_PUSH_TOKEN="token")
+        reply = await self.dispatch("!stock all")
+        reply.assert_awaited_once_with(f"Stock list: {PASTE_URL}")
+        self.assertEqual(len(self.uploaded), 1)
+
+    async def test_stock_all_without_the_push_channel_uploads_the_paste(self):
+        self.push_enabled.return_value = False
+        reply = await self.dispatch("!stock all")
         reply.assert_awaited_once_with(f"Stock list: {PASTE_URL}")
         self.assertEqual(len(self.uploaded), 1)
 

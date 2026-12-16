@@ -9,8 +9,8 @@ minute per login, so a page reloaded or opened by many viewers costs one read.
 What anyone can see for any login is what the helper commands already show in
 chat (`?stats`, `?items`, `?recommend`): each character's levels, worn gear and
 inventory. Credits are added only when the lookup carries `k`, the key a
-`!stock all site` link signs for its viewer's login (`sign_viewer_key`), good
-for a day.
+`!stock all` link signs for its viewer's login (`sign_viewer_key`), good for
+a day.
 
 The reply:
 
@@ -29,6 +29,7 @@ weapons, bows and staves apart, then the armour and accessory item types.
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import hmac
 import logging
@@ -40,9 +41,12 @@ logger = logging.getLogger(__name__)
 
 CACHE_TTL_S = 60.0
 CACHE_SIZE = 512
-KEY_TTL_S = 24 * 3600
+# A key is signed for the period it's made in and taken in the 4 after it: good for 24 to 30 hours.
+KEY_PERIOD_S = 6 * 3600
+KEY_PERIODS = 5
+KEY_LENGTH = 8
 LOGIN_RE = re.compile(r"^[a-z0-9][a-z0-9_]{2,24}$")
-KEY_RE = re.compile(r"^[0-9a-f]{1,12}\.[0-9a-f]{24}$")
+KEY_RE = re.compile(r"^[a-z2-7]{8}$")  # repeated in web/app.py
 _KEY_CONTEXT = b"rf-items-viewer-key"
 
 # (login) -> (twitch id, characters), or None when there's no such Twitch user.
@@ -64,26 +68,32 @@ def key_secret(token: str) -> bytes:
     return hmac.new(token.encode("utf-8"), _KEY_CONTEXT, hashlib.sha256).digest()
 
 
-def _mac(secret: bytes, login: str, expires: int) -> str:
-    msg = f"{login.lower()}\n{expires}".encode("utf-8")
-    return hmac.new(secret, msg, hashlib.sha256).hexdigest()[:24]
+def _period(now: float | None) -> int:
+    return int((time.time() if now is None else now) // KEY_PERIOD_S)
 
 
-def sign_viewer_key(secret: bytes, login: str, *, now: float | None = None, ttl: float = KEY_TTL_S) -> str:
-    """The key a `!stock all site` link carries for `login`: `<expiry hex>.<mac>`."""
-    expires = int((time.time() if now is None else now) + ttl)
-    return f"{expires:x}.{_mac(secret, login, expires)}"
+def _mac(secret: bytes, login: str, period: int) -> str:
+    msg = f"{login.lower()}\n{period}".encode("utf-8")
+    digest = hmac.new(secret, msg, hashlib.sha256).digest()
+    return base64.b32encode(digest).decode("ascii").lower()[:KEY_LENGTH]
+
+
+def sign_viewer_key(secret: bytes, login: str, *, now: float | None = None) -> str:
+    """The key a `!stock all` link carries for `login`: 8 characters, for chat.
+
+    It's only a signature. The period it was made in isn't in it:
+    `check_viewer_key` tries the last few. Short is enough, since a key only
+    shows a credit balance and the site limits lookups per IP.
+    """
+    return _mac(secret, login, _period(now))
 
 
 def check_viewer_key(secret: bytes, login: str, key: str | None, *, now: float | None = None) -> bool:
     """Whether `key` was signed for `login` and hasn't expired."""
     if not key or not KEY_RE.match(key):
         return False
-    exp_hex, mac = key.split(".", 1)
-    expires = int(exp_hex, 16)
-    if expires < (time.time() if now is None else now):
-        return False
-    return hmac.compare_digest(mac, _mac(secret, login, expires))
+    period = _period(now)
+    return any(hmac.compare_digest(key, _mac(secret, login, period - ago)) for ago in range(KEY_PERIODS))
 
 
 def wear_slot(item: Any) -> str | None:

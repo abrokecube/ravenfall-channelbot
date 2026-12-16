@@ -336,12 +336,13 @@ class LookupSocket(AsyncTestCase):
 
     async def test_lookup_and_key(self):
         ws = await self.client.ws_connect("/items/events")
-        viewer = await self.ask(ws, "@SomeOne", "1a2b.0123456789abcdef01234567")
+        viewer = await self.ask(ws, "@SomeOne", "q7m2xk4d")
         self.assertEqual(viewer, {"login": "someone", "chars": [{"i": 1, "name": "Main"}]})
-        self.assertEqual(self.calls, [("someone", "1a2b.0123456789abcdef01234567")])
+        self.assertEqual(self.calls, [("someone", "q7m2xk4d")])
         # A malformed key isn't passed on.
-        await self.ask(ws, "someone", "<script>")
-        self.assertEqual(self.calls[-1], ("someone", None))
+        for bad in ("<script>", "1a2b.0123456789abcdef01234567"):
+            await self.ask(ws, "someone", bad)
+            self.assertEqual(self.calls[-1], ("someone", None))
         await ws.close()
 
     async def test_bad_login_never_reaches_the_bot(self):

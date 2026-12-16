@@ -60,7 +60,7 @@ _BEASTMASTER = (ravenpy.ItemMaterials.Fledgling.value, ravenpy.ItemMaterials.Wyr
 
 
 def item_group(item: Item) -> str:
-    """The item's category on the page (and in `!stock all`'s paste)."""
+    """The item's category on the page (and in `!stock all --paste`'s list)."""
     cat = ravenpy.ItemCategory
     if item.category == cat.Resource and item.used_in:
         return "Materials" if item.craft_ingredients else "Raw Materials"

@@ -197,7 +197,7 @@
         return Math.max(lv[s] || 0, s === "Magic" ? lv.Healing || 0 : 0);
     }
     // The credits to check prices against: what the reader typed (kept for the tab, so a
-    // reload doesn't lose it), else what the bot said for a signed !stock all site link. A
+    // reload doesn't lose it), else what the bot said for a signed !stock all link. A
     // fresh link's count replaces what was typed before it.
     const TYPED_KEY = "rf-items-credits";
     let typed = null;
