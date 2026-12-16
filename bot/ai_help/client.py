@@ -1823,6 +1823,7 @@ async def _agent_loop(
                 "steer_delivered",
                 agent=agent,
                 count=len(steers),
+                texts=steers,
                 step_limit=step_limit,
             )
         return True

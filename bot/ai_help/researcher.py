@@ -487,6 +487,8 @@ class ResearchQueue:
             if duplicate is not None:
                 if all(r.context.caller_username != requester.context.caller_username for r in duplicate.requesters):
                     duplicate.requesters.append(requester)
+                if requester.on_job is not None:
+                    requester.on_job(duplicate)
                 position = 0 if duplicate.id in self._active else list(self._queue).index(duplicate) + 1
                 return ResearchTicket("already_in_progress", duplicate.id, position)
             if not bypass_user_cooldown:
@@ -513,6 +515,8 @@ class ResearchQueue:
                 target_user=clean_target,
                 personalized=is_personalized,
             )
+            if requester.on_job is not None:
+                requester.on_job(job)
             self._queue.append(job)
             self._accepted.append(now)
             if not bypass_user_cooldown:

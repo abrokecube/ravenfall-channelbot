@@ -146,6 +146,34 @@ class Parsing(unittest.TestCase):
         self.assertIn("Double-checking", text[follow[0] + 1], "before the next note")
         self.assertNotIn(SECRET, "".join(tab.lines))
 
+    def test_subagent_without_a_task_id_gets_it_from_its_parents_spawn(self):
+        import json
+        from web.convo_render import Linker, Steps, agent_tabs
+
+        data = self.paths["data"].read_text(encoding="utf-8").splitlines()
+        header = json.loads(data[0])
+        del header["task_id"]
+        self.paths["data"].write_text("\n".join([json.dumps(header), *data[1:]]) + "\n", encoding="utf-8")
+        lines = self.paths["ask"].read_text(encoding="utf-8").splitlines()
+        delegate = json.loads(lines[3])
+        self.assertEqual(delegate["tool"], "delegate_task")
+        delegate["effects"] = [{"t": 2.0, "kind": "subagent_spawn", "task_id": "t1", "agent": "data",
+                                "title": "count players", "child_session_id": DATA}]
+        lines[3] = json.dumps(delegate)
+        lines.insert(4, json.dumps({
+            "t": 4.0, "kind": "tool_call", "agent": "orchestrator", "tool": "task_message",
+            "arguments": {"task_id": "t1", "message": "Count the bots too."}, "duration_s": 0.0,
+            "effects": [{"t": 4.0, "kind": "subagent_message", "task_id": "t1", "agent": "data",
+                         "text": "Count the bots too."}],
+        }))
+        self.paths["ask"].write_text("\n".join(lines) + "\n", encoding="utf-8")
+        self.assertIsNone(parse_session_file(self.paths["data"]).task_id)
+        conv = build_conversations([parse_session_file(p, steps=True) for p in self.paths.values()])[0]
+        tab = next(a for a in agent_tabs(Steps(conv, f"/s/{ASK}", agent_base=""), Linker())
+                   if a.key == "a-" + file_key(str(self.paths["data"])))
+        self.assertIn("count players", tab.tab)
+        self.assertEqual(sum("Count the bots too." in line for line in tab.lines), 1)
+
     def test_resumed_run_continues_the_subagent_tab(self):
         import json
         from web.convo_render import Linker, Steps, agent_tabs, lines_html

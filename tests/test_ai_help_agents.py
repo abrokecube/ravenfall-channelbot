@@ -667,6 +667,7 @@ class AgentLoopTests(AsyncTestCase):
             calls(("ping", {})),  # step 4
             text("final steered answer"),
         ])
+        transcript = Transcript(None, "ask")
         answer = await run_agent_loop(
             client,
             model="m",
@@ -677,8 +678,11 @@ class AgentLoopTests(AsyncTestCase):
             steps_per_steer=2,
             max_total_steps=6,
             on_steer_delivered=delivered.append,
+            transcript=transcript,
         )
         self.assertEqual(answer, "final steered answer")
+        self.assertEqual([e["texts"] for e in transcript.events if e["kind"] == "steer_delivered"],
+                         [["actually check mining instead"], ["one more detail"]])
         self.assertEqual(delivered, [["actually check mining instead"], ["one more detail"]])
         self.assertEqual(len(client.requests), 5)
         self.assertIn("actually check mining instead", client.requests[1]["messages"][-1]["content"])

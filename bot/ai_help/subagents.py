@@ -441,11 +441,27 @@ class SubagentManager:
         if self._wake_event is not None:
             self._wake_event.set()
 
-    def _new_record(self, agent: SubagentType, title: str, task: str) -> SubagentRecord:
+    def _reserve_record(self, agent: SubagentType, title: str, task: str) -> SubagentRecord:
+        """A record with the next task id, not listed as a child yet."""
         with self._lock:
             record = SubagentRecord(task_id=f"t{self._next_id}", agent=agent, title=title, task=task)
             self._next_id += 1
+        return record
+
+    def _list_record(self, record: SubagentRecord) -> None:
+        """Lists a reserved record as one of this session's children."""
+        with self._lock:
             self._records.append(record)
+
+    def _release_record(self, record: SubagentRecord) -> None:
+        """Gives back the task id of a reserved record whose child never started."""
+        with self._lock:
+            if record.task_id == f"t{self._next_id - 1}":
+                self._next_id -= 1
+
+    def _new_record(self, agent: SubagentType, title: str, task: str) -> SubagentRecord:
+        record = self._reserve_record(agent, title, task)
+        self._list_record(record)
         return record
 
     def _log_spawn(self, record: SubagentRecord, **extra: Any) -> None:
@@ -790,35 +806,42 @@ class SubagentManager:
         question = self._combined_question()
         send = self._make_send(eff_ctx) if self._make_send is not None else None
         requester = Requester(eff_ctx, question, send, self._session_id)
+        record = self._reserve_record(agent, title, brief)
+        job: ResearchJob | None = None
+
+        def on_job(admitted: ResearchJob) -> None:
+            # An idle worker starts a job as soon as it's queued, so the job has to know its
+            # parent before that: its transcript's header names the parent's task.
+            nonlocal job
+            job = admitted
+            record.session_id = admitted.session_id
+            self._subscribe(admitted, requester, record)
+
+        requester.on_job = on_job
         reason = f"!ask: {self._question}"
-        if agent == "researcher":
+        try:
             ticket = submit(
-                brief, reason, existing_note_path, eff_ctx, question, self._session_id,
+                brief, reason if agent == "researcher" else suspected_issue, existing_note_path,
+                eff_ctx, question, self._session_id,
                 requester=requester, town=town, target_user=target_user,
             )
-        else:
-            ticket = submit(
-                brief, suspected_issue, existing_note_path, eff_ctx, question, self._session_id,
-                requester=requester, town=town, target_user=target_user,
-            )
+        except BaseException:
+            self._release_record(record)
+            raise
         if self.first_ticket is None:
             self.first_ticket = ticket
         if ticket.status not in ("queued", "already_in_progress"):
+            self._release_record(record)
             return ticket.as_dict()
-        record = self._new_record(agent, title, brief)
         record.research_job_id = ticket.job_id
         record.state = "queued"
         record.town = town
         record.target_user = target_user
-        if self.first_ticket is None:
-            self.first_ticket = ticket
-        job = self._queue.get_job(ticket.job_id) if self._queue is not None else None
-        if job is not None:
-            record.session_id = job.session_id
-            self._subscribe(job, requester, record)
-            if job.status == "running":
-                record.state = "running"
-                record.started_at = record.started_at or time.monotonic()
+        if job is not None and job.status == "running":
+            record.state = "running"
+            record.started_at = record.started_at or time.monotonic()
+        # Completions arrive on this loop, so none can come before the record is listed.
+        self._list_record(record)
         self._log_spawn(
             record, research_job_id=ticket.job_id, status=ticket.status, position=ticket.position,
             town=town, target_user=target_user,
@@ -835,8 +858,11 @@ class SubagentManager:
             )
         return out
 
-    def _subscribe(self, job: ResearchJob, requester: Requester, record: SubagentRecord | None = None) -> None:
-        """Register this manager as a live parent subscriber on a research job."""
+    def _subscribe(self, job: ResearchJob, requester: Requester, record: SubagentRecord) -> None:
+        """Register this manager as a live parent subscriber on a research job.
+
+        Runs under the queue's lock (`Requester.on_job`), so it must not take this manager's.
+        """
         if self._loop is None:
             self._loop = asyncio.get_running_loop()
         if self._wake_event is None:
@@ -848,9 +874,9 @@ class SubagentManager:
             adopt_requesters=[requester],
             owner=self,
             transcript=self._transcript,
-            task_id=record.task_id if record is not None else None,
+            task_id=record.task_id,
         )
-        if job.parent_task_id is None and record is not None and job.status == "queued":
+        if job.parent_task_id is None and job.status == "queued":
             job.parent_task_id = record.task_id
         job.subscribers.append(subscriber)
         self._job_requesters.setdefault(job.id, []).append(requester)

@@ -620,6 +620,35 @@ class ManagerLevelTests(AsyncTestCase):
         with self.assertRaises(ToolError):
             __ = await bob_manager.message(bob_record.task_id, "make it about sailing instead")
 
+    async def test_research_job_knows_its_parent_before_a_worker_can_start_it(self) -> None:
+        queue = ResearchQueue(mock.AsyncMock(return_value="verified"), user_cooldown_s=300)
+        picked: list[tuple[str | None, list[str | None]]] = []
+
+        def submit(topic, reason, existing, c, question, parent, requester=None, **_kwargs):
+            ticket = queue.submit(topic, reason, existing, requester)
+            # An idle worker on the queue's own loop takes the job before submit() even returns.
+            job = queue._next()
+            if job is not None:
+                picked.append((job.parent_task_id, [s.task_id for s in job.subscribers]))
+            return ticket
+
+        manager = SubagentManager(
+            ctx=CTX, question="the question", transcript=Transcript(None, "ask"),
+            session_id="sess-1", submit_research=submit, submit_audit=submit, research_queue=queue,
+        )
+        res = await manager.delegate(agent="researcher", title="Sailing exp", task="sailing exp formula")
+        self.assertEqual(picked, [("t1", ["t1"])])
+        self.assertEqual(manager._records[0].state, "running")
+        job = queue.get_job(res["research_job_id"])
+        assert job is not None
+        self.assertEqual(manager._records[0].session_id, job.session_id)
+
+        # A refused job leaves no child behind, and its task id goes to the next one.
+        refused = await manager.delegate(agent="researcher", title="Mining exp", task="ore mining speed")
+        self.assertEqual(refused["status"], "cooldown")
+        self.assertEqual([r.task_id for r in manager._records], ["t1"])
+        self.assertEqual(manager._new_record("data", "Next", "next").task_id, "t2")
+
     async def test_delegate_researcher_forwards_town_and_target_user(self) -> None:
         queue = ResearchQueue(mock.AsyncMock(return_value="verified"))
         seen: dict[str, Any] = {}

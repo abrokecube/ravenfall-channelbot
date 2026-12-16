@@ -239,12 +239,18 @@ class ResearchTicket:
 
 @dataclass
 class Requester:
-    """Someone waiting on a research job, and how to ping them."""
+    """Someone waiting on a research job, and how to ping them.
+
+    `on_job` is called with the `ResearchJob` the request started or joined, before
+    a worker can pick up a new one. It runs under the queue's lock: it may only
+    touch the job, never call the queue or take a lock of its own.
+    """
 
     context: AskContext
     question: str
     send: Callable[[str], Awaitable[None]] | None = None
     parent_session_id: str | None = None
+    on_job: Callable[[Any], None] | None = field(default=None, repr=False, compare=False)
 
 
 def channel_changed(before: AskContext, after: AskContext) -> bool:

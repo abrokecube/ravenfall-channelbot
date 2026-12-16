@@ -416,6 +416,8 @@ class SessionFile:
     calls: list[ToolCall] = field(default_factory=list)
     notes: list[AgentNote] = field(default_factory=list)
     task_titles: dict[str, str] = field(default_factory=dict)
+    # The task id of each subagent this session started, by the subagent's session id.
+    spawned: dict[str, str] = field(default_factory=dict)
     # Messages this session sent its subagents (`task_message`), in order.
     task_messages: list[TaskMessage] = field(default_factory=list)
     # Each `chat_writer` event as a step (tool `chat_writer`), in order.
@@ -595,6 +597,11 @@ def parse_session_file(path: Path, *, steps: bool = False) -> SessionFile | None
         if task_id and text:
             out.task_messages.append(TaskMessage(at_of(record), task_id, text, line))
 
+    def take_spawn(record: dict[str, Any]) -> None:
+        task_id, child = str(record.get("task_id") or ""), str(record.get("child_session_id") or "")
+        if task_id and child:
+            out.spawned.setdefault(child, task_id)
+
     def take_update(record: dict[str, Any]) -> None:
         text = str(record.get("text") or "")
         if text:
@@ -609,6 +616,7 @@ def parse_session_file(path: Path, *, steps: bool = False) -> SessionFile | None
                 parent = str(record["parent_session_id"]) if record.get("parent_session_id") else None
                 out.sent.append((ChatLine(at, "bot", "", text, channel_of(record)), parent))
         elif kind == "subagent_spawn":
+            take_spawn(record)
             task_id, title = str(record.get("task_id") or ""), str(record.get("title") or "").strip()
             if task_id and title:
                 out.task_titles.setdefault(task_id, title)
@@ -642,6 +650,8 @@ def parse_session_file(path: Path, *, steps: bool = False) -> SessionFile | None
                     continue
                 if effect.get("kind") in UPDATE_KINDS:
                     take_update(effect)
+                elif effect.get("kind") == "subagent_spawn":
+                    take_spawn(effect)
                 elif effect.get("kind") == "subagent_message" and not _failed(record):
                     # A refused `task_message` (the child already finished) never reached it.
                     take_task_message(effect, numbers.get(id(record), -1))
@@ -906,6 +916,13 @@ def build_conversations(files: Iterable[SessionFile], live: LiveState | None = N
         conv.sessions.append(f)
         by_session[f.session_id] = conv
     starts = {f.session_id: f.started for f in files}
+    sessions = {f.session_id: f for f in files}
+    for f in research:
+        # Until 2026-12-16 a research job that started at once could miss its task id in its
+        # header; its parent's `subagent_spawn` has it.
+        asker = sessions.get(f.parent_session_id or "")
+        if f.task_id is None and asker is not None:
+            f.task_id = asker.spawned.get(f.session_id)
     routed: dict[str, list[ChatLine]] = {}
     for f in research:
         parent_conv = by_session.get(f.parent_session_id) if f.parent_session_id else None
