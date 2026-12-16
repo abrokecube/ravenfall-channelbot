@@ -1077,6 +1077,9 @@ class Character:
         self.in_onsen: bool = state["inOnsen"]
         self.is_resting: bool = self.in_onsen
         self.has_joined_dungeon: bool = state["joinedDungeon"]
+        # In the tower or one of its towns; `island` is still the one they left.
+        # Only games from v0.9.8.5a on report it.
+        self.in_tower: bool = bool(state.get("inTower"))
         self.exp_per_hour: int = state["expPerHour"]
         if not self.exp_per_hour:
             self.exp_per_hour = 0
@@ -1112,6 +1115,7 @@ class Character:
         self.auto_join_raid_count: int = state["autoJoinRaidCounter"]
         if state["autoJoinRaidCounter"] == _big_int_max:
             self.auto_join_raid_count = cast("int", math.inf)
+        self.auto_join_tower: bool = bool(state.get("autoJoinTower"))
         self.is_auto_resting: bool = state["isAutoResting"]
         self.auto_rest_start: int = state["autoRestStart"]
         self.auto_rest_target: int = state["autoRestTarget"]
