@@ -385,7 +385,7 @@ class AiHelpCog(Cog):
 
     @on_message(lambda e: True)
     async def record_chat(self, ctx: MessageEvent, _result: bool):
-        """Feeds each chat message to the short-term history and the local chat log."""
+        """Feeds each chat message to the local chat log."""
         service = self.service
         if not service.settings.ai_help_enabled:
             return

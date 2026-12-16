@@ -170,9 +170,6 @@ class Settings:
     ai_help_invalidator_max_steps: int = 3
     ai_help_researcher_concurrency: int = 2
     ai_help_max_queue_depth: int = 3
-    ai_help_history_max_messages: int = 200
-    ai_help_history_max_age_seconds: int = 600
-    ai_help_history_max_chars: int = 12000
     ai_help_chat_log_enabled: bool = True
     ai_help_chat_log_retention_hours: int = 24
     ai_help_chat_log_sources: str = (
@@ -338,9 +335,6 @@ _AI_HELP_INT_FIELDS = (
     ("ai_help_invalidator_max_steps", "AI_HELP_INVALIDATOR_MAX_STEPS"),
     ("ai_help_researcher_concurrency", "AI_HELP_RESEARCHER_CONCURRENCY"),
     ("ai_help_max_queue_depth", "AI_HELP_MAX_QUEUE_DEPTH"),
-    ("ai_help_history_max_messages", "AI_HELP_HISTORY_MAX_MESSAGES"),
-    ("ai_help_history_max_age_seconds", "AI_HELP_HISTORY_MAX_AGE_SECONDS"),
-    ("ai_help_history_max_chars", "AI_HELP_HISTORY_MAX_CHARS"),
     ("ai_help_chat_log_retention_hours", "AI_HELP_CHAT_LOG_RETENTION_HOURS"),
     ("ai_help_chat_log_api_timeout_seconds", "AI_HELP_CHAT_LOG_API_TIMEOUT_SECONDS"),
     ("ai_help_chat_log_api_max_bytes", "AI_HELP_CHAT_LOG_API_MAX_BYTES"),

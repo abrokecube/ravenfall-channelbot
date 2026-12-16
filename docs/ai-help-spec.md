@@ -64,7 +64,7 @@ flowchart TD
   - `!ask what's my woodcutting level and what boost is active in this town?`
   - `!ask check the game code to see the exact sailing exp formula`
 - **Trusted context injected automatically:** The cog passes `caller_username`, `caller_user_id`, `caller_role`, `channel_name`, and `is_managed_town` as structured metadata (separate from the user's raw question text) so relative questions ("my level", "this town") resolve reliably.
-- **Conversations belong to the chatter, not the channel:** The bot runs only in its owner's channels, so the service keys sessions by caller alone (`_session_key`). A follow-up in any channel can steer a running conversation or resume a saved one started in another, Twitch replies find their session in any channel, and a thread being resumed in one channel can't be resumed in another at the same time. The router sees each session's last channel (`channel=#a`) and where the new message was asked. A resumed turn in a new channel gets a trusted note ("This conversation moved from #a to #b; earlier answers about the town refer to #a"), #b's stream memories (#a's no longer apply), and #b's recent chat with the new-session window; a running session steered from #b gets the same note with the steer and posts its updates and answer in #b. Saved threads keep their last channel (`channel_key`/`channel_name`), and late research answers go where the conversation is now. Per channel still: the channel rate limit, the on/off switch, `!aistatus` counts and stream memories.
+- **Conversations belong to the chatter, not the channel:** The bot runs only in its owner's channels, so the service keys sessions by caller alone (`_session_key`). A follow-up in any channel can steer a running conversation or resume a saved one started in another, Twitch replies find their session in any channel, and a thread being resumed in one channel can't be resumed in another at the same time. The router sees each session's last channel (`channel=#a`) and where the new message was asked. A resumed turn in a new channel gets a trusted note ("This conversation moved from #a to #b; earlier answers about the town refer to #a") and #b's stream memories (#a's no longer apply); a running session steered from #b gets the same note with the steer and posts its updates and answer in #b. Channel chat is not injected automatically—if the model needs chat context for either channel, it calls `chat_log`. Saved threads keep their last channel (`channel_key`/`channel_name`), and late research answers go where the conversation is now. Per channel still: the channel rate limit, the on/off switch, `!aistatus` counts and stream memories.
 
 ### Personal Preferences (`!aiprefs`, `!aiforgetpref`)
 
@@ -426,11 +426,6 @@ AI_HELP_SITE_DOCS_ENABLED=true
 SITE_DOCS_DIR=                     # default <AI_HELP_TRANSCRIPTS_DIR>/documents
 # How many days of earlier !ask transcripts the session-history tools read back
 AI_HELP_SESSION_HISTORY_DAYS=7
-
-# Recent chat injected into every !ask (0 turns history off)
-AI_HELP_HISTORY_MAX_MESSAGES=200
-AI_HELP_HISTORY_MAX_AGE_SECONDS=600
-AI_HELP_HISTORY_MAX_CHARS=12000
 
 # Every chat line for the last 24 hours, and public mirrors for older days
 AI_HELP_CHAT_LOG_ENABLED=true

@@ -55,7 +55,6 @@ from bot.ai_help.chatlog import (
 from bot import sitepush
 from bot.ai_help.data_agent import DataAgent
 from bot.ai_help.help_store import BotHelpStore
-from bot.ai_help.history import ChatHistory
 from bot.ai_help.invalidator import InvalidationResult, Invalidator
 from bot.ai_help.doc_store import DocumentStore
 from bot.ai_help.history_pages import HistoryStore
@@ -393,11 +392,6 @@ class AiHelpService:
         ])
         self.user_limiter = SlidingWindowLimiter(s.ai_help_user_rate_limit, s.ai_help_user_rate_window_seconds)
         self.channel_limiter = SlidingWindowLimiter(s.ai_help_channel_rate_limit, s.ai_help_channel_rate_window_seconds)
-        self.history = ChatHistory(
-            s.ai_help_history_max_messages,
-            s.ai_help_history_max_age_seconds,
-            max_chars=s.ai_help_history_max_chars,
-        )
         self.chat_log_buffer: ChatLogBuffer | None = None
         self.chat_log_store: ChatLogStore | None = None
         self.chat_mirror: ChatMirror | None = None
@@ -415,6 +409,7 @@ class AiHelpService:
             self.chat_log = ChatLogReader(
                 self.chat_log_store,
                 self.chat_mirror,
+                buffer=self.chat_log_buffer,
                 retention_hours=s.ai_help_chat_log_retention_hours or DEFAULT_RETENTION_HOURS,
                 max_days=s.ai_help_chat_log_max_days_per_query or DEFAULT_MAX_DAYS,
                 max_lines=s.ai_help_chat_log_tool_max_lines or DEFAULT_MAX_LINES,
@@ -1128,55 +1123,46 @@ class AiHelpService:
         reply_to_message_id: str | None = None,
         timestamp: float | None = None,
     ) -> bool:
-        """Remembers one incoming chat line for !ask and the local chat log.
+        """Remembers one incoming chat line for the local chat log.
 
         Every message is kept: commands, game output, RavenBot and the bot's own
         lines included.
         """
+        if self.chat_log_buffer is None:
+            return False
         now = normalize_timestamp(timestamp, default=time.time())
         kind = self._author_kind(author_id)
         if kind == "self" and self._is_bot_reply_echo(channel_id, text, now):
             return False
-        # The bot's other lines (command replies, notices) are the helper's
-        # own too, so they show as "bot" rather than under its Twitch login.
-        is_self = kind == "self"
-        added = self.history.add(
-            channel_id, "bot" if is_self else author, text,
-            message_id=message_id, is_bot=is_self, timestamp=now,
-        ) is not None
-        if self.chat_log_buffer is not None:
-            self.chat_log_buffer.append(ChatLogEntry(
-                channel_id=str(channel_id),
-                channel_name=channel_name,
-                author=author,
-                text=text,
-                timestamp=now,
-                author_id=author_id,
-                author_name=author_name or author,
-                kind=kind,
-                message_id=message_id,
-                reply_to_message_id=reply_to_message_id,
-            ))
-            added = True
-        return added
+        self.chat_log_buffer.append(ChatLogEntry(
+            channel_id=str(channel_id),
+            channel_name=channel_name,
+            author=author,
+            text=text,
+            timestamp=now,
+            author_id=author_id,
+            author_name=author_name or author,
+            kind=kind,
+            message_id=message_id,
+            reply_to_message_id=reply_to_message_id,
+        ))
+        return True
 
     def record_bot_reply(self, ctx: AskContext, text: str) -> None:
         """Remembers one of the helper's own replies to `ctx.caller_username`."""
+        if self.chat_log_buffer is None:
+            return
         now = time.time()
-        __ = self.history.add(
-            ctx.channel_id, "bot", text, reply_to=ctx.caller_username, is_bot=True, timestamp=now,
-        )
-        if self.chat_log_buffer is not None:
-            self.chat_log_buffer.append(ChatLogEntry(
-                channel_id=str(ctx.channel_id),
-                channel_name=ctx.channel_name,
-                author="bot",
-                text=text,
-                timestamp=now,
-                author_name="bot",
-                kind="self",
-            ))
-            self._remember_bot_reply(ctx.channel_id, text, now)
+        self.chat_log_buffer.append(ChatLogEntry(
+            channel_id=str(ctx.channel_id),
+            channel_name=ctx.channel_name,
+            author="bot",
+            text=text,
+            timestamp=now,
+            author_name="bot",
+            kind="self",
+        ))
+        self._remember_bot_reply(ctx.channel_id, text, now)
 
     async def _flush_chat_log(self) -> None:
         """Writes staged chat lines to SQLite, putting them back if the write fails."""
@@ -1536,7 +1522,6 @@ class AiHelpService:
         if self.breaker.retry_after() > 0:
             self.release_session(ctx, session)
             return AskOutcome(sanitize(COOLDOWN_REPLY, budget), "circuit_open")
-        history = self.history.snapshot(ctx.channel_id, exclude_message_id=ctx.message_id)
         resume: ResumableSession | None = None
         if session is not None and session.resume_thread_id:
             resume = self.resumable.get_copy(session.resume_thread_id)
@@ -1554,7 +1539,7 @@ class AiHelpService:
             self.transcripts_dir, "ask", session_id,
             channel=ctx.channel_name, caller=ctx.caller_username, caller_role=ctx.caller_role,
             channel_id=ctx.channel_id, caller_user_id=ctx.caller_user_id,
-            question=question, history_count=len(history), thread_id=thread_id, turn=turn,
+            question=question, thread_id=thread_id, turn=turn,
             models={
                 "orchestrator": self.settings.ai_help_orchestrator_model,
                 "data": self.settings.ai_help_data_model or self.settings.ai_help_orchestrator_model,
@@ -1658,7 +1643,6 @@ class AiHelpService:
                 ctx,
                 question,
                 transcript,
-                history=history,
                 on_update=on_update,
                 update_nudge=self.settings.ai_help_update_nudge_seconds,
                 session=session,
@@ -1793,7 +1777,6 @@ class AiHelpService:
             document=result.state.get("document"),
             subagents=list(result.state.get("subagents") or []),
             context=dict(result.state.get("context") or {}),
-            history_cutoff=float(result.state.get("history_cutoff") or 0.0),
             metadata=dict(result.state.get("metadata") or {}),
             last_session_id=transcript.session_id,
             user_prefs_digest=str(result.state.get("user_prefs_digest") or ""),

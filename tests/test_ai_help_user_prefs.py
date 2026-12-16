@@ -98,7 +98,7 @@ def thread_from(result, *, finished_at: float, question: str) -> ResumableSessio
         thread_id="th1", channel_key="100", caller_key="1001", turn=result.turn,
         finished_at=finished_at, questions=[question], last_reply=result.reply,
         messages=state["messages"], document=state["document"], subagents=state["subagents"],
-        context=state["context"], history_cutoff=state["history_cutoff"], metadata=state["metadata"],
+        context=state["context"], metadata=state["metadata"],
         user_prefs_digest=state["user_prefs_digest"],
     )
 

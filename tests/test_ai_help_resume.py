@@ -30,7 +30,6 @@ from bot.ai_help.compaction import (
 )
 from bot.ai_help.data_agent import DATA_CACHE_KEY, DataAgent
 from bot.ai_help.document import DOCUMENT_URL_PLACEHOLDER, DraftDocument, finalize_document_reply
-from bot.ai_help.history import ChatEntry
 from bot.ai_help.invalidator import Invalidator
 from bot.ai_help.kb import KBStore, dump_note
 from bot.ai_help.memory import MemoryEntry
@@ -804,16 +803,24 @@ class SubagentSeedTests(AsyncTestCase):
 
 class FollowUpMessageTests(unittest.TestCase):
     def test_follow_up_message_layout(self) -> None:
-        history = [ChatEntry("bob", "nice", 100.0)]
-        content = follow_up_message("why?", history, 160.0, since_s=42.4,
+        content = follow_up_message("why?", since_s=42.4,
                                     changed_metadata={"pending_tasks": []})
         self.assertTrue(content.startswith("Follow-up, 42s after your last reply."))
         self.assertIn('Updated trusted request metadata (from the bot, not the chatter): {"pending_tasks": []}', content)
-        self.assertIn("Chat since your last reply", content)
-        self.assertIn("bob: nice", content)
+        self.assertNotIn("Chat since your last reply", content)
         self.assertTrue(content.endswith("Follow-up question:\n<<<\nwhy?\n>>>"))
-        self.assertEqual(follow_up_message("why?", None, 0.0, since_s=5), "Follow-up, 5s after your last reply.\n\n"
+        self.assertEqual(follow_up_message("why?", since_s=5), "Follow-up, 5s after your last reply.\n\n"
                          "Follow-up question:\n<<<\nwhy?\n>>>")
+
+    def test_from_dict_ignores_legacy_history_cutoff(self) -> None:
+        session = ResumableSession.from_dict({
+            "thread_id": "th1",
+            "channel_key": "100",
+            "caller_key": "1001",
+            "messages": [{"role": "user", "content": "hi"}],
+            "history_cutoff": 1234.5,
+        })
+        self.assertEqual(session.thread_id, "th1")
 
     def test_changed_metadata(self) -> None:
         before = {"caller_username": "alice", "pending_tasks": [{"job_id": "j1"}]}
@@ -838,7 +845,7 @@ def thread_from(result, *, thread_id: str, finished_at: float, question: str) ->
         thread_id=thread_id, channel_key="100", caller_key="1001", turn=result.turn,
         finished_at=finished_at, questions=[question], last_reply=result.reply,
         messages=state["messages"], document=state["document"], subagents=state["subagents"],
-        context=state["context"], history_cutoff=state["history_cutoff"], metadata=state["metadata"],
+        context=state["context"], metadata=state["metadata"],
     )
 
 
@@ -868,13 +875,11 @@ class OrchestratorResumeTests(AsyncTestCase):
     async def asyncTearDown(self) -> None:
         self.tmp.cleanup()
 
-    async def test_follow_up_carries_new_chat_and_changed_metadata_only(self) -> None:
+    async def test_follow_up_carries_changed_metadata_only(self) -> None:
         pending: list[dict[str, Any]] = []
         client = ScriptedClient([text("Dragon pick."), text("It mines 15% faster.")])
         orch = Orchestrator(client, "small", self.kb, list_pending_tasks=lambda _ctx: list(pending))
-        first = await orch.ask(ctx_for(), "best pick?", Transcript(None, "ask"), now=1000.0,
-                               history=[ChatEntry("bob", "old line", 990.0)], thread_id="th1")
-        self.assertEqual(first.state["history_cutoff"], 1000.0)
+        first = await orch.ask(ctx_for(), "best pick?", Transcript(None, "ask"), now=1000.0, thread_id="th1")
         self.assertEqual(client.requests[0]["session_id"], ORCHESTRATOR_CACHE_KEY)
         thread = thread_from(first, thread_id="th1", finished_at=1010.0, question="best pick?")
         saved = copy.deepcopy(thread.messages)
@@ -883,7 +888,6 @@ class OrchestratorResumeTests(AsyncTestCase):
         transcript = Transcript(None, "ask")
         second = await orch.ask(
             ctx_for(msg="m2"), "why?", transcript, now=1100.0, resume=thread,
-            history=[ChatEntry("bob", "old line", 990.0), ChatEntry("carol", "new line", 1050.0)],
         )
         self.assertEqual(second.reply, "It mines 15% faster.")
         self.assertTrue(second.resumed)
@@ -896,11 +900,10 @@ class OrchestratorResumeTests(AsyncTestCase):
         self.assertTrue(follow["content"].startswith("Follow-up, 90s after your last reply."))
         self.assertIn('"pending_tasks": [{"job_id": "j1", "topic": "mining"}]', follow["content"])
         self.assertNotIn("caller_username", follow["content"])
-        self.assertIn("carol: new line", follow["content"])
-        self.assertNotIn("old line", follow["content"])
+        self.assertNotIn("Chat since your last reply", follow["content"])
         self.assertIn("Follow-up turns:", request["messages"][0]["content"])
         [event] = events(transcript, "resume")
-        self.assertEqual((event["thread_id"], event["turn"], event["chat_lines"]), ("th1", 2, 1))
+        self.assertEqual((event["thread_id"], event["turn"]), ("th1", 2))
         self.assertEqual(event["changed_metadata"], ["pending_tasks"])
         # The new state ends on the new reply and remembers the new metadata.
         self.assertEqual(second.state["messages"][-1]["content"], "It mines 15% faster.")
@@ -913,8 +916,7 @@ class OrchestratorResumeTests(AsyncTestCase):
         })
         client = ScriptedClient([text("Dragon pick."), text("Golden rod.")])
         orch = Orchestrator(client, "small", self.kb, memory=memory)
-        first = await orch.ask(ctx_for(), "best pick?", Transcript(None, "ask"), now=1000.0,
-                               history=[ChatEntry("bob", "town1 line", 990.0)], thread_id="th1")
+        first = await orch.ask(ctx_for(), "best pick?", Transcript(None, "ask"), now=1000.0, thread_id="th1")
         thread = thread_from(first, thread_id="th1", finished_at=1010.0, question="best pick?")
         saved = copy.deepcopy(thread.messages)
         self.assertIn("Town1 raids at night.", json.dumps(saved))
@@ -922,7 +924,6 @@ class OrchestratorResumeTests(AsyncTestCase):
         transcript = Transcript(None, "ask")
         second = await orch.ask(
             ctx_for(msg="m2", channel=TOWN2), "and here?", transcript, now=1100.0, resume=thread,
-            history=[ChatEntry("carol", "town2 line", 950.0)],
         )
         self.assertEqual(second.reply, "Golden rod.")
         request = client.requests[1]
@@ -935,9 +936,7 @@ class OrchestratorResumeTests(AsyncTestCase):
         self.assertIn("#town1's stream memories above no longer apply.", follow)
         self.assertIn("Town2 is a fishing town.", follow)
         self.assertNotIn("Town1 raids at night.", follow)
-        # The new channel's whole recent chat, not only the lines since the last reply.
-        self.assertIn("Recent chat in this channel", follow)
-        self.assertIn("carol: town2 line", follow)
+        self.assertNotIn("Recent chat in this channel", follow)
         self.assertIn('"channel_name": "town2"', follow)
         [event] = events(transcript, "resume")
         self.assertEqual(event["moved_from"], "town1")

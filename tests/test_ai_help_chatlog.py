@@ -278,6 +278,30 @@ class ReaderTests(AsyncTestCase):
         with self.assertRaises(ValueError):
             await self.reader.read("100", "town1", date_value="2026-12-03", since="2026-12-03T00:00:00Z")
 
+    async def test_reads_unflushed_buffer_entries_immediately_and_dedupes(self):
+        buf = ChatLogBuffer()
+        buf.append(ChatLogEntry("100", "town1", "bob", "just sent line", self.now - 1, message_id="b1"))
+        buf.append(ChatLogEntry("200", "town2", "carol", "other channel line", self.now - 1, message_id="b2"))
+        await self.store.add_many([
+            ChatLogEntry("100", "town1", "alice", "older stored line", self.now - 30, message_id="s1"),
+        ])
+        reader = ChatLogReader(self.store, self.mirror, buffer=buf, clock=lambda: self.now)
+        result = await reader.read("100", "town1", limit=10)
+        self.assertEqual(result["sources"], ["local"])
+        self.assertEqual(len(result["lines"]), 2)
+        self.assertIn("alice: older stored line", result["lines"][0])
+        self.assertIn("bob: just sent line", result["lines"][1])
+        # Filtering by user/query also applies to buffered lines.
+        filtered = await reader.read("100", "town1", user="bob", query="just sent", limit=10)
+        self.assertEqual(len(filtered["lines"]), 1)
+        self.assertIn("bob: just sent line", filtered["lines"][0])
+        # If the same line is already in SQLite and still in the buffer, it appears once.
+        await self.store.add_many([
+            ChatLogEntry("100", "town1", "bob", "just sent line", self.now - 1, message_id="b1"),
+        ])
+        deduped = await reader.read("100", "town1", limit=10)
+        self.assertEqual(len(deduped["lines"]), 2)
+
 
 class ToolTests(AsyncTestCase):
     def setUp(self):
@@ -410,8 +434,17 @@ class ServiceTests(AsyncTestCase):
             "100", "town1", "alice", "alice-id", "hello", "m-ms",
             timestamp=expected * 1000,
         )
-        entries = self.service.history.snapshot("100")
-        self.assertAlmostEqual(entries[-1].timestamp, expected, places=3)
+        buffered = self.service.chat_log_buffer.snapshot()
+        self.assertAlmostEqual(buffered[-1].timestamp, expected, places=3)
         await self.service._flush_chat_log()
         rows = await self.store.query("100", 0, at(2030, 1, 1))
         self.assertAlmostEqual(rows[0].timestamp, expected, places=3)
+
+    async def test_service_chat_log_reads_unflushed_lines(self):
+        self.assertTrue(self.service.record_chat_message(
+            "100", "town1", "bob", "bob-id", "live chat line", "m-live",
+        ))
+        assert self.service.chat_log is not None
+        result = await self.service.chat_log.read("100", "town1", limit=10)
+        self.assertEqual(result["sources"], ["local"])
+        self.assertTrue(any("bob: live chat line" in line for line in result["lines"]))

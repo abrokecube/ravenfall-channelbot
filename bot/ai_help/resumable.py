@@ -57,7 +57,6 @@ class ResumableSession:
         document: The draft document's state (`DraftDocument.to_state`), or None.
         subagents: The completed `data` children (`SubagentManager.data_states`).
         context: The orchestrator tracker's counters (`ContextTracker.to_state`).
-        history_cutoff: Wall-clock time of the newest chat line the thread has seen.
         metadata: The trusted request metadata the latest turn saw (without
             `recent_sessions`), so the next turn mentions only what changed.
         last_session_id: The latest turn's transcript session id.
@@ -79,7 +78,6 @@ class ResumableSession:
     document: dict[str, Any] | None = None
     subagents: list[dict[str, Any]] = field(default_factory=list)
     context: dict[str, Any] = field(default_factory=dict)
-    history_cutoff: float = 0.0
     metadata: dict[str, Any] = field(default_factory=dict)
     last_session_id: str = ""
     user_prefs_digest: str = ""
@@ -155,7 +153,6 @@ class ResumableSession:
         session = cls(**values)
         session.turn = int(session.turn)
         session.finished_at = float(session.finished_at)
-        session.history_cutoff = float(session.history_cutoff)
         session.questions = [str(q) for q in session.questions or []]
         session.subagents = [s for s in session.subagents or [] if isinstance(s, dict)]
         session.context = dict(session.context or {})
