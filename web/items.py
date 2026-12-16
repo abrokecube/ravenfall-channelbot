@@ -240,7 +240,7 @@ def items_page(loaded: LoadedItems, *, towns: Iterable[str] = (), slug: str | No
         </div>
         <div class="controls view-row">
             <span class="view-label">view</span>
-            <span class="seg" role="group" aria-label="view"><button type="button" id="v-list" aria-pressed="true">list</button><button type="button" id="v-grid" aria-pressed="false">grid</button><button type="button" id="v-tiers" aria-pressed="false" disabled>tiers</button></span>
+            <span class="seg" role="group" aria-label="view"><button type="button" id="v-list" aria-pressed="false">list</button><button type="button" id="v-grid" aria-pressed="true">grid</button><button type="button" id="v-tiers" aria-pressed="false" disabled>tiers</button></span>
             <span class="sort" id="sort" hidden></span>
         </div>
         <div class="tabs" id="tabs" role="tablist"></div>

@@ -283,13 +283,14 @@
 
     // ---- list ----
     const ROWS_STEP = 250, TILES_STEP = 600;
-    // The views: the list, the grid (every item's picture), and the tiers (Armor and Weapons:
-    // one gear set, a row a tier). The tiers came first, as `view=grid`, so they keep that
-    // in links. `browse` is the view of the two that work on every tab, for tabs without tiers.
-    const VIEW_PARAMS = { grid: "tiles", tiers: "grid" };
+    // The views: the list, the grid (every item's picture, the default), and the tiers (Armor
+    // and Weapons: one gear set, a row a tier). The tiers came first, as `view=grid`, so they
+    // keep that in links, and the grid is `tiles`. `browse` is the view of the two that work on
+    // every tab, for tabs without tiers.
+    const VIEW_PARAMS = { list: "list", grid: "tiles", tiers: "grid" }, DEFAULT_VIEW = "grid";
     const state = {
         cat: "All", q: "", inStock: params.has("stock") ? params.get("stock") === "1" : !!params.get("town"),
-        redeemOnly: false, equipOnly: false, other: params.get("other") === "1", view: "list", browse: "list",
+        redeemOnly: false, equipOnly: false, other: params.get("other") === "1", view: DEFAULT_VIEW, browse: DEFAULT_VIEW,
         set: (params.get("set") || "metal").toLowerCase(),
         sort: { k: "default", d: 1 }, showZero: {}, levels: false,
         // Rows drawn of each part of the list (in stock, and the group that isn't), and
@@ -679,7 +680,7 @@
         if (who.login && who.char) p.set("c", who.char.i);
         if (who.login && who.key) p.set("k", who.key);
         if (state.cat !== "All") p.set("cat", state.cat.toLowerCase().replace(/ /g, "-"));
-        if (VIEW_PARAMS[state.view]) p.set("view", VIEW_PARAMS[state.view]);
+        if (state.view !== DEFAULT_VIEW) p.set("view", VIEW_PARAMS[state.view]);
         if (state.view === "tiers" && TIER_CATS.has(state.cat) && state.set !== "metal") p.set("set", state.set);
         if (state.inStock !== !!p.get("town")) p.set("stock", state.inStock ? "1" : "0");
         if (state.other) p.set("other", "1");
