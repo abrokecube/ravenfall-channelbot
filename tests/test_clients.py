@@ -13,11 +13,11 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 
 from bot import middleman, multichat_command, ravenfallchannel, ravenfallmanager
-from bot.clients import beefweb
+from bot.clients import beefweb, music
 from bot.clients import session as session_module
 from bot.clients.query import QueryClient
 from bot.clients.session import close_session, get_keepalive_session, get_session
-from bot.cogs.music import format_now_playing
+from bot.cogs.music import fetch_now_playing, format_now_playing
 from bot.config import ConfigError
 from bot.models import parse_boost
 from bot.process_watchdog_client import ProcessWatcherClient
@@ -518,3 +518,114 @@ class Beefweb(ClientTestCase):
     def test_format_paused_stream_without_tags(self):
         np = beefweb.NowPlaying("paused", "", "", "", 3725, 0)
         self.assertEqual(format_now_playing(np), "Now playing: Unknown title [1:02:05] (paused)")
+
+
+def music_track(**fields) -> dict:
+    track = {
+        "id": 7, "source": "local", "relpath": "a/b.flac", "folder": "a", "group_key": "a",
+        "title": "Song", "artist": "Band", "album": "Record", "albumartist": "", "disc": 1,
+        "track": 2, "duration": 230.0, "missing": False, "kind": "file", "cover": "/c",
+    }
+    track.update(fields)
+    return track
+
+
+def music_now(**fields) -> dict:
+    """A `GET /streams/{stream}/now` answer of borkedstream-music."""
+    now = {
+        "stream": "abrokecube", "now": 1000.0, "connected": True,
+        "track": music_track(), "origin": "background", "live": None,
+        "position": 80.0, "position_at": 997.5, "starts_at": 1.5, "ends_at": None,
+        "opening": False, "paused": False, "stopped": False, "volume": 100,
+        "stop_after": False, "next": None, "background": None, "error": None,
+    }
+    now.update(fields)
+    return now
+
+
+class MusicService(ClientTestCase):
+    async def serve_now(self, streams: dict[str, dict]) -> None:
+        async def handler(request):
+            if request.headers.get("Authorization") != "Bearer secret":
+                return web.json_response({"detail": "sign in first"}, status=401)
+            name = request.path.removeprefix("/api/v1/streams/").removesuffix("/now")
+            if name not in streams:
+                return web.json_response({"detail": "no such stream"}, status=404)
+            return web.json_response(streams[name])
+
+        server = await self.serve(handler)
+        set_env(
+            self, MUSIC_URL=str(server.make_url("")).rstrip("/"), MUSIC_TOKEN="secret", BEEFWEB_URL="",
+        )
+
+    async def test_playing_track(self):
+        await self.serve_now({"abrokecube": music_now()})
+        np = await music.get_now_playing("ABrokeCube")
+        self.assertEqual(self.requests[0].path, "/api/v1/streams/abrokecube/now")
+        # 80 s into the file 2.5 s ago, and the track starts 1.5 s into it.
+        self.assertEqual(np, music.NowPlaying("playing", "Song", "Band", "Record", 81.0, 228.5))
+        self.assertEqual(format_now_playing(np), "Now playing: Song by Band from Record [1:21 / 3:48]")
+
+    def test_paused_and_opening_do_not_move(self):
+        for fields in ({"paused": True}, {"opening": True}):
+            np = music.parse_now(music_now(**fields))
+            self.assertEqual(np.position, 78.5, fields)
+        self.assertEqual(music.parse_now(music_now(paused=True)).state, "paused")
+
+    def test_silence_skipped_at_the_end(self):
+        np = music.parse_now(music_now(ends_at=200.0))
+        self.assertEqual(np.duration, 198.5)
+
+    def test_albumartist_when_no_artist(self):
+        np = music.parse_now(music_now(track=music_track(artist="", albumartist="Various")))
+        self.assertEqual(np.artist, "Various")
+
+    def test_nothing_playing(self):
+        for fields in ({"track": None, "position": 0.0}, {"stopped": True}):
+            np = music.parse_now(music_now(**fields))
+            self.assertEqual(format_now_playing(np), "Nothing is playing right now.", fields)
+
+    def test_radio(self):
+        station = music_track(kind="station", title="Chiptune FM", duration=None, cover=None)
+        np = music.parse_now(music_now(track=station, position=None, live={"title": "Tune", "artist": "Chip"}))
+        self.assertEqual(np, music.NowPlaying("playing", "Tune", "Chip", station="Chiptune FM"))
+        self.assertEqual(format_now_playing(np), "Now playing: Tune by Chip on Chiptune FM (radio)")
+        np = music.parse_now(music_now(track=station, position=None, live=None, paused=True))
+        self.assertEqual(format_now_playing(np), "Now playing: Chiptune FM (radio) (paused)")
+        np = music.parse_now(music_now(track=station, position=None, live={"title": "", "artist": "Chip"}))
+        self.assertEqual(format_now_playing(np), "Now playing: Chip on Chiptune FM (radio)")
+
+    async def test_unknown_stream_without_beefweb(self):
+        await self.serve_now({"abrokecube": music_now()})
+        with self.assertRaises(music.UnknownStream):
+            await music.get_now_playing("somebody")
+        self.assertIsNone(await fetch_now_playing("somebody"))
+
+    async def test_unknown_stream_falls_back_to_beefweb(self):
+        async def handler(request):
+            if request.path == "/api/player":
+                return web.json_response({"player": {
+                    "playbackState": "playing",
+                    "activeItem": {"index": 0, "position": 5, "duration": 60, "columns": ["Old", "Foo", "Bar"]},
+                }})
+            return web.json_response({"detail": "no such stream"}, status=404)
+
+        server = await self.serve(handler)
+        url = str(server.make_url("")).rstrip("/")
+        set_env(self, MUSIC_URL=url, MUSIC_TOKEN="secret", BEEFWEB_URL=url)
+        np = await fetch_now_playing("somebody")
+        self.assertEqual(np.title, "Old")
+        self.assertEqual([r.path for r in self.requests], ["/api/v1/streams/somebody/now", "/api/player"])
+
+    async def test_beefweb_when_music_not_set_up(self):
+        set_env(self, MUSIC_URL="", MUSIC_TOKEN="", BEEFWEB_URL="")
+        with self.assertRaises(ConfigError):
+            await music.get_now_playing("abrokecube")
+        with self.assertRaises(ConfigError):
+            await fetch_now_playing("abrokecube")
+
+    async def test_wrong_token(self):
+        await self.serve_now({"abrokecube": music_now()})
+        set_env(self, MUSIC_TOKEN="wrong")
+        with self.assertRaises(aiohttp.ClientResponseError):
+            await music.get_now_playing("abrokecube")

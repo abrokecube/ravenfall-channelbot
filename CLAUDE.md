@@ -31,7 +31,7 @@ Use `-s tests` without `-t .`: `tests` is not a package. In a worktree with no
 | `bot/ravenfallshutdown.py` | `RFTownShutdown`: stop and start towns |
 | `bot/messageprocessor.py` | Websocket server the middleman forwards each message to |
 | `bot/config.py` | `get_settings()` for environment variables, `ChannelConfig` and `load_channels()` for `channels.json` |
-| `bot/clients/` | The shared HTTP sessions (`session.py`: `get_session()`, and `get_keepalive_session()` for Prometheus and GitHub), the game query client (`query.py`), and `townquery.py`'s `TownQuery`: each town's queries, shared, cached, sent one at a time, with backoff (`RFChannel.game_query`; every query goes through it) |
+| `bot/clients/` | The shared HTTP sessions (`session.py`: `get_session()`, and `get_keepalive_session()` for Prometheus and GitHub), the game query client (`query.py`), `music.py` (borkedstream-music's `/now` for `!np`, the stream named after the channel; `beefweb.py`, foobar2000, where it has none), and `townquery.py`'s `TownQuery`: each town's queries, shared, cached, sent one at a time, with backoff (`RFChannel.game_query`; every query goes through it) |
 | `bot/middleman.py`, `bot/multichat_command.py` | HTTP clients for the middleman and ravenfall-multichat, on the shared session |
 | `bot/gameio.py` | Game I/O helpers (`send_ravenfall`, `wait_for_message`, `get_sender_str`, `wait_while_dungeon_prepares`), `RavenfallResponse`, and item-send exceptions (`GameTimeoutError`, etc.) |
 | `bot/gamecommands/` | The `!control` translation layer: `translate()` turns chat text into the game message RavenBot would send, behind the allowlist in `table.py` (per-form states in `handlers.py`) |

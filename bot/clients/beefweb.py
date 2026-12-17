@@ -1,4 +1,5 @@
-"""Client for beefweb, the foobar2000 web API plugin.
+"""Client for beefweb, the foobar2000 web API plugin. `!np` uses it where the
+music service (`music.py`) has no stream for the channel, or isn't set up.
 
 The server is set by BEEFWEB_URL. The API is described in beefweb's
 docs/player-api.yml (https://github.com/hyperblast/beefweb).
@@ -6,28 +7,15 @@ docs/player-api.yml (https://github.com/hyperblast/beefweb).
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-
 import aiohttp
 
 from ..config import ConfigError, get_settings
+from .music import NowPlaying
 from .session import get_session
 
 # foobar2000 title formatting, one per column of the active item.
 _COLUMNS = ("%title%", "%artist%", "%album%")
 _TIMEOUT = aiohttp.ClientTimeout(total=5)
-
-
-@dataclass(frozen=True)
-class NowPlaying:
-    state: str
-    """`playing`, `paused` or `stopped`."""
-    title: str = ""
-    artist: str = ""
-    album: str = ""
-    position: float = 0.0
-    duration: float = 0.0
-    """Seconds. 0 or less when unknown, as for a stream."""
 
 
 async def get_now_playing() -> NowPlaying:
