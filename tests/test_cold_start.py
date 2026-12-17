@@ -28,7 +28,7 @@ class ColdStartTestCase(AsyncTestCase):
             processes = self.boxes.get(box)
             return None if processes is None else set(processes)
 
-        async def stop_process(box, process):
+        async def stop_process(box, process, close_timeout=0):
             self.log.append(f"stop {box} {process}")
             if self.boxes.get(box) is not None:
                 self.boxes[box].discard(process.lower())
@@ -40,7 +40,7 @@ class ColdStartTestCase(AsyncTestCase):
                 self.boxes[box].add(process)
             return 0, ""
 
-        async def restart_process(box, process, command):
+        async def restart_process(box, process, command, close_timeout=0):
             await stop_process(box, process)
             return await start_process(box, command)
 

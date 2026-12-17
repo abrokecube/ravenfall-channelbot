@@ -4,6 +4,16 @@ Each town runs in a Sandboxie box. `utils/runshell.py` wraps process control
 (`stop_process`, `start_process`, `restart_process`). A box can hold several towns,
 and RavenBot may be shared by them.
 
+Every stop of the game (restart, update or shutdown) passes `GAME_CLOSE_TIMEOUT` (30 s)
+to `stop_process`. A game with a visible window gets one `WM_CLOSE`
+(`utils/windows.py`), so it saves its players to RavenNest, ends its session and exits.
+It is killed if it's still running after 30 s. It must be asked only once: a second
+`WM_CLOSE` during the save makes the game quit without waiting for it, which is why
+this isn't `taskkill` without `/f`. A headless game (`-batchmode`) has no window and is
+killed at once, and if the box's processes can't be listed, `taskkill /f` runs in the box
+as it does for RavenBot. The bot only sees windows on its own desktop session.
+The log says which of these happened.
+
 ## RavenBot watchdog
 
 The watchdog checks that RavenBot answers monitored commands. It lives in

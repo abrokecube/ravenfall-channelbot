@@ -25,7 +25,7 @@ class TownTestCase(AsyncTestCase):
         self.shutdown = self.manager.town_shutdown
         self.survivors: set[str] = set()
 
-        async def stop_process(box, _process):
+        async def stop_process(box, _process, close_timeout=0):
             self.log.append(f"stop {box}")
             if box not in self.survivors:
                 self.town_named(box).fake_version = None
@@ -35,7 +35,7 @@ class TownTestCase(AsyncTestCase):
             self.town_named(box).fake_version = "1"
             return 0, ""
 
-        async def restart_process(box, process, command):
+        async def restart_process(box, process, command, close_timeout=0):
             await stop_process(box, process)
             return await start_process(box, command)
 

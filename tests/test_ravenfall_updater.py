@@ -384,7 +384,7 @@ class UpdateFlowTests(AsyncTestCase):
 
         log = self.log
 
-        async def stop_process(box, process):
+        async def stop_process(box, process, close_timeout=0):
             log.append(f"stop bot {box}" if process == "RavenBot.exe" else f"stop {box}")
 
         async def start_process(box, command):
@@ -395,7 +395,7 @@ class UpdateFlowTests(AsyncTestCase):
             self.town_named(box).fake_version = self.new_version
             return 0, ""
 
-        async def restart_process(box, process, command):
+        async def restart_process(box, process, command, close_timeout=0):
             await stop_process(box, process)
             return await start_process(box, command)
 

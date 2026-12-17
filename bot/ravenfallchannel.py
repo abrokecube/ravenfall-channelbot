@@ -96,6 +96,8 @@ MAX_RETRIES = 3  # Maximum number of restart attempts before giving up
 RETRY_WINDOW = 3 * 60  # Number of seconds to wait before resetting attempt counter
 GAME_SILENCE_RESTART_SECONDS = 2 * 60  # Restart a town whose session query has failed for this long
 GAME_PROCESS = "Ravenfall.exe"
+# A game with a window is asked to close, which saves its players, and killed if it takes longer than this
+GAME_CLOSE_TIMEOUT = 30
 RAVENBOT_PROCESS = "RavenBot.exe"
 MAX_DUNGEON_LENGTH = 15 * 60
 # Seconds the last answered event is kept while the game doesn't answer the
@@ -2373,7 +2375,7 @@ class RFChannel:
             async with self.channel_restart_lock:
                 already_stopped = False
                 if before_start:
-                    await stop_process(self.sandboxie_box, "Ravenfall.exe")
+                    await stop_process(self.sandboxie_box, GAME_PROCESS, close_timeout=GAME_CLOSE_TIMEOUT)
                     already_stopped = True
                     await before_start()
                     before_start = None
@@ -2424,7 +2426,9 @@ class RFChannel:
         if already_stopped:
             code, text = await start_process(self.sandboxie_box, startup_command)
         else:
-            code, text = await restart_process(self.sandboxie_box, "Ravenfall.exe", startup_command)
+            code, text = await restart_process(
+                self.sandboxie_box, GAME_PROCESS, startup_command, close_timeout=GAME_CLOSE_TIMEOUT
+            )
         if code != 0:
             logger.error(f"Failed to restart Ravenfall for {self.channel_name}: code {code}, text {text}")
             if not silent:
@@ -2503,7 +2507,7 @@ class RFChannel:
         async with self.channel_restart_lock:
             logger.info(f"Shutting down Ravenfall for {self.channel_name}")
             await self.send_chat_message("Shutting down Ravenfall...", ignore_error=True)
-            await stop_process(self.sandboxie_box, "Ravenfall.exe")
+            await stop_process(self.sandboxie_box, GAME_PROCESS, close_timeout=GAME_CLOSE_TIMEOUT)
 
     async def _ravenfall_post_restart(self):
         # Wait for the game to start rejoining players
