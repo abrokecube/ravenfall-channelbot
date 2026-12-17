@@ -465,13 +465,44 @@ class FinalizeDocumentReplyTests(AsyncTestCase):
         self.assertEqual(len(side_effects), 1)
         self.assertTrue(side_effects[0].get("auto_overflow"))
 
+    async def test_overflow_tightens_to_chat_reply_without_creating_document(self) -> None:
+        doc = DraftDocument()
+        tools = [make_document_tool(doc, agent="orchestrator")]
+        paste = mock.AsyncMock(return_value="https://bin.example/unused")
+        transcript = Transcript(None, "ask")
+        essay = ("Plain chat text that ran slightly past the Twitch chat limit. " * 10).strip()
+        short_reply = "Nothing — during Magic training only the staff counts; daggers are skipped."
+        client = ScriptedClient([text(short_reply)])
+        messages = [{"role": "assistant", "content": essay}]
+
+        reply, url = await finalize_document_reply(
+            doc=doc,
+            reply=essay,
+            paste=paste,
+            fallback_title="!ask: daggers",
+            budget=480,
+            client=client,
+            model="small",
+            messages=messages,
+            tools=tools,
+            transcript=transcript,
+            agent="orchestrator",
+        )
+        self.assertIsNone(url)
+        self.assertEqual(reply, short_reply)
+        self.assertTrue(doc.is_empty())
+        paste.assert_not_awaited()
+        self.assertEqual(len(client.requests), 1)
+        tightened_events = [e for e in transcript.events if e.get("kind") == "overflow_tightened"]
+        self.assertEqual(len(tightened_events), 1)
+
     async def test_overflow_falls_back_to_raw_paste_if_model_skips_document_tool(self) -> None:
         doc = DraftDocument()
         tools = [make_document_tool(doc, agent="orchestrator")]
         paste = mock.AsyncMock(return_value="https://bin.example/raw-fallback")
         essay = ("Plain chat text that overflows even when the model ignores document. " * 10).strip()
         client = ScriptedClient([
-            text("Skipped the tool and replied with text instead."),
+            text(essay),
             text("Short summary: https://bin.example/raw-fallback"),
         ])
         messages = [{"role": "assistant", "content": essay}]

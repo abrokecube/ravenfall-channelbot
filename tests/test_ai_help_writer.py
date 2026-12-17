@@ -484,8 +484,8 @@ class OrchestratorWithWriterTests(AsyncTestCase):
             client = ScriptedClient({
                 "orch": [
                     text(huge_brief),
-                    # format_overflow_document attempt returns no tool call -> falls back to summarize_overflow_paste
-                    text("no tool"),
+                    # format_overflow_document attempt still overflows with no tool call -> falls back to summarize_overflow_paste
+                    text(huge_brief),
                     text("Huge list summary https://bin.example/overflow1"),
                 ],
                 "writer": [ProviderError("timeout", "total_timeout")],
@@ -516,7 +516,7 @@ class OrchestratorWithWriterTests(AsyncTestCase):
             client = ScriptedClient({
                 "orch": [
                     text(huge_brief),
-                    text("no tool"),
+                    text(huge_brief),
                     # The model ignores the "short line" ask; the link would be cut off.
                     text(long_summary),
                 ],
@@ -660,8 +660,8 @@ class OrchestratorWithWriterTests(AsyncTestCase):
             client = ScriptedClient({
                 "orch": [
                     text(huge_text),
-                    # format_overflow_document attempt returns no tool call -> summarize_overflow_paste
-                    text("no tool"),
+                    # format_overflow_document attempt still overflows with no tool call -> summarize_overflow_paste
+                    text(huge_text),
                     text("See the full list here: https://bin.example/auto2"),
                 ],
                 "writer": [text(huge_text)],

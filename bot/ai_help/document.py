@@ -1992,7 +1992,7 @@ async def finalize_document_reply(
         doc_tool = next((t for t in (tools or ()) if t.name == "document"), None)
         if doc is not None and doc_tool is not None:
             version_before = doc.version
-            headline = await format_overflow_document(
+            recovered = await format_overflow_document(
                 client,
                 model=model,
                 messages=messages,
@@ -2004,10 +2004,10 @@ async def finalize_document_reply(
                 agent=agent,
                 context=context,
             )
-            if headline is not None and doc.version != version_before and not doc.is_empty():
+            if recovered is not None and doc.version != version_before and not doc.is_empty():
                 return await _publish_draft(
                     doc=doc,
-                    reply=headline,
+                    reply=recovered,
                     paste=paste,
                     publish=publish,
                     fallback_title=fallback_title,
@@ -2022,6 +2022,21 @@ async def finalize_document_reply(
                     context=context,
                     auto_overflow=True,
                 )
+            if recovered is not None:
+                tightened = strip_document_placeholder(recovered)
+                if (
+                    tightened
+                    and split_for_chat(tightened, budget, max_parts=2) is not None
+                    and utf16_len(" ".join(tightened.split())) <= AUTO_PASTE_MAX_CHARS
+                ):
+                    if transcript is not None:
+                        transcript.event(
+                            "overflow_tightened",
+                            agent=agent,
+                            before_chars=utf16_len(" ".join(cleaned.split())),
+                            after_chars=utf16_len(" ".join(tightened.split())),
+                        )
+                    return tightened, None
         summary, url = await summarize_overflow_paste(
             client,
             model=model,

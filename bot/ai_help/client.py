@@ -85,11 +85,14 @@ OVERFLOW_PASTE_PROMPT = (
     "never starting with '/' or '.', and don't @mention anyone."
 )
 OVERFLOW_DOCUMENT_PROMPT = (
-    "Your previous reply is too long for Twitch chat. Put the full answer into the `document` tool "
-    "using action='write' with a clear, descriptive title and clean Markdown formatting "
-    "(headings, short bullet lists, pipe tables where helpful; always put a blank line before lists "
-    "and tables; plain player-friendly language, no raw HTML). Then reply with plain text only "
-    "(no more tool calls): one short headline sentence (under 200 characters) plus {{document_url}}."
+    "Your previous reply is too long for Twitch chat (hard limit: 1-2 short plain-text messages, "
+    "under 500 characters total, no Markdown). First try rewriting it as a tighter plain-text chat "
+    "reply (no tool calls): lead with the direct answer and drop filler, repetition, and unasked "
+    "caveats. Only if the answer genuinely needs a table, long list, formula breakdown, or "
+    "multi-step walkthrough that cannot be shortened without losing essential detail, call "
+    "`document` with action='write' (clear descriptive title, clean Markdown, blank line before "
+    "lists and tables, plain player-friendly language, no raw HTML) and then reply with plain text "
+    "only: one short headline sentence (under 200 characters) plus {{document_url}}."
 )
 
 
@@ -1919,10 +1922,12 @@ async def format_overflow_document(
     agent: str = "agent",
     context: ContextTracker | None = None,
 ) -> str | None:
-    """Ask the model to format an oversized chat reply into the `document` tool in Markdown.
+    """Ask the model to either tighten an oversized reply for Twitch chat or move it into `document`.
 
     Keeps the full `tools` list unchanged to preserve the prompt KV cache, but only executes
-    calls to `doc_tool` (other tool calls return an error without side effects).
+    calls to `doc_tool` (other tool calls return an error without side effects). If the model
+    returns plain text without calling `doc_tool`, that shortened reply is returned so the
+    caller can post it directly to chat if it fits.
 
     Args:
         client: The OpenCode client.
@@ -1937,8 +1942,9 @@ async def format_overflow_document(
         context: Conversation context tracker.
 
     Returns:
-        The short chat headline reply (possibly `""` if the headline turn failed after the
-        document was written), or `None` if the model did not write a formatted document.
+        The tightened plain-text reply (when `check_written()` is False), the short chat headline
+        reply (when `check_written()` is True; possibly `""` if the headline turn failed after the
+        document was written), or `None` if the recovery turn failed or produced nothing usable.
     """
     messages.append({"role": "user", "content": OVERFLOW_DOCUMENT_PROMPT})
     on_retry = (
@@ -1981,7 +1987,8 @@ async def format_overflow_document(
         return None
 
     if not completion.tool_calls:
-        return None
+        tightened = (completion.content or "").strip()
+        return tightened or None
 
     _record_agent_note(transcript, agent, completion.content)
     tool_map = {doc_tool.name: doc_tool}
