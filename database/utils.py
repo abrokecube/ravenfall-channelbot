@@ -2,12 +2,12 @@ import json
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession
 from database.models import (
     User, Channel, Character, SenderData, TwitchAuth, UserCredits, UserCreditTransaction, ControlLog,
-    ControlSwitch, ControlBlockedCharacter, ControlBannedUser, AiHelpSwitch, AiHelpBannedUser,
+    ControlSwitch, ControlBlockedCharacter, ControlBannedUser, AiHelpSwitch, AiHelpBannedUser, CommandBan,
     AiHelpTrustedUser, AiHelpMemory, AiHelpUserPreference,
 )
 from typing import Any, Iterable, Union, Optional, Tuple
 from sqlalchemy import delete, func, or_, select, update
-from datetime import datetime
+from datetime import UTC, datetime
 
 
 async def get_user(
@@ -468,30 +468,38 @@ async def unblock_control_character(session: AsyncSession, name: str) -> bool:
     return result.rowcount > 0
 
 
-async def load_control_banned_users(session: AsyncSession) -> dict[str, Optional[str]]:
-    """Every user banned from !control, as {lowercase login: user id or None}."""
-    rows = (await session.execute(select(ControlBannedUser))).scalars()
-    return {row.login: row.user_id for row in rows}
+async def load_command_bans(session: AsyncSession) -> list[CommandBan]:
+    """Every saved command ban, expired ones included."""
+    return list((await session.execute(select(CommandBan))).scalars())
 
 
-async def ban_control_user(
-    session: AsyncSession, login: str, user_id: Optional[str], added_by: Optional[str] = None
-) -> None:
-    """Ban a Twitch user from !control."""
-    await session.merge(ControlBannedUser(
-        login=login.lower(),
-        user_id=str(user_id) if user_id is not None else None,
-        added_by=added_by,
-        added_at=datetime.now(),
-    ))
+async def delete_command_bans(session: AsyncSession, ids: Iterable[int]) -> None:
+    """Delete command bans by row id."""
+    ids = list(ids)
+    if ids:
+        await session.execute(delete(CommandBan).where(CommandBan.id.in_(ids)))
+        await session.flush()
+
+
+async def move_old_command_bans(session: AsyncSession) -> int:
+    """Move the bans in the old !control and !ask tables to `command_bans`. Returns how many there were."""
+    saved = {(row.login, row.target) for row in await load_command_bans(session)}
+    moved = 0
+    for table, target in ((ControlBannedUser, "control"), (AiHelpBannedUser, "ask")):
+        for row in list((await session.execute(select(table))).scalars()):
+            if (row.login, target) not in saved:
+                session.add(CommandBan(
+                    login=row.login,
+                    user_id=row.user_id,
+                    target=target,
+                    added_by=row.added_by,
+                    # The old tables hold local times
+                    added_at=row.added_at and row.added_at.astimezone(UTC).replace(tzinfo=None),
+                ))
+            await session.delete(row)
+            moved += 1
     await session.flush()
-
-
-async def unban_control_user(session: AsyncSession, login: str) -> bool:
-    """Lift a !control ban. False if the user wasn't banned."""
-    result = await session.execute(delete(ControlBannedUser).where(ControlBannedUser.login == login.lower()))
-    await session.flush()
-    return result.rowcount > 0
+    return moved
 
 
 AI_HELP_SWITCH_GLOBAL = "global"
@@ -513,32 +521,6 @@ async def clear_town_ai_help_switches(session: AsyncSession) -> None:
     """Remove every per-town !ask switch, leaving the global one."""
     await session.execute(delete(AiHelpSwitch).where(AiHelpSwitch.scope != AI_HELP_SWITCH_GLOBAL))
     await session.flush()
-
-
-async def load_ai_help_banned_users(session: AsyncSession) -> dict[str, Optional[str]]:
-    """Every user banned from !ask, as {lowercase login: user id or None}."""
-    rows = (await session.execute(select(AiHelpBannedUser))).scalars()
-    return {row.login: row.user_id for row in rows}
-
-
-async def ban_ai_help_user(
-    session: AsyncSession, login: str, user_id: Optional[str], added_by: Optional[str] = None
-) -> None:
-    """Ban a Twitch user from !ask."""
-    await session.merge(AiHelpBannedUser(
-        login=login.lower(),
-        user_id=str(user_id) if user_id is not None else None,
-        added_by=added_by,
-        added_at=datetime.now(),
-    ))
-    await session.flush()
-
-
-async def unban_ai_help_user(session: AsyncSession, login: str) -> bool:
-    """Lift an !ask ban. False if the user wasn't banned."""
-    result = await session.execute(delete(AiHelpBannedUser).where(AiHelpBannedUser.login == login.lower()))
-    await session.flush()
-    return result.rowcount > 0
 
 
 AI_HELP_MEMORY_GLOBAL = "global"

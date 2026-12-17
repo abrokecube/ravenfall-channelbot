@@ -13,8 +13,7 @@ from datetime import datetime, timezone
 import logging
 import re
 
-from twitchAPI.helper import first
-
+from bot.commands.bans import lookup_twitch_id
 from bot.commands.checks import MinPermissionLevel
 from bot.commands.cog import Cog
 from bot.commands.converters import RFChannelConverter
@@ -38,10 +37,7 @@ from database.session import get_async_session
 from utils.utils import upload_to_bin
 from database.utils import (
     CONTROL_SWITCH_GLOBAL,
-    ban_control_user,
     block_control_character,
-    load_control_banned_users,
-    unban_control_user,
     load_control_blocked_characters,
     unblock_control_character,
     clear_town_control_switches,
@@ -63,6 +59,9 @@ SILENT_COMMAND_TIMEOUT = 2
 
 # How many names `!control list` shows in chat before the paste link.
 LIST_SHOWN = 5
+
+# What a ban from !control is saved as in the command bans (bot/commands/bans.py).
+BAN_TARGET = "control"
 
 TWITCH_LOGIN_RE = re.compile(r"^[a-z0-9_]{1,25}$")
 
@@ -155,8 +154,6 @@ class ControlCog(Cog):
         # Characters !control may not drive, from control_blocked_characters.
         # Loaded with the switches: until both load, !control stays off.
         self._blocked: set[str] = set()
-        # Users banned from !control, {login: user id or None}, from control_banned_users.
-        self._banned: dict[str, str | None] = {}
         self._switches_loaded = False
         self._switches_lock = asyncio.Lock()
 
@@ -179,31 +176,13 @@ class ControlCog(Cog):
                 async with get_async_session() as session:
                     saved = await load_control_switches(session)
                     blocked = await load_control_blocked_characters(session)
-                    banned = await load_control_banned_users(session)
             except Exception:
                 logger.error("Failed to load !control switches; treating !control as off", exc_info=True)
                 return
             self._global_enabled = saved.pop(CONTROL_SWITCH_GLOBAL, False)
             self._town_enabled = saved
             self._blocked = blocked
-            self._banned = banned
             self._switches_loaded = True
-
-    def is_banned(self, user_login: str, user_id: str | int | None) -> bool:
-        """Whether this Twitch user is banned from !control, by id or by login."""
-        if user_login and user_login.lower() in self._banned:
-            return True
-        return user_id is not None and str(user_id) in {i for i in self._banned.values() if i}
-
-    async def _lookup_twitch_id(self, login: str) -> str | None:
-        """The Twitch user id for `login`, or None if it can't be looked up."""
-        try:
-            twitch = self.global_context.ravenfall_manager.chat.twitch
-            user = await first(twitch.get_users(logins=[login]))
-        except Exception:
-            logger.warning(f"Could not look up the Twitch id of {login}", exc_info=True)
-            return None
-        return str(user.id) if user is not None else None
 
     def is_blocked(self, character: str) -> bool:
         """Whether `character` is on the !control blacklist."""
@@ -461,12 +440,10 @@ class ControlCog(Cog):
         if not TWITCH_LOGIN_RE.match(login):
             await ctx.message.reply(f"'{user}' is not a Twitch username.")
             return
-        await self._ensure_switches_loaded()
-        user_id = await self._lookup_twitch_id(login)
-        async with get_async_session() as session:
-            await ban_control_user(session, login, user_id, ctx.message.author_login)
-        self._banned[login] = user_id
-        logger.info(f"!control banned {login} (id {user_id}) (by {ctx.message.author_login})")
+        user_id = await lookup_twitch_id(self.global_context, login)
+        await self.global_context.command_bans.ban(
+            login, user_id, [BAN_TARGET], added_by=ctx.message.author_login,
+        )
         await ctx.message.reply(f"{login} can no longer use !control.")
 
     @command(name="control unban")
@@ -478,25 +455,26 @@ class ControlCog(Cog):
             user: Twitch username to unban from !control.
         """
         login = user.lstrip("@").lower()
-        await self._ensure_switches_loaded()
-        async with get_async_session() as session:
-            removed = await unban_control_user(session, login)
-        self._banned.pop(login, None)
+        bans = self.global_context.command_bans
+        user_id = await lookup_twitch_id(self.global_context, login)
+        removed = await bans.unban(login, user_id, [BAN_TARGET], by=ctx.message.author_login)
+        if bans.is_banned(login, user_id, BAN_TARGET):
+            await ctx.message.reply(f"{login} is banned from every command. !cmdunban lifts that.")
+            return
         if not removed:
             await ctx.message.reply(f"{login} was not banned from !control.")
             return
-        logger.info(f"!control unbanned {login} (by {ctx.message.author_login})")
         await ctx.message.reply(f"{login} can use !control again.")
 
     @command(name="control banned")
     @checks(MinPermissionLevel(UserRole.ADMINISTRATOR))
     async def control_banned(self, ctx: CommandEvent):
         """List all Twitch users currently banned from !control."""
-        await self._ensure_switches_loaded()
-        if not self._banned:
+        banned = self.global_context.command_bans.logins_banned_from(BAN_TARGET)
+        if not banned:
             await ctx.message.reply("No one is banned from !control.")
             return
-        await ctx.message.reply("Banned from !control: " + ", ".join(sorted(self._banned)))
+        await ctx.message.reply("Banned from !control: " + ", ".join(banned))
 
     @command(name="control block", aliases=["control blacklist"])
     @checks(MinPermissionLevel(UserRole.ADMINISTRATOR))
@@ -577,10 +555,6 @@ class ControlCog(Cog):
         await self._ensure_switches_loaded()
         if not self.is_enabled(channel.channel_id):
             await self._refuse(ctx, channel, raw_char, raw_text, "!control is currently disabled.")
-            return
-
-        if self.is_banned(ctx.message.author_login, ctx.message.author_id):
-            await self._refuse(ctx, channel, raw_char, raw_text, "You can't use !control.")
             return
 
         try:

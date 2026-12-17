@@ -162,6 +162,8 @@ class TowerVoteCog(Cog):
         votes = self.towns.get(str(channel.channel_id))
         if votes is None or votes.vote is None:
             return
+        if self.global_context.command_bans.is_banned(ctx.author_login, ctx.author_id, votes.vote.kind.value):
+            return
         votes.vote.cast(str(ctx.author_id), parse_ballot(ctx.text))
 
     async def _finish(self, channel, votes: TowerVotes, vote: TowerVote, msg: TwitchMessageEvent):

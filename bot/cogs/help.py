@@ -60,6 +60,7 @@ COG_CATEGORY_NAMES: dict[str | None, str] = {
     "LootCog": "Loot",
     "AutoJoinRefundCog": "Auto Join Refunds",
     "ControlCog": "Character Control",
+    "CommandBansCog": "Command Bans",
     "AiHelpCog": "AI Help",
     "MusicCog": "Music",
     "GameCog": "Game & Towns",

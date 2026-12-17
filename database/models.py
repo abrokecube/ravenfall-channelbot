@@ -260,12 +260,28 @@ class ControlBlockedCharacter(Base):
     added_at = Column(DateTime, nullable=True)
 
 
-class ControlBannedUser(Base):
-    """A Twitch user banned from !control.
+class CommandBan(Base):
+    """A Twitch user banned from one of the bot's commands, in every town.
 
     Matched by user id when it was found at ban time, so a rename doesn't get
-    around it, and by login otherwise.
+    around it, and by login otherwise. `target` is the command's own name in
+    lowercase (its subcommands are banned too), or "*" for every command.
+    Times are naive UTC; a ban without `expires_at` doesn't end.
     """
+    __tablename__ = 'command_bans'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    login = Column(String, nullable=False)  # lowercase login at ban time
+    user_id = Column(String, nullable=True)
+    target = Column(String, nullable=False)
+    reason = Column(String, nullable=True)
+    added_by = Column(String, nullable=True)
+    added_at = Column(DateTime, nullable=True)
+    expires_at = Column(DateTime, nullable=True)
+
+
+class ControlBannedUser(Base):
+    """The old !control bans. Only read at startup, to move them to `command_bans`."""
     __tablename__ = 'control_banned_users'
 
     login = Column(String, primary_key=True)  # lowercase login at ban time
@@ -287,7 +303,7 @@ class AiHelpSwitch(Base):
 
 
 class AiHelpBannedUser(Base):
-    """A Twitch user banned from !ask, matched by user id when known and by login otherwise."""
+    """The old !ask bans. Only read at startup, to move them to `command_bans`."""
     __tablename__ = 'ai_help_banned_users'
 
     login = Column(String, primary_key=True)  # lowercase login at ban time

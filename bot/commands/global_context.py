@@ -3,6 +3,8 @@ from typing import TYPE_CHECKING, Dict, List
 from dataclasses import dataclass, field
 from datetime import datetime
 
+from .bans import CommandBans
+
 if TYPE_CHECKING:
     from twitchAPI.chat import Chat
     from twitchAPI.twitch import Twitch
@@ -20,5 +22,7 @@ class GlobalContext:
     
     ravennest: RavenNest = None
     ravenfall_manager: RFChannelManager = None
+    # Who may not use which commands. Empty until `load()`.
+    command_bans: CommandBans = field(default_factory=CommandBans)
     # When this process started, for `uptime`. Set when the context is made.
     started_at: datetime = field(default_factory=datetime.now)

@@ -72,6 +72,7 @@ from bot.ai_help.types import ActiveSessionSummary, AskContext, Requester, Tool,
 from bot.clients.session import close_session
 from bot.cogs import ai_help as ai_help_cog
 from bot.cogs.ai_help import AiHelpCog
+from bot.commands.bans import CommandBans
 from bot.commands.dispatchers import CommandDispatcher
 from bot.commands.enums import EventSource, UserRole
 from bot.commands.event_manager import EventManager
@@ -3645,7 +3646,7 @@ class CogTests(AsyncTestCase):
         self.patch = mock.patch.object(ai_help_cog, "get_async_session", session_factory)
         self.patch.start()
         self.town = FakeTown("town1", "100", [player("alice", "c-alice")])
-        self.gctx = GlobalContext()
+        self.gctx = GlobalContext(command_bans=CommandBans(session_factory))
         self.gctx.ravenfall_manager = FakeManager(self.town)
         self.gctx.twitch_chat = mock.AsyncMock()
         self.client = ScriptedClient({"small": [], "data": [], "router": [], "big": []})
@@ -3831,9 +3832,16 @@ class CogTests(AsyncTestCase):
         listing = await self.dispatch("!aibanlist", user="mod", roles={UserRole.MODERATOR})
         self.assertEqual(listing, ["Banned from !ask (1): bob"])
         await self.dispatch("!aiunban bob", user="mod", roles={UserRole.MODERATOR})
-        self.cog._loaded = False
-        await self.cog._ensure_loaded()
+        await self.gctx.command_bans.load()
         self.assertFalse(self.cog.is_banned("bob", None))
+
+    async def test_a_banned_user_cannot_ask_with_a_plain_reply(self):
+        self.client.script["small"] += [text("They are twin swords.")]
+        answer = (await self.dispatch("!ask what is dawnbrand?"))[-1]
+        asked = len(self.client.requests)
+        await self.gctx.command_bans.ban("alice", "id-alice", ["ask"])
+        self.assertEqual(await self.dispatch_reply("@bot and duskbrand?", answer), ["You can't use !ask."])
+        self.assertEqual(len(self.client.requests), asked)
 
     async def test_kill_switch_is_saved_and_scoped(self):
         replies = await self.dispatch("!aioff", user="viewer")

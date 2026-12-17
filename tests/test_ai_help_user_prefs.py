@@ -43,6 +43,7 @@ from bot.ai_help.user_prefs import (
 from bot.ai_help.writer import ChatWriter
 from bot.cogs import ai_help as ai_help_cog
 from bot.cogs.ai_help import AiHelpCog
+from bot.commands.bans import CommandBans
 from bot.commands.dispatchers import CommandDispatcher
 from bot.commands.enums import EventSource, UserRole
 from bot.commands.event_manager import EventManager
@@ -434,7 +435,7 @@ class TestAiHelpCogUserPrefs(_DBMixin, AsyncTestCase):
             ai_help_wiki_enabled=False,
             ai_help_chat_log_enabled=False,
         )
-        self.gctx = GlobalContext()
+        self.gctx = GlobalContext(command_bans=CommandBans(self.session_factory))
         self.service = AiHelpService(
             settings, self.gctx, client=ScriptedClient([]), memory=self.memory, user_prefs=self.prefs,
         )

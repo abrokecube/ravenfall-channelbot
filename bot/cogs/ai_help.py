@@ -1,9 +1,10 @@
 """AI help cog: `!ask` plus its moderator commands.
 
 `!ask` never blocks the command dispatcher: it checks bans, switches and rate limits,
-then answers in a background task on the same loop. The on/off switches and bans are
-saved in the database like `!control`'s (`bot/cogs/control.py`). With nothing saved
-`!ask` is on, because `AI_HELP_ENABLED` is already the opt-in.
+then answers in a background task on the same loop. The on/off switches are saved in
+the database like `!control`'s (`bot/cogs/control.py`). With nothing saved `!ask` is on,
+because `AI_HELP_ENABLED` is already the opt-in. Bans are the bot's command bans
+(`bot/commands/bans.py`): one from `ask` covers everything a viewer does with it.
 """
 
 from __future__ import annotations
@@ -15,8 +16,6 @@ import time
 from datetime import UTC, datetime
 from dataclasses import dataclass
 from typing import Awaitable, Callable, Optional
-
-from twitchAPI.helper import first
 
 from bot.ai_help.chat_transcript import (
     MAX_LOOKBACK_S,
@@ -58,6 +57,7 @@ from bot.ai_help.service import (
 )
 from bot.ai_help.types import AskContext, AskSession, RouteDecision
 from bot.ai_help.user_prefs import UserPrefError, pref_owner
+from bot.commands.bans import lookup_twitch_id
 from bot.commands.checks import MinPermissionLevel
 from bot.commands.cog import Cog
 from bot.commands.converters import RFChannelConverter, TwitchUsername
@@ -69,14 +69,11 @@ from bot.ravenfallchannel import RFChannel
 from database.session import get_async_session
 from database.utils import (
     AI_HELP_SWITCH_GLOBAL,
-    ban_ai_help_user,
     clear_town_ai_help_switches,
-    load_ai_help_banned_users,
     load_ai_help_switches,
     load_ai_help_trusted_users,
     save_ai_help_switch,
     trust_ai_help_user,
-    unban_ai_help_user,
     untrust_ai_help_user,
 )
 from utils.utils import upload_to_bin
@@ -86,6 +83,8 @@ logger = logging.getLogger(__name__)
 TWITCH_LOGIN_RE = re.compile(r"^[a-z0-9_]{1,25}$")
 MAX_QUESTION_CHARS = 400
 BANLIST_INLINE_CHARS = 350
+# What a ban from `!ask` is saved as in the command bans.
+BAN_TARGET = "ask"
 # `!aisessions` and `!aisession` reply with one chat message.
 SESSIONS_LINE_BUDGET = TWITCH_MAX_MESSAGE
 
@@ -286,7 +285,6 @@ class AiHelpCog(Cog):
         self.service = service or AiHelpService(get_settings(), self.global_context, event_manager=event_manager)
         self._global_enabled = True
         self._town_enabled: dict[str, bool] = {}
-        self._banned: dict[str, str | None] = {}
         self._trusted: dict[str, str | None] = {}
         self._loaded = False
         self._tasks: set[asyncio.Task] = set()
@@ -300,23 +298,21 @@ class AiHelpCog(Cog):
     async def stop(self):
         await self.service.stop()
 
-    # Switches, bans and trusted users
+    # Switches and trusted users
 
     async def _ensure_loaded(self) -> None:
-        """Loads the saved switches, bans and trusted users once. On a database error, retries next time."""
+        """Loads the saved switches and trusted users once. On a database error, retries next time."""
         if self._loaded:
             return
         try:
             async with get_async_session() as session:
                 saved = await load_ai_help_switches(session)
-                banned = await load_ai_help_banned_users(session)
                 trusted = await load_ai_help_trusted_users(session)
         except Exception:
             logger.error("Failed to load !ask switches", exc_info=True)
             return
         self._global_enabled = saved.pop(AI_HELP_SWITCH_GLOBAL, True)
         self._town_enabled = saved
-        self._banned = banned
         self._trusted = trusted
         self._loaded = True
 
@@ -340,10 +336,8 @@ class AiHelpCog(Cog):
         return self._town_enabled.get(str(channel_id), self._global_enabled)
 
     def is_banned(self, login: str, user_id: str | int | None) -> bool:
-        """Whether this user is banned from `!ask`, by id or by login."""
-        if login and login.lower() in self._banned:
-            return True
-        return user_id is not None and str(user_id) in {i for i in self._banned.values() if i}
+        """Whether this user is banned from `!ask`."""
+        return self.global_context.command_bans.is_banned(login, user_id, BAN_TARGET)
 
     def is_trusted(self, login: str, user_id: str | int | None, roles: set[UserRole]) -> bool:
         """Whether this user can create, edit, or delete bot memories."""
@@ -373,13 +367,7 @@ class AiHelpCog(Cog):
             await ctx.message.reply(f"!ask is now {word} in {channel.channel_name}.")
 
     async def _lookup_twitch_id(self, login: str) -> str | None:
-        try:
-            twitch = self.global_context.bot_twitch or self.global_context.ravenfall_manager.chat.twitch
-            user = await first(twitch.get_users(logins=[login]))
-        except Exception:
-            logger.warning(f"Could not look up the Twitch id of {login}", exc_info=True)
-            return None
-        return str(user.id) if user is not None else None
+        return await lookup_twitch_id(self.global_context, login)
 
     # Chat history
 
@@ -678,12 +666,10 @@ class AiHelpCog(Cog):
         if not TWITCH_LOGIN_RE.match(login):
             await ctx.message.reply(f"'{user}' is not a Twitch username.")
             return
-        await self._ensure_loaded()
         user_id = await self._lookup_twitch_id(login)
-        async with get_async_session() as session:
-            await ban_ai_help_user(session, login, user_id, ctx.message.author_login)
-        self._banned[login] = user_id
-        logger.info(f"!ask banned {login} (id {user_id}) (by {ctx.message.author_login})")
+        await self.global_context.command_bans.ban(
+            login, user_id, [BAN_TARGET], added_by=ctx.message.author_login,
+        )
         await ctx.message.reply(f"{login} can no longer use !ask.")
 
     @command(name="aiunban")
@@ -695,25 +681,26 @@ class AiHelpCog(Cog):
             user: Twitch username to unban (with or without leading @).
         """
         login = user.lstrip("@").lower()
-        await self._ensure_loaded()
-        async with get_async_session() as session:
-            removed = await unban_ai_help_user(session, login)
-        self._banned.pop(login, None)
+        user_id = await self._lookup_twitch_id(login)
+        removed = await self.global_context.command_bans.unban(
+            login, user_id, [BAN_TARGET], by=ctx.message.author_login,
+        )
+        if self.is_banned(login, user_id):
+            await ctx.message.reply(f"{login} is banned from every command. An admin can lift that with !cmdunban.")
+            return
         if not removed:
             await ctx.message.reply(f"{login} was not banned from !ask.")
             return
-        logger.info(f"!ask unbanned {login} (by {ctx.message.author_login})")
         await ctx.message.reply(f"{login} can use !ask again.")
 
     @command(name="aibanlist", aliases=["aibanned"])
     @checks(MinPermissionLevel(UserRole.MODERATOR))
     async def aibanlist(self, ctx: CommandEvent):
         """Show all users banned from !ask (uploads a paste link if the list is long)."""
-        await self._ensure_loaded()
-        if not self._banned:
+        names = self.global_context.command_bans.logins_banned_from(BAN_TARGET)
+        if not names:
             await ctx.message.reply("No one is banned from !ask.")
             return
-        names = sorted(self._banned)
         inline = ", ".join(names)
         if len(inline) <= BANLIST_INLINE_CHARS:
             await ctx.message.reply(f"Banned from !ask ({len(names)}): {inline}")

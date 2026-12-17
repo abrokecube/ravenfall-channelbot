@@ -22,6 +22,9 @@ class CheckFailure(ListenerError):
     def __init__(self, message: str = "Check failed"):
         super().__init__(message)
 
+class CommandBanned(ListenerError):
+    """Raised when the user is banned from the command they used."""
+
 class VerificationFailure(ListenerError):
     """Raised when a listener verification fails."""
     def __init__(self, message: str = "Verification failed"):

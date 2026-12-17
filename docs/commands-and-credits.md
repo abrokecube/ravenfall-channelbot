@@ -13,6 +13,7 @@
 | `listeners.py` | `CommandListener` builds parameters from the signature and docstring |
 | `decorators.py` | `command`, `parameter`, `cooldown`, `checks`, `verification`, `on_match`, `on_message`, `on_twitch_redeem` |
 | `checks.py` | `MinPermissionLevel`, `HasRole`, `TwitchOnly`, `FunctionCheck` |
+| `bans.py` | `CommandBans` (`global_context.command_bans`): who may not use which commands |
 | `converters.py` | `RFChannelConverter`, `RFItemConverter`, `TwitchUsername`, `RFSkill`, `Choice`, `RangeInt` and others |
 | `cog.py` | `Cog` collects decorated methods; `setup` and `stop` are the lifecycle hooks |
 | `global_context.py` | `GlobalContext`: what cogs reach through `self.global_context` |
@@ -89,6 +90,29 @@ as an alias.
 - Messages are limited to 500 characters. `TwitchMessageEvent` sends over HTTP and
   falls back to IRC.
 
+### Command bans
+
+`bot/commands/bans.py` (`CommandBans`, on `global_context.command_bans`) keeps one ban
+list for every `!` and `?` command, in every town. It is saved in `command_bans`, loaded
+in `main.py` before the cogs and read from memory. `CommandDispatcher` checks it before
+each command's checks and cooldown, also for `execute_text`, and replies "You can't use
+!exchange." at most once a minute per user. Each attempt is logged to `commands.log`.
+
+- **Commands** (`bot/cogs/command_bans.py`, `UserRole.ADMINISTRATOR`): `!cmdban <user>
+  <commands>` (separated by commas, or `all`; `--for=7d`, `--reason="..."`),
+  `!cmdunban <user> [commands]` and `!cmdbans [user]`. `!control ban` and `!aiban` write
+  to the same list, as `control` and `ask`.
+- **Commands match** by their own name, so a ban covers every alias. It also covers
+  subcommands: `stock` covers `stock all`, not the other way round. A name that is
+  different commands on `!` and `?` bans both.
+- **Users match** by the Twitch id looked up at ban time. The login only counts when
+  that lookup failed. The bot (`BOT_USER_ID`) and its owner can't be banned.
+- **Work done outside the dispatcher** has to ask `is_banned` itself: plain replies to
+  `!ask` answers, `!aisessions` and `!aiprefs` (all under `ask`), and yes/no tower votes.
+- Game commands and channel point rewards aren't covered.
+- The old `control_banned_users` and `ai_help_banned_users` rows are moved over at
+  startup. An older build of the bot doesn't see them after that.
+
 ### Cooldowns
 
 `cooldown` takes one `BucketType` or a list. A list means all of them must match, so
@@ -115,6 +139,7 @@ Added in this order in `main.py`:
 | `TowerVoteCog` | `bot/cogs/tower_vote.py` | `towerrushstop` and `towerrestart`: chat votes in place of the game's `!tower rush stop` and `!tower close` |
 | `AutoJoinRefundCog` | `bot/cogs/autojoin_refund.py` | `autorefund`, `autorefund balance`, `autorefund total` (mod/admin), the *Claim auto join refund* reward, and the hourly purge |
 | `ControlCog` | `bot/cogs/control.py` | `control` (chatter control of owner characters) and admin kill switch |
+| `CommandBansCog` | `bot/cogs/command_bans.py` | `cmdban`, `cmdunban`, `cmdbans` |
 | `GameCog` | `bot/cogs/game.py` | Restarts, `rfupdate`, `rfshutdown`, `rfstart`, scroll admin, backups |
 | `InfoCog` | `bot/cogs/info.py` | Towns, events, uptime, system info, character stats |
 | `HelperCharactersCog` | `bot/cogs/helper/characters.py` | Ported ravenhelper-bot `?` character lookups (RavenNest API versions) |
@@ -452,10 +477,9 @@ that only produce a RavenBot chat reply (`!help`, `!pubsub`) and the debug-only
   link to the full list, like `!uses` and `!loot`; if the upload fails it says
   how many more there are.
 - **User bans**: admins use `!control ban <user>`, `!control unban <user>` and
-  `!control banned`. Bans are saved in `control_banned_users` with the Twitch
-  user id looked up at ban time, so a renamed account stays banned; if Twitch
-  can't find the user, the ban matches the login only. A banned user's attempts
-  are refused and logged, before any lookups.
+  `!control banned`. These are [command bans](#command-bans) from `control`, so they
+  cover `!control list` too, and refused attempts go to `commands.log`, not
+  `control_logs`.
 - **Target validation**: `<character>` must be one of the streamer's characters
   (from multichat's `get_char_info()` plus `OWNER_TWITCH_USERNAME`) AND present
   in the town (`channel.get_players()`). Both lookups fail closed if unavailable.
@@ -472,7 +496,7 @@ that only produce a RavenBot chat reply (`!help`, `!pubsub`) and the debug-only
   run one controlled command at a time.
   `gift_item` and `send_item` also take `gift_lock(channel)` so they serialize
   with the credit system's stock gifts.
-- **Audit log**: every allowed and refused invocation writes a `ControlLog` row
+- **Audit log**: every allowed and refused invocation (except a banned user's) writes a `ControlLog` row
   with timestamp, town, Twitch user, character, raw text, and either the sent
   identifier/JSON content/sender or the refusal reason.
 

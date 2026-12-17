@@ -28,6 +28,7 @@ from .exceptions import (
     UnknownArgumentError,
     UnknownFlagError,
     CheckFailure,
+    CommandBanned,
     VerificationFailure,
     ArgumentError,
     CommandError,
@@ -37,6 +38,7 @@ from .modals import CommandDispatchResult
 from .command_parser import CommandArgs
 from utils.format_time import format_seconds, TimeSize
 from .cooldown import Cooldown
+from .bans import ALL_COMMANDS, utcnow
 
 LOGGER = logging.getLogger(__name__)
 
@@ -156,6 +158,7 @@ class CommandDispatcher(BaseDispatcher):
         self.listeners: Dict[str, CommandListener] = {}
         self.listeners_and_aliases: Dict[str, CommandListener] = {}
         self.error_cooldown = Cooldown(1, 5, [BucketType.USER, BucketType.CHANNEL])
+        self.ban_reply_cooldown = Cooldown(1, 60, BucketType.USER)
         self.case_sensitive = case_sensitive
 
     def add_listener(self, listener: CommandListener | Callable[[GlobalContext, BaseEvent], None | Awaitable[None]]):
@@ -262,22 +265,40 @@ class CommandDispatcher(BaseDispatcher):
             new_event = event
 
         try:
+            self._check_ban(global_context, new_event, command)
             await command.invoke(global_context, new_event)
             return CommandDispatchResult(command, None)
         except Exception as error:
             if not isinstance(error, ListenerError):
                 LOGGER.error(f"Error occurred during command invocation: {error}", exc_info=True)
-            else:
+            elif not isinstance(error, CommandBanned):  # _check_ban logged it
                 LOGGER.error(f"Error handled during command invocation: {error}")
             if not respond_to_errors:
                 raise error
             await self.on_invoke_error(global_context, new_event, command, error)
             return CommandDispatchResult(command, error)
 
-                
+    def _check_ban(self, g_ctx: GlobalContext, event: CommandEvent, command: CommandListener):
+        """Raises CommandBanned when the user is banned from `command`."""
+        msg = event.message
+        ban = g_ctx.command_bans.find(msg.author_login, msg.author_id, command.name)
+        if ban is None:
+            return
+        what = "this bot's commands" if ban.target == ALL_COMMANDS else f"{self.prefix}{event.invoked_with.lower()}"
+        text = f"You can't use {what}"
+        if ban.expires_at is not None:
+            left = (ban.expires_at - utcnow()).total_seconds()
+            text += f" for another {format_seconds(max(1, left), TimeSize.MEDIUM_SPACES, 2, include_zero=False)}"
+        LOGGER.info(f"{msg.author_login} (id {msg.author_id}) is banned from '{command.name}': {msg.text!r}")
+        raise CommandBanned(f"{text}.")
+
     async def on_invoke_error(self, g_ctx: GlobalContext, event: CommandEvent, command: CommandListener, error: Exception):
         usage_text = command.get_usage_text(event.prefix, event.invoked_with)
-        if isinstance(error, ListenerOnCooldown):
+        if isinstance(error, CommandBanned):
+            if self.ban_reply_cooldown.get_retry_after(event) <= 0:
+                self.ban_reply_cooldown.update_rate_limit(event)
+                await event.message.reply(error.message)
+        elif isinstance(error, ListenerOnCooldown):
             if error.cooldown.per >= 60 and self.error_cooldown.get_retry_after(event) <= 0:
                 await event.message.reply(f"❌ Listener '{command.name}' is on cooldown. Try again in {format_seconds(error.retry_after, TimeSize.LONG)}.")
                 self.error_cooldown.update_rate_limit(event)

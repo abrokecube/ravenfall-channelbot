@@ -22,6 +22,7 @@ from sqlalchemy.pool import StaticPool
 from bot import gameio, gifting
 from bot.cogs import control
 from bot.cogs.control import ControlCog
+from bot.commands.bans import CommandBans
 from bot.commands.dispatchers import CommandDispatcher
 from bot.commands.enums import EventSource, UserRole
 from bot.commands.event_manager import EventManager
@@ -108,6 +109,7 @@ class ControlTestBase(AsyncTestCase):
 
         self.global_ctx = GlobalContext()
         self.global_ctx.ravenfall_manager = self.manager
+        self.global_ctx.command_bans = CommandBans(session_factory)
         self.event_manager = EventManager(self.global_ctx)
         self.dispatcher = CommandDispatcher()
         self.event_manager.add_dispatcher(self.dispatcher)
@@ -450,7 +452,7 @@ class UserBanTests(ControlTestBase):
 
         self.manager.chat = SimpleNamespace(twitch=SimpleNamespace(get_users=get_users))
 
-    async def test_banned_user_is_refused_and_logged(self):
+    async def test_banned_user_is_refused(self):
         replies = await self.dispatch("!control ban @Troll", user="admin", roles=self.ADMIN)
         self.assertEqual(replies, ["troll can no longer use !control."])
 
@@ -458,9 +460,6 @@ class UserBanTests(ControlTestBase):
         self.assertEqual(replies, ["You can't use !control."])
         self.send_mock.assert_not_awaited()
         self.char_info_mock.assert_not_awaited()
-        logs = await self.control_logs()
-        self.assertEqual(logs[-1].user_login, "troll")
-        self.assertFalse(logs[-1].allowed)
 
         # Others can still use it.
         replies = await self.dispatch("!control stock1 !train fishing", user="friend")
@@ -484,21 +483,26 @@ class UserBanTests(ControlTestBase):
         replies = await self.dispatch("!control banned", user="admin", roles=self.ADMIN)
         self.assertEqual(replies, ["Banned from !control: ghost, troll"])
 
-        restarted = ControlCog(self.event_manager)
-        await restarted._ensure_switches_loaded()
-        self.assertTrue(restarted.is_banned("someone", "777"))
-        self.assertTrue(restarted.is_banned("ghost", None))
+        restarted = CommandBans(self.session)
+        await restarted.load()
+        self.assertTrue(restarted.is_banned("someone", "777", "control"))
+        self.assertTrue(restarted.is_banned("ghost", None, "control"))
 
         replies = await self.dispatch("!control unban troll", user="admin", roles=self.ADMIN)
         self.assertEqual(replies, ["troll can use !control again."])
         replies = await self.dispatch("!control unban troll", user="admin", roles=self.ADMIN)
         self.assertEqual(replies, ["troll was not banned from !control."])
-        self.assertFalse(self.cog.is_banned("troll", "777"))
+        self.assertFalse(self.global_ctx.command_bans.is_banned("troll", "777", "control"))
+
+    async def test_unban_says_when_every_command_is_banned(self):
+        await self.global_ctx.command_bans.ban("troll", "777", ["*"])
+        replies = await self.dispatch("!control unban troll", user="admin", roles=self.ADMIN)
+        self.assertEqual(replies, ["troll is banned from every command. !cmdunban lifts that."])
 
     async def test_only_admins_can_ban(self):
         for role in (UserRole.USER, UserRole.MODERATOR):
             await self.dispatch("!control ban troll", user=f"u_{role.value}", roles={role})
-        self.assertFalse(self.cog.is_banned("troll", "777"))
+        self.assertFalse(self.global_ctx.command_bans.is_banned("troll", "777", "control"))
 
     async def test_bad_username_is_refused(self):
         replies = await self.dispatch("!control ban not-a-name!", user="admin", roles=self.ADMIN)

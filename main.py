@@ -303,6 +303,7 @@ async def run():
     logger.info("Initializing event system")
 
     global_ctx = GlobalContext()
+    await global_ctx.command_bans.load()
     event_manager = EventManager(global_ctx)
     command_dispatcher = CommandDispatcher(
         prefix=settings.bot_command_prefix, dispatcher_id=Dispatcher.Command
@@ -342,6 +343,8 @@ async def run():
     await event_manager.add_cog(AutoJoinRefundCog)
     from bot.cogs.control import ControlCog
     await event_manager.add_cog(ControlCog)
+    from bot.cogs.command_bans import CommandBansCog
+    await event_manager.add_cog(CommandBansCog)
     from bot.cogs.ai_help import AiHelpCog
     await event_manager.add_cog(AiHelpCog)
     from bot.cogs.game import GameCog
