@@ -132,7 +132,8 @@ class FileTests(unittest.TestCase):
         finally:
             process.kill()
             process.wait()
-        self.assertEqual(updater.find_locked_files(self.source, self.game), [])
+        # Windows can hold the file a moment longer than the process; this raises if it stays locked
+        asyncio.run(updater.wait_for_unlocked_files(self.source, self.game))
 
 
     def test_ravenbot_install_only_touches_the_exe(self):

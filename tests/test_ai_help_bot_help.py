@@ -242,7 +242,7 @@ class OrchestratorHelpStoreTests(AsyncTestCase):
     async def test_system_prompt_includes_bot_commands_index_and_tools(self) -> None:
         client = ScriptedClient([text("ok")])
         orch = Orchestrator(client, "small", self.kb, help_store=self.help_store)
-        __ = await orch.ask(CTX, "hi", self.transcript, history=[])
+        __ = await orch.ask(CTX, "hi", self.transcript)
         system = client.requests[0]["messages"][0]["content"]
         self.assertIn("Channelbot custom commands index (NOT Ravenfall in-game commands):", system)
         self.assertIn("Ravenfall in-game commands", system)
@@ -261,7 +261,7 @@ class OrchestratorHelpStoreTests(AsyncTestCase):
     async def test_no_help_store_omits_index_and_tools(self) -> None:
         client = ScriptedClient([text("ok")])
         orch = Orchestrator(client, "small", self.kb)
-        __ = await orch.ask(CTX, "hi", self.transcript, history=[])
+        __ = await orch.ask(CTX, "hi", self.transcript)
         self.assertNotIn("Channelbot custom commands index", client.requests[0]["messages"][0]["content"])
         self.assertNotIn("bot_help_read", client.requests[0]["tools"])
 
@@ -271,7 +271,7 @@ class OrchestratorHelpStoreTests(AsyncTestCase):
             text("Use !alpha <target> to inspect a target."),
         ])
         orch = Orchestrator(client, "small", self.kb, help_store=self.help_store)
-        result = await orch.ask(CTX, "what does the !alpha command do?", self.transcript, history=[])
+        result = await orch.ask(CTX, "what does the !alpha command do?", self.transcript)
         self.assertEqual(result.reply, "Use !alpha <target> to inspect a target.")
         self.assertIsNone(result.research)
         lookup = client.tool_results(1)[0]["commands"]["alpha"]

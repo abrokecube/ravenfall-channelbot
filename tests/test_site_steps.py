@@ -333,7 +333,8 @@ class Page(SiteCase):
                      f"/s/{ASK}/step/{key}/-1",
                      f"/s/{ASK}/step/{key}/1.0",
                      f"/s/{ASK}/step/0000000000/2",
-                     f"/s/{ASK}/step/{key.upper()}/2",
+                     # A key is a hash, and one in 110 has no letters to change
+                     *([f"/s/{ASK}/step/{key.upper()}/2"] if key.upper() != key else []),
                      f"/s/ffffffffffff/step/{key}/2"):
             self.assertEqual((await self.client.get(path)).status, 404, path)
 

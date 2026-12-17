@@ -133,6 +133,8 @@ class SiteCase(AsyncTestCase):
 
     async def asyncTearDown(self):
         await self.client.close()
+        # A read in a worker thread outlives its cancelled task, and Windows can't delete an open file
+        await asyncio.get_running_loop().shutdown_default_executor()
         self.tmp.cleanup()
 
     def live(self, asks=(), jobs=(), resumable=None):
