@@ -24,6 +24,7 @@ each with its own timeout.
 for the bot's own messages (`send_chat_message`). Then `monitor_ravenbot_response`
 starts `_monitor_ravenbot_response_task`, which does nothing when any of these holds:
 
+- the town uses the hosted RavenBot (`"ravenbot": "hosted"`), which the bot can't restart
 - `monitoring_paused` is set
 - a check is already running (`is_monitoring`)
 - the updater is holding restarts (`holding_restarts`)
@@ -122,7 +123,7 @@ Towns still start one at a time under `global_restart_lock`, after a reboot too.
 `_launch_ravenfall` doesn't stop a game its box isn't running. Once the game has
 logged in it calls `start_ravenbot_if_down`, which starts RavenBot if the box isn't
 running it (one check at a time, under `manager.ravenbot_start_lock`, since towns can
-share a box). `auto_restart_routine` also calls it once, on the first answer after the
+share a box), except on towns with the hosted RavenBot. `auto_restart_routine` also calls it once, on the first answer after the
 bot starts.
 
 `_ravenfall_post_restart` waits for players, sends `?undorandleave`, and calls
@@ -236,7 +237,9 @@ module docstring has the details. In short:
    until all can stop, and in `town_stopped` (the `before_start` hook) until all
    are down and the install has run. The last town to stop runs the install.
 6. `install_files` copies files after `wait_for_unlocked_files`. `install_ravenbot`
-   updates RavenBot once per box, through `_ravenbot_channels`.
+   updates RavenBot once per box, through `_ravenbot_channels`. Towns on the hosted
+   RavenBot aren't in it, and if every town is, RavenBot isn't downloaded and
+   `RAVENBOT_FOLDER` isn't needed.
 
 While any town runs an older version than the newest one, no town restarts
 (`blocks_restart`), because a game that starts with an update out goes to its update

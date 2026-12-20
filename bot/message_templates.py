@@ -249,6 +249,21 @@ class RavenBotTemplates:
             correlation_id=correlation_id,
         ).build()
 
+    @staticmethod
+    def command(
+        sender: Dict[str, Any],
+        identifier: str,
+        content: Any = None,
+        correlation_id: Optional[Union[str, UUID]] = None,
+    ) -> str:
+        """Any game command: the identifier and content RavenBot sends for it."""
+        return RavenBotMessageBuilder(
+            sender=sender,
+            identifier=identifier,
+            content=content if content is not None else {},
+            correlation_id=correlation_id,
+        ).build()
+
 
 class RavenfallTemplates:
     """Predefined templates for Ravenfall messages."""

@@ -141,7 +141,7 @@ class Inspect(AsyncTestCase):
         town = make_town()
         reply = {"Identifier": "message", "CorrelationId": "message-id"}
         result = {"success": True, "responses": [reply], "timeout": False}
-        with api_returning(result) as api, mock.patch.object(ravenfallchannel, "send_to_client", mock.AsyncMock()) as to_client:
+        with api_returning(result) as api, mock.patch.object(ravenfallchannel.middleman, "send_to_client", mock.AsyncMock()) as to_client:
             await town.event_twitch_message(chat_message("!inspect"))
             # !inspect is answered in its own task
             await asyncio.gather(*(asyncio.all_tasks() - {asyncio.current_task()}))

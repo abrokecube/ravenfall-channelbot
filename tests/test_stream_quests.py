@@ -295,7 +295,7 @@ class RoutineTestCase(AsyncTestCase):
         with (
             mock.patch.object(ravenfallchannel, "get_scroll_counts", scrolls or self.scroll_counts()),
             mock.patch.object(ravenfallchannel, "get_prometheus_instant", self.prometheus),
-            mock.patch.object(ravenfallchannel, "send_to_server_and_wait_response", self.send),
+            mock.patch.object(ravenfallchannel.middleman, "send_to_server_and_wait_response", self.send),
             mock.patch.object(ravenfallchannel.asyncio, "sleep", mock.AsyncMock()),
         ):
             town.next_stream_quest_check = 0
@@ -621,7 +621,7 @@ class QuestToggle(AsyncTestCase):
 class QuestList(RoutineTestCase):
     async def read(self, town: RFChannel, reply: dict | None):
         response = {"success": True, "responses": [reply] if reply else []}
-        with mock.patch.object(ravenfallchannel, "send_to_server_and_wait_response", mock.AsyncMock(return_value=response)):
+        with mock.patch.object(ravenfallchannel.middleman, "send_to_server_and_wait_response", mock.AsyncMock(return_value=response)):
             return await town.read_stream_quests()
 
     async def test_lists_the_offers_on_one_line_and_saves_them(self):
@@ -717,7 +717,7 @@ class QueryTables(RoutineTestCase):
     async def test_running_quest_is_read_without_asking_in_chat(self):
         town = self.make_town([], {"streamquest": STREAMQUEST_ROW})
         send = mock.AsyncMock()
-        with mock.patch.object(ravenfallchannel, "send_to_server_and_wait_response", send):
+        with mock.patch.object(ravenfallchannel.middleman, "send_to_server_and_wait_response", send):
             offers, running = await town.read_stream_quests()
         send.assert_not_awaited()
         self.assertEqual(running.helpers, 6)

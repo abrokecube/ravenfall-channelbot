@@ -26,7 +26,10 @@
         "clan_name": "hexahedrons",
         "autojoin_refunds": true,
         "autojoin_refund_daily_limit": 500000,
-        "freeze_restart_seconds": 25
+        "freeze_restart_seconds": 25,
+        "platforms": ["twitch"],
+        "ravenbot": "local",
+        "middleman_url": ""
     },
     {
         "channel_id": "1253884011",
@@ -55,7 +58,10 @@
         "clan_name": "hexahedrons",
         "autojoin_refunds": false,
         "autojoin_refund_daily_limit": 0,
-        "freeze_restart_seconds": 25
+        "freeze_restart_seconds": 25,
+        "platforms": ["twitch"],
+        "ravenbot": "local",
+        "middleman_url": ""
     },
     {
         "channel_id": "1254977587",
@@ -84,7 +90,10 @@
         "clan_name": "hexahedrons",
         "autojoin_refunds": false,
         "autojoin_refund_daily_limit": 0,
-        "freeze_restart_seconds": 25
+        "freeze_restart_seconds": 25,
+        "platforms": ["twitch"],
+        "ravenbot": "local",
+        "middleman_url": ""
     },
     {
         "channel_id": "1255781080",
@@ -113,6 +122,23 @@
         "clan_name": "hexahedrons",
         "autojoin_refunds": false,
         "autojoin_refund_daily_limit": 0,
-        "freeze_restart_seconds": 25
+        "freeze_restart_seconds": 25,
+        "platforms": ["twitch"],
+        "ravenbot": "local",
+        "middleman_url": ""
+    },
+    {
+        "channel_id": "1255781081",
+        "channel_name": "kickedcube",
+        "rf_query_url": "http://127.0.0.1:8892/ravenfall",
+        "sandboxie_box": "Box4",
+        "ravenfall_start_script": "start /affinity 0x4 /low Ravenfall.exe -nographics -batchmode -single-instance",
+        "auto_restart": true,
+        "restart_period": 260400,
+        "middleman_connection_id": "rf_kickedcube",
+        "ravenfall_loc_strings_path": "C:/Users/borkedcube/stuff/rf_strings/strings1.yaml",
+        "platforms": ["kick"],
+        "ravenbot": "hosted",
+        "middleman_url": "http://127.0.0.1:7111"
     }
 ]

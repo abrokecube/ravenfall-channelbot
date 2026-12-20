@@ -683,6 +683,11 @@ class RedeemRFCog(Cog):
             await ctx.cancel()
             return
 
+        if channel.link.hosted:
+            await ctx.send("This town uses the hosted RavenBot, which I can't restart.")
+            await ctx.cancel()
+            return
+
         await ctx.send("Restarting RavenBot...")
         await channel.restart_ravenbot()
         await ctx.send("Done!")

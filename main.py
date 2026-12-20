@@ -218,7 +218,7 @@ async def setup_twitch(global_ctx: GlobalContext, event_manager: EventManager):
     twitch = await get_twitch_auth_instance(settings.bot_user_id or "", scopes=TWITCH_BOT_USER_SCOPES)
 
     logger.info("Initializing twitch chat instance")
-    chat = await Chat(twitch, initial_channel=[x.channel_name for x in channels])
+    chat = await Chat(twitch, initial_channel=[x.channel_name for x in channels if x.on_twitch])
     twitch_user = await helper.first(twitch.get_users())
     
     global_ctx.bot_twitch = twitch
@@ -260,7 +260,7 @@ async def setup_twitch(global_ctx: GlobalContext, event_manager: EventManager):
     
     logger.info("Subscribing to twitch eventsub")
     for channel in channels:
-        if channel.channel_points_redeems:
+        if channel.channel_points_redeems and channel.on_twitch:
             channel_twitch = await get_twitch_auth_instance(channel.channel_id, channel.channel_name, TWITCH_CHANNEL_SCOPES)
             twitches[channel.channel_id] = channel_twitch
             eventsub = EventSubWebsocket(channel_twitch)

@@ -18,7 +18,7 @@ from unittest import mock
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from twitchAPI.chat import ChatMessage
 
-from bot import multichat_command, ravenfallchannel
+from bot import middleman, multichat_command, ravenfallchannel
 from bot.cogs import info
 from bot.clients import query
 from bot.clients.query import QueryClient
@@ -27,6 +27,7 @@ from bot.messageprocessor import MessageMetadata, MessageProcessor
 from bot.models import QueuedScroll, RFChannelSubEvent, ScrollType
 from bot.ravenfallchannel import RFChannel
 from bot.ravenfallmanager import RFChannelManager
+from bot.townlink import TownLink
 from database import utils as db_utils
 from database.models import Base
 from tests.shared_loc import shared_localization
@@ -164,6 +165,7 @@ class Manager(AsyncTestCase):
     async def handle(self, out_message):
         town = SimpleNamespace(
             middleman_connection_id="rf_town",
+            link=TownLink("rf_town"),
             event_ravenbot_message=mock.AsyncMock(),
             process_ravenbot_message=mock.AsyncMock(return_value=out_message),
         )
@@ -210,8 +212,8 @@ class ChatHandling(AsyncTestCase):
         failed = mock.AsyncMock(return_value={"error": "connection refused"})
         send = mock.AsyncMock()
         with (
-            mock.patch.object(ravenfallchannel, "send_to_server_and_wait_response", failed),
-            mock.patch.object(ravenfallchannel, "send_to_client", send),
+            mock.patch.object(middleman, "send_to_server_and_wait_response", failed),
+            mock.patch.object(middleman, "send_to_client", send),
         ):
             await town.event_twitch_message(chat_message("!inspect"))
         send.assert_not_awaited()
@@ -221,7 +223,7 @@ class ChatHandling(AsyncTestCase):
         town = make_town()
         town.manager.middleman_connected = False
         ask = mock.AsyncMock()
-        with mock.patch.object(ravenfallchannel, "send_to_server_and_wait_response", ask):
+        with mock.patch.object(middleman, "send_to_server_and_wait_response", ask):
             await town.event_twitch_message(chat_message("!inspect"))
         ask.assert_not_awaited()
 
@@ -619,7 +621,7 @@ class ShowCommand(AsyncTestCase):
             message=SimpleNamespace(author_login="viewer", reply=mock.AsyncMock()),
         )
         cog = SimpleNamespace(_character_status=mock.AsyncMock())
-        with mock.patch.object(info, "send_to_server", mock.AsyncMock()) as to_server:
+        with mock.patch.object(middleman, "send_to_server", mock.AsyncMock()) as to_server:
             await info.InfoCog.character(cog, ctx, target, channel=town, **flags)
         self.status = cog._character_status
         return ctx.message.reply, to_server
@@ -804,7 +806,7 @@ class ScaleCommands(AsyncTestCase):
         town.get_player = mock.AsyncMock(return_value=player)
         ctx = SimpleNamespace(message=SimpleNamespace(author_login="viewer", reply=mock.AsyncMock()))
         cog = info.InfoCog.__new__(info.InfoCog)
-        with mock.patch.object(info, "send_to_server", mock.AsyncMock()) as to_server:
+        with mock.patch.object(middleman, "send_to_server", mock.AsyncMock()) as to_server:
             await getattr(info.InfoCog, command)(cog, ctx, target, channel=town)
         return ctx.message.reply, to_server
 
@@ -845,7 +847,7 @@ class ShowForAnyone(AsyncTestCase):
         fields = dict(id="9", name="viewer", mod=False, vip=False, badges={})
         fields.update(user)
         message = SimpleNamespace(text=text, id="msg1", first=False, user=SimpleNamespace(**fields))
-        with mock.patch.object(ravenfallchannel, "send_to_server", mock.AsyncMock()) as to_server:
+        with mock.patch.object(middleman, "send_to_server", mock.AsyncMock()) as to_server:
             await town.event_twitch_message(message)
         return town, to_server
 

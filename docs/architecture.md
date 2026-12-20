@@ -15,9 +15,51 @@
 | This bot | `main.py` | Runs everything above as asyncio tasks in one process |
 | Public site | `python -m web` (`web/`) | Live `!ask` conversations at `rf.borkedcube.moe/s/<thread_id>` and each town's live player list at `/p/<town>`, fed by the bot's push channel. See [The public site](#the-public-site) |
 
-In the middleman, "client" is RavenBot and "server" is Ravenfall. Message sources
-are `client`, `server`, `api-client` and `api-server`, where `api-*` messages were
-injected through the middleman's HTTP API and did not come from either process.
+In the middleman, "client" is whoever connects to it and "server" whoever it connects
+to. Message sources are `client`, `server`, `api-client` (to the server) and
+`api-server` (to the client), where `api-*` messages were injected through the
+middleman's HTTP API and did not come from either process. Which end is the game
+depends on the town's RavenBot, and only `bot/townlink.py` knows:
+
+| `ravenbot` in channels.json | Client | Server |
+| --- | --- | --- |
+| `local` (default): our RavenBot.exe in the town's box | RavenBot | Ravenfall |
+| `hosted`: the official one at ravenbot.ravenfall.stream | Ravenfall | RavenBot |
+
+The rest of the bot uses `RFChannel.link` (`TownLink`): `send_to_game`,
+`send_to_game_and_wait`, `send_to_ravenbot` and `origin`.
+
+### Kick towns
+
+Kick towns have `"platforms": ["kick"]` and `"ravenbot": "hosted"`. The two settings are
+separate: the first says where the bot can chat, the second who runs RavenBot.
+
+Hosted RavenBot:
+
+- Needs a middleman build with `closeTogether` mappings and
+  `/api/send-to-client-and-wait-response`. `middleman_url` points a town at its own
+  middleman, so a new build can run beside the old one. Its processor URL is the bot's
+  usual one.
+- Commands the bot sends don't reach the official bot and neither do their replies. The
+  exception is a reply the game sends without a correlation ID, which nothing can match.
+- `session`, `ping` and `pong` are never processed, on any town.
+- The bot doesn't start, stop, update or watch RavenBot, and doesn't resend its messages:
+  the official bot queues what it can't post yet.
+- It doesn't reconnect the middleman after a restart. The new game connects by itself.
+
+A town without Twitch (nothing of the bot is on Kick yet):
+
+- The bot neither reads nor writes chat. `send_chat_message` and `send_announcement` only
+  log at debug level.
+- Announcements the bot otherwise replaces with its own (raids, dungeons, the multiplier,
+  item drops and other bursts) go to RavenBot as the game sent them, translated. So do the
+  commands the bot answers itself on Twitch (`!inspect`, `!loot`, `!tower close`).
+- Commands the bot says in chat (`!town <skill>`, `!dungeon stop`, `!ravebridge end`,
+  `!quest stream start`, `!tower rush stop`) go to the game as the streamer
+  (`run_streamer_command`).
+- Stored senders are Twitch users, and the game copies a sender's platform onto the
+  player, so `TownLink.for_game` takes those ids off. Kick senders seen in RavenBot's
+  messages are kept in memory only (`platform_senders`).
 
 ## Startup
 
@@ -84,7 +126,9 @@ then sends it to `MessageProcessor` and waits for the reply.
 
 `handle_processor_message` finds the town by matching `metadata.connection_id`
 against `RFChannel.middleman_connection_id`, which comes from the
-`middleman_connection_id` channel config key. Then it:
+`middleman_connection_id` channel config key, so the IDs must differ between
+middlemen too. Connection messages (`session`, `ping`, `pong`) are passed on as they
+are. For the others it:
 
 1. Feeds non-API messages to `event_ravenbot_message` or `event_ravenfall_message`,
    which wake `ravenbot_waiter` and `ravenfall_waiter`.
@@ -131,8 +175,8 @@ limit: 20 messages in a 30 second window that starts with the first one. Anythin
 over that is thrown away, not queued. `bot/ravenbotfallback.py` posts those
 messages from the bot's account instead:
 
-1. `handle_processor_message` passes every game message headed for RavenBot (source
-   `server` or `api-server`, not blocked) to `RFChannel.expect_ravenbot_chat`. The
+1. `handle_processor_message` passes every game message headed for RavenBot (from the
+   game or injected, not blocked) to `RFChannel.expect_ravenbot_chat`. The
    `RavenBotChatFallback` renders it as RavenBot would, with the same template
    rules, the `@user, ` mention, and parts split at 499 characters. Each part is
    kept as pending.
@@ -159,8 +203,8 @@ aren't resent.
 | --- | --- |
 | Chat message, read by RavenBot | `RFChannel.send_chat_message`, which also starts the watchdog |
 | `?` commands through multichat | `RFChannel.multichat`, which falls back to chat, or `send_multichat_command` |
-| Middleman, to the game | `send_to_server`, `send_to_server_and_wait_response`, and `send_ravenfall` in `bot/gameio.py` |
-| Middleman, to RavenBot | `send_to_client`, `RFChannel.send_message_as_ravenbot` |
+| Middleman, to the game | `RFChannel.link`: `send_to_game`, `send_to_game_and_wait`, and `send_ravenfall` in `bot/gameio.py` |
+| Middleman, to RavenBot | `RFChannel.link.send_to_ravenbot`, `RFChannel.send_message_as_ravenbot` |
 | Game HTTP query API | `RFChannel.get_query`, through the town's `TownQuery` (`RFChannel.game_query`, `bot/clients/townquery.py`) and `QueryClient` (`bot/clients/query.py`), for `GET {rf_query_url}/select * from session` and similar. Returns `None` on every failure, and for a query it didn't send. `RFChannel.get_player` picks one player out of the shared `players` list. Tables include `session`, `village`, `multiplier`, `dungeon`, `raid`, `players` |
 
 The middleman routes are defined in `ravenfall-middleman/middleman/main.go` and

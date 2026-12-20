@@ -414,6 +414,28 @@ def get_settings() -> Settings:
     return Settings.from_env()
 
 
+# The platforms a town can stream on, and whose RavenBot it uses (bot/townlink.py)
+TWITCH = "twitch"
+KICK = "kick"
+PLATFORMS = (TWITCH, KICK)
+LOCAL = "local"  # our own RavenBot.exe, in the town's box
+HOSTED = "hosted"  # the official one at ravenbot.ravenfall.stream
+RAVENBOTS = (LOCAL, HOSTED)
+
+
+def _platforms(value: str | list | tuple, town: str) -> tuple[str, ...]:
+    names = tuple(dict.fromkeys(str(x).lower() for x in ((value,) if isinstance(value, str) else value)))
+    if not names or any(name not in PLATFORMS for name in names):
+        raise ConfigError(f"{town}: platforms must be one or more of {', '.join(PLATFORMS)}, not {value!r}")
+    return names
+
+
+def _ravenbot(value: str, town: str) -> str:
+    if str(value).lower() not in RAVENBOTS:
+        raise ConfigError(f"{town}: ravenbot must be {' or '.join(RAVENBOTS)}, not {value!r}")
+    return str(value).lower()
+
+
 def _prefixes(value: str | list | tuple) -> tuple:
     return (value,) if isinstance(value, str) else tuple(value)
 
@@ -453,6 +475,16 @@ class ChannelConfig:
     # Restart the game once its typical loading freeze reaches this many seconds
     # (bot/freezewatch.py); 0 turns it off
     freeze_restart_seconds: int = DEFAULT_THRESHOLD_S
+    # Where the town streams. The bot only chats on Twitch so far
+    platforms: tuple[str, ...] = (TWITCH,)
+    # LOCAL or HOSTED: which RavenBot the town uses, whatever its platforms
+    ravenbot: str = LOCAL
+    # The API of the middleman this town goes through; "" for MIDDLEMAN_URL's
+    middleman_url: str = ""
+
+    @property
+    def on_twitch(self) -> bool:
+        return TWITCH in self.platforms
 
     @classmethod
     def from_dict(cls, raw: Mapping[str, Any]) -> ChannelConfig:
@@ -488,6 +520,9 @@ class ChannelConfig:
             autojoin_refund_daily_limit=int(raw.get(
                 "autojoin_refund_daily_limit", defaults.autojoin_refund_daily_limit)),
             freeze_restart_seconds=int(raw.get("freeze_restart_seconds", defaults.freeze_restart_seconds)),
+            platforms=_platforms(raw.get("platforms", defaults.platforms), raw["channel_name"]),
+            ravenbot=_ravenbot(raw.get("ravenbot", defaults.ravenbot), raw["channel_name"]),
+            middleman_url=(raw.get("middleman_url") or defaults.middleman_url).rstrip("/"),
         )
 
 

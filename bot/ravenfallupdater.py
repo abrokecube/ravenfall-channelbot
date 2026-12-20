@@ -490,24 +490,29 @@ class RFGameUpdater:
             self.status = "idle"
             await asyncio.to_thread(shutil.rmtree, work_folder, ignore_errors=True)
 
-    def _paths(self) -> tuple[Path, Path, list[Path]]:
+    def _paths(self) -> tuple[Path, Path | None, list[Path]]:
+        """The game's folder, RavenBot's (None if every town uses the hosted one) and the sandboxed game folders."""
         game_folder = os.getenv("RAVENFALL_FOLDER")
         if not game_folder or not Path(game_folder).is_dir():
             raise GameUpdateError("RAVENFALL_FOLDER is not set to a folder")
-        ravenbot_folder = os.getenv("RAVENBOT_FOLDER")
-        if not ravenbot_folder or not Path(ravenbot_folder).is_dir():
-            raise GameUpdateError("RAVENBOT_FOLDER is not set to a folder")
+        ravenbot_folder = None
+        if self._ravenbot_channels():
+            ravenbot_folder = os.getenv("RAVENBOT_FOLDER")
+            if not ravenbot_folder or not Path(ravenbot_folder).is_dir():
+                raise GameUpdateError("RAVENBOT_FOLDER is not set to a folder")
         sandboxed_folder = os.getenv("RAVENFALL_SANDBOXED_FOLDER", "")
         box_folders = [
             Path(sandboxed_folder.replace("{box}", channel.sandboxie_box))
             for channel in self.manager.channels
             if sandboxed_folder and channel.sandboxie_box
         ]
-        return Path(game_folder), Path(ravenbot_folder), box_folders
+        return Path(game_folder), Path(ravenbot_folder) if ravenbot_folder else None, box_folders
 
     def _ravenbot_channels(self) -> list[RFChannel]:
-        """One channel per box, since each box runs one RavenBot."""
-        return list({channel.sandboxie_box: channel for channel in self.manager.channels}.values())
+        """One channel per box, since each box runs one RavenBot. Towns on the hosted RavenBot have none."""
+        return list({
+            channel.sandboxie_box: channel for channel in self.manager.channels if not channel.link.hosted
+        }.values())
 
     async def _start_ravenbots(self, say: Report) -> None:
         channels = self._ravenbot_channels()
@@ -537,11 +542,13 @@ class RFGameUpdater:
         if not await asyncio.to_thread(copy_predownloaded_update, release, folders, game_archive):
             logger.info(f"Downloading Ravenfall {release.version} from {release.game.url}")
             await download_asset(release.game, game_archive)
-        await download_asset(release.ravenbot, ravenbot_archive)
+        if ravenbot_folder:
+            await download_asset(release.ravenbot, ravenbot_archive)
 
         self.status = "unpacking"
         await extract_archive(game_archive, extracted, (GAME_EXE, "Ravenfall_Data"))
-        await extract_archive(ravenbot_archive, ravenbot_extracted, (f"RavenBot/{RAVENBOT_EXE}",))
+        if ravenbot_folder:
+            await extract_archive(ravenbot_archive, ravenbot_extracted, (f"RavenBot/{RAVENBOT_EXE}",))
 
         install_error: Exception | None = None
 
@@ -553,10 +560,12 @@ class RFGameUpdater:
                 await asyncio.gather(*(channel.stop_ravenbot() for channel in self._ravenbot_channels()))
                 # Everything is checked first, so that a locked file changes nothing
                 await wait_for_unlocked_files(extracted, game_folder)
-                await wait_for_unlocked_files(ravenbot_files, ravenbot_folder)
+                if ravenbot_folder:
+                    await wait_for_unlocked_files(ravenbot_files, ravenbot_folder)
                 count = await asyncio.to_thread(install_files, extracted, game_folder, box_folders)
-                await asyncio.to_thread(install_ravenbot, ravenbot_files, ravenbot_folder)
-                logger.info(f"Installed {count} files and {RAVENBOT_EXE}")
+                if ravenbot_folder:
+                    await asyncio.to_thread(install_ravenbot, ravenbot_files, ravenbot_folder)
+                logger.info(f"Installed {count} files{f' and {RAVENBOT_EXE}' if ravenbot_folder else ''}")
             except Exception as e:
                 logger.error(f"Failed to install the update: {e}", exc_info=True)
                 install_error = e
@@ -593,7 +602,8 @@ class RFGameUpdater:
             towns = ", ".join(f"{name} ({version})" for name, version in behind.items())
             await say(f"Installed Ravenfall {release.version}, but these towns aren't running it: {towns}")
         else:
-            await say(f"Ravenfall and RavenBot have been updated to {release.version}!")
+            updated = "Ravenfall and RavenBot have" if ravenbot_folder else "Ravenfall has"
+            await say(f"{updated} been updated to {release.version}!")
         await self._notify_updated(release.version)
 
     async def _wait_for_events_to_finish(self, say: Report) -> None:

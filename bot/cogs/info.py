@@ -33,7 +33,6 @@ from ..ravenfall import Character, Skills
 from ..ravenfallchannel import RFChannel
 from ..streamquests import format_quest_list
 from ..message_templates import RavenBotTemplates
-from ..middleman import send_to_server
 from ..models import Player
 import glob
 import re
@@ -376,7 +375,7 @@ class InfoCog(Cog):
             target_user = ctx.message.author_login        
         elif ctx.invoked_with.lower() == "show":
             # RavenBot only moves the camera to another player for moderators.
-            await send_to_server(channel.middleman_connection_id, RavenBotTemplates.observe(
+            await channel.link.send_to_game(RavenBotTemplates.observe(
                 username=target_user, sender=await channel.get_sender_data(target_user.lower())
             ))
 
@@ -396,7 +395,7 @@ class InfoCog(Cog):
             return
         # RavenBot only scales another player for the broadcaster or a moderator;
         # the game scales whoever is the sender, so the target goes there.
-        await send_to_server(channel.middleman_connection_id, RavenBotTemplates.set_player_scale(
+        await channel.link.send_to_game(RavenBotTemplates.set_player_scale(
             target_user, scale, sender=await channel.get_sender_data(target_user.lower())
         ))
 

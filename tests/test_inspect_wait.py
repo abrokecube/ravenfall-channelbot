@@ -36,8 +36,8 @@ class InspectWait(AsyncTestCase):
                 return {"timeout": True}
             await asyncio.sleep(answer_after)
             return {"responses": [LINK]}
-        send = mock.patch.object(ravenfallchannel, "send_to_server_and_wait_response", side_effect=send_and_wait)
-        client = mock.patch.object(ravenfallchannel, "send_to_client", new_callable=mock.AsyncMock)
+        send = mock.patch.object(ravenfallchannel.middleman, "send_to_server_and_wait_response", side_effect=send_and_wait)
+        client = mock.patch.object(ravenfallchannel.middleman, "send_to_client", new_callable=mock.AsyncMock)
         send.start()
         self.addCleanup(send.stop)
         to_client = client.start()

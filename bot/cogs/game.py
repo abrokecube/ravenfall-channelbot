@@ -34,7 +34,6 @@ from ravenpy.itemdefs import Items
 from utils.utils import upload_to_bin
 from ..models import RFChannelEvent, GameMultiplier
 from ..message_templates import RavenBotTemplates
-from ..middleman import send_to_server
 from ..gameio import wait_for_message, GameTimeoutError
 from ..gamelogs import LOG_FILES, PREV_LOG_FILES, paste_header, read_log, town_log_folder
 from ..config import get_settings
@@ -104,8 +103,7 @@ class GameCog(Cog):
             town_boost = await channel_.get_town_boost()
             if not town_boost:
                 continue
-            msg_text = f"{channel_.ravenbot_prefixes[0]}town {town_boost[0].skill.lower()}"
-            tasks.append(channel_.send_chat_message(msg_text))
+            tasks.append(channel_.set_town_boost(town_boost[0].skill))
         await asyncio.gather(*tasks, return_exceptions=True)
 
     @command(
@@ -523,6 +521,9 @@ class GameCog(Cog):
         Args:
             channel: Target channel (defaults to the current channel).
         """
+        if channel.link.hosted:
+            await ctx.message.reply("This town uses the hosted RavenBot, which I can't restart.")
+            return
         await channel.restart_ravenbot()
         await ctx.message.reply("Okay")
 
@@ -865,7 +866,7 @@ class GameCog(Cog):
         if not user or not isinstance(user, str) or len(user) == 0:
             raise CommandError("You must specify a username.")
         msg = RavenBotTemplates.observe(username=user)
-        await send_to_server(channel.middleman_connection_id, msg)
+        await channel.link.send_to_game(msg)
 
     @command(name="restockscrolls")
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)

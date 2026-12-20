@@ -26,6 +26,7 @@ from bot.ravenfallchannel import RFChannel
 from bot.ravenfallrestarttask import RestartReason
 from bot.ravenfallshutdown import RFTownShutdown
 from bot.ravenfallupdater import GameRelease, ReleaseAsset, RFGameUpdater, TownGate
+from bot.townlink import TownLink
 from tests.fastclock import speed_up_time
 from tests.async_case import AsyncTestCase
 
@@ -474,6 +475,26 @@ class UpdateFlowTests(AsyncTestCase):
             self.assertFalse(town.channel_restart_lock.locked())
             self.assertFalse(town.channel_post_restart_lock.locked())
         self.assertFalse(self.manager.global_restart_lock.locked())
+
+    async def test_towns_on_the_hosted_ravenbot_need_no_ravenbot(self):
+        town = make_town(self.manager, "a", "0.9.4.3a", self.log)
+        town._link = TownLink("rf_a", "hosted", ("kick",))
+        os.environ.pop("RAVENBOT_FOLDER")
+        await self.run_update()
+        self.assertIn("install", self.log)
+        self.assertIn("start a", self.log)
+        self.assertFalse([step for step in self.log if "bot" in step.lower()])
+        self.assertEqual((self.bot / "RavenBot.exe").read_text(), "old")
+        self.assertIn("Ravenfall has been updated to 0.9.6.0a!", self.reports)
+
+    async def test_only_towns_with_their_own_ravenbot_have_it_updated(self):
+        make_town(self.manager, "a", "0.9.4.3a", self.log)
+        make_town(self.manager, "b", "0.9.4.3a", self.log)._link = TownLink("rf_b", "hosted", ("kick",))
+        await self.run_update()
+        self.assertIn("start bot a", self.log)
+        self.assertNotIn("start bot b", self.log)
+        self.assertNotIn("stop bot b", self.log)
+        self.assertEqual((self.bot / "RavenBot.exe").read_text(), "new")
 
     async def test_other_restarts_are_refused_and_pending_ones_replaced(self):
         town = make_town(self.manager, "a", "0.9.4.3a", self.log)

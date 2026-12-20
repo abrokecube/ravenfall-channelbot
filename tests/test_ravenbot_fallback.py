@@ -7,6 +7,7 @@ from unittest import mock
 from bot.messageprocessor import MessageMetadata
 from bot.ravenbotfallback import RavenBotChatFallback, normalize, render, split_message
 from bot.ravenfallmanager import RFChannelManager
+from bot.townlink import TownLink
 from tests.test_channel_bugfixes import chat_message, make_town, set_env
 from tests.async_case import AsyncTestCase
 
@@ -140,6 +141,7 @@ class Wiring(AsyncTestCase):
     async def handle(self, source, out_message):
         town = SimpleNamespace(
             middleman_connection_id="rf_town",
+            link=TownLink("rf_town"),
             event_ravenfall_message=mock.AsyncMock(),
             process_ravenfall_message=mock.AsyncMock(return_value=out_message),
             expect_ravenbot_chat=mock.Mock(),
@@ -163,6 +165,7 @@ class Wiring(AsyncTestCase):
     async def test_ravenbot_to_game_is_not_tracked(self):
         town = SimpleNamespace(
             middleman_connection_id="rf_town",
+            link=TownLink("rf_town"),
             event_ravenbot_message=mock.AsyncMock(),
             process_ravenbot_message=mock.AsyncMock(return_value={"Identifier": "join"}),
             expect_ravenbot_chat=mock.Mock(),

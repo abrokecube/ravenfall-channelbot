@@ -19,12 +19,12 @@ def handle_sigint():
     logger.info("Shutting down server...")
     stop_event.set()
 
-async def _call_middleman_api(endpoint: str, method: str = 'GET', data: Optional[Dict] = None) -> Tuple[Dict, int]:
-    """Make an API call to the middleman server."""
+async def _call_middleman_api(endpoint: str, method: str = 'GET', data: Optional[Dict] = None, api_url: str = "") -> Tuple[Dict, int]:
+    """Make an API call to the middleman server at `api_url`, or at MIDDLEMAN_URL."""
     headers = {'Content-Type': 'application/json'}
     
     try:
-        url = f"{get_settings().middleman_url}/{endpoint.lstrip('/')}"
+        url = f"{api_url or get_settings().middleman_url}/{endpoint.lstrip('/')}"
         session = get_session()
         if method.upper() == 'GET':
             async with session.get(url, headers=headers) as response:
@@ -40,33 +40,39 @@ async def _call_middleman_api(endpoint: str, method: str = 'GET', data: Optional
         logger.error(f"Error calling middleman API: {str(e)}", exc_info=True)
         return {"success": False, "error": f"Failed to connect to middleman API: {str(e)}"}, 500
 
-async def force_reconnect(connection_id: str, timeout: int = 0) -> Dict:
+async def force_reconnect(connection_id: str, timeout: int = 0, *, api_url: str = "") -> Dict:
     """Force a reconnection for the specified connection."""
     data = {
         "connectionId": connection_id,
         "timeout": timeout
     }
-    response, status = await _call_middleman_api('/api/reconnect', 'POST', data)
+    response, status = await _call_middleman_api('/api/reconnect', 'POST', data, api_url=api_url)
     return response
 
-async def send_to_client(connection_id: str, message: str) -> Dict:
-    """Send a message to a specific client."""
+async def send_to_client(connection_id: str, message: str, *, drop_replies: bool = False, api_url: str = "") -> Dict:
+    """Send a message to a specific client.
+
+    With `drop_replies` the client's replies to it (by CorrelationId) go nowhere,
+    instead of on to the server.
+    """
     data = {
         "connectionId": connection_id,
         "data": message
     }
+    if drop_replies:
+        data["dropReplies"] = True
     logger.debug(f"Sending message to client: {message}")
-    response, status = await _call_middleman_api('/api/send-to-client', 'POST', data)
+    response, status = await _call_middleman_api('/api/send-to-client', 'POST', data, api_url=api_url)
     return response
 
-async def send_to_server(connection_id: str, message: str) -> Dict:
+async def send_to_server(connection_id: str, message: str, *, api_url: str = "") -> Dict:
     """Send a message to the server through a specific connection."""
     data = {
         "connectionId": connection_id,
         "data": message
     }
     logger.debug(f"Sending message to server: {message}")
-    response, status = await _call_middleman_api('/api/send-to-server', 'POST', data)
+    response, status = await _call_middleman_api('/api/send-to-server', 'POST', data, api_url=api_url)
     return response
 
 class SendAndWaitResult(TypedDict, total=False):
@@ -81,7 +87,9 @@ class SendAndWaitResult(TypedDict, total=False):
     error: str  # Optional error message
 
 
-async def send_to_server_and_wait_response(connection_id: str, message: str, timeout: int = 30) -> SendAndWaitResult:
+async def send_to_server_and_wait_response(
+    connection_id: str, message: str, timeout: int = 30, *, api_url: str = ""
+) -> SendAndWaitResult:
     """
     Send a message to the server and wait for the response to it.
 
@@ -101,11 +109,29 @@ async def send_to_server_and_wait_response(connection_id: str, message: str, tim
         "timeout": timeout
     }
     logger.debug(f"Sending message to server and waiting for response: {message}")
-    response, status = await _call_middleman_api('/api/send-and-wait-response', 'POST', data)
+    response, status = await _call_middleman_api('/api/send-and-wait-response', 'POST', data, api_url=api_url)
     logger.debug(f"Response from server: {response}")
     return response
 
-async def ensure_connected(connection_id: str, timeout: int = 0) -> Dict:
+async def send_to_client_and_wait_response(
+    connection_id: str, message: str, timeout: int = 30, *, api_url: str = ""
+) -> SendAndWaitResult:
+    """Send a message to the client and wait for its reply, which the server doesn't get.
+
+    `send_to_server_and_wait_response` the other way round, for towns whose game
+    is the middleman's client (bot/townlink.py). `message` needs a CorrelationId.
+    """
+    data = {
+        "connectionId": connection_id,
+        "data": message,
+        "timeout": timeout
+    }
+    logger.debug(f"Sending message to client and waiting for response: {message}")
+    response, status = await _call_middleman_api('/api/send-to-client-and-wait-response', 'POST', data, api_url=api_url)
+    logger.debug(f"Response from client: {response}")
+    return response
+
+async def ensure_connected(connection_id: str, timeout: int = 0, *, api_url: str = "") -> Dict:
     """
     Ensure the connection to the server is active.
     
@@ -120,7 +146,7 @@ async def ensure_connected(connection_id: str, timeout: int = 0) -> Dict:
         "connectionId": connection_id,
         "timeout": timeout
     }
-    response, status = await _call_middleman_api('/api/ensure-connected', 'POST', data)
+    response, status = await _call_middleman_api('/api/ensure-connected', 'POST', data, api_url=api_url)
     return response
 
 @dataclass
@@ -131,7 +157,7 @@ class ConnectionStatus:
     time_until_close: int = -1
 
 
-async def get_connection_status(connection_id: str) -> tuple[ConnectionStatus | None, str | None]:
+async def get_connection_status(connection_id: str, *, api_url: str = "") -> tuple[ConnectionStatus | None, str | None]:
     """
     Get the status of a connection.
     
@@ -142,7 +168,7 @@ async def get_connection_status(connection_id: str) -> tuple[ConnectionStatus | 
         Tuple of (ConnectionStatus, error_message). If successful, error_message is None.
         On error, ConnectionStatus is None and error_message contains the error.
     """
-    response, status = await _call_middleman_api(f'/api/connection-status?connectionId={quote(connection_id, safe="")}', 'GET')
+    response, status = await _call_middleman_api(f'/api/connection-status?connectionId={quote(connection_id, safe="")}', 'GET', api_url=api_url)
     
     if status != 200:
         return None, response.get('error', 'Unknown error')

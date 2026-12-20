@@ -120,7 +120,7 @@ class Override(AsyncTestCase):
         town.get_sender_data = mock.AsyncMock(return_value={
             "PlatformId": None, "Username": "town", "IsBroadcaster": False,
         })
-        with mock.patch("bot.ravenfallchannel.send_to_server", new=mock.AsyncMock()) as to_server:
+        with mock.patch("bot.middleman.send_to_server", new=mock.AsyncMock()) as to_server:
             await town.force_tower_command("rush stop", correlation_id="m1")
         connection, payload = to_server.await_args.args
         sent = json.loads(payload)

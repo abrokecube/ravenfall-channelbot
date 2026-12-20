@@ -5,6 +5,7 @@ from .ravenfallchannel import RFChannel
 from .models import GameMultiplier, RFMiddlemanMessage, RFChannelEvent, Village
 from .multichat_command import get_desync_info, get_total_item_count
 from . import middleman
+from .townlink import CONNECTION_IDENTIFIERS, Origin
 from .messageprocessor import MessageProcessor, RavenMessage, MessageMetadata, ClientInfo
 from twitchAPI.chat import Chat, ChatMessage, Twitch
 from ravenpy import RavenNest, ExpMult
@@ -134,25 +135,22 @@ class RFChannelManager:
         out_message = message.copy()
         for channel in self.channels:
             if metadata.connection_id == channel.middleman_connection_id:
-                if not metadata.is_api:
-                    if metadata.source.lower() == "client":
-                        asyncio.create_task(channel.event_ravenbot_message(message))
-                    elif metadata.source.lower() == "server":
-                        asyncio.create_task(channel.event_ravenfall_message(message))
-                    elif metadata.source.lower() in ("api-client", "api-server"):
-                        pass
-                    else:
-                        logger.error(f"Unknown source: {metadata.source}")
-                if metadata.source.lower() == "client":
-                    out_message = await channel.process_ravenbot_message(message.copy(), metadata)
-                elif metadata.source.lower() == "server":
-                    out_message = await channel.process_ravenfall_message(message.copy(), metadata)
-                elif metadata.source.lower() in ("api-client", "api-server"):
-                    pass
-                else:
+                origin = channel.link.origin(metadata.source)
+                if origin is None:
                     logger.error(f"Unknown source: {metadata.source}")
+                if not metadata.is_api:
+                    if origin is Origin.RAVENBOT:
+                        asyncio.create_task(channel.event_ravenbot_message(message))
+                    elif origin is Origin.GAME:
+                        asyncio.create_task(channel.event_ravenfall_message(message))
+                if message.get('Identifier') in CONNECTION_IDENTIFIERS:
+                    break  # on to the other end as it is
+                if origin is Origin.RAVENBOT:
+                    out_message = await channel.process_ravenbot_message(message.copy(), metadata)
+                elif origin is Origin.GAME:
+                    out_message = await channel.process_ravenfall_message(message.copy(), metadata)
                 if (
-                    metadata.source.lower() in ("server", "api-server")
+                    origin in (Origin.GAME, Origin.API_TO_RAVENBOT)
                     and isinstance(out_message, dict)
                     and out_message.get('block') is not True
                 ):

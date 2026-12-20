@@ -2,6 +2,8 @@
 
 Target: `ravenfall-middleman` at `ea300e8`, which adds the client connection fixes on top of `7e5d659`. The bot needs its `main` with the middleman changes merged.
 
+A town on Kick (`"ravenbot": "hosted"`) needs a newer build than that: one with `closeTogether` mappings and `/api/send-to-client-and-wait-response`. See "Kick towns" in [architecture.md](architecture.md).
+
 The bot works with both the old and new middleman, so it goes first and each step can be undone by itself. Both were run locally against real builds: the pre-March build (`9b077db~1`) and the fixed build. pc3-server's real config has not been seen, so check the values below against it.
 
 ## Before you start

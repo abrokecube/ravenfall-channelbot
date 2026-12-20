@@ -15,7 +15,7 @@ from .models import (
     ScrollType, QueuedScroll, TowerInfo, MangroveInfo, parse_boost
 )
 from .messagewaiter import MessageWaiter, RavenBotMessageWaiter, RavenfallMessageWaiter
-from .middleman import send_to_client, send_to_server, send_to_server_and_wait_response
+from .townlink import TownLink
 from .ravenfallrestarttask import RFRestartTask, RestartReason, WARNING_MSG_TIMES
 from .ravenfallupdater import version_at_least
 from .cooldown import Cooldown, CooldownBucket
@@ -65,7 +65,7 @@ from .commands.middlewares import filter_text
 from bot import middleman
 from .clients.query import QueryClient
 from .clients.townquery import TownQuery, normalize_query
-from .config import ChannelConfig, get_settings
+from .config import KICK, PLATFORMS, TWITCH, ChannelConfig, get_settings
 from .prometheus import get_prometheus_instant
 from database.session import get_async_session
 from database.models import AutoRaidStatus, Character, User
@@ -208,8 +208,12 @@ class RFChannel:
             - clan_name (str, optional): The clan a failed !clan join points to. Defaults to 'hexahedrons'
             - autojoin_refunds (bool, optional): Whether to refund auto join costs. Defaults to False
             - autojoin_refund_daily_limit (int, optional): Most refund coins paid out per 24 hours, 0 for no limit
+            - platforms (list, optional): Where the town streams, "twitch" and "kick". Defaults to ["twitch"]
+            - ravenbot (str, optional): "local" for our RavenBot.exe, "hosted" for the official one. Defaults to 'local'
+            - middleman_url (str, optional): The API of the town's middleman. Defaults to MIDDLEMAN_URL
     """
 
+    middleman_connection_id: str = ""
     # The stream's tower climb, a row of the `tower` table (v0.9.8.3a), read
     # with the dungeon and raid each second. None on older games.
     tower: TowerInfo | None = None
@@ -228,6 +232,22 @@ class RFChannel:
         if info is None:
             info = self._event_info = EventInfo()
         return info
+
+    @property
+    def link(self) -> TownLink:
+        """The town's game and RavenBot, as the middleman knows them."""
+        link = self.__dict__.get("_link")
+        return link if link is not None else TownLink(self.middleman_connection_id)
+
+    @property
+    def on_twitch(self) -> bool:
+        """Whether the town has a Twitch chat, the only one the bot reads and writes so far."""
+        return self.link.on_twitch
+
+    @property
+    def platform_senders(self) -> dict[str, dict]:
+        """By lowercase username, the last sender data seen from a platform whose users the database doesn't have."""
+        return self.__dict__.setdefault("_platform_senders", {})
 
     def __init__(
         self,
@@ -258,6 +278,7 @@ class RFChannel:
         self.sandboxie_box: str = config.sandboxie_box
         self.ravenfall_start_script: str = config.ravenfall_start_script
         self.middleman_connection_id: str = config.middleman_connection_id
+        self._link = TownLink.from_config(config)
         self.ravenfall_loc_strings_path: str | None = config.ravenfall_loc_strings_path
         self.auto_restore_raids: bool = config.auto_restore_raids
         self.restart_timeout: int = config.restart_timeout
@@ -280,7 +301,8 @@ class RFChannel:
         # Sends the game messages RavenBot drops at its chat limit. It needs RavenBot's own account to tell its messages apart
         self.ravenbot_fallback: RavenBotChatFallback | None = None
         settings = get_settings()
-        if config.resend_dropped_ravenbot_messages:
+        # The hosted RavenBot queues what it can't post yet, so it drops nothing
+        if config.resend_dropped_ravenbot_messages and self.on_twitch and not self.link.hosted:
             if not settings.ravenbot_user_id or settings.ravenbot_user_id == settings.bot_user_id:
                 logger.warning(
                     f"[{self.channel_name}] Not resending dropped RavenBot messages: "
@@ -401,7 +423,8 @@ class RFChannel:
         
         await self.load_scroll_queue()        
 
-        await self.chat.join_room(self.channel_name)
+        if self.on_twitch:
+            await self.chat.join_room(self.channel_name)
         self.game_query.bind()
         self.update_mult_routine.start()
         self.update_events_routine.start()
@@ -441,6 +464,9 @@ class RFChannel:
             await self.send_chat_message(text)
 
     async def send_chat_message(self, message: str, ignore_error: bool = False, reply_id: Optional[str] = None):
+        if not self.on_twitch:
+            logger.debug(f"{self.channel_name} has no chat the bot can write in: {message}")
+            return
         try:
             await self.chat.send_message(self.channel_name, message, reply_id=reply_id)
             await self.monitor_ravenfall_command(content=message)
@@ -451,6 +477,9 @@ class RFChannel:
                 logger.warning(f"Failed to send chat message for {self.channel_name}: {e}")
     
     async def send_announcement(self, message: str, color: str = None, ignore_error: bool = True):
+        if not self.on_twitch:
+            logger.debug(f"{self.channel_name} has no chat the bot can write in: {message}")
+            return
         try:
             await self.chat.twitch.send_chat_announcement(self.channel_id, get_settings().bot_user_id, message, color)
         except Exception as e:
@@ -459,6 +488,37 @@ class RFChannel:
             else:
                 logger.warning(f"Failed to send announcement for {self.channel_name}: {e}")
 
+    async def run_streamer_command(self, command: str, identifier: str, content: Any = None, ignore_error: bool = False):
+        """Run a game command only the streamer or a moderator may: `command` ("tower rush stop")
+        said in chat where everyone sees it, or, in a town without Twitch chat, sent to the game
+        as the streamer with the `identifier` and `content` RavenBot would send."""
+        if self.on_twitch:
+            await self.send_chat_message(f"{self.ravenbot_prefixes[0]}{command}", **({"ignore_error": True} if ignore_error else {}))
+            return
+        response = await self.link.send_to_game(
+            RavenBotTemplates.command(await self.streamer_sender(), identifier, content)
+        )
+        if response.get('success'):
+            logger.info(f"{self.channel_name}: sent !{command} to the game as the streamer")
+        else:
+            logger.warning(f"{self.channel_name}: could not send !{command} to the game: {response.get('error')}")
+
+    async def set_town_boost(self, skill: str):
+        skill = skill.lower()
+        await self.run_streamer_command(f"town {skill}", "set_village_huts", skill)
+
+    async def streamer_sender(self) -> dict:
+        """Sender data for the town's streamer."""
+        sender = dict(await self.get_sender_data(self.channel_name) or {})
+        if not sender.get('PlatformId'):
+            sender = SenderBuilder(
+                username=self.channel_name.lower(),
+                display_name=self.channel_name,
+                platform_id=str(self.channel_id),
+            ).build()
+        sender['IsBroadcaster'] = True
+        return sender
+
     async def send_message_as_ravenbot(self, text: str, cid: str):
         message = {
             "Identifier": "message",
@@ -466,14 +526,14 @@ class RFChannel:
             "Recipent": {
                 "UserId": "00000000-0000-0000-0000-000000000000",
                 "CharacterId": "00000000-0000-0000-0000-000000000000",
-                "Platform": "twitch",
+                "Platform": self.link.platforms[0],
                 "PlatformId": "",
                 "PlatformUserName": ""
             },
             "Format": text,
             "Args": []
         }
-        await send_to_client(self.middleman_connection_id, json.dumps(message))
+        await self.link.send_to_ravenbot(json.dumps(message))
 
     async def send_fallback_chat(self, text: str, reply_id: Optional[str]):
         """Posts a message RavenBot dropped. Not through send_chat_message: it is no command to watch."""
@@ -526,8 +586,7 @@ class RFChannel:
         so the request waits as long as a hang can last.
         """
         target = arguments[0].lstrip('@') if arguments else message.user.name
-        request = asyncio.create_task(send_to_server_and_wait_response(
-            self.middleman_connection_id,
+        request = asyncio.create_task(self.link.send_to_game_and_wait(
             RavenBotTemplates.inspect(username=target, correlation_id=message.id),
             timeout=INSPECT_MAX_WAIT,
         ))
@@ -552,7 +611,7 @@ class RFChannel:
             logger.exception(f"Failed to inspect in {self.channel_name}")
             return
         if response.get('responses'):
-            await send_to_client(self.middleman_connection_id, json.dumps(response['responses'][0]))
+            await self.link.send_to_ravenbot(json.dumps(response['responses'][0]))
         elif not response.get('timeout', False):
             logger.error(f"Failed to inspect in {self.channel_name}: {response.get('error')}")
         elif player and player.get('id'):
@@ -584,6 +643,8 @@ class RFChannel:
 
     # Messages from ravenbot
     async def process_ravenbot_message(self, message: RavenBotMessage, metadata: MessageMetadata):
+        if not self.from_twitch(message):
+            return await self.process_other_platform_command(message)
         platform_id = message['Sender']['PlatformId']
         if not platform_id:
             if message['Identifier'] in ('observe', 'set_player_scale'):
@@ -637,6 +698,36 @@ class RFChannel:
 
         return message
 
+    def from_twitch(self, message: RavenBotMessage) -> bool:
+        """Whether a RavenBot message is a Twitch chatter's. RavenBot names no platform for some senders."""
+        if not self.on_twitch:
+            return False
+        platform = ((message.get('Sender') or {}).get('Platform') or '').lower()
+        return platform not in self.link.platforms or platform == TWITCH
+
+    async def process_other_platform_command(self, message: RavenBotMessage) -> RavenBotMessage:
+        """A command from a chat the bot isn't in (Kick's, so far). The game gets every one, those
+        the bot answers itself on Twitch too. Its users' ids aren't Twitch ids, so the
+        database doesn't get them."""
+        sender = message.get('Sender') or {}
+        username = (sender.get('Username') or '').lower()
+        if not username:
+            return message
+        identifier = message['Identifier']
+        if sender.get('PlatformId'):
+            if str(sender['PlatformId']).isdigit():
+                self.platform_senders[username] = sender
+            if identifier == 'task':
+                asyncio.create_task(self.fetch_training(username, wait_first=True))
+            elif identifier == 'leave':
+                await self.fetch_training(username)
+            return message
+        if identifier in ('observe', 'set_player_scale'):
+            self.named_observes.append(message['CorrelationId'])
+        if identifier in ('observe', 'travel', 'set_player_scale') and username in self.platform_senders:
+            message['Sender'] = dict(self.platform_senders[username])
+        return message
+
     def tower_vote_command(self, message: RavenBotMessage) -> bool:
         """Whether a `tower_command` is `!tower close` or `!tower rush stop` (in any of the
         game's words), which the bot takes over with a chat vote and keeps from the game.
@@ -662,17 +753,8 @@ class RFChannel:
         carries it out at once (it only counts a viewer's as a vote). Doesn't depend on
         the bot's account being a moderator, and the game's reply, if any, goes to chat
         as a reply to `correlation_id`."""
-        sender = dict(await self.get_sender_data(self.channel_name) or {})
-        if not sender.get('PlatformId'):
-            sender = SenderBuilder(
-                username=self.channel_name.lower(),
-                display_name=self.channel_name,
-                platform_id=str(self.channel_id),
-            ).build()
-        sender['IsBroadcaster'] = True
-        await send_to_server(
-            self.middleman_connection_id,
-            RavenBotTemplates.tower_command(sender, arguments, correlation_id=correlation_id),
+        await self.link.send_to_game(
+            RavenBotTemplates.tower_command(await self.streamer_sender(), arguments, correlation_id=correlation_id),
         )
         logger.info(f"{self.channel_name}: sent !tower {arguments} as the streamer")
 
@@ -680,8 +762,7 @@ class RFChannel:
         """Send `!tower <arguments>` to the game as `username`, with their recorded sender
         data (the game copies the sender onto the player, so a bare one blanks their badges)."""
         sender = await self.get_sender_data(username.lower())
-        await send_to_server(
-            self.middleman_connection_id,
+        await self.link.send_to_game(
             RavenBotTemplates.tower_command(sender, arguments, correlation_id=correlation_id),
         )
 
@@ -723,8 +804,7 @@ class RFChannel:
         if is_mod or (is_vip and target in RAVENBOT_SHOW_ISLANDS):
             return
         self.named_observes.append(message.id)
-        await send_to_server(
-            self.middleman_connection_id,
+        await self.link.send_to_game(
             RavenBotTemplates.observe(
                 username=target,
                 correlation_id=message.id,
@@ -822,14 +902,16 @@ class RFChannel:
             )
             if not ravebridge_cd.is_rate_limited():
                 ravebridge_cd.update_rate_limit()
-                await self.send_chat_message(f"{self.ravenbot_prefixes[0]}ravebridge end")
-        if message['Recipent']['Platform'].lower() == 'system':
+                await self.run_streamer_command("ravebridge end", "quest_command", "ravebridge end")
+        platform = (message['Recipent']['Platform'] or '').lower()
+        # Without a chat of its own the bot can't announce these itself
+        if platform == 'system' and self.on_twitch:
             if key in (
                 "dungeon_spawned", "dungeon_auto_joined", "dungeon_auto_joined_count", "dungeon_countdown",
                 "raid_start", "raid_auto_joined", "raid_auto_joined_count", 
                 "multiplier_ends", "multiplier_ended"):
                 return {'block': True}
-        if message['Recipent']['Platform'].lower() == 'twitch':
+        if platform == 'twitch':
             asyncio.create_task(self.record_character(
                 message['Recipent']['CharacterId'],
                 message['Recipent']['PlatformUserName'],
@@ -842,13 +924,14 @@ class RFChannel:
                 asyncio.create_task(self.fetch_training(message['Recipent']['PlatformUserName'], wait_first=True, game_reply=True))
             elif key == "clan_join_fail":
                 asyncio.create_task(self.suggest_clan(message['CorrelationId']))
-            elif key in ("village_boost", "village_boost_no_boost"):
+        if platform in PLATFORMS:
+            if key in ("village_boost", "village_boost_no_boost"):
                 town_level, exp_left = message_args[0], message_args[1]
                 level_exp = experience_for_level(town_level+1)
                 additional_args['requiredExp'] = level_exp
                 additional_args['currentExp'] = (level_exp - exp_left)
                 additional_args['levelPercent'] = f"{(level_exp - exp_left) / level_exp:.2%}"
-            elif key == "loot":
+            elif key == "loot" and platform == 'twitch':
                 loots = [x.strip() for x in message['Format'].split(". ")]
                 if len(loots) > 3:
                     paste_out = []
@@ -871,8 +954,7 @@ class RFChannel:
                 elif self._translation_uses(key, EXP_PERCENT_ARG):
                     player = await self.get_player(message['Recipent']['PlatformUserName'])
                     additional_args[EXP_PERCENT_ARG] = exp_percent(reward, player) or "?%"
-        if match is not None:
-            platform = message['Recipent']['Platform'].lower()
+        if match is not None and self.on_twitch and platform != KICK:
             group = self._bursts().group_for(key, announcement=platform == 'system')
             if group is not None:
                 entry = self._burst_entry(message, match, key, additional_args)
@@ -887,8 +969,8 @@ class RFChannel:
             ).strip()
             if len(trans_str) == 0:
                 return {'block': True}
-            max_length = 500
-            recipient_name = message['Recipent']['PlatformUserName']
+            max_length = 499 if platform == KICK else 500  # what RavenBot splits at
+            recipient_name = message['Recipent']['PlatformUserName'] or ""
             max_length -= len(recipient_name) + 2
             trans_strs = split_by_utf16_bytes(trans_str, max_length)
             if len(trans_strs) > 1:
@@ -1016,7 +1098,7 @@ class RFChannel:
         ]
         text = self.rfloc.translate_string(fmt, shown, match, additional_args).strip()
         recipient = ""
-        if message['Recipent']['Platform'].lower() == 'twitch':
+        if (message['Recipent']['Platform'] or '').lower() == 'twitch':
             recipient = message['Recipent']['PlatformUserName'] or ""
             if text and recipient:
                 text = f"{utils.unping(recipient)}, {text}"
@@ -1147,6 +1229,9 @@ class RFChannel:
             await db_utils.record_sender_data(session, "twitch", self.channel_id, sender_json)
 
     async def get_sender_data(self, user_name: str):
+        seen = self.platform_senders.get(user_name.lower())
+        if seen is not None and not self.on_twitch:
+            return {**seen, "IsBroadcaster": False, "IsModerator": False}
         async with get_async_session() as session:
             return await db_utils.get_formatted_sender_data(session, self.channel_id, user_name)
 
@@ -1154,7 +1239,7 @@ class RFChannel:
         for msg in msgs:
             message['Format'] = msg
             message['Args'] = []
-            await send_to_client(self.middleman_connection_id, json.dumps(message))
+            await self.link.send_to_ravenbot(json.dumps(message))
             await asyncio.sleep(0.1)
 
     async def get_town_boost(self) -> List[TownBoost] | None:
@@ -1344,7 +1429,7 @@ class RFChannel:
     def _ravenbot_is_muted(self):
         if not self.manager.middleman_enabled:
             return False
-        return not self.middleman_connection_status.server_connected
+        return not self.link.game_connected(self.middleman_connection_status)
 
     async def update_boost(self):
         village: Village = await self.get_query("select * from village")
@@ -1354,8 +1439,7 @@ class RFChannel:
         if boost is None:
             return True
         boost_stat, _ = boost
-        msg = f"{self.ravenbot_prefixes[0]}town {boost_stat.lower()}"
-        await self.send_chat_message(msg)
+        await self.set_town_boost(boost_stat)
         return True
 
     @routine(delta=timedelta(seconds=MULTIPLIER_POLL_SECONDS), max_attempts=99999)
@@ -1671,9 +1755,9 @@ class RFChannel:
     async def game_event_wake_ravenbot(self, sub_event: RFChannelSubEvent):
         if self.manager.middleman_power_saving and self.manager.middleman_connected:
             if sub_event == RFChannelSubEvent.DUNGEON_BOSS:
-                await middleman.ensure_connected(self.middleman_connection_id, 60)
+                await self.link.ensure_connected(60)
             if sub_event == RFChannelSubEvent.RAID and self.raid['players'] > 0:
-                await middleman.ensure_connected(self.middleman_connection_id, 60)
+                await self.link.ensure_connected(60)
 
     @routine(delta=timedelta(seconds=30), wait_first=True, max_attempts=99999)
     async def dungeon_killswitch_routine(self):
@@ -1682,7 +1766,7 @@ class RFChannel:
         if not self.dungeon:
             return
         if self.dungeon.get('elapsed', 0) > MAX_DUNGEON_LENGTH:
-            await self.send_chat_message(f"{self.ravenbot_prefixes[0]}dungeon stop")
+            await self.run_streamer_command("dungeon stop", "dungeon_stop")
 
     @routine(delta=timedelta(hours=5), wait_first=True, max_attempts=99999)
     async def backup_state_data_routine(self, instant: bool = True):
@@ -1719,7 +1803,7 @@ class RFChannel:
     async def update_middleman_connection_status_routine(self):
         conn_status = None
         if self.manager.middleman_connected:
-            conn_status, err = await middleman.get_connection_status(self.middleman_connection_id)
+            conn_status, err = await self.link.status()
         if conn_status is None:
             if self.manager.middleman_enabled:
                 self.middleman_connection_status = middleman.ConnectionStatus(
@@ -1769,8 +1853,7 @@ class RFChannel:
             platform_id=self.channel_id,
             is_broadcaster=True,
         ).build()
-        response = await send_to_server_and_wait_response(
-            self.middleman_connection_id,
+        response = await self.link.send_to_game_and_wait(
             RavenBotTemplates.stream_quest_status(sender),
             timeout=10,
         )
@@ -1922,7 +2005,8 @@ class RFChannel:
         if best is None:
             return skip(f"no offer should finish in time: {describe_offers(offers, town)}")
         quest_logger.info(f"{self.channel_name}: starting {best.slot}: {describe_offers(offers, town)}")
-        await self.send_chat_message(f"{self.ravenbot_prefixes[0]}quest stream start {best.slot}")
+        command = f"stream start {best.slot}"
+        await self.run_streamer_command(f"quest {command}", "quest_command", command)
 
     async def read_town_activity(self, offers: list[StreamQuestOffer], skip) -> TownActivity | None:
         """What the estimates need for these offers. If some of it isn't available, `skip` says so."""
@@ -1993,7 +2077,7 @@ class RFChannel:
                     f"{reply.get('Format')} {reply.get('Args')}"
                 )
         quest_logger.info(f"{self.channel_name}: stopping the quest, {waiting}, {faster.slot} is faster: {describe_offers(offers, town)}")
-        await self.send_chat_message(f"{self.ravenbot_prefixes[0]}quest stream stop")
+        await self.run_streamer_command("quest stream stop", "quest_command", "stream stop")
 
     @routine(delta=timedelta(seconds=1), max_attempts=99999)
     async def scroll_queue_routine(self):
@@ -2305,7 +2389,8 @@ class RFChannel:
         The bot's account says `!tower rush stop` in chat, where everyone sees it.
         As a moderator's, the game ends the rush at once (the fight under way is
         fought out); anyone else's only votes. While the rush runs, it is said
-        again a minute later, `RUSH_STOP_TRIES` times at most.
+        again a minute later, `RUSH_STOP_TRIES` times at most. In a town without
+        Twitch chat it goes to the game as the streamer's.
         """
         if not self.tower_rush_running():
             return
@@ -2327,7 +2412,7 @@ class RFChannel:
                 f"Ending the boss rush.",
                 ignore_error=True,
             )
-        await self.send_chat_message(f"{self.ravenbot_prefixes[0]}tower rush stop", ignore_error=True)
+        await self.run_streamer_command("tower rush stop", "tower_command", "rush stop", ignore_error=True)
 
     def note_rush_stop_vote(self, message: RavenfallMessage) -> None:
         """A reply that the game took the bot's `!tower rush stop` for a vote: the
@@ -2466,6 +2551,8 @@ class RFChannel:
 
     async def start_ravenbot_if_down(self) -> None:
         """Starts RavenBot if its box is known not to be running it, as after a reboot."""
+        if self.link.hosted:
+            return
         # Towns can share a box, and so its RavenBot: one check and start at a time
         async with self.manager.ravenbot_start_lock:
             processes = await list_box_processes(self.sandboxie_box)
@@ -2487,11 +2574,11 @@ class RFChannel:
         game and drop the next message written into it (a viewer's !join), so
         this reconnects whether or not the middleman runs with timeouts.
         """
-        if not self.manager.middleman_connected:
-            return
+        if not self.manager.middleman_connected or self.link.hosted:
+            return  # a hosted town's game connects to the middleman by itself
         timeout = 60 if self.manager.middleman_power_saving else 0
         for attempt in range(1, attempts + 1):
-            response = await middleman.force_reconnect(self.middleman_connection_id, timeout)
+            response = await self.link.reconnect(timeout)
             if response.get('success'):
                 logger.info(f"Reconnected the middleman to Ravenfall for {self.channel_name}")
                 return
@@ -2563,13 +2650,21 @@ class RFChannel:
     def _ravenbot_start_command(self) -> str:
         return f"cd {get_settings().ravenbot_folder} & start RavenBot.exe"
 
+    # The hosted RavenBot isn't ours to stop or start: its towns have no RavenBot.exe
+
     async def stop_ravenbot(self):
+        if self.link.hosted:
+            return
         await stop_process(self.sandboxie_box, "RavenBot.exe")
 
     async def start_ravenbot(self):
+        if self.link.hosted:
+            return 0, ""
         return await start_process(self.sandboxie_box, self._ravenbot_start_command)
 
     async def restart_ravenbot(self):
+        if self.link.hosted:
+            return
         await restart_process(self.sandboxie_box, "RavenBot.exe", self._ravenbot_start_command)
 
     async def _monitor_ravenbot_response_task(self, command: str, timeout: float = 5, resend_text: str = None):
@@ -2578,6 +2673,8 @@ class RFChannel:
         If no response, restart RavenBot up to MAX_RETRIES times.
         If still unresponsive after MAX_RETRIES, restart Ravenfall.
         """
+        if self.link.hosted:
+            return  # auto_restart_routine watches the game; the bot can't do anything about RavenBot
         if self.monitoring_paused or self.is_monitoring or self.manager.game_updater.holding_restarts or self in self.manager.town_shutdown.held:
             return
         if self._restart_in_progress():
@@ -2826,7 +2923,7 @@ class RFChannel:
         updates = []
         for sender in senders:
             msg = RavenBotTemplates.auto_raid_status(sender)
-            response = await send_to_server_and_wait_response(self.middleman_connection_id, msg)
+            response = await self.link.send_to_game_and_wait(msg)
             if response['success'] and response['responses']:
                 match = self.rfloc.identify_string(response['responses'][0]['Format'])
                 if match is None:
@@ -2873,7 +2970,7 @@ class RFChannel:
                     msgs.append(RavenBotTemplates.auto_join_raid(sender, auto_raid.auto_raid_count))
 
         for msg in msgs:
-            await send_to_server_and_wait_response(self.middleman_connection_id, msg)
+            await self.link.send_to_game_and_wait(msg)
     
     async def restore_auto_raid(self, session: AsyncSession, char_id: str, username: str):
         if not self.manager.middleman_connected:
@@ -2893,7 +2990,7 @@ class RFChannel:
                 
             logging.debug(f"Restoring auto raid for {sender.get('display_name', username)}")
             msg = RavenBotTemplates.auto_join_raid(sender, auto_raid.auto_raid_count)
-            await send_to_server_and_wait_response(self.middleman_connection_id, msg)
+            await self.link.send_to_game_and_wait(msg)
         else:
             logging.debug(f"No auto raid found for {username}")   
 
@@ -2927,7 +3024,7 @@ class RFChannel:
                     logging.debug(f"Could not build sender for character {char.id}")
                     return
                 msg = RavenBotTemplates.sail(sender)
-                await send_to_server_and_wait_response(self.middleman_connection_id, msg)
+                await self.link.send_to_game_and_wait(msg)
     
     async def restore_sailor(self, username: str):
         if not self.manager.middleman_connected:
@@ -2953,7 +3050,7 @@ class RFChannel:
                 return
             msg = RavenBotTemplates.sail(sender)
             logging.debug(f"Restoring sailing for {username}")
-            await send_to_server_and_wait_response(self.middleman_connection_id, msg)
+            await self.link.send_to_game_and_wait(msg)
 
     async def fetch_all_training(self) -> bool:
         """Records what each player is training. Returns False if the game gave no player list."""

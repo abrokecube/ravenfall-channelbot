@@ -13,7 +13,6 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from bot.messageprocessor import RavenfallMessage
-from bot.middleman import send_to_client, send_to_server_and_wait_response
 from bot.models import RFChannelSubEvent
 from database.session import get_async_session
 from database.utils import get_formatted_sender_data
@@ -110,13 +109,14 @@ async def send_ravenfall(channel: RFChannel, message: str, timeout: int = 15, fo
     """Send a command to Ravenfall and return a parsed RavenfallResponse.
 
     With `forward` the game's reply is passed on to RavenBot, which posts it in
-    chat. Turn it off for checks the user doesn't need to see.
+    chat. Turn it off for checks the user doesn't need to see. The hosted RavenBot
+    is never sent one: it didn't see the command.
 
     Raises:
         CouldNotSendMessageError: If communication failed.
         GameTimeoutError: If no response was received within `timeout` seconds.
     """
-    response = await send_to_server_and_wait_response(channel.middleman_connection_id, message, timeout=timeout)
+    response = await channel.link.send_to_game_and_wait(message, timeout=timeout)
     if not response.get("success", False):
         logger.error(f"Could not talk to Ravenfall: {response}")
         raise CouldNotSendMessageError("Could not talk to Ravenfall")
@@ -130,8 +130,8 @@ async def send_ravenfall(channel: RFChannel, message: str, timeout: int = 15, fo
     edited_response["CorrelationId"] = None
     edited_response["Format"] = formatted_response
     edited_response["Args"] = []
-    if forward:
-        await send_to_client(channel.middleman_connection_id, json.dumps(edited_response))
+    if forward and not channel.link.hosted:
+        await channel.link.send_to_ravenbot(json.dumps(edited_response))
 
     response_id = None
     if match is not None:
