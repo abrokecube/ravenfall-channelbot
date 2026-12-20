@@ -651,7 +651,11 @@ class RedeemRFCog(Cog):
             recipient_name: Twitch username of the recipient.
             amount: Number of item credits to add.
         """
-        user = await first(self.global_context.ravenfall_manager.chat.twitch.get_users(logins=[recipient_name]))
+        twitch = self.global_context.bot_twitch
+        if twitch is None:
+            await ctx.message.reply("Twitch isn't connected, so I can't look up that user right now.")
+            return
+        user = await first(twitch.get_users(logins=[recipient_name]))
         if user is None:
             await ctx.message.reply(f"User {recipient_name} not found")
             return

@@ -155,7 +155,7 @@ class RFRestartTask:
                             await self.channel.send_announcement(msg)
                             self.sent_initial_announcement = True
                         else:
-                            await self.channel.send_chat_message(msg)
+                            await self.channel.send_chat_message(msg, ignore_error=True)
                             
                         if not self.sent_reason:
                             self.sent_reason = True
@@ -261,8 +261,8 @@ class RFRestartTask:
                     if self._paused:
                         self.unpause()
                         time_left = self.get_time_left()
-                        # Time for chat to hear about it, which a game that isn't running doesn't need
-                        if time_left < 60 and not self.not_running:
+                        # Time for chat to hear about it, if there is a chat and a game running
+                        if time_left < 60 and not self.not_running and self.channel.has_chat:
                             self.time_to_restart += 60 - time_left
                             time_left = self.get_time_left()
                         await self.channel.send_announcement(

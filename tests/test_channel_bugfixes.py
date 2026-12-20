@@ -32,6 +32,7 @@ from database import utils as db_utils
 from database.models import Base
 from tests.shared_loc import shared_localization
 from tests.async_case import AsyncTestCase
+from tests.fake_chat import ready_chat
 
 
 real_sleep = asyncio.sleep
@@ -54,6 +55,8 @@ def make_town() -> RFChannel:
     town = RFChannel.__new__(RFChannel)
     town.manager = SimpleNamespace(
         middleman_connected=True,
+        chat=ready_chat(),
+        twitches={},
         game_updater=SimpleNamespace(
             holding_restarts=False,
             holding_scrolls=False,
@@ -345,7 +348,7 @@ class ScrollQueue(AsyncTestCase):
         town.events_known = True
         town.events_answered_at = 0.0
         town.scroll_uses = deque()
-        town.twitch = mock.Mock(update_redemption_status=mock.AsyncMock())
+        town.manager.twitches["1"] = mock.Mock(update_redemption_status=mock.AsyncMock())
         town.scroll_queue.append(entry)
         return town
 

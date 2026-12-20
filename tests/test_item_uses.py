@@ -6,6 +6,7 @@ from bot import ravenfallchannel
 from bot.ravenfallchannel import RFChannel
 from shared_loc import shared_localization
 from tests.async_case import AsyncTestCase
+from tests.fake_chat import chat_manager
 
 ITEM_USE = "{name} is used for: {list}"
 
@@ -13,6 +14,8 @@ ITEM_USE = "{name} is used for: {list}"
 class ItemUses(AsyncTestCase):
     def make_town(self) -> RFChannel:
         town = RFChannel.__new__(RFChannel)
+        town.manager = chat_manager()
+        town.channel_name = "town"
         town.rfloc = shared_localization()
         town.named_observes = deque()
         town.auto_end_ravebridge = False

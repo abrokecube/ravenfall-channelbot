@@ -135,7 +135,9 @@ class TwitchRedemptionEvent(TwitchMessageEvent):
     redeem_cost: str
     
     async def update_status(self, status: TwitchCustomRewardRedemptionStatus):
-        if self.data.status == "unfulfilled":
+        if self.channel_twitch is None:
+            LOGGER.warning(f"No Twitch login to set a redemption to {status.value} ({self.redeem_name}: {self.redeem_id})")
+        elif self.data.status == "unfulfilled":
             try:
                 await self.channel_twitch.update_redemption_status(
                     self.data.broadcaster_user_id,

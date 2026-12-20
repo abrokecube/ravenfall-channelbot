@@ -48,6 +48,8 @@ class Settings:
     command_testing: bool = False
     disable_ravenfall_integration: bool = False
 
+    # False leaves Twitch alone completely: no login, chat, commands or redeems
+    twitch_enabled: bool = True
     twitch_app_id: str = ""
     twitch_app_secret: str | None = None
     bot_user_id: str | None = None
@@ -205,6 +207,7 @@ class Settings:
             helper_command_prefix=env.get("HELPER_COMMAND_PREFIX", defaults.helper_command_prefix),
             command_testing=env.get("COMMAND_TESTING") == "1",
             disable_ravenfall_integration=env.get("DISABLE_RAVENFALL_INTEGRATION", "").lower() in ("1", "true"),
+            twitch_enabled=_flag(env, "TWITCH_ENABLED", defaults.twitch_enabled),
             twitch_app_id=env.get("TWITCH_APP_ID", defaults.twitch_app_id),
             twitch_app_secret=env.get("TWITCH_APP_SECRET"),
             bot_user_id=env.get("BOT_USER_ID"),

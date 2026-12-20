@@ -33,6 +33,7 @@ from bot.ravenfallchannel import RFChannel
 from database.models import AutoJoinRefund, AutoJoinRefundClaim, Base, Character, User
 from shared_loc import shared_localization
 from tests.async_case import AsyncTestCase
+from tests.fake_chat import chat_manager
 
 NOW = datetime(2026, 12, 9, 12, 0, 0)
 
@@ -351,6 +352,7 @@ class TownWiring(Tracking):
 
     def make_town(self) -> RFChannel:
         town = RFChannel.__new__(RFChannel)
+        town.manager = chat_manager()
         town.channel_name = "town"
         town.channel_id = "100"
         town.rfloc = shared_localization()

@@ -112,8 +112,8 @@ class ReminderCog(Cog):
 
     async def setup(self):
         await self.load_reminders_from_db()
-        # Cogs are added before Twitch connects, so the channel list is often
-        # unknown here; the timer tries again until it is.
+        # Cogs are added before Twitch connects, so the channel list is unknown
+        # here as a rule; the timer tries again until it is.
         await self._prune_unjoined()
         self._tasks.add(asyncio.create_task(self.timer_task()))
         self._tasks.add(asyncio.create_task(self.unsent_message_task()))
@@ -127,26 +127,31 @@ class ReminderCog(Cog):
     # Channels and reminders in memory
 
     def _joined_channel_names(self) -> set[str] | None:
-        """The channels the bot is in, or ``None`` when it can't tell yet.
+        """The channels reminders can be for, or ``None`` when that isn't known.
 
-        Uses the channels chat was told to join, not ``room_cache``: the cache
-        fills one room at a time while chat connects (and empties on a
-        reconnect), so pruning against it could drop reminders for a town that
-        just hadn't joined yet.
+        Those chat was told to join, not ``room_cache``: the cache fills one room
+        at a time while chat connects (and empties on a reconnect), so pruning
+        against it could drop reminders for a town that just hadn't joined yet.
+        The bot's towns count too, even one that has left Twitch: its reminders
+        wait for a chat. Without Twitch nothing is dropped.
         """
         chat = self.g_ctx.twitch_chat
-        if chat is not None:
-            join_target = getattr(chat, "_join_target", None)
-            if join_target:
-                return {name.lower() for name in join_target}
+        join_target = getattr(chat, "_join_target", None)
+        if not join_target:
+            return None
+        names = {name.lower() for name in join_target}
         manager = self.g_ctx.ravenfall_manager
         if manager is not None:
-            names = {channel.channel_name.lower() for channel in manager.channels}
-            if names:
-                return names
-        # An empty list before Twitch connects means "not known yet", not "in no
-        # channel": reminders only come from channels the bot was in.
-        return None
+            names |= {channel.channel_name.lower() for channel in manager.channels}
+        return names
+
+    def _can_reach(self, channel_name: str) -> bool:
+        """Whether a message can be sent to the channel right now."""
+        chat = self.g_ctx.twitch_chat
+        return (
+            chat is not None and chat.is_ready and chat.is_connected()
+            and chat.is_in_room(channel_name or "")
+        )
 
     def _is_joined(self, channel_name: str) -> bool:
         joined = self._joined_channel_names()
@@ -242,10 +247,7 @@ class ReminderCog(Cog):
     # Sending
 
     async def _send_channel_message(self, channel_name: str, text: str):
-        chat = self.g_ctx.twitch_chat
-        if chat is None:
-            raise RuntimeError("Twitch chat is not available")
-        await chat.send_message(channel_name, text)
+        await self.g_ctx.twitch_chat.send_message(channel_name, text)
 
     async def _fire(self, reminder: Reminder):
         description = reminder.description or "Reminder!"
@@ -254,6 +256,13 @@ class ReminderCog(Cog):
             include_zero=False,
         )
         message_text = f"/me @{reminder.user_name} dinkDonk {description} ({duration})"
+        if not self._can_reach(reminder.channel_name):
+            # Kept in the database too, and sent once the channel can be reached
+            logger.info("Holding reminder %s: no chat in %s right now", reminder.id, reminder.channel_name)
+            self.unsent_messages.append(
+                UnsentMessage(reminder.channel_name, reminder.id, message_text)
+            )
+            return
         try:
             await self._send_channel_message(reminder.channel_name, message_text)
         except Exception as e:
@@ -284,6 +293,8 @@ class ReminderCog(Cog):
                 )
                 self.unsent_messages.remove(message)
                 await self.delete_reminder_from_db(id=message.reminder_id)
+                continue
+            if not self._can_reach(message.channel_name):
                 continue
             try:
                 await self._send_channel_message(message.channel_name, message.message_content)

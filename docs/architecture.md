@@ -47,7 +47,10 @@ Hosted RavenBot:
   the official bot queues what it can't post yet.
 - It doesn't reconnect the middleman after a restart. The new game connects by itself.
 
-A town without Twitch (nothing of the bot is on Kick yet):
+A town whose chat the bot isn't in: one without `"twitch"` in its `platforms` (nothing of
+the bot is on Kick yet), or a Twitch town while [Twitch isn't connected](#twitch-connection).
+`RFChannel.has_chat` says which, for right now. It can change at any moment, so ask it
+each time.
 
 - The bot neither reads nor writes chat. `send_chat_message` and `send_announcement` only
   log at debug level.
@@ -57,6 +60,11 @@ A town without Twitch (nothing of the bot is on Kick yet):
 - Commands the bot says in chat (`!town <skill>`, `!dungeon stop`, `!ravebridge end`,
   `!quest stream start`, `!tower rush stop`) go to the game as the streamer
   (`run_streamer_command`).
+- What RavenBot drops isn't tracked or resent, and item drops posted as announcements
+  don't reach the loot log, which reads them from the bursts.
+
+A town without `"twitch"` in its `platforms` (`RFChannel.on_twitch`, which never changes):
+
 - Stored senders are Twitch users, and the game copies a sender's platform onto the
   player, so `TownLink.for_game` takes those ids off. Kick senders seen in RavenBot's
   messages are kept in memory only (`platform_senders`).
@@ -75,12 +83,11 @@ set, then does this in order:
 2. Logs in to RavenNest, creates `GlobalContext` and `EventManager`, and adds the
    dispatchers `MyCmdDispatcher` and `TwitchRedeemDispatcher`.
 3. Adds the cogs. See [commands-and-credits.md](commands-and-credits.md).
-4. `setup_twitch()` authenticates with tokens kept in the database, joins chat, and
-   opens one EventSub websocket per channel for channel point redeems.
-5. Creates `RFChannelManager` and starts it unless
+4. Creates `RFChannelManager` and starts it unless
    `DISABLE_RAVENFALL_INTEGRATION` is set.
-6. Starts `SomeEndpoints` (`bot/server.py`), which serves `/metrics` from
+5. Starts `SomeEndpoints` (`bot/server.py`), which serves `/metrics` from
    `MetricsManager` (`bot/prom_metrics.py`).
+6. Starts `TwitchConnection` in the background. Nothing waits for it.
 
 `RFChannelManager.start()` starts each `RFChannel`, its own routines
 (`mult_check_routine`, `resync_routine`, `update_boosts_routine`), and
@@ -91,11 +98,33 @@ set, then does this in order:
 `pause_monitoring` config key does at startup. That skips every routine and the
 scroll queue load, not only the watchdog.
 
+### Twitch connection
+
+`bot/twitchconnection.py` owns everything of Twitch's: the logins (tokens kept in the
+database), chat, and one EventSub websocket per channel for channel point redeems. The
+towns run the same whether it works or not.
+
+- `TWITCH_ENABLED=0` in `.env` switches it off: no login, chat, commands or redeems.
+- A login Twitch refuses, or one that isn't saved, needs a person. The log has a link to open
+  on the bot's machine (the page comes back to port 17563) and the connection waits for it. Only one
+  page can be up at a time, so while several accounts need a login each gets 30 minutes in turn.
+- Anything else (no answer within 30 s, a user Twitch doesn't return, chat not accepting the
+  login) is logged and tried again after 1 minute, then 2, up to 30.
+- Chat that stays down for 5 minutes is torn down and the whole connection starts over.
+  Shorter breaks are the library's to reconnect.
+- Each channel's redeem login is a task of its own, so one that fails leaves the others alone.
+
+While chat isn't connected `global_ctx.bot_twitch`, `global_ctx.twitch_chat` and
+`manager.chat` are None, and `channel_twitches` only has the channels whose login worked. Read
+them when you need them, don't keep them. Without Twitch, `/items` viewer lookups know the
+users in the bot's database, due reminders are held until their chat is back, and a scroll
+paid with a channel point redeem stays in the channel's reward queue, with a warning in the log.
+
 ## How a message travels
 
 ### Twitch chat to the bot
 
-`Chat` calls `on_message` in `setup_twitch()`, which gathers two handlers
+`Chat` calls `on_message` in `bot/twitchconnection.py`, which gathers two handlers
 together, so a slow command can't make a town miss the reply it's waiting for:
 
 - `TwitchAPIEventSource.on_message` builds a `TwitchMessageEvent` and hands it to

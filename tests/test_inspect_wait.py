@@ -6,12 +6,14 @@ from unittest import mock
 from bot import ravenfallchannel
 from bot.ravenfallchannel import RFChannel
 from tests.async_case import AsyncTestCase
+from tests.fake_chat import chat_manager
 
 LINK = {"Identifier": "message", "Format": "https://www.ravenfall.stream/inspect/abc", "CorrelationId": "msg-1"}
 
 
 def make_town(player) -> RFChannel:
     town = RFChannel.__new__(RFChannel)
+    town.manager = chat_manager()
     town.channel_name = "town"
     town.middleman_connection_id = "conn"
     town.send_chat_message = mock.AsyncMock()

@@ -5,6 +5,7 @@ from datetime import datetime
 
 from sqlalchemy.ext.asyncio import AsyncSession
 from twitchAPI.chat import Chat, ChatMessage
+from twitchAPI.twitch import Twitch
 from ravenpy import RavenNest, experience_for_level
 
 from datetime import timedelta, timezone
@@ -241,8 +242,32 @@ class RFChannel:
 
     @property
     def on_twitch(self) -> bool:
-        """Whether the town has a Twitch chat, the only one the bot reads and writes so far."""
+        """Whether the town is set up to stream on Twitch. Its chat may still be out of reach: see `has_chat`."""
         return self.link.on_twitch
+
+    @property
+    def chat(self) -> Chat | None:
+        """The bot's Twitch chat, None while it isn't connected (bot/twitchconnection.py)."""
+        return self.manager.chat
+
+    @property
+    def twitch(self) -> Twitch | None:
+        """The channel's own Twitch login, for its redeems. None without one."""
+        return self.manager.twitches.get(self.channel_id)
+
+    @property
+    def has_chat(self) -> bool:
+        """Whether the bot can read and write the town's chat right now.
+
+        It can change at any time. While it's False nothing may wait for chat, and no
+        message may be kept from the game or RavenBot for the bot to answer itself.
+        Twitch is the only chat so far; another one belongs here and in `send_chat_message`.
+        """
+        chat = self.chat if self.on_twitch else None
+        return (
+            chat is not None and chat.is_ready and chat.is_connected()
+            and chat.is_in_room(self.channel_name)
+        )
 
     @property
     def platform_senders(self) -> dict[str, dict]:
@@ -254,7 +279,6 @@ class RFChannel:
         config: ChannelConfig,
         manager: RFChannelManager,
     ):
-        self.chat: Chat = manager.chat
         self.ravennest: RavenNest = manager.rfapi
         self.manager: RFChannelManager = manager
 
@@ -263,8 +287,6 @@ class RFChannel:
         self.channel_name: str = config.channel_name.lower()
         self.rf_query_url: str = config.rf_query_url
         self.query_client = QueryClient(self.rf_query_url)
-        
-        self.twitch = manager.twitches.get(self.channel_id)
         
         # Optional fields with defaults
         self.ravenbot_prefixes: tuple = config.ravenbot_prefixes
@@ -423,8 +445,6 @@ class RFChannel:
         
         await self.load_scroll_queue()        
 
-        if self.on_twitch:
-            await self.chat.join_room(self.channel_name)
         self.game_query.bind()
         self.update_mult_routine.start()
         self.update_events_routine.start()
@@ -464,7 +484,7 @@ class RFChannel:
             await self.send_chat_message(text)
 
     async def send_chat_message(self, message: str, ignore_error: bool = False, reply_id: Optional[str] = None):
-        if not self.on_twitch:
+        if not self.has_chat:
             logger.debug(f"{self.channel_name} has no chat the bot can write in: {message}")
             return
         try:
@@ -477,7 +497,7 @@ class RFChannel:
                 logger.warning(f"Failed to send chat message for {self.channel_name}: {e}")
     
     async def send_announcement(self, message: str, color: str = None, ignore_error: bool = True):
-        if not self.on_twitch:
+        if not self.has_chat:
             logger.debug(f"{self.channel_name} has no chat the bot can write in: {message}")
             return
         try:
@@ -490,9 +510,9 @@ class RFChannel:
 
     async def run_streamer_command(self, command: str, identifier: str, content: Any = None, ignore_error: bool = False):
         """Run a game command only the streamer or a moderator may: `command` ("tower rush stop")
-        said in chat where everyone sees it, or, in a town without Twitch chat, sent to the game
+        said in chat where everyone sees it, or, while the bot isn't in the town's chat, sent to the game
         as the streamer with the `identifier` and `content` RavenBot would send."""
-        if self.on_twitch:
+        if self.has_chat:
             await self.send_chat_message(f"{self.ravenbot_prefixes[0]}{command}", **({"ignore_error": True} if ignore_error else {}))
             return
         response = await self.link.send_to_game(
@@ -541,12 +561,12 @@ class RFChannel:
 
     def expect_ravenbot_chat(self, message: RavenfallMessage):
         """A game message the middleman is passing on to RavenBot, to resend if RavenBot drops it."""
-        if self.ravenbot_fallback is not None:
+        if self.ravenbot_fallback is not None and self.has_chat:
             self.ravenbot_fallback.expect(message)
 
     @routine(delta=timedelta(seconds=0.25), max_attempts=99999)
     async def ravenbot_fallback_routine(self):
-        if self.ravenbot_fallback is not None:
+        if self.ravenbot_fallback is not None and self.has_chat:
             await self.ravenbot_fallback.flush()
 
     async def event_twitch_message(self, message: ChatMessage):
@@ -673,6 +693,9 @@ class RFChannel:
             asyncio.create_task(self.fetch_training(message['Sender']['Username'], wait_first=True))
         elif message['Identifier'] == 'leave':
             await self.fetch_training(message['Sender']['Username'])
+        elif not self.has_chat:
+            # The bot can't answer in chat, so the game does
+            return message
         elif message['Identifier'] == 'inspect':
             return None
         elif message['Identifier'] == 'get_loot':
@@ -870,7 +893,7 @@ class RFChannel:
             self.note_rush_stop_vote(message)
         if key == "not_playing" and message['CorrelationId'] in self.named_observes:
             return {'block': True}
-        if key == "busy_in_tower" and message['CorrelationId'] in self.island_info_requests:
+        if key == "busy_in_tower" and message['CorrelationId'] in self.island_info_requests and self.has_chat:
             # !where refuses in the tower; say where in the tower instead
             asyncio.create_task(self.reply_tower_location(
                 message['Recipent']['PlatformUserName'], message['CorrelationId']
@@ -904,8 +927,8 @@ class RFChannel:
                 ravebridge_cd.update_rate_limit()
                 await self.run_streamer_command("ravebridge end", "quest_command", "ravebridge end")
         platform = (message['Recipent']['Platform'] or '').lower()
-        # Without a chat of its own the bot can't announce these itself
-        if platform == 'system' and self.on_twitch:
+        # Without chat the bot can't announce these itself
+        if platform == 'system' and self.has_chat:
             if key in (
                 "dungeon_spawned", "dungeon_auto_joined", "dungeon_auto_joined_count", "dungeon_countdown",
                 "raid_start", "raid_auto_joined", "raid_auto_joined_count", 
@@ -931,7 +954,7 @@ class RFChannel:
                 additional_args['requiredExp'] = level_exp
                 additional_args['currentExp'] = (level_exp - exp_left)
                 additional_args['levelPercent'] = f"{(level_exp - exp_left) / level_exp:.2%}"
-            elif key == "loot" and platform == 'twitch':
+            elif key == "loot" and platform == 'twitch' and self.has_chat:
                 loots = [x.strip() for x in message['Format'].split(". ")]
                 if len(loots) > 3:
                     paste_out = []
@@ -954,7 +977,7 @@ class RFChannel:
                 elif self._translation_uses(key, EXP_PERCENT_ARG):
                     player = await self.get_player(message['Recipent']['PlatformUserName'])
                     additional_args[EXP_PERCENT_ARG] = exp_percent(reward, player) or "?%"
-        if match is not None and self.on_twitch and platform != KICK:
+        if match is not None and self.has_chat and platform != KICK:
             group = self._bursts().group_for(key, announcement=platform == 'system')
             if group is not None:
                 entry = self._burst_entry(message, match, key, additional_args)
@@ -2154,12 +2177,7 @@ class RFChannel:
                     self.scroll_queue.popleft()
                     await self.save_scroll_queue()
                     if next_scroll.reward_id:
-                        await self.twitch.update_redemption_status(
-                            self.channel_id,
-                            next_scroll.reward_id,
-                            next_scroll.reward_redemption_id,
-                            TwitchCustomRewardRedemptionStatus.FULFILLED
-                        )
+                        await self._close_redemption(next_scroll, TwitchCustomRewardRedemptionStatus.FULFILLED)
                     return
                 if waited >= SCROLL_USE_WAIT and self.events_known and self.events_answered_at > sent_at:
                     break
@@ -2265,17 +2283,25 @@ class RFChannel:
             await self._refund_scroll(item)
         return removed
 
-    async def _refund_scroll(self, item: QueuedScroll):
+    async def _close_redemption(self, item: QueuedScroll, status: TwitchCustomRewardRedemptionStatus) -> None:
+        """Marks the channel point redeem that paid for a scroll as used or refunded, if Twitch can be reached."""
+        twitch = self.twitch
+        if twitch is None:
+            logger.warning(
+                f"{self.channel_name}: no Twitch login to mark a scroll redeem as {status.value}, "
+                f"it stays in the channel's reward queue: {item}"
+            )
+            return
         try:
-            if item.reward_id:
-                await self.twitch.update_redemption_status(
-                    self.channel_id,
-                    item.reward_id,
-                    item.reward_redemption_id,
-                    TwitchCustomRewardRedemptionStatus.CANCELED
-                )
-        except Exception:
-            logger.warning(f"Failed to cancel scroll redemption for {item}")
+            await twitch.update_redemption_status(
+                self.channel_id, item.reward_id, item.reward_redemption_id, status,
+            )
+        except Exception as e:
+            logger.warning(f"{self.channel_name}: failed to mark a scroll redeem as {status.value} ({e}): {item}")
+
+    async def _refund_scroll(self, item: QueuedScroll):
+        if item.reward_id:
+            await self._close_redemption(item, TwitchCustomRewardRedemptionStatus.CANCELED)
         if item.credits_spent != 0:
             async with get_async_session() as session:
                 await db_utils.add_credits(session, item.user_id, item.credits_spent, "Scroll refund")
@@ -2389,8 +2415,8 @@ class RFChannel:
         The bot's account says `!tower rush stop` in chat, where everyone sees it.
         As a moderator's, the game ends the rush at once (the fight under way is
         fought out); anyone else's only votes. While the rush runs, it is said
-        again a minute later, `RUSH_STOP_TRIES` times at most. In a town without
-        Twitch chat it goes to the game as the streamer's.
+        again a minute later, `RUSH_STOP_TRIES` times at most. While the
+        bot isn't in the town's chat it goes to the game as the streamer's.
         """
         if not self.tower_rush_running():
             return
@@ -2465,7 +2491,7 @@ class RFChannel:
                     await before_start()
                     before_start = None
                 if not silent and self.global_restart_lock.locked():
-                    await self.send_chat_message("Waiting for other restarts to finish...")
+                    await self.send_chat_message("Waiting for other restarts to finish...", ignore_error=True)
                 async with self.global_restart_lock:
                     result = await self._launch_ravenfall(silent, restart_task, already_stopped)
                     if result is True and run_post_restart:
@@ -2478,10 +2504,10 @@ class RFChannel:
 
             restart_task = None
             if self.ravenfall_restart_attempts % 3 == 2:
-                await self.send_chat_message(f"Restart failed, retrying in 2 minutes")
+                await self.send_chat_message("Restart failed, retrying in 2 minutes", ignore_error=True)
                 await asyncio.sleep(120)
             else:
-                await self.send_chat_message(f"Restart failed, retrying in 20 seconds")
+                await self.send_chat_message("Restart failed, retrying in 20 seconds", ignore_error=True)
                 await asyncio.sleep(20)
 
         if run_post_restart:
@@ -2504,7 +2530,7 @@ class RFChannel:
             msg = "Restarting Ravenfall..."
             if restart_task and (not restart_task.sent_reason) and restart_task.label:
                 msg += f" Reason: {restart_task.label}"
-            await self.send_chat_message(msg)
+            await self.send_chat_message(msg, ignore_error=True)
         startup_command = f"cd {get_settings().ravenfall_folder} & {self.ravenfall_start_script}"
         if not already_stopped and await self.game_not_running():
             already_stopped = True  # nothing to stop
@@ -2517,7 +2543,7 @@ class RFChannel:
         if code != 0:
             logger.error(f"Failed to restart Ravenfall for {self.channel_name}: code {code}, text {text}")
             if not silent:
-                await self.send_chat_message("Failed to restart Ravenfall!")
+                await self.send_chat_message("Failed to restart Ravenfall!", ignore_error=True)
             return False
 
         # Answers from the old game say nothing about this one
@@ -2602,7 +2628,9 @@ class RFChannel:
         while True:
             if time.time() - start_time > self.restart_timeout:
                 logger.warning(f"Timed out waiting for players to join after restart in {self.channel_name}")
-                await self.send_chat_message(f"Players did not join back @{get_settings().owner_twitch_username}")
+                await self.send_chat_message(
+                    f"Players did not join back @{get_settings().owner_twitch_username}", ignore_error=True
+                )
                 return
                 
             await asyncio.sleep(1)
@@ -2707,7 +2735,10 @@ class RFChannel:
             await asyncio.sleep(5)
 
         # Wait for any message from RavenBot
-        if not self.manager.middleman_connected:
+        watches_chat = not self.manager.middleman_connected
+        if watches_chat:
+            if not self.has_chat:
+                return False  # no way to see whether it responds
             response = await self.twitch_message_waiter.wait_for_message(
                 check=lambda m: m.user.id == get_settings().ravenbot_user_id,
                 timeout=timeout,
@@ -2725,6 +2756,8 @@ class RFChannel:
             # The game going down is why it didn't respond, so don't count this as a failure
             if self._restart_in_progress():
                 return False
+            if watches_chat and not self.has_chat:
+                return False  # chat went away, not RavenBot
 
             # No response, handle retry or restart
             current_time = time.time()

@@ -34,7 +34,8 @@ starts `_monitor_ravenbot_response_task`, which does nothing when any of these h
 `_await_ravenbot_response` decides what counts as a reply. It keeps waiting while a
 dungeon is preparing. With the middleman connected, any message from RavenBot counts
 (`ravenbot_waiter`). Without it, only a chat message from `RAVENBOT_USER_ID` counts
-(`twitch_message_waiter`). A silence that overlaps a restart is not a failure.
+(`twitch_message_waiter`), so while the bot isn't in the town's chat (`RFChannel.has_chat`)
+the check is skipped. A silence that overlaps a restart, or chat going away, is not a failure.
 
 | Attempt | Action |
 | --- | --- |
@@ -96,7 +97,8 @@ the `mangrove` table from two minutes before the restart, while paused, or when 
 towns wait on this one, waiting 5 s at most), and when the
 game server or updater is down. `peers` holds the
 other towns' tasks during an update, so one town's event holds them all. `force`
-skips all of these checks. Resuming makes sure at least 60 seconds remain.
+skips all of these checks. Resuming makes sure at least 60 seconds remain while the bot
+is in the town's chat (nobody reads the warning otherwise).
 
 A `NOT_RUNNING` task skips the pre-restart step, the event and `peer_busy` checks and
 the 60 seconds: a game that isn't running has no players and its events are left over

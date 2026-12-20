@@ -34,6 +34,7 @@ from bot.streamquests import (
 )
 from tests.shared_loc import shared_localization
 from tests.async_case import AsyncTestCase
+from tests.fake_chat import chat_manager
 
 OFFERS_FORMAT = "No stream quest running. Today's: {offers}. The streamer or a mod starts one with !quest stream start 1."
 RUNNING_FORMAT = "Stream quest: {quest} ({progress}/{amount}), {minutes} minutes left, {helpers} helping so far. Reward: {reward}."
@@ -240,6 +241,7 @@ class FasterOffer(unittest.TestCase):
 class LevelRate(AsyncTestCase):
     async def rate(self, result=None, error=None) -> float | None:
         town = RFChannel.__new__(RFChannel)
+        town.manager = chat_manager()
         town.channel_name = "town"
         query = mock.AsyncMock(return_value=result, side_effect=error)
         with mock.patch.object(ravenfallchannel, "get_prometheus_instant", query):
@@ -267,7 +269,7 @@ class RoutineTestCase(AsyncTestCase):
         town.channel_id = "1"
         town.middleman_connection_id = "conn"
         town.auto_stream_quests = True
-        town.manager = SimpleNamespace(middleman_connected=True, middleman_enabled=False)
+        town.manager = chat_manager(middleman_connected=True, middleman_enabled=False)
         town.channel_restart_lock = mock.Mock(locked=mock.Mock(return_value=False))
         town.restart_task = None
         town.next_stream_quest_check = 0
@@ -557,6 +559,8 @@ class QuestEnd(AsyncTestCase):
 
     def make_town(self) -> RFChannel:
         town = RFChannel.__new__(RFChannel)
+        town.manager = chat_manager()
+        town.channel_name = "town"
         town.rfloc = shared_localization()
         town.named_observes = deque()
         town.auto_end_ravebridge = False

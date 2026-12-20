@@ -69,6 +69,14 @@ class FakeChat:
         self.sent: list[tuple[str, str]] = []
         self.fail = fail
 
+    is_ready = True
+
+    def is_connected(self):
+        return True
+
+    def is_in_room(self, name):
+        return name.lower() in self.room_cache
+
     async def send_message(self, room, text, reply_id=None):
         if self.fail:
             raise RuntimeError("chat is down")
@@ -305,6 +313,37 @@ class ReminderFiring(ReminderTestCase):
             self.chat.sent[0][1], "/me @viewer dinkDonk retry me (1h30m)"
         )
         self.assertEqual(await self.rows(), [])
+
+    async def test_due_reminder_waits_for_a_chat(self):
+        """Without Twitch, or in a town that isn't in chat, it's kept and the log stays quiet."""
+        await self.run_command("!remind 90 hold me")
+        for chat in (None, FakeChat(rooms=("town1",), joined=())):
+            self.global_ctx.twitch_chat = chat
+            self.cog._pruned_unjoined = False
+            with self.assertNoLogs(reminders_module.logger, "WARNING"):
+                if self.cog.active_reminders:
+                    await self.expire(self.cog.active_reminders[0])
+                await self.cog._tick()
+                await self.cog._prune_unjoined()
+                await self.cog._retry_unsent()
+            self.assertEqual(len(self.cog.unsent_messages), 1)
+            self.assertEqual(len(await self.rows()), 1)
+
+        self.global_ctx.twitch_chat = chat = FakeChat()
+        await self.cog._retry_unsent()
+        self.assertIn("hold me", chat.sent[0][1])
+        self.assertEqual(await self.rows(), [])
+
+    async def test_reminders_of_a_town_that_left_twitch_are_kept(self):
+        await self.run_command("!remind 90 kick town", room="kicker")
+        self.global_ctx.ravenfall_manager = SimpleNamespace(channels=[SimpleNamespace(channel_name="kicker")])
+        self.cog._pruned_unjoined = False
+        await self.cog._prune_unjoined()
+        await self.expire(self.cog.active_reminders[0])
+        await self.cog._tick()
+        await self.cog._retry_unsent()
+        self.assertEqual(len(self.cog.unsent_messages), 1)
+        self.assertEqual(len(await self.rows()), 1)
 
     async def test_the_timer_task_fires_a_due_reminder(self):
         """The setup task, not just `_tick`, sends and exits cleanly."""

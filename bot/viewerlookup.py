@@ -49,7 +49,12 @@ LOGIN_RE = re.compile(r"^[a-z0-9][a-z0-9_]{2,24}$")
 KEY_RE = re.compile(r"^[a-z2-7]{8}$")  # repeated in web/app.py
 _KEY_CONTEXT = b"rf-items-viewer-key"
 
+class LookupUnavailable(Exception):
+    """Why a login can't be looked up right now, in words for the page."""
+
+
 # (login) -> (twitch id, characters), or None when there's no such Twitch user.
+# Raises `LookupUnavailable` when it can't tell.
 FetchCharacters = Callable[[str], Awaitable["tuple[str, list[Any]] | None"]]
 # (twitch id) -> the user's credits
 ReadCredits = Callable[[str], Awaitable[int]]
@@ -207,6 +212,8 @@ class ViewerLookup:
             return {"login": login, "error": "That isn't a Twitch username."}
         try:
             twitch_id, chars = await self._characters(login)
+        except LookupUnavailable as e:
+            return {"login": login, "error": str(e)}
         except Exception:
             logger.warning("Viewer lookup for %s failed", login, exc_info=True)
             return {"login": login, "error": "Couldn't reach Ravenfall's API; try again soon."}
@@ -222,20 +229,36 @@ class ViewerLookup:
 
 
 def make_viewer_lookup(global_ctx: Any, token: str) -> ViewerLookup:
-    """The bot's lookup: Twitch and RavenNest from `global_ctx`, credits from the database."""
-    from sqlalchemy import select
+    """The bot's lookup: Twitch and RavenNest from `global_ctx`, credits from the database.
 
-    from database.models import UserCredits
+    Without Twitch it knows the users the bot has seen play, from the database.
+    """
+    from sqlalchemy import func, select
+
+    from database.models import User, UserCredits
     from database.session import get_async_session
     from utils.charutils import get_characters
     from utils.helper_utils import get_user_cached
 
+    async def seen_user_id(login: str) -> str | None:
+        async with get_async_session() as session:
+            result = await session.execute(select(User.twitch_id).where(func.lower(User.name) == login).limit(1))
+            twitch_id = result.scalar_one_or_none()
+        return str(twitch_id) if twitch_id is not None else None
+
     async def fetch(login: str) -> tuple[str, list[Any]] | None:
-        user = await get_user_cached(global_ctx.bot_twitch, user_login=login)
-        if user is None:
-            return None
-        chars = await get_characters(global_ctx.bot_twitch, global_ctx.ravennest, user_id=user.id)
-        return user.id, list(chars or [])
+        twitch = global_ctx.bot_twitch
+        if twitch is not None:
+            user = await get_user_cached(twitch, user_login=login)
+            if user is None:
+                return None
+            user_id = user.id
+        else:
+            user_id = await seen_user_id(login)
+            if user_id is None:
+                raise LookupUnavailable(f"Can't look up {login} right now: the bot isn't connected to Twitch.")
+        chars = await get_characters(twitch, global_ctx.ravennest, user_id=user_id)
+        return user_id, list(chars or [])
 
     async def read_credits(twitch_id: str) -> int:
         async with get_async_session() as session:

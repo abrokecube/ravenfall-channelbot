@@ -179,9 +179,11 @@ def _is_protected(login: str, user_id: str | None) -> bool:
 
 async def lookup_twitch_id(g_ctx: GlobalContext, login: str) -> str | None:
     """The Twitch user id of `login`, or None when there's no such user or Twitch can't say."""
+    if g_ctx.bot_twitch is None:
+        logger.info(f"Not looking up the Twitch id of {login}: Twitch isn't connected")
+        return None
     try:
-        twitch = g_ctx.bot_twitch or g_ctx.ravenfall_manager.chat.twitch
-        user = await first(twitch.get_users(logins=[login]))
+        user = await first(g_ctx.bot_twitch.get_users(logins=[login]))
     except Exception:
         logger.warning(f"Could not look up the Twitch id of {login}", exc_info=True)
         return None

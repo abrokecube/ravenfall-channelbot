@@ -27,6 +27,7 @@ from database.models import Base, LootRecord, User
 from shared_loc import shared_localization
 from tests.async_case import AsyncTestCase
 from utils.utils import unping
+from tests.fake_chat import chat_manager
 
 NOW = datetime(2026, 12, 9, 12, 0, 0)
 
@@ -377,6 +378,7 @@ def reply(user, fmt, *args):
 class Towns(DBCase):
     def make_town(self) -> RFChannel:
         town = RFChannel.__new__(RFChannel)
+        town.manager = chat_manager()
         town.channel_name = "town"
         town.channel_id = "100"
         town.rfloc = shared_localization()

@@ -450,7 +450,7 @@ class UserBanTests(ControlTestBase):
                 if login in users:
                     yield users[login]
 
-        self.manager.chat = SimpleNamespace(twitch=SimpleNamespace(get_users=get_users))
+        self.global_ctx.bot_twitch = SimpleNamespace(get_users=get_users)
 
     async def test_banned_user_is_refused(self):
         replies = await self.dispatch("!control ban @Troll", user="admin", roles=self.ADMIN)

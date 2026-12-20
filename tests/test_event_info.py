@@ -13,6 +13,7 @@ from bot import eventinfo, ravenfallchannel
 from bot.eventinfo import EventInfo, parse_goal
 from bot.models import RFChannelEvent, RFChannelSubEvent
 from bot.ravenfallchannel import RFChannel
+from tests.fake_chat import chat_manager
 
 LOC = shared_localization()
 
@@ -464,6 +465,7 @@ class Mangrove(unittest.TestCase):
 
 def make_town(dungeon=None, raid=None, tower=None) -> RFChannel:
     town = RFChannel.__new__(RFChannel)
+    town.manager = chat_manager()
     town.channel_name = "town"
     town.rfloc = LOC
     town.named_observes = deque()

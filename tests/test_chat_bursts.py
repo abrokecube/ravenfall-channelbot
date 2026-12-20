@@ -9,6 +9,7 @@ from bot.ravenfallchannel import RFChannel
 from shared_loc import shared_localization
 from tests.async_case import AsyncTestCase
 from utils.utils import unping
+from tests.fake_chat import chat_manager
 
 STREAK_EGG = "{player} has played {days} days in a row and found a {egg}! !pets hatch puts it in the stable to warm."
 NEST_EGG = "{player} came across a {egg} while gathering (Nest Finder)! !pets hatch puts it in the stable to warm."
@@ -44,6 +45,7 @@ def reply(user, fmt, *args):
 class Bursts(AsyncTestCase):
     def make_town(self) -> RFChannel:
         town = RFChannel.__new__(RFChannel)
+        town.manager = chat_manager()
         town.channel_name = "town"
         town.rfloc = shared_localization()
         town.named_observes = deque()

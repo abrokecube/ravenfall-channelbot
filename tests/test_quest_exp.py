@@ -10,6 +10,7 @@ from bot.ravenfallchannel import RFChannel
 from bot.ravenfallloc import TranslatedString
 from shared_loc import shared_localization
 from tests.async_case import AsyncTestCase
+from tests.fake_chat import chat_manager
 
 QUEST_TAKEN = "Quest taken: {quest}. Reward: {reward}."
 REWARD = "66,550 coins and 30,788,099 Gathering exp"
@@ -63,6 +64,8 @@ class WithoutExpPercent(unittest.TestCase):
 class Translation(AsyncTestCase):
     def make_town(self, translation: str, found, extra: dict | None = None) -> RFChannel:
         town = RFChannel.__new__(RFChannel)
+        town.manager = chat_manager()
+        town.channel_name = "town"
         town.rfloc = shared_localization()
         town.named_observes = deque()
         town.auto_end_ravebridge = False

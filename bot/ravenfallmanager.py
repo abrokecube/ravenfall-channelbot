@@ -31,9 +31,10 @@ logger = logging.getLogger(__name__)
 RAVENNEST_TIMEOUT = aiohttp.ClientTimeout(total=5)
 
 class RFChannelManager:
-    def __init__(self, config: List[ChannelConfig], chat: Chat, rfapi: RavenNest, twitches: dict[str, Twitch]):
+    def __init__(self, config: List[ChannelConfig], chat: Chat | None, rfapi: RavenNest, twitches: dict[str, Twitch]):
         self.config = config
         self.rfapi = rfapi
+        # Both come and go with the Twitch connection (bot/twitchconnection.py)
         self.chat = chat
         self.twitches = twitches
         self.channels: List[RFChannel] = []

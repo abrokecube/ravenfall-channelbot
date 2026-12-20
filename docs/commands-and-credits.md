@@ -272,12 +272,13 @@ through: the freeze watch says `!tower rush stop` in chat (`RFChannel.stop_tower
 - `remind status` (`remind list`, `rem status`, `rem list`, `r status`, `r list`)
   lists the caller's reminders in this channel.
 - Rows live in the `reminders` table (plain columns, no foreign keys) and are
-  loaded on `setup()`, so a restart keeps them. A reminder for a channel the bot
-  is no longer in is dropped.
+  loaded on `setup()`, so a restart keeps them. A reminder for a channel that is
+  neither in the bot's Twitch channels nor one of its towns is dropped, once chat is connected.
 - In memory, an end-time heap fires the earliest first (the timer task every
   0.25 s), and a per-channel-per-user list answers `status`. Sending goes through
   `GlobalContext.twitch_chat` by channel name; a failed send is retried every
-  10 s until it works.
+  10 s until it works. One due while the bot isn't in its channel's chat waits, in the
+  table too, until it is.
 
 ## Credits
 

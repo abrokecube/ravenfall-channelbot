@@ -1612,11 +1612,7 @@ class DataAgent:
         except Exception:
             logger.warning("Couldn't look up %s in the user table", login, exc_info=True)
 
-        twitch = self.global_context.bot_twitch
-        if twitch is None:
-            manager = self.global_context.ravenfall_manager
-            chat = getattr(manager, "chat", None) if manager is not None else None
-            twitch = getattr(chat, "twitch", None) if chat is not None else None
+        twitch = self.global_context.bot_twitch  # None while Twitch isn't connected
         if twitch is not None and hasattr(twitch, "get_users"):
             try:
                 async for user in twitch.get_users(logins=[login]):

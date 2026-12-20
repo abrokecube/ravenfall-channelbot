@@ -299,10 +299,10 @@ class KickTown(AsyncTestCase):
     async def test_chat_goes_nowhere(self):
         town = kick_town()
         del town.send_chat_message
-        town.chat = mock.Mock()
+        town.manager.chat = mock.Mock()
         await town.send_chat_message("hello")
         await town.send_announcement("hello")
-        self.assertEqual(town.chat.mock_calls, [])
+        self.assertEqual(town.manager.chat.mock_calls, [])
 
     async def test_replies_to_the_bot_are_not_forwarded(self):
         reply = {"success": True, "timeout": False, "responses": [game_message("Hi")]}

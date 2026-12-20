@@ -6,6 +6,7 @@ from bot import ravenfallchannel
 from bot.ravenfallchannel import RFChannel
 from shared_loc import shared_localization
 from tests.async_case import AsyncTestCase
+from tests.fake_chat import chat_manager
 
 BUSY_IN_TOWER = "You cannot do that while in the tower. Use !tower leave to come back first."
 
@@ -19,6 +20,7 @@ def player_row(**extra) -> dict:
 class TowerWhere(AsyncTestCase):
     def make_town(self, player=None) -> RFChannel:
         town = RFChannel.__new__(RFChannel)
+        town.manager = chat_manager()
         town.channel_name = "town"
         town.rfloc = shared_localization()
         town.named_observes = deque()

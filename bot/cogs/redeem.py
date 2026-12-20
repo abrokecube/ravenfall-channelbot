@@ -27,6 +27,9 @@ class RedeemCog(Cog):
             prompt: Optional description shown to viewers when redeeming.
         """
         m: TwitchMessageEvent = ctx.message
+        if m.channel_twitch is None:
+            await ctx.message.reply("This channel has no Twitch login for its channel points.")
+            return
         await m.channel_twitch.create_custom_reward(
             ctx.message.room_id,
             title,
