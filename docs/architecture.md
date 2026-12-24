@@ -8,7 +8,7 @@
 | RavenBot | Separate process, one per Sandboxie box or town | Reads chat commands and forwards them to the game |
 | Ravenfall | Game client, one per town, inside a Sandboxie box | The town. Exposes a local HTTP query API |
 | Middleman | `ravenfall-middleman` (Go) | Proxy on the RavenBot to game connection. Sends each message to this bot, which can rewrite or block it |
-| Multichat | `ravenfall-multichat` | Separate chat bot: `?` commands, item and coin tracking, desync data, per-town character and scroll data |
+| Multichat | `ravenfall-multichat` | Separate chat bot: `?` commands, item and coin tracking, desync data, per-town character and scroll data. Being [retired](multichat-retirement-plan.md) in favour of the bot's own [helper registry](#helper-accounts) |
 | WebOps | `ravenfall-webops` | Website actions the API doesn't cover, such as item redemption and loyalty point totals, used through `bot/rf_webops_client.py` |
 | Watchdog | `watchdog` | Process watcher used through `bot/process_watchdog_client.py` |
 | RavenNest | `ravenpy/` | Game API: login, items, online status |
@@ -509,11 +509,41 @@ lock (`ravenfall-site`) and writes its pid to `site.pid` for the watchdog.
 | `resync_routine` | 60 s | Sends `?resync` when multichat reports 30 s or more of desync |
 | `update_boosts_routine` | 3 h | Refreshes boosts |
 
+## Helper accounts
+
+`bot/helpers/` is the bot's own registry of the owner's helper accounts, which will replace
+multichat's ([the plan](multichat-retirement-plan.md)). It is off unless
+`HELPER_REGISTRY_ENABLED=1`, sends nothing to the game, and so far only `!helper` and the
+comparison with multichat read it. `RFChannelManager` creates and starts it (`manager.helpers`,
+None while it's off).
+
+| Module | Does |
+| --- | --- |
+| `registry.py` | `HelperRegistry`: the accounts, each character's last known town (both saved), and its items, coins, training and desync (in memory) |
+| `refresh.py` | `HelperRefresher`: reads every account from RavenNest, two at a time and characters 1 to 3, with 5 s between rounds. Once a minute it looks for the characters in each town's `players` rows (an answer up to 2 minutes old will do). Also the desync calculation |
+| `compare.py` | `MultichatComparison`: every 5 minutes, compares accounts, towns, items, coins, scrolls and desync with multichat |
+
+- A read that fails changes nothing, and each character has the time it was last read. After
+  three pairs of accounts in a row fail, the round stops and the next one starts a minute later.
+- A character no game shows keeps its town, and `in_game` turns False (None when a town
+  didn't answer). So a restarting town still has its stock.
+- `town_stock` raises `StockUnknown` when the stock can't be told, and never says 0 for that.
+- `track_item_use` and `track_coin_use` take off what was just sent. A read that began before
+  that leaves those counts alone.
+- A character RavenNest leaves out of three full reads in a row is dropped: it was deleted or
+  put in storage.
+- `logs/helpers.log` has the differences from multichat, each logged once when two comparisons
+  in a row have it and once when it's gone, plus a summary every hour. `!helper list` has the
+  current ones.
+- `python -m scripts.import_helpers <channels.json> <users.json>` imports multichat's accounts,
+  with `--dry-run` to only see what it would do. The bot loads the accounts when it starts.
+- RavenNest requests are never cancelled: `ravenpy` would wait for an interrupted login for good.
+
 ## Database
 
 `database/models.py` has `User`, `Channel`, `Character`, `AutoRaidStatus`,
 `SenderData`, `TwitchAuth`, `UserCredits`, `UserCreditIdleEarn`,
-`UserCreditTransaction` and `ChatMessage`. The engine is in `database/db.py`, and
+`UserCreditTransaction`, `ChatMessage`, `HelperAccount`, `HelperCharacter` and more. The engine is in `database/db.py`, and
 `get_async_session` in `database/session.py` commits on exit and rolls back on error.
 
 To add a column, add it to the model. `update_schema()` adds it to existing

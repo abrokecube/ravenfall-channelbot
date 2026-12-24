@@ -139,6 +139,7 @@ Added in this order in `main.py`:
 | `TowerVoteCog` | `bot/cogs/tower_vote.py` | `towerrushstop` and `towerrestart`: chat votes in place of the game's `!tower rush stop` and `!tower close` |
 | `AutoJoinRefundCog` | `bot/cogs/autojoin_refund.py` | `autorefund`, `autorefund balance`, `autorefund total` (mod/admin), the *Claim auto join refund* reward, and the hourly purge |
 | `ControlCog` | `bot/cogs/control.py` | `control` (chatter control of owner characters) and admin kill switch |
+| `HelpersCog` | `bot/cogs/helpers.py` | `helper add`, `helper remove`, `helper list` (admin): the [helper accounts](architecture.md#helper-accounts). Only with `HELPER_REGISTRY_ENABLED=1` |
 | `CommandBansCog` | `bot/cogs/command_bans.py` | `cmdban`, `cmdunban`, `cmdbans` |
 | `GameCog` | `bot/cogs/game.py` | Restarts, `rfupdate`, `rfshutdown`, `rfstart`, scroll admin, backups |
 | `InfoCog` | `bot/cogs/info.py` | Towns, events, uptime, system info, character stats |

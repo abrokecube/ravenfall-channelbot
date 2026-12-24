@@ -91,6 +91,9 @@ class Settings:
     max_ravenfall_mib: int = 5120
     item_values_path: str = "data/item_values.json"
 
+    # Keep the helper accounts' characters in this bot, and compare them with multichat (bot/helpers/)
+    helper_registry_enabled: bool = False
+
     # The public site (`python -m web`). An empty public URL turns the live links off.
     site_public_url: str = ""
     site_port: int = 7300
@@ -242,6 +245,7 @@ class Settings:
             max_ravenfall_total_mib=int(env.get("MAX_RAVENFALL_TOTAL_MIB", defaults.max_ravenfall_total_mib)),
             max_ravenfall_mib=int(env.get("MAX_RAVENFALL_MIB", defaults.max_ravenfall_mib)),
             item_values_path=env.get("ITEM_VALUES_PATH", defaults.item_values_path),
+            helper_registry_enabled=_flag(env, "HELPER_REGISTRY_ENABLED", defaults.helper_registry_enabled),
             site_public_url=_site_url(env.get("SITE_PUBLIC_URL")),
             site_port=int((env.get("SITE_PORT") or "").strip() or defaults.site_port),
             site_push_port=int((env.get("SITE_PUSH_PORT") or "").strip() or defaults.site_push_port),

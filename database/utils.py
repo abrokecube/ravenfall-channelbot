@@ -3,7 +3,7 @@ from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession
 from database.models import (
     User, Channel, Character, SenderData, TwitchAuth, UserCredits, UserCreditTransaction, ControlLog,
     ControlSwitch, ControlBlockedCharacter, ControlBannedUser, AiHelpSwitch, AiHelpBannedUser, CommandBan,
-    AiHelpTrustedUser, AiHelpMemory, AiHelpUserPreference,
+    AiHelpTrustedUser, AiHelpMemory, AiHelpUserPreference, HelperAccount, HelperCharacter,
 )
 from typing import Any, Iterable, Union, Optional, Tuple
 from sqlalchemy import delete, func, or_, select, update
@@ -821,3 +821,49 @@ async def clear_ai_help_user_prefs(session: AsyncSession, user_id: str) -> int:
     )
     await session.flush()
     return int(result.rowcount or 0)
+
+
+async def seen_user_id(session: AsyncSession, login: str) -> Optional[str]:
+    """The Twitch id of a login the bot has seen play, or None. The login may be another user's by now."""
+    result = await session.execute(select(User.twitch_id).where(func.lower(User.name) == login.lower()).limit(1))
+    twitch_id = result.scalar_one_or_none()
+    return str(twitch_id) if twitch_id is not None else None
+
+
+async def load_helper_accounts(session: AsyncSession) -> list[HelperAccount]:
+    return list((await session.execute(select(HelperAccount).order_by(HelperAccount.login))).scalars())
+
+
+async def load_helper_characters(session: AsyncSession) -> list[HelperCharacter]:
+    return list((await session.execute(select(HelperCharacter))).scalars())
+
+
+async def save_helper_characters(session: AsyncSession, rows: Iterable[HelperCharacter]) -> None:
+    """Save characters, leaving out those whose account has been removed meanwhile."""
+    rows = list(rows)
+    if not rows:
+        return
+    accounts = set((await session.execute(
+        select(HelperAccount.twitch_id).where(HelperAccount.twitch_id.in_({row.twitch_id for row in rows}))
+    )).scalars())
+    for row in rows:
+        if row.twitch_id in accounts:
+            await session.merge(row)
+    await session.flush()
+
+
+async def rename_helper_account(session: AsyncSession, twitch_id: str, login: str) -> None:
+    await session.execute(update(HelperAccount).where(HelperAccount.twitch_id == twitch_id).values(login=login))
+    await session.flush()
+
+
+async def delete_helper_characters(session: AsyncSession, char_ids: Iterable[str]) -> None:
+    await session.execute(delete(HelperCharacter).where(HelperCharacter.char_id.in_(list(char_ids))))
+    await session.flush()
+
+
+async def delete_helper_account(session: AsyncSession, twitch_id: str) -> None:
+    """Delete a helper account and its characters."""
+    await session.execute(delete(HelperCharacter).where(HelperCharacter.twitch_id == twitch_id))
+    await session.execute(delete(HelperAccount).where(HelperAccount.twitch_id == twitch_id))
+    await session.flush()

@@ -21,6 +21,9 @@ from .ravenfallupdater import RFGameUpdater, fetch_latest_release
 from .ravenfallshutdown import RFTownShutdown
 from .playerfeed import PlayerFeed
 from .stockfeed import StockFeed
+from .helpers.compare import MultichatComparison
+from .helpers.refresh import HelperRefresher
+from .helpers.registry import HelperRegistry
 from .prometheus import get_prometheus_instant
 from utils.alert_monitor import BatchAlertMonitor
 from utils.runshell import runshell
@@ -61,6 +64,16 @@ class RFChannelManager:
         self.ram_usage_alert_monitor: RAMUsageAlertMonitor = None
         self.player_feed = PlayerFeed(self)
         self.stock_feed = StockFeed(self)
+        # The helper accounts' characters; None unless HELPER_REGISTRY_ENABLED is on
+        self.helpers: HelperRegistry | None = None
+        self.helper_refresher: HelperRefresher | None = None
+        self.helper_comparison: MultichatComparison | None = None
+        if get_settings().helper_registry_enabled:
+            self.helpers = HelperRegistry()
+            self.helper_refresher = HelperRefresher(self, self.helpers)
+            self.helper_comparison = MultichatComparison(
+                self.helpers, lambda: {c.channel_id: c.channel_name for c in self.channels},
+            )
 
 
     async def list_box_pids(self) -> Dict[str, List[str]]:
@@ -109,6 +122,9 @@ class RFChannelManager:
         await self.ram_usage_alert_monitor.start()
         self.player_feed.start()
         self.stock_feed.start()
+        if self.helper_refresher is not None:
+            self.helper_refresher.start()
+            self.helper_comparison.start()
         self.started = True
 
     async def stop(self):
@@ -124,6 +140,9 @@ class RFChannelManager:
         await self.ram_usage_alert_monitor.stop()
         await self.player_feed.stop()
         await self.stock_feed.stop()
+        if self.helper_refresher is not None:
+            await self.helper_comparison.stop()
+            await self.helper_refresher.stop()
 
     async def event_twitch_message(self, message: ChatMessage):
         if not self.started:

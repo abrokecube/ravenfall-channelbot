@@ -428,6 +428,34 @@ class AutoJoinRefundClaim(Base):
     coins = Column(Integer, nullable=False)
     timestamp = Column(DateTime, nullable=False)
 
+
+class HelperAccount(Base):
+    """One of the owner's helper accounts (bot/helpers/registry.py)."""
+    __tablename__ = 'helper_accounts'
+
+    twitch_id = Column(String, primary_key=True)
+    login = Column(String, nullable=False)  # RavenNest's name for it, lowercase
+    # Only used when asked for by name, never picked at random
+    never_random = Column(Boolean, nullable=False, default=False)
+    added_by = Column(String, nullable=True)
+    added_at = Column(DateTime, nullable=True)  # naive UTC
+
+
+class HelperCharacter(Base):
+    """A helper account's character and the last town it was in.
+
+    `town_seen_at` (naive UTC) is when a game first showed the character in `town_id`,
+    None while the town is only what the import said.
+    """
+    __tablename__ = 'helper_characters'
+
+    char_id = Column(String, primary_key=True)  # RavenNest's character id, lowercase
+    twitch_id = Column(String, nullable=False, index=True)
+    char_index = Column(Integer, nullable=False)  # 1-based
+    town_id = Column(String, nullable=True)  # the town's channel id
+    town_seen_at = Column(DateTime, nullable=True)
+
+
 async def create_all_tables():
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)

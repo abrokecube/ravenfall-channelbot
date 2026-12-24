@@ -93,6 +93,10 @@ logger_config = {
         'filename': 'exchange.log',
         'console_level': logging.INFO,
     },
+    'bot.helpers': {
+        'filename': 'helpers.log',
+        'console_level': logging.WARNING,
+    },
     'bot.cogs.control': {
         'filename': 'control.log',
         'console_level': logging.INFO,
@@ -195,6 +199,9 @@ async def run():
     await event_manager.add_cog(AutoJoinRefundCog)
     from bot.cogs.control import ControlCog
     await event_manager.add_cog(ControlCog)
+    if settings.helper_registry_enabled:
+        from bot.cogs.helpers import HelpersCog
+        await event_manager.add_cog(HelpersCog)
     from bot.cogs.command_bans import CommandBansCog
     await event_manager.add_cog(CommandBansCog)
     from bot.cogs.ai_help import AiHelpCog
