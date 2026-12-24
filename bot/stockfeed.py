@@ -2,13 +2,13 @@
 
 The site demands the `stock` topic's `all` key while any viewer has `/items`
 open (`web/items.py`). While it does, `StockFeed` reads every town's stock
-characters' items and coins from ravenfall-multichat (`get_char_items`,
-`get_char_coins`, the counts `!stock` uses; never a game query) every
-`interval` seconds, and publishes each town's counts on the `stock` topic, key
+characters' items and coins from `manager.helper_source` (the counts `!stock`
+uses; never a game query) every `interval` seconds, and publishes each town's counts on the `stock` topic, key
 the town:
 
     {"town": "borkedcube", "items": {"Abraxas Bar": 27, ...}, "coins": 1234567, "at": <unix time>}
 
+with `"partial": true` while some of its characters haven't been read, whose stock isn't in it.
 Equipped items aren't counted (they can't be sent). A town whose read fails
 keeps its last payload; `coins` is null when only the coins failed. Polling
 stops `grace` seconds after the last viewer leaves.
@@ -19,12 +19,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping
-
-from ravenpy import ravenpy
+from typing import TYPE_CHECKING, Any, Callable, Iterable
 
 from . import sitepush
-from .multichat_command import get_char_coins, get_char_items
+from .helpers.registry import StockUnknown
 
 if TYPE_CHECKING:
     from .ravenfallchannel import RFChannel
@@ -40,40 +38,22 @@ TICK_S = 1.0
 POLL_TIMEOUT_S = 20.0
 
 
-def stock_counts(users: Iterable[Mapping[str, Any]]) -> dict[str, int]:
-    """Item name -> how many the stock characters have, equipped items left out.
-
-    Args:
-        users: `get_char_items`'s `data`: each character's `items`, with `id`,
-            `amount` and `equipped`.
-    """
-    counts: dict[str, int] = {}
-    for user in users:
-        for user_item in user.get("items") or ():
-            if user_item.get("equipped"):
-                continue
-            item = ravenpy._items_id_data.get(user_item.get("id"))
-            amount = user_item.get("amount") or 0
-            if item is None or amount <= 0:
-                continue
-            counts[item.name] = counts.get(item.name, 0) + int(amount)
-    return counts
-
-
-def coin_total(users: Iterable[Mapping[str, Any]]) -> int:
-    """The coins the stock characters have (`get_char_coins`'s `data`)."""
-    return sum(max(0, int(u.get("coins") or 0)) for u in users)
-
-
 async def fetch_stock(channel: RFChannel) -> dict[str, Any] | None:
     """A town's stock payload, or None when its items can't be read."""
-    items, coins = await asyncio.gather(get_char_items(channel.channel_id), get_char_coins(channel.channel_id))
-    if items.get("status") != 200 or not isinstance(items.get("data"), list):
-        logger.info("Couldn't read %s's stock for the site: %s", channel.channel_name, items.get("error"))
+    source = channel.manager.helper_source
+    items, coins = await asyncio.gather(
+        source.town_items(channel.channel_id), source.town_coins(channel.channel_id), return_exceptions=True,
+    )
+    if isinstance(items, StockUnknown):
+        logger.info("Couldn't read %s's stock for the site: %s", channel.channel_name, items)
         return None
-    total = coin_total(coins["data"]) if coins.get("status") == 200 and isinstance(coins.get("data"), list) else None
-    return {"town": channel.channel_name.lower(), "items": stock_counts(items["data"]), "coins": total,
-            "at": time.time()}
+    if isinstance(items, BaseException):
+        raise items
+    payload = {"town": channel.channel_name.lower(), "items": items.item_counts,
+               "coins": None if isinstance(coins, BaseException) else coins.coins, "at": time.time()}
+    if items.unread or (not isinstance(coins, BaseException) and coins.unread):
+        payload["partial"] = True
+    return payload
 
 
 class StockFeed:

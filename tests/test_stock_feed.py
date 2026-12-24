@@ -9,8 +9,8 @@ from unittest import mock
 
 from async_case import AsyncTestCase
 
-from bot import stockfeed
-from bot.stockfeed import DEMAND_KEY, TOPIC, StockFeed, coin_total, fetch_stock, stock_counts
+from bot.stockfeed import DEMAND_KEY, TOPIC, StockFeed, fetch_stock
+from fake_multichat import multichat_source
 from ravenpy import ravenpy
 
 
@@ -18,8 +18,8 @@ def item_id(name: str) -> str:
     return ravenpy._items_name_data[name].id
 
 
-class Counting(unittest.TestCase):
-    def test_counts_skip_equipped_unknown_and_empty(self):
+class Counting(AsyncTestCase):
+    async def test_counts_skip_equipped_unknown_and_empty(self):
         users = [
             {"items": [{"id": item_id("Abraxas Bar"), "amount": 5, "equipped": False},
                        {"id": item_id("Abraxas Bar"), "amount": 1, "equipped": True},
@@ -28,30 +28,28 @@ class Counting(unittest.TestCase):
             {"items": [{"id": item_id("Abraxas Bar"), "amount": 2, "equipped": False}]},
             {"items": None},
         ]
-        self.assertEqual(stock_counts(users), {"Abraxas Bar": 7})
+        self.assertEqual((await multichat_source(items=users).town_items("1")).item_counts, {"Abraxas Bar": 7})
 
-    def test_coins(self):
-        self.assertEqual(coin_total([{"coins": 5}, {"coins": -3}, {"coins": None}, {"coins": 10}]), 15)
+    async def test_coins(self):
+        users = [{"coins": 5}, {"coins": -3}, {"coins": None}, {"coins": 10}]
+        self.assertEqual((await multichat_source(coins=users).town_coins("1")).coins, 15)
 
 
 class Fetch(AsyncTestCase):
     async def test_payload_and_failures(self):
-        channel = SimpleNamespace(channel_id="1", channel_name="BorkedCube")
-        items = {"status": 200, "data": [{"items": [{"id": item_id("Coal"), "amount": 4, "equipped": False}]}]}
-        coins = {"status": 200, "data": [{"coins": 9}]}
-        with mock.patch.object(stockfeed, "get_char_items", mock.AsyncMock(return_value=items)), \
-                mock.patch.object(stockfeed, "get_char_coins", mock.AsyncMock(return_value=coins)):
-            payload = await fetch_stock(channel)
+        channel = SimpleNamespace(channel_id="1", channel_name="BorkedCube", manager=SimpleNamespace())
+        items = [{"items": [{"id": item_id("Coal"), "amount": 4, "equipped": False}]}]
+        coins = [{"coins": 9}]
+        channel.manager.helper_source = multichat_source(items=items, coins=coins)
+        payload = await fetch_stock(channel)
         self.assertEqual(payload["town"], "borkedcube")
         self.assertEqual(payload["items"], {"Coal": 4})
         self.assertEqual(payload["coins"], 9)
-        with mock.patch.object(stockfeed, "get_char_items", mock.AsyncMock(return_value=items)), \
-                mock.patch.object(stockfeed, "get_char_coins", mock.AsyncMock(return_value={"status": 500})):
-            self.assertIsNone((await fetch_stock(channel))["coins"])
-        with mock.patch.object(stockfeed, "get_char_items", mock.AsyncMock(return_value={"status": 500, "error": "x"})), \
-                mock.patch.object(stockfeed, "get_char_coins", mock.AsyncMock(return_value=coins)):
-            with self.assertLogs("bot.stockfeed", "INFO"):
-                self.assertIsNone(await fetch_stock(channel))
+        channel.manager.helper_source = multichat_source(items=items)
+        self.assertIsNone((await fetch_stock(channel))["coins"])
+        channel.manager.helper_source = multichat_source(coins=coins)
+        with self.assertLogs("bot.stockfeed", "INFO"):
+            self.assertIsNone(await fetch_stock(channel))
 
 
 class Feed(AsyncTestCase):

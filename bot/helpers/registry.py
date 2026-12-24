@@ -11,7 +11,7 @@ kept in memory with its age: a failed read changes nothing.
   began before that may hold the count from before it, so it doesn't replace the count.
 
 Characters and accounts are immutable and replaced whole, so any thread may read them.
-Nothing in the bot reads the registry yet except `!helper` and the comparison with multichat.
+The rest of the bot reads it through `source.py`, while HELPER_READS says so.
 """
 
 from __future__ import annotations
@@ -175,23 +175,36 @@ class HelperRegistry:
             ]
         return sorted(found, key=lambda c: (c.login, c.index))
 
-    def town_stock(self, town_id: str) -> TownStock:
-        """What the helpers in a town have, equipped items left out.
+    def known_characters(self) -> list[HelperCharacter]:
+        """Every character, of which some may not have been read yet.
 
         Raises:
-            StockUnknown: The accounts aren't loaded, there are none, they haven't all been
-                tried once yet, or none of the town's could be read.
+            StockUnknown: The accounts aren't loaded or there are none.
         """
         if not self.loaded:
             raise StockUnknown("The helper accounts aren't loaded yet")
         if not self.accounts():
             raise StockUnknown("There are no helper accounts")
+        return self.characters()
+
+    def town_characters(self, town_id: str) -> list[HelperCharacter]:
+        """The characters in a town, of which some may not have been read yet.
+
+        Raises:
+            StockUnknown: The accounts aren't loaded, there are none, they haven't all been
+                tried once yet, or none of the town's could be read.
+        """
+        here = [c for c in self.known_characters() if c.town_id == town_id]
         if self.last_round_at is None:
             raise StockUnknown("The helper accounts are still being read")
-        here = self.characters(town_id=town_id)
-        read = [c for c in here if c.read_at is not None]
-        if here and not read:
+        if here and all(c.read_at is None for c in here):
             raise StockUnknown("None of the helpers in this town could be read")
+        return here
+
+    def town_stock(self, town_id: str) -> TownStock:
+        """What the helpers in a town have, equipped items left out. Raises as `town_characters` does."""
+        here = self.town_characters(town_id)
+        read = [c for c in here if c.read_at is not None]
         items: dict[str, int] = {}
         names: dict[str, str] = {}
         for item in (item for c in read for item in c.items):

@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from bot.config import ChannelConfig, ConfigError, Settings, get_settings, load_channels
+from bot.config import ChannelConfig, ConfigError, Settings, check_helper_settings, get_settings, load_channels
 from tests.test_channel_bugfixes import set_env
 
 
@@ -188,6 +188,58 @@ class SettingsFromEnv(unittest.TestCase):
         self.assertEqual(get_settings().owner_twitch_username, "first")
         get_settings.cache_clear()
         self.assertEqual(get_settings().owner_twitch_username, "second")
+
+
+class HelperSwitches(unittest.TestCase):
+    MULTICHAT = {"MULTICHAT_COMMAND_SERVER_HOST": "host", "MULTICHAT_COMMAND_SERVER_PORT": "7200"}
+    REGISTRY = {"HELPER_REGISTRY_ENABLED": "1", "HELPER_READS": "registry"}
+
+    def check(self, env, *commands):
+        channels = [
+            ChannelConfig.from_dict({
+                "channel_id": str(i), "channel_name": f"town{i}", "rf_query_url": "http://x", "helper_commands": c,
+            })
+            for i, c in enumerate(commands)
+        ]
+        check_helper_settings(Settings.from_env(env), channels)
+
+    def test_values(self):
+        settings = Settings.from_env({})
+        self.assertEqual((settings.helper_reads, settings.helper_command_token), ("multichat", ""))
+        self.assertFalse(settings.has_multichat)
+        settings = Settings.from_env({"HELPER_READS": " Registry ", "HELPER_COMMAND_TOKEN": " t ", **self.MULTICHAT})
+        self.assertEqual((settings.helper_reads, settings.helper_command_token), ("registry", "t"))
+        self.assertTrue(settings.has_multichat)
+        self.assertEqual(Settings.from_env({"HELPER_READS": ""}).helper_reads, "multichat")
+        with self.assertRaisesRegex(ConfigError, "HELPER_READS"):
+            Settings.from_env({"HELPER_READS": "both"})
+        with self.assertRaisesRegex(ConfigError, "town0.*helper_commands"):
+            self.check({}, "bots")
+
+    def test_multichat_needs_its_address_as_before(self):
+        self.check(self.MULTICHAT, None, "multichat")
+        with self.assertRaisesRegex(ConfigError, "MULTICHAT_COMMAND_SERVER_HOST"):
+            self.check({}, "multichat")
+
+    def test_the_registry_has_to_be_on_to_be_used(self):
+        with self.assertRaisesRegex(ConfigError, "HELPER_REGISTRY_ENABLED"):
+            self.check({**self.MULTICHAT, "HELPER_READS": "registry"}, "multichat")
+        with self.assertRaisesRegex(ConfigError, "town1.*HELPER_REGISTRY_ENABLED"):
+            self.check(self.MULTICHAT, "multichat", "bot")
+
+    def test_a_town_of_the_bot_needs_the_registry_reads(self):
+        with self.assertRaisesRegex(ConfigError, "town1.*HELPER_READS=registry"):
+            self.check({**self.MULTICHAT, "HELPER_REGISTRY_ENABLED": "1"}, "multichat", "bot")
+
+    def test_no_multichat_address_only_when_nothing_uses_it(self):
+        self.check(self.REGISTRY, "bot", "bot")
+        self.check({**self.REGISTRY, **self.MULTICHAT}, "bot", "multichat")
+        for env, commands in (
+            (self.REGISTRY, ("bot", "multichat")),
+            ({"HELPER_REGISTRY_ENABLED": "1"}, ("multichat", "multichat")),
+        ):
+            with self.subTest(env=env), self.assertRaisesRegex(ConfigError, "MULTICHAT_COMMAND_SERVER_HOST"):
+                self.check(env, *commands)
 
 
 class Imports(unittest.TestCase):

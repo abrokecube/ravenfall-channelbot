@@ -33,6 +33,7 @@ from database.models import Base
 from tests.shared_loc import shared_localization
 from tests.async_case import AsyncTestCase
 from tests.fake_chat import ready_chat
+from tests.fake_multichat import multichat_source, scroll_data
 
 
 real_sleep = asyncio.sleep
@@ -201,9 +202,22 @@ class Manager(AsyncTestCase):
         self.assertFalse(manager.middleman_connected)
 
     async def test_desync_check_survives_multichat_being_down(self):
-        down = mock.AsyncMock(return_value={"status": 500, "error": "down"})
-        with mock.patch("bot.ravenfallmanager.get_desync_info", down):
-            self.assertEqual(await self.make_manager().get_desync_info(), {})
+        manager = self.make_manager()
+        manager.helper_source = multichat_source()
+        with self.assertLogs("bot.helpers.source", "ERROR"):
+            self.assertEqual(await manager.get_desync_info(), {})
+
+    async def test_desync_and_item_counts_by_the_towns_names(self):
+        manager = self.make_manager()
+        manager.channel_id_to_channel = {"1": SimpleNamespace(channel_name="town")}
+        now = time.time()
+        manager.helper_source = multichat_source(
+            desync={"towns": {"1": 4.5, "other": 2}, "last_updated": now}, item_counts={"towns": {"1": 70, "None": 5}},
+        )
+        self.assertEqual(await manager.get_desync_info(), {"town": 4.5})
+        self.assertEqual(await manager.get_total_item_count(), {"town": 70})
+        manager.helper_source = multichat_source(desync={"towns": {"1": 4.5}, "last_updated": now - 301})
+        self.assertEqual(await manager.get_desync_info(), {})
 
 
 class ChatHandling(AsyncTestCase):
@@ -353,14 +367,12 @@ class ScrollQueue(AsyncTestCase):
         return town
 
     def counts(self, amount: int):
-        return mock.AsyncMock(return_value={
-            "status": 200,
-            "data": {"channel": {"Raid Scroll": amount, "Dungeon Scroll": amount}},
-        })
+        return mock.AsyncMock(return_value={"status": 200, "data": scroll_data(raid=amount, dungeon=amount)})
 
     async def tick(self, town, counts):
-        with mock.patch.object(ravenfallchannel, "get_scroll_counts", counts):
-            await town.scroll_queue_routine._coro(town)
+        town.manager.helper_source = multichat_source()
+        town.manager.helper_source.client.get_scroll_counts = counts
+        await town.scroll_queue_routine._coro(town)
 
     async def test_out_of_stock_entry_is_removed_and_refunded(self):
         town = self.make_town(QueuedScroll(ScrollType.RAID, None, None, "5", 12))
@@ -908,16 +920,13 @@ class TowerScrollCommand(AsyncTestCase):
         self.reply = mock.AsyncMock()
         self.ctx = SimpleNamespace(message=SimpleNamespace(reply=self.reply))
 
-    def counts(self, channel: dict) -> mock.AsyncMock:
-        return mock.AsyncMock(return_value={"status": 200, "data": {"channel": channel, "total": channel}})
-
     async def run_ts(self, channel: dict, answer: dict | None = None):
         async def send(*_args):
             if answer is not None:
                 await self.town.ravenfall_waiter.process_message(answer)
         sender = mock.AsyncMock(side_effect=send)
-        with mock.patch.object(self.game, "get_scroll_counts", self.counts(channel)), \
-                mock.patch.object(self.game, "send_multichat_command", sender), \
+        self.town.manager.helper_source = multichat_source(scrolls={"channel": channel, "total": channel})
+        with mock.patch.object(self.game, "send_multichat_command", sender), \
                 mock.patch.object(self.game, "wait_for_message", self.short_wait):
             await self.game.GameCog.ts(SimpleNamespace(), self.ctx, channel=self.town)
         return sender

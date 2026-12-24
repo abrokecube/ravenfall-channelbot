@@ -1,9 +1,8 @@
 from typing import List, Dict
 from .clients.session import get_session
-from .config import ChannelConfig, get_settings
+from .config import REGISTRY, ChannelConfig, ConfigError, get_settings
 from .ravenfallchannel import RFChannel
 from .models import GameMultiplier, RFMiddlemanMessage, RFChannelEvent, Village
-from .multichat_command import get_desync_info, get_total_item_count
 from . import middleman
 from .townlink import CONNECTION_IDENTIFIERS, Origin
 from .messageprocessor import MessageProcessor, RavenMessage, MessageMetadata, ClientInfo
@@ -15,15 +14,16 @@ import logging
 from utils.routines import routine
 from utils.websocket_client import AutoReconnectingWebSocket
 from datetime import timedelta, datetime, timezone
-import time
 from .ravenfallrestarttask import RestartReason
 from .ravenfallupdater import RFGameUpdater, fetch_latest_release
 from .ravenfallshutdown import RFTownShutdown
 from .playerfeed import PlayerFeed
 from .stockfeed import StockFeed
+from .helpers.actions import HelperActions
 from .helpers.compare import MultichatComparison
 from .helpers.refresh import HelperRefresher
 from .helpers.registry import HelperRegistry
+from .helpers.source import HelperSource, MultichatSource, RegistrySource
 from .prometheus import get_prometheus_instant
 from utils.alert_monitor import BatchAlertMonitor
 from utils.runshell import runshell
@@ -67,14 +67,27 @@ class RFChannelManager:
         # The helper accounts' characters; None unless HELPER_REGISTRY_ENABLED is on
         self.helpers: HelperRegistry | None = None
         self.helper_refresher: HelperRefresher | None = None
+        # What the helpers do in the game, in the towns whose `helper_commands` is "bot"
+        self.helper_actions: HelperActions | None = None
         self.helper_comparison: MultichatComparison | None = None
-        if get_settings().helper_registry_enabled:
+        settings = get_settings()
+        if settings.helper_registry_enabled:
             self.helpers = HelperRegistry()
             self.helper_refresher = HelperRefresher(self, self.helpers)
-            self.helper_comparison = MultichatComparison(
-                self.helpers, lambda: {c.channel_id: c.channel_name for c in self.channels},
-            )
+            self.helper_actions = HelperActions(self)
+            if settings.has_multichat:
+                self.helper_comparison = MultichatComparison(self.helpers, self._town_names)
+        # Where everything that needs the helpers' characters or stock asks for them
+        self.helper_source: HelperSource
+        if settings.helper_reads == REGISTRY:
+            if self.helpers is None:
+                raise ConfigError("HELPER_READS=registry needs HELPER_REGISTRY_ENABLED=1")
+            self.helper_source = RegistrySource(self.helpers, self._town_names)
+        else:
+            self.helper_source = MultichatSource(self.helpers)
 
+    def _town_names(self) -> Dict[str, str]:
+        return {c.channel_id: c.channel_name for c in self.channels}
 
     async def list_box_pids(self) -> Dict[str, List[str]]:
         """The process ids running in each town's Sandboxie box, by channel name."""
@@ -124,6 +137,9 @@ class RFChannelManager:
         self.stock_feed.start()
         if self.helper_refresher is not None:
             self.helper_refresher.start()
+        if self.helper_actions is not None:
+            self.restore_leavers_routine.start()
+        if self.helper_comparison is not None:
             self.helper_comparison.start()
         self.started = True
 
@@ -134,14 +150,16 @@ class RFChannelManager:
         self.mult_check_routine.cancel()
         self.resync_routine.cancel()
         self.latest_version_routine.cancel()
+        self.restore_leavers_routine.cancel()
         if self.rf_message_processor:
             await self.rf_message_processor.astop()
         await self.item_alert_monitor.stop()
         await self.ram_usage_alert_monitor.stop()
         await self.player_feed.stop()
         await self.stock_feed.stop()
-        if self.helper_refresher is not None:
+        if self.helper_comparison is not None:
             await self.helper_comparison.stop()
+        if self.helper_refresher is not None:
             await self.helper_refresher.stop()
 
     async def event_twitch_message(self, message: ChatMessage):
@@ -254,7 +272,7 @@ class RFChannelManager:
                 logger.debug(f"Multiplier mismatch for {channel.channel_name}: {channel.multiplier['multiplier']} != {self.global_multiplier}")
                 if channel.restart_task and channel.restart_task.get_time_left() > 120:
                     channel.queue_restart(90, label="Town is desynced; multiplier is not updating", reason=RestartReason.MULTIPLIER_DESYNC)
-                await channel.multichat(f"?say {channel.ravenbot_prefixes[0]}multiplier")
+                await channel.ask_multiplier()
     
     @alru_cache(ttl=10)
     async def check_update_endpoint(self):
@@ -270,33 +288,15 @@ class RFChannelManager:
         await self.game_updater.refresh_latest_version()
 
     async def get_desync_info(self) -> Dict[str, float]:
-        ch_desyncs: Dict[str, float] = {}
-        data = await get_desync_info()
-        if data['status'] != 200:
-            logger.error(f"Failed to fetch desync info: {data.get('error')}")
-            return ch_desyncs
-
-        if time.time() - data['data']['last_updated'] > 300:
-            return ch_desyncs
-
-        for channel_id in self.channel_id_to_channel.keys():
-            if channel_id in data['data']['towns']:
-                channel_name = self.channel_id_to_channel[channel_id].channel_name
-                ch_desyncs[channel_name] = data['data']['towns'][channel_id]
-        return ch_desyncs
+        """The desync in seconds of each of the bot's towns that has a recent one, by channel name."""
+        return self._by_name(await self.helper_source.town_desyncs())
 
     async def get_total_item_count(self) -> Dict[str, float]:
-        total_item_data: Dict[str, float] = {}
-        data = await get_total_item_count()
+        """How many items the helpers in each of the bot's towns have, by channel name."""
+        return self._by_name(await self.helper_source.item_counts())
 
-        if data['status'] != 200:
-            logger.error(f"Failed to fetch desync info: {data['error']}")
-            return total_item_data
-        for channel_id in self.channel_id_to_channel.keys():
-            if channel_id in data['data']['towns']:
-                channel_name = self.channel_id_to_channel[channel_id].channel_name
-                total_item_data[channel_name] = data['data']['towns'][channel_id]
-        return total_item_data
+    def _by_name(self, by_id: Dict[str, float]) -> Dict[str, float]:
+        return {c.channel_name: by_id[i] for i, c in self.channel_id_to_channel.items() if i in by_id}
 
     @routine(delta=timedelta(seconds=60), max_attempts=99999)
     async def resync_routine(self):
@@ -304,7 +304,7 @@ class RFChannelManager:
         
         async def resync_task(channel: RFChannel):
             async with self.global_resync_lock:
-                await channel.multichat("?resync")
+                await channel.relog_helper()
                 await asyncio.sleep(60)
                 
         tasks = []                
@@ -326,6 +326,14 @@ class RFChannelManager:
         if tasks:
             await asyncio.gather(*tasks)
     
+    @routine(delta=timedelta(minutes=1), max_attempts=99999)
+    async def restore_leavers_routine(self):
+        """Puts back helpers the bot took out of a town, when what took them out didn't."""
+        try:
+            await self.helper_actions.restore_leavers()
+        except Exception:
+            logger.error("Couldn't put helpers back", exc_info=True)
+
     @routine(delta=timedelta(hours=3), wait_first=True, max_attempts=99999)
     async def update_boosts_routine(self):
         for channel in self.channels:

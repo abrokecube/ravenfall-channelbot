@@ -152,6 +152,34 @@ class Link(AsyncTestCase):
         self.assertEqual((sent["Username"], sent["Platform"], sent["PlatformId"]), ("alice", None, None))
         self.assertEqual((sent["Id"], sent["CharacterId"]), (NO_ID, NO_ID))
 
+    async def test_only_a_join_keeps_a_twitch_id_on_kick(self):
+        calls = patch_middleman(self)
+        await KICK_LINK.send_join(json.dumps(command("join", TWITCH_SENDER, cid=None)))
+        (connection, message), options = calls.send_to_client.await_args
+        message = json.loads(message)
+        self.assertEqual((connection, options), ("rf_town", {"drop_replies": True, "api_url": "http://new:7111"}))
+        self.assertEqual(message["Sender"], TWITCH_SENDER)
+        self.assertTrue(message["CorrelationId"])
+
+        # An ordinary send of the same join still loses it
+        await KICK_LINK.send_to_game(json.dumps(command("join", TWITCH_SENDER)))
+        self.assertIsNone(json.loads(calls.send_to_client.await_args.args[1])["Sender"]["PlatformId"])
+
+        calls.send_to_client.reset_mock()
+        for message in (
+            command("leave", TWITCH_SENDER), command("join", {**TWITCH_SENDER, "PlatformId": None}),
+            command("join", {**TWITCH_SENDER, "Platform": None}),
+        ):
+            with self.assertRaises(ValueError):
+                await KICK_LINK.send_join(json.dumps(message))
+        calls.send_to_client.assert_not_awaited()
+
+    async def test_join_on_a_local_town(self):
+        calls = patch_middleman(self)
+        message = json.dumps(command("join", TWITCH_SENDER))
+        await TownLink("rf_town").send_join(message)
+        calls.send_to_server.assert_awaited_once_with("rf_town", message)
+
     def test_a_missing_correlation_id_is_filled_in(self):
         ids = {json.loads(KICK_LINK.for_game(json.dumps(command(cid=None))))["CorrelationId"] for _ in range(2)}
         self.assertEqual(len(ids), 2)

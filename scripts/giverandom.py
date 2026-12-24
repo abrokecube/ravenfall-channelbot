@@ -1,7 +1,7 @@
 """Lists the chat commands that give a character's items to random characters in its town.
 
-Every stack goes whole to one random character. The characters are the ones
-ravenfall-multichat controls in the giver's town, one for each user, without the
+Every stack goes whole to one random character. The characters are the helper
+characters in the giver's town (see scripts/giveall.py), one for each user, without the
 giver. Each run picks again, unless it's given the same --seed.
 
 Nothing is sent: the commands are printed and written to OUT_FILE, to paste into
@@ -52,11 +52,11 @@ async def main() -> None:
     args = parser.parse_args()
 
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session:
-        chars = await get_characters(session, args.multichat)
+        chars = await get_characters(session, args)
         giver = find_giver(chars, *args.giver)
         recipients = find_recipients(chars, giver, {user.strip().lstrip("@").lower() for user in args.skip})
         if not recipients:
-            raise SystemExit(f"Multichat has no other characters in {giver['channel_name']}")
+            raise SystemExit(f"There are no other helper characters in {giver['channel_name']}")
         gifts = await read_gifts(session, giver, args)
 
     rng = random.Random(args.seed)

@@ -5,6 +5,7 @@ from .cooldown import Cooldown
 from .converters import BaseConverter
 from .checks import BaseCheck, FunctionCheck
 from .events import BaseEvent, TwitchRedemptionEvent, MessageEvent
+from .global_context import GlobalContext
 from .listeners import LambdaListener, GenericListener
 
 # Matchers
@@ -63,6 +64,7 @@ def on_twitch_redeem(match_fn: Callable[[TwitchRedemptionEvent], bool]):
 def command(
     name: str | None = None, short_help: str | None = None, help: str | None = None,
     aliases: List[str] = [], verifier: Callable = None, hidden: bool = False,
+    available: Callable[[GlobalContext, MessageEvent], bool] | None = None,
     prefixes: Prefixes | Dispatcher | Sequence[Prefixes | Dispatcher] | None = None,
     dispatchers: Prefixes | Dispatcher | Sequence[Prefixes | Dispatcher] | None = None,
     **kwargs):
@@ -75,6 +77,8 @@ def command(
         aliases: Other names the command answers to.
         verifier: Optional verification function.
         hidden: Hide the command from help listings.
+        available: Says whether a message can run the command. Where it can't, the bot
+            stays silent, as if the command didn't exist.
         prefixes: The prefix(es) the command answers on: `Prefixes.COMMAND`
             (default, `!`), `Prefixes.HELPER` (`?`) or `Prefixes.BOTH`. A cog's
             `default_dispatchers` applies when this is None.
@@ -93,7 +97,8 @@ def command(
             "help": help,
             "aliases": aliases,
             "verifier": verifier,
-            "hidden": hidden
+            "hidden": hidden,
+            "available": available,
         })
         func._listener_init_params = kwargs
         func._listener_meta_filter = MetaFilter(

@@ -1,3 +1,5 @@
+# An old one-off. It reads from ravenfall-multichat and stops working when that is shut down
+# (scripts/helperdata.py has the same data from the bot's database and RavenNest).
 import os
 import math
 import asyncio

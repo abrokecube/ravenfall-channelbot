@@ -15,6 +15,9 @@ Purchases come from the "Shop purchase: <item> x<count>" rows in the bot's
 user_credit_transaction table. That table has no channel column, so every
 channel's purchases count. The database is opened read-only.
 
+The stock comes from ravenfall-multichat, or with HELPER_READS=registry from the
+helper accounts in the same database and RavenNest (scripts/helperdata.py).
+
 Run from the repo root:
     python -m scripts.stockdemand --db path/to/data.db
 """
@@ -40,7 +43,8 @@ from ravenpy import ravenpy  # noqa: E402
 
 import bot.multichat_command as mc  # noqa: E402
 from bot.clients.session import close_session  # noqa: E402
-from bot.config import get_settings  # noqa: E402
+from bot.config import REGISTRY, get_settings  # noqa: E402
+from scripts.helperdata import read_inventories, saved_characters  # noqa: E402
 
 Cat = ravenpy.ItemCategory
 
@@ -152,13 +156,20 @@ def load_prices() -> dict[str, int]:
         return {name.lower(): price for name, price in json.load(f).items()}
 
 
-async def load_stock(channel_id: str) -> dict[str, int]:
+async def load_stock(channel_id: str, db_path: str, rf: ravenpy.RavenNest) -> dict[str, int]:
     """Tradeable item counts across the channel's characters."""
-    response = await mc.get_char_items(channel_id)
-    if response.get("status") != 200:
-        raise SystemExit(f"Could not get channel items: {response.get('error', response)}")
+    if get_settings().helper_reads == REGISTRY:
+        here = [c for c in saved_characters(db_path) if c["channel_id"] == channel_id]
+        if not here:
+            raise SystemExit(f"No helper character is in channel {channel_id}")
+        inventories = await read_inventories(rf, here)
+    else:
+        response = await mc.get_char_items(channel_id)
+        if response.get("status") != 200:
+            raise SystemExit(f"Could not get channel items: {response.get('error', response)}")
+        inventories = response["data"]
     stock: dict[str, int] = defaultdict(int)
-    for char in response["data"]:
+    for char in inventories:
         for user_item in char["items"]:
             if user_item["soulbound"] or user_item["equipped"]:
                 continue
@@ -405,7 +416,7 @@ async def main() -> int:
     try:
         prices = load_prices()
         sales = load_sales(args.db, args.history_days)
-        stock = await load_stock(args.channel)
+        stock = await load_stock(args.channel, args.db, rf)
     finally:
         await close_session()
 

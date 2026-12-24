@@ -1520,27 +1520,34 @@ class RavenNest:
         _load_item_data(item_data)
 
     async def _authenticate(self):
-        if self.is_authing is None or self.is_authing.done():
-            self.is_authing = asyncio.get_running_loop().create_future()
-        elif not self.is_authing.done():
-            result: Any = await self.is_authing  # pyright: ignore [reportAny, reportExplicitAny]
-            if result:
-                return None
-        async with aiohttp.ClientSession() as s:
-            r = await s.post(
-                self._baseURL + "/auth",
-                json={"username": self._user, "password": self._pass},
-                ssl=False,
-            )
-            response = await r.text()
-        if '"token"' in response:
-            self._auth = str(base64.b64encode(bytes(response, "utf-8")), "utf-8")
-            LOGGER.info("RavenNest: Auth successful")
-            self.is_authing.set_result(True)
-            return True
-        LOGGER.error("RavenNest: Auth unsuccessful!")
-        self.is_authing.set_result(False)
-        return False
+        while self.is_authing is not None and not self.is_authing.done():
+            # Shielded, so a waiter that is cancelled doesn't cancel the login of the others
+            result: bool | None = await asyncio.shield(self.is_authing)
+            if result is not None:
+                return result
+        authing = self.is_authing = asyncio.get_running_loop().create_future()
+        outcome: bool | None = None  # None (cancelled) makes a waiter log in itself
+        try:
+            async with aiohttp.ClientSession() as s:
+                r = await s.post(
+                    self._baseURL + "/auth",
+                    json={"username": self._user, "password": self._pass},
+                    ssl=False,
+                )
+                response = await r.text()
+            outcome = '"token"' in response
+            if outcome:
+                self._auth = str(base64.b64encode(bytes(response, "utf-8")), "utf-8")
+                LOGGER.info("RavenNest: Auth successful")
+            else:
+                LOGGER.error("RavenNest: Auth unsuccessful!")
+            return outcome
+        except Exception:
+            outcome = False
+            raise
+        finally:
+            # Always, or every later login would wait for this one forever
+            authing.set_result(outcome)
 
     async def _get_raw(self, path: str, *, reauth: bool = True) -> str | None:
         if not self._auth:
@@ -1589,11 +1596,10 @@ class RavenNest:
                 if r.status != 200:  # noqa: PLR2004
                     if reauth:
                         _ = await self._authenticate()
-                        _ = await self._get(path, reauth=False)
-                    else:
-                        LOGGER.error(f"RavenNest: (got unexpected status {r.status})")
-                        msg = f"RavenNest API returned unexpected status code {r.status}"
-                        raise UnexpectedStatusCodeError(msg)
+                        return await self._get(path, reauth=False)
+                    LOGGER.error(f"RavenNest: (got unexpected status {r.status})")
+                    msg = f"RavenNest API returned unexpected status code {r.status}"
+                    raise UnexpectedStatusCodeError(msg)
                 return cast("dict[str, object] | list[Any]", await r.json())  # pyright: ignore[reportExplicitAny]
             except Exception as e:
                 LOGGER.exception("Exception occurred while fetching")

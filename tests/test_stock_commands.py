@@ -63,6 +63,7 @@ class StockCommands(AsyncTestCase):
         cog.item_price_dict = {"iron ore": 7}
 
         self.counts = {"Iron Ore": 12}
+        self.uncounted = False
         self.uploaded: list[str] = []
 
         async def upload(text):
@@ -70,8 +71,9 @@ class StockCommands(AsyncTestCase):
             return PASTE_URL
 
         for name, value in (
-            ("get_all_item_count", mock.AsyncMock(side_effect=lambda _ch: dict(self.counts))),
-            ("get_item_count", mock.AsyncMock(return_value=(None, 3))),
+            ("get_all_item_count", mock.AsyncMock(side_effect=lambda _ch: (dict(self.counts), self.uncounted))),
+            ("get_item_count", mock.AsyncMock(side_effect=lambda *_: (None, 3, self.uncounted))),
+            ("get_coins_count", mock.AsyncMock(side_effect=lambda _ch: (0, self.uncounted))),
             ("upload_to_bin", upload),
         ):
             patcher = mock.patch.object(redeem_rf, name, value)
@@ -123,6 +125,13 @@ class StockCommands(AsyncTestCase):
         reply = await self.dispatch("!stock iron ore")
         reply.assert_awaited_once_with("There are currently 3× Iron Ore(s) in stock.")
         self.assertEqual(self.uploaded, [])
+
+    async def test_says_when_not_all_of_it_is_counted(self):
+        for text, counted in (("!stock iron ore", "3× Iron Ore(s) in stock"), ("!stock coins", "0 coins in stock")):
+            for self.uncounted, note in (False, "."), (True, " (not all counted yet)."):
+                self.assertTrue((await self.dispatch(text)).await_args.args[0].endswith(counted + note))
+        await self.dispatch("!stock all --paste")
+        self.assertEqual(self.uploaded[0].split("\n")[0], "Stock list for channel: Town1 (not all counted yet)")
 
     async def test_stock_all_links_the_page_with_the_askers_key(self):
         reply = await self.dispatch("!stock all")

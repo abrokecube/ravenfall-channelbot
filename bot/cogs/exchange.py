@@ -17,7 +17,7 @@ import random
 from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Dict, List, Optional
+from typing import Dict, List, Mapping, Optional
 
 from sqlalchemy import select
 
@@ -36,9 +36,9 @@ from bot.gameio import (
     OutOfItemsError, PartialSendError, RecipientNotFoundError, UnconfirmedSendError,
     wait_while_dungeon_prepares,
 )
-from bot.gifting import query_player_item_count
+from bot.gifting import NOT_ALL_COUNTED, StockNotReadyError, first_stack, query_player_item_count
+from bot.helpers.registry import StockUnknown
 from bot.models import RFChannelSubEvent
-from bot.multichat_command import get_char_items
 from bot.ravenfallloc import pl
 from database.models import ExchangeLogEntry, ExchangeSession, PendingExchangeDelivery, SenderData
 from database.session import get_async_session
@@ -148,41 +148,68 @@ def owner_ping() -> str:
     return f"pinging @{get_settings().owner_twitch_username}"
 
 
-async def get_sendable_stock(channel, exclude_login: str = "") -> Dict[str, int]:
-    """Item ID -> amount the bot can gift, counted the way send_items picks stacks.
+class SendableStock(dict[str, int]):
+    """Item ID -> amount the bot can gift.
+
+    Attributes:
+        holders: What each stock character has, by login and number, also those that can't
+            send anything right now.
+        unread: Whether some characters' stock isn't known yet, so is in neither.
+    """
+
+    def __init__(
+        self, amounts: Mapping[str, int], holders: Mapping[tuple[str, int], Mapping[str, int]], unread: bool = False,
+    ):
+        super().__init__(amounts)
+        self.holders = holders
+        self.unread = unread
+
+    def may_reach(self, item_id: str, amount: int) -> bool:
+        """Whether there may be this many once everyone has been read and is in the game."""
+        return self.unread or sum(items.get(item_id, 0) for items in self.holders.values()) >= amount
+
+    def gained(self, item_id: str, before: "SendableStock") -> int:
+        """How much more of an item there is than before, on the characters that were counted both times."""
+        return sum(
+            items.get(item_id, 0) - before.holders[holder].get(item_id, 0)
+            for holder, items in self.holders.items() if holder in before.holders
+        )
+
+
+async def get_town_helpers(channel):
+    """The town's stock characters with their items (`TownHelpers`).
 
     Raises:
-        StockUnavailableError: If multichat didn't answer.
+        StockUnavailableError: If it isn't known what they have.
     """
-    char_items = await get_char_items(channel.channel_id)
-    if char_items.get("status") != 200 or "data" not in char_items:
-        raise StockUnavailableError(char_items.get("error") or f"status {char_items.get('status')}")
+    try:
+        return await channel.manager.helper_source.town_items(channel.channel_id)
+    except StockUnknown as e:
+        raise StockUnavailableError(str(e)) from e
+
+
+async def get_sendable_stock(channel, exclude_login: str = "") -> SendableStock:
+    """What the bot can gift, counted the way send_items picks stacks.
+
+    Raises:
+        StockUnavailableError: If it isn't known what the stock characters have.
+    """
+    here = await get_town_helpers(channel)
+    holders = {
+        # send_items only uses the first stack of an item on each character
+        (c.login, c.index): {i.item_id: i.amount for i in c.items if i is first_stack(c, i.item_id, sendable=True)}
+        for c in here.read if c.login.lower() != exclude_login.lower()
+    }
     stock: Counter = Counter()
-    for user in char_items.get("data") or []:
-        if user["user_name"].lower() == exclude_login.lower():
-            continue
-        seen = set()
-        for user_item in user["items"]:
-            if user_item["soulbound"] or user_item["equipped"]:
-                continue
-            # send_items only uses the first stack of an item on each character
-            if user_item["id"] in seen:
-                continue
-            seen.add(user_item["id"])
-            stock[user_item["id"]] += user_item["amount"]
-    return dict(stock)
+    for char in here.senders:
+        stock.update(holders.get((char.login, char.index), {}))
+    return SendableStock(stock, holders, unread=bool(here.unread))
 
 
 async def get_stock_account_names(channel, exclude_login: str = "") -> Dict[str, set[str]]:
     """Stock account login -> lowercase names it can appear under (login and display name)."""
-    char_items = await get_char_items(channel.channel_id)
-    if char_items.get("status") != 200 or "data" not in char_items:
-        raise StockUnavailableError(char_items.get("error") or f"status {char_items.get('status')}")
-    logins = {
-        user["user_name"].lower()
-        for user in char_items.get("data") or []
-        if user.get("user_name") and user["user_name"].lower() != exclude_login.lower()
-    }
+    here = await get_town_helpers(channel)
+    logins = {c.login.lower() for c in here.characters if c.login and c.login.lower() != exclude_login.lower()}
     accounts = {login: {login} for login in logins}
     if not logins:
         return accounts
@@ -255,7 +282,7 @@ class ExchangeRun:
         self.returned: Counter = Counter()
         self.pending: Counter = Counter()
         self.baseline: Dict[Item, int] = {}
-        self.stock_before: Dict[str, int] = {}
+        self.stock_before = SendableStock({}, {})
         self.status = "checking"
         self.suggested: Optional[str] = None
         self.accounts: Dict[str, set[str]] = {}
@@ -395,6 +422,12 @@ class ExchangeRun:
         self.stock_before = stock
         log.info("Stock: " + ", ".join(f"{it.name}={stock.get(it.id, 0)}" for it in list(self.get) + list(self.give)))
         short = {it: n for it, n in self.get.items() if stock.get(it.id, 0) < n}
+        if short and all(stock.may_reach(it.id, n) for it, n in short.items()):
+            await self._reject(
+                "Not all of the stock is available right now. Please try again in a few minutes.",
+                f"short of stock {by_name(short)}, which some characters may have but can't send now",
+            )
+            return
         if short:
             await self._reject(
                 f"There are not enough items in stock for this exchange: "
@@ -859,7 +892,7 @@ class ExchangeRun:
                 self.log.info(f"Final check of {it.name}: no answer")
                 continue
             user_drop = self.baseline[it] - now
-            stock_gain = stock_now.get(it.id, 0) - self.stock_before.get(it.id, 0)
+            stock_gain = stock_now.gained(it.id, self.stock_before)
             # Both sides have to agree, so selling or using items can't be passed off as a gift
             missed = max(0, min(user_drop - self.received[it], stock_gain - self.received[it], n - self.received[it]))
             self.log.info(
@@ -1097,6 +1130,9 @@ class ExchangeCog(Cog):
             return got, False
         except OutOfItemsError:
             await self._out_of_stock(channel, login, row, item, log)
+            return got, False
+        except StockNotReadyError as e:
+            log.info(f"Pending row {row.id}: {e}, will retry")
             return got, False
         except RecipientNotFoundError as e:
             await self._update_row(row, count=n - e.items_sent)
@@ -1447,5 +1483,5 @@ class ExchangeCog(Cog):
         await ctx.message.reply(
             f"{recipe_yield(item):,}× {item.name} = {fmt_items(recipe)}. In stock: {stock.get(item.id, 0):,}× {item.name}; "
             + ", ".join(f"{stock.get(ing.id, 0):,}× {ing.name}" for ing in recipe)
-            + f". Fee: {FEE} credits. Use !exchange craft or !exchange uncraft."
+            + f"{NOT_ALL_COUNTED if stock.unread else ''}. Fee: {FEE} credits. Use !exchange craft or !exchange uncraft."
         )

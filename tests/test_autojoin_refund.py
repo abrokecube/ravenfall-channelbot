@@ -34,6 +34,7 @@ from database.models import AutoJoinRefund, AutoJoinRefundClaim, Base, Character
 from shared_loc import shared_localization
 from tests.async_case import AsyncTestCase
 from tests.fake_chat import chat_manager
+from tests.fake_multichat import multichat_source
 
 NOW = datetime(2026, 12, 9, 12, 0, 0)
 
@@ -822,10 +823,10 @@ class TotalCommand(DBCase):
 
         with mock.patch.object(AutoJoinRefundCog, "setup", noop_setup):
             await self.event_manager.add_cog(AutoJoinRefundCog)
-        self.char_info = {"status": 200, "data": []}
-        patcher = mock.patch.object(cog_module, "get_char_info", mock.AsyncMock(side_effect=lambda: self.char_info))
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        self.use_helpers(characters=[])
+
+    def use_helpers(self, **answers) -> None:
+        self.g_ctx.ravenfall_manager = SimpleNamespace(helper_source=multichat_source(**answers))
 
     async def dispatch(self, text: str, *, roles: set[UserRole], author_id: str = "1"):
         msg = MessageEvent(
@@ -885,10 +886,10 @@ class TotalCommand(DBCase):
                 "Total unclaimed auto-join refunds: 1,200 coins for 1 raid across 1 user."
             )
 
-    async def test_multichat_characters_are_left_out_unless_all(self) -> None:
+    async def test_helper_characters_are_left_out_unless_all(self) -> None:
         await self.add_refund(1_500, twitch_id="1", char_id="c1", kind=RAID)
         await self.add_refund(2_500, twitch_id="2", char_id="mc1", kind=DUNGEON)
-        self.char_info = {"status": 200, "data": [{"id": "mc1", "user_name": "streamer", "index": 1}]}
+        self.use_helpers(characters=[{"id": "MC1", "user_name": "streamer", "index": 1}])
         __, reply_mock = await self.dispatch("!autorefund total", roles={UserRole.MODERATOR}, author_id="300")
         reply_mock.assert_awaited_once_with(
             "Total unclaimed auto-join refunds: 1,500 coins for 1 raid across 1 user."
@@ -901,11 +902,11 @@ class TotalCommand(DBCase):
                 "Total unclaimed auto-join refunds: 4,000 coins for 1 raid and 1 dungeon across 2 users."
             )
 
-    async def test_multichat_down_asks_for_all(self) -> None:
+    async def test_unknown_helpers_ask_for_all(self) -> None:
         await self.add_refund(1_500, twitch_id="1", char_id="c1", kind=RAID)
-        self.char_info = {"status": 500, "error": "Failed to fetch"}
+        self.use_helpers()
         __, reply_mock = await self.dispatch("!autorefund total", roles={UserRole.MODERATOR}, author_id="400")
-        reply_mock.assert_awaited_once_with("Couldn't get multichat's characters. Use -a to count every character.")
+        reply_mock.assert_awaited_once_with("Couldn't get the helper characters. Use -a to count every character.")
 
 
 if __name__ == "__main__":

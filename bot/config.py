@@ -11,7 +11,7 @@ import json
 import os
 from dataclasses import dataclass
 from functools import cache
-from typing import Any, Mapping
+from typing import Any, Iterable, Mapping
 
 from .freezewatch import DEFAULT_THRESHOLD_S
 
@@ -22,7 +22,7 @@ class ConfigError(Exception):
 
 def _optional_int(env: Mapping[str, str], name: str) -> int | None:
     value = env.get(name)
-    return None if value is None else int(value)
+    return None if value is None or not value.strip() else int(value)
 
 
 def _flag(env: Mapping[str, str], name: str, default: bool) -> bool:
@@ -30,6 +30,22 @@ def _flag(env: Mapping[str, str], name: str, default: bool) -> bool:
     if value is None or not value.strip():
         return default
     return value.strip().lower() in ("1", "true", "yes", "on")
+
+
+# Who has the helper accounts' data, and who sends their commands: ravenfall-multichat or this bot
+MULTICHAT = "multichat"
+REGISTRY = "registry"
+HELPER_READS = (MULTICHAT, REGISTRY)
+BOT = "bot"
+HELPER_COMMANDS = (MULTICHAT, BOT)
+
+
+def _choice(value: Any, choices: tuple[str, ...], default: str, name: str) -> str:
+    """One of `choices`, in any case. Nothing or an empty string is the default."""
+    chosen = str(value if value is not None else "").strip().lower() or default
+    if chosen not in choices:
+        raise ConfigError(f"{name} must be {' or '.join(choices)}, not {value!r}")
+    return chosen
 
 
 def _site_url(value: str | None) -> str:
@@ -93,6 +109,10 @@ class Settings:
 
     # Keep the helper accounts' characters in this bot, and compare them with multichat (bot/helpers/)
     helper_registry_enabled: bool = False
+    # MULTICHAT or REGISTRY: where the bot reads the helpers' characters and stock (bot/helpers/source.py)
+    helper_reads: str = "multichat"
+    # What POST /helpers/command wants as its bearer token; empty refuses every request
+    helper_command_token: str = ""
 
     # The public site (`python -m web`). An empty public URL turns the live links off.
     site_public_url: str = ""
@@ -246,6 +266,8 @@ class Settings:
             max_ravenfall_mib=int(env.get("MAX_RAVENFALL_MIB", defaults.max_ravenfall_mib)),
             item_values_path=env.get("ITEM_VALUES_PATH", defaults.item_values_path),
             helper_registry_enabled=_flag(env, "HELPER_REGISTRY_ENABLED", defaults.helper_registry_enabled),
+            helper_reads=_choice(env.get("HELPER_READS"), HELPER_READS, defaults.helper_reads, "HELPER_READS"),
+            helper_command_token=(env.get("HELPER_COMMAND_TOKEN") or "").strip(),
             site_public_url=_site_url(env.get("SITE_PUBLIC_URL")),
             site_port=int((env.get("SITE_PORT") or "").strip() or defaults.site_port),
             site_push_port=int((env.get("SITE_PUSH_PORT") or "").strip() or defaults.site_push_port),
@@ -280,8 +302,13 @@ class Settings:
         return bool(self.site_public_url and self.ai_help_site_docs_enabled)
 
     @property
+    def has_multichat(self) -> bool:
+        """Whether ravenfall-multichat's address is set."""
+        return bool(self.multichat_command_server_host) and self.multichat_command_server_port is not None
+
+    @property
     def multichat_url(self) -> str:
-        if not self.multichat_command_server_host or self.multichat_command_server_port is None:
+        if not self.has_multichat:
             raise ConfigError("MULTICHAT_COMMAND_SERVER_HOST and MULTICHAT_COMMAND_SERVER_PORT must be set")
         return f"http://{self.multichat_command_server_host}:{self.multichat_command_server_port}"
 
@@ -488,6 +515,8 @@ class ChannelConfig:
     ravenbot: str = LOCAL
     # The API of the middleman this town goes through; "" for MIDDLEMAN_URL's
     middleman_url: str = ""
+    # MULTICHAT or BOT: who sends the helper accounts' commands in this town
+    helper_commands: str = MULTICHAT
 
     @property
     def on_twitch(self) -> bool:
@@ -530,9 +559,33 @@ class ChannelConfig:
             platforms=_platforms(raw.get("platforms", defaults.platforms), raw["channel_name"]),
             ravenbot=_ravenbot(raw.get("ravenbot", defaults.ravenbot), raw["channel_name"]),
             middleman_url=(raw.get("middleman_url") or defaults.middleman_url).rstrip("/"),
+            helper_commands=_choice(
+                raw.get("helper_commands"), HELPER_COMMANDS, defaults.helper_commands,
+                f"{raw['channel_name']}: helper_commands",
+            ),
         )
 
 
 def load_channels(path: str = "channels.json") -> list[ChannelConfig]:
     with open(path, "r") as file:
         return [ChannelConfig.from_dict(raw) for raw in json.load(file)]
+
+
+def check_helper_settings(settings: Settings, channels: Iterable[ChannelConfig]) -> None:
+    """Stops the bot from starting with helper settings that can't work together.
+
+    Raises:
+        ConfigError: The registry is used but off, the bot commands helpers it reads from
+            multichat, or multichat is used but its address isn't set.
+    """
+    channels = list(channels)
+    by_bot = [c.channel_name for c in channels if c.helper_commands == BOT]
+    if not settings.helper_registry_enabled:
+        if settings.helper_reads == REGISTRY:
+            raise ConfigError("HELPER_READS=registry needs HELPER_REGISTRY_ENABLED=1")
+        if by_bot:
+            raise ConfigError(f'"helper_commands": "bot" ({", ".join(by_bot)}) needs HELPER_REGISTRY_ENABLED=1')
+    if by_bot and settings.helper_reads != REGISTRY:
+        raise ConfigError(f'"helper_commands": "bot" ({", ".join(by_bot)}) needs HELPER_READS=registry')
+    if settings.helper_reads == MULTICHAT or len(by_bot) < len(channels):
+        settings.multichat_url  # raises if it isn't set

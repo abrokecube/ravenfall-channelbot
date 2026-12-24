@@ -598,8 +598,8 @@ async def total_balance(exclude_char_ids: Iterable[str] = ()) -> TotalBalance:
     """Return the combined unclaimed auto-join refund balance across all users.
 
     Args:
-        exclude_char_ids: Character IDs whose refunds are left out (the
-            characters multichat controls, for `!autorefund total`).
+        exclude_char_ids: Character IDs whose refunds are left out, in any case (the
+            streamer's helper characters, for `!autorefund total`).
 
     Returns:
         A ``TotalBalance`` summarizing all unclaimed coins, distinct players,
@@ -612,7 +612,7 @@ async def total_balance(exclude_char_ids: Iterable[str] = ()) -> TotalBalance:
     )
     raid_count = func.coalesce(func.sum(case((AutoJoinRefund.kind == RAID, 1), else_=0)), 0)
     dungeon_count = func.coalesce(func.sum(case((AutoJoinRefund.kind == DUNGEON, 1), else_=0)), 0)
-    excluded = list(set(exclude_char_ids))
+    excluded = list({char_id.lower() for char_id in exclude_char_ids})
     async with get_async_session() as session:
         result = await session.execute(
             select(
@@ -626,7 +626,7 @@ async def total_balance(exclude_char_ids: Iterable[str] = ()) -> TotalBalance:
             .where(
                 AutoJoinRefund.claim_id.is_(None),
                 AutoJoinRefund.coins > 0,
-                AutoJoinRefund.char_id.not_in(excluded),
+                func.lower(AutoJoinRefund.char_id).not_in(excluded),
             )
         )
         unclaimed, players, refunds, raids, dungeons = result.one()

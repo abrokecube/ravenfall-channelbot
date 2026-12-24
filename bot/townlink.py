@@ -92,7 +92,29 @@ class TownLink:
 
     async def send_to_game(self, message: str) -> dict:
         """Send a command to the game. Its reply goes to a local RavenBot, which posts it, and nowhere on a hosted town."""
-        message = self.for_game(message)
+        return await self._to_game(self.for_game(message))
+
+    async def send_join(self, message: str) -> dict:
+        """Send a `join` whose sender keeps its platform id, also on a town of another platform.
+
+        The game ignores a join without one, and RavenNest finds the account by it. Only
+        for the owner's helpers (bot/helpers/actions.py), whose Twitch ids and names are
+        known: an unknown id creates an account, and another name renames the character.
+        The player stays a Twitch one in the game, so the hosted bot doesn't post its
+        replies on Kick. `for_game`'s senders still find it by name.
+
+        Raises:
+            ValueError: The message isn't a join, or its sender has no platform id.
+        """
+        data = json.loads(message)
+        sender = data.get("Sender") or {}
+        if data.get("Identifier") != "join" or not (sender.get("Platform") and sender.get("PlatformId")):
+            raise ValueError("Only a join with a platform id may keep its sender")
+        if not data.get("CorrelationId"):
+            data["CorrelationId"] = str(uuid4())
+        return await self._to_game(json.dumps(data))
+
+    async def _to_game(self, message: str) -> dict:
         if self.hosted:
             return await middleman.send_to_client(self.connection_id, message, drop_replies=True, **self._where)
         return await middleman.send_to_server(self.connection_id, message, **self._where)

@@ -35,6 +35,7 @@ from database.models import Base, ControlLog, SenderData
 from database.utils import get_recent_control_logs
 from tests.test_channel_bugfixes import set_env
 from tests.async_case import AsyncTestCase
+from tests.fake_multichat import multichat_source
 
 
 class FakeTown:
@@ -129,21 +130,18 @@ class ControlTestBase(AsyncTestCase):
             return RavenfallResponse(response={"Format": "ok", "Args": []}, response_id="ok", formatted_response="ok")
 
         self.send_mock = mock.AsyncMock(side_effect=fake_send_ravenfall)
-        self.char_info_mock = mock.AsyncMock(return_value={
-            "status": 200,
-            "data": [
-                {"user_name": "stock1", "index": 1, "channel_id": "100", "channel_name": "town1"},
-                {"user_name": "stock2", "index": 3, "channel_id": "100", "channel_name": "town1"},
-                {"user_name": "stock2", "index": 1, "channel_id": "200", "channel_name": "town2"},
-                {"user_name": "awaystock", "index": 2, "channel_id": "200", "channel_name": "town2"},
-            ],
-        })
+        self.manager.helper_source = multichat_source(characters=[
+            {"user_name": "stock1", "index": 1, "channel_id": "100", "channel_name": "town1"},
+            {"user_name": "stock2", "index": 3, "channel_id": "100", "channel_name": "town1"},
+            {"user_name": "stock2", "index": 1, "channel_id": "200", "channel_name": "town2"},
+            {"user_name": "awaystock", "index": 2, "channel_id": "200", "channel_name": "town2"},
+        ])
+        self.char_info_mock = self.manager.helper_source.client.get_char_info
 
         self.patches = [
             mock.patch.object(control, "get_async_session", session_factory),
             mock.patch.object(gameio, "get_async_session", session_factory),
             mock.patch.object(control, "send_ravenfall", self.send_mock),
-            mock.patch.object(control, "get_char_info", self.char_info_mock),
             mock.patch.object(parsers.ravenpy, "search_item", fake_search_item),
         ]
         for p in self.patches:

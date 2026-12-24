@@ -144,6 +144,7 @@ class CommandListener(GenericListener):
         help: str = None, short_help: str = None, title: str = None,
         expected_dispatcher: Dispatcher = Dispatcher.Command,
         expected_dispatchers: Sequence[Dispatcher] | None = None,
+        available: Callable[[GlobalContext, MessageEvent], bool] | None = None,
         ):
         super().__init__(func, cog, cooldown, expected_dispatcher, expected_dispatchers)
         self.verifier: Callable = getattr(func, '_listener_command_verifier', verifier)
@@ -167,6 +168,7 @@ class CommandListener(GenericListener):
         self.help = help or doc.long_description or doc.short_description
 
         self.hidden = hidden
+        self.available = available
         
         # Store signature and resolve type hints
         self.signature = inspect.signature(func)

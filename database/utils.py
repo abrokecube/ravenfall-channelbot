@@ -4,6 +4,7 @@ from database.models import (
     User, Channel, Character, SenderData, TwitchAuth, UserCredits, UserCreditTransaction, ControlLog,
     ControlSwitch, ControlBlockedCharacter, ControlBannedUser, AiHelpSwitch, AiHelpBannedUser, CommandBan,
     AiHelpTrustedUser, AiHelpMemory, AiHelpUserPreference, HelperAccount, HelperCharacter,
+    HelperLeaver,
 )
 from typing import Any, Iterable, Union, Optional, Tuple
 from sqlalchemy import delete, func, or_, select, update
@@ -866,4 +867,21 @@ async def delete_helper_account(session: AsyncSession, twitch_id: str) -> None:
     """Delete a helper account and its characters."""
     await session.execute(delete(HelperCharacter).where(HelperCharacter.twitch_id == twitch_id))
     await session.execute(delete(HelperAccount).where(HelperAccount.twitch_id == twitch_id))
+    await session.flush()
+
+
+async def load_helper_leavers(session: AsyncSession) -> list[HelperLeaver]:
+    """The helpers still to be put back in their towns, the longest gone first."""
+    rows = list((await session.execute(select(HelperLeaver).order_by(HelperLeaver.left_at))).scalars())
+    session.expunge_all()  # read after the session is over
+    return rows
+
+
+async def save_helper_leaver(session: AsyncSession, row: HelperLeaver) -> None:
+    await session.merge(row)
+    await session.flush()
+
+
+async def delete_helper_leaver(session: AsyncSession, char_id: str) -> None:
+    await session.execute(delete(HelperLeaver).where(HelperLeaver.char_id == char_id))
     await session.flush()

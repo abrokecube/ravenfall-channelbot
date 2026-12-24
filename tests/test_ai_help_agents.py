@@ -83,6 +83,7 @@ from bot.streamquests import Bounty, RunningQuest, StreamQuestOffer
 from database.models import Base, User
 from tests.ai_help_fakes import ScriptedClient, calls, seed_kb, text
 from tests.async_case import AsyncTestCase
+from tests.fake_multichat import multichat_source
 
 CTX = AskContext(
     caller_username="alice",
@@ -2770,16 +2771,7 @@ class CodeResearcherTests(AsyncTestCase):
             async with AsyncSession(engine) as session:
                 yield session
 
-        offline = {"status": 500, "error": "offline"}
-        with mock.patch.object(data_agent_module, "get_async_session", session_factory), \
-                mock.patch.object(data_agent_module.multichat_command, "get_desync_info",
-                                  mock.AsyncMock(return_value=offline)), \
-                mock.patch.object(data_agent_module.multichat_command, "get_scroll_counts",
-                                  mock.AsyncMock(return_value=offline)), \
-                mock.patch.object(data_agent_module.multichat_command, "get_char_coins",
-                                  mock.AsyncMock(return_value=offline)), \
-                mock.patch.object(data_agent_module.multichat_command, "get_char_items",
-                                  mock.AsyncMock(return_value=offline)):
+        with mock.patch.object(data_agent_module, "get_async_session", session_factory):
             client = ScriptedClient([
                 calls(("get_town_bot_state", {"channel": "town1"}),
                       ("src_read", {"repo": "ravennest", "path": "src/Sailing.cs"})),
@@ -2909,6 +2901,7 @@ class FakeTown:
 class FakeManager:
     def __init__(self, *towns):
         self.channels = list(towns)
+        self.helper_source = multichat_source()
 
     def get_channel(self, *, channel_id=None, channel_name=None):
         for town in self.channels:

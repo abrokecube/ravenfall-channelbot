@@ -881,14 +881,14 @@
         if (!CFG.events) { badge.hidden = true; return; }
         badge.hidden = false;
         badge.dataset.state = live && s ? "live" : live ? "unknown" : "offline";
-        badge.textContent = s ? `stock in ${town} · updated ${ago((Date.now() - s.at) / 1000)} ago` : live ? "waiting for stock" : "offline";
+        badge.textContent = s ? `stock in ${town} · updated ${ago((Date.now() - s.at) / 1000)} ago${s.partial ? " · not all counted yet" : ""}` : live ? "waiting for stock" : "offline";
     }
     function onStock(d) {
         if (!d || !d.town) return;
         if (!d.items) { STOCK.delete(d.town); stockChanged(d.town); return; }
         const n = new Map();
         for (const [k, v] of Object.entries(d.items)) n.set(k.toLowerCase(), v);
-        STOCK.set(d.town, { n, coins: d.coins, at: Date.now() - (d.age || 0) * 1000 });
+        STOCK.set(d.town, { n, coins: d.coins, at: Date.now() - (d.age || 0) * 1000, partial: !!d.partial });
         if (!TOWNS.includes(d.town)) TOWNS.push(d.town);
         if (!town) town = d.town;
         stockChanged(d.town);

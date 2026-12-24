@@ -26,7 +26,10 @@ from ..ravenfallshutdown import MIN_COUNTDOWN
 
 from utils.format_time import format_seconds, TimeSize
 from utils.utils import pl, pl2
-from ..multichat_command import send_multichat_command, get_char_info, get_scroll_counts
+from ..multichat_command import send_multichat_command
+from ..helpers.registry import HelperCharacter, StockUnknown
+from ..helpers.actions import ScrollKind
+from ..helpers.commands import answer, check_exp_scrolls, check_scroll, scrolls_text, use_scrolls
 from ..rf_webops_client import WebOpsClient
 from ravenpy.ravenpy import Item
 from ravenpy import ravenpy
@@ -36,7 +39,7 @@ from ..models import RFChannelEvent, GameMultiplier
 from ..message_templates import RavenBotTemplates
 from ..gameio import wait_for_message, GameTimeoutError
 from ..gamelogs import LOG_FILES, PREV_LOG_FILES, paste_header, read_log, town_log_folder
-from ..config import get_settings
+from ..config import BOT, get_settings
 
 import logging
 logger = logging.getLogger(__name__)
@@ -60,6 +63,24 @@ TOWER_SCROLL_REPLIES: dict[str, str | None] = {
 
 def town_names(towns: list[RFChannel]) -> str:
     return ', '.join(town.channel_name for town in towns)
+
+
+async def use_scroll(ctx: CommandEvent, channel: RFChannel, kind: ScrollKind, text: str) -> None:
+    """Have a helper use a scroll, through multichat (`text`) or the bot, whoever commands the town's helpers."""
+    await check_scroll(channel, kind)
+    if channel.helper_commands == BOT:
+        await answer(ctx, await use_scrolls(channel, kind))
+    else:
+        await send_multichat_command(text, "0", "", channel.channel_id, channel.channel_name)
+
+
+async def get_helpers(channel: RFChannel) -> list[HelperCharacter]:
+    """The streamer's helper characters in every town."""
+    try:
+        return await channel.manager.helper_source.characters()
+    except StockUnknown as e:
+        logger.warning(f"Couldn't get the helper characters: {e}")
+        raise CommandError("Could not get character info.")
 
 
 class GameCog(Cog):
@@ -641,22 +662,8 @@ class GameCog(Cog):
         Args:
             channel: Target channel (defaults to the current channel).
         """
-        queue_len = channel.get_scroll_queue_length()
-        if queue_len > 0:
-            raise CommandError(f"There {pl2(queue_len, 'is', 'are', False)} currently {pl(queue_len, 'scrolls')} in the queue. Wait until the queue is empty.")
-        scrolls = await get_scroll_counts(channel.channel_id)
-        if scrolls["data"]["channel"]["Dungeon Scroll"] == 0:
-            raise CommandError("Currently out of dungeon scrolls.")
-        if channel.is_restarting():
-            raise CommandError("Ravenfall is restarting")
-        if channel.get_seconds_until_restart() <= 60:
-            raise CommandError("Ravenfall will restart soon")
-        if channel.event == RFChannelEvent.DUNGEON:
-            raise CommandError("There is currently an active dungeon")
-        if channel.event == RFChannelEvent.RAID:
-            raise CommandError("There is currently an active raid")
-        await send_multichat_command("?ds", "0", "", channel.channel_id, channel.channel_name)
-    
+        await use_scroll(ctx, channel, ScrollKind.DUNGEON, "?ds")
+
     @command(name="rs")
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
     async def rs(self, ctx: CommandEvent, *, channel: RFChannel = 'this'):
@@ -668,22 +675,8 @@ class GameCog(Cog):
         Args:
             channel: Target channel (defaults to the current channel).
         """
-        queue_len = channel.get_scroll_queue_length()
-        if queue_len > 0:
-            raise CommandError(f"There {pl2(queue_len, 'is', 'are', False)} currently {pl(queue_len, 'scrolls')} in the queue. Wait until the queue is empty.")
-        scrolls = await get_scroll_counts(channel.channel_id)
-        if scrolls["data"]["channel"]["Raid Scroll"] == 0:
-            raise CommandError("Currently out of raid scrolls.")
-        if channel.is_restarting():
-            raise CommandError("Ravenfall is restarting")
-        if channel.get_seconds_until_restart() <= 60:
-            raise CommandError("Ravenfall will restart soon")
-        if channel.event == RFChannelEvent.DUNGEON:
-            raise CommandError("There is currently an active dungeon")
-        if channel.event == RFChannelEvent.RAID:
-            raise CommandError("There is currently an active raid")
-        await send_multichat_command("?rs", "0", "", channel.channel_id, channel.channel_name)
-    
+        await use_scroll(ctx, channel, ScrollKind.RAID, "?rs")
+
     @command(name="exps")
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
     async def exps(self, ctx: CommandEvent, count: int = 99, *, channel: RFChannel = 'this'):
@@ -696,62 +689,13 @@ class GameCog(Cog):
             count: Maximum number of scrolls to spend to reach 100x (defaults to 99).
             channel: Target channel (defaults to the current channel).
         """
-        
-        tasks = [
-            channel.get_query("select * from multiplier", fresh=True),
-            self.global_context.ravennest.get_global_mult()
-        ]
-        m_client, m_server = await asyncio.gather(*tasks, return_exceptions=True)
-        m_client: GameMultiplier
-        m_server: ravenpy.ExpMult
-        if isinstance(m_client, Exception) or not m_client:
-            raise CommandError("Ravenfall is offline. Try again later.")
-        if (isinstance(m_server, Exception)):
-            raise CommandError("RavenNest is offline. Try again later.")
+        needed = await check_exp_scrolls(channel, count, self.global_context.ravennest)
+        if channel.helper_commands != BOT:
+            await send_multichat_command(f"?exps {needed}", "0", "", channel.channel_id, channel.channel_name)
+            return
+        await ctx.message.reply(f"Using {pl(int(needed), 'exp scroll')}, please wait...")
+        await answer(ctx, await use_scrolls(channel, ScrollKind.EXP, int(needed)))
 
-        scrolls = await get_scroll_counts(channel.channel_id)
-        scrolls_remaining = scrolls["data"]["total"]["Exp Multiplier Scroll"]
-        if scrolls_remaining == 0:
-            raise CommandError("Currently out of exp multiplier scrolls.")
-
-        if m_server.multiplier > 1:
-            s_duration = (m_server.end_time - m_server.start_time).total_seconds()
-            s_remaining = (m_server.end_time - datetime.now(tz=timezone.utc)).total_seconds()
-        else:
-            s_duration = 0
-            s_remaining = 0
-            
-        if m_client["multiplier"] > 1:
-            c_duration = m_client["duration"]
-            c_remaining = m_client["timeleft"]
-        else:
-            c_duration = 0
-            c_remaining = 0
-        
-        if c_duration >= s_duration:
-            duration = c_duration
-            remaining = c_remaining
-            multiplier_value = m_client['multiplier']
-        else:
-            duration = s_duration
-            remaining = s_remaining
-            multiplier_value = m_server.multiplier
-            
-        if multiplier_value == 100:
-            raise CommandError("Multiplier is already maxed.")
-        
-        count_ = 100 - multiplier_value
-        if count_ > count:
-            raise CommandError(f"The number of scrolls used must result in a 100x multiplier. ({count_} scrolls are needed)")
-        if count_ > scrolls_remaining:
-            raise CommandError(f"There are not enough scrolls in stock to reach 100x multiplier. (stock: {scrolls_remaining}, required: {count_})")
-        
-        elif multiplier_value > 1 and remaining / duration < 0.8:
-            raise CommandError("Wait for the current multiplier to expire before using this command again.")
-        
-        
-        await send_multichat_command(f"?exps {count_}", "0", "", channel.channel_id, channel.channel_name)
-    
     @command(name="fs")
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
     async def fs(self, ctx: CommandEvent, *, channel: RFChannel = 'this'):
@@ -762,17 +706,7 @@ class GameCog(Cog):
         Args:
             channel: Target channel (defaults to the current channel).
         """
-        f = await channel.get_query("select * from ferry")
-        if not f:
-            raise CommandError("Ravenfall is offline. Try again later.")
-        
-        scrolls = await get_scroll_counts(channel.channel_id)
-        if scrolls["data"]["channel"]["Ferry Scroll"] == 0:
-            raise CommandError("Currently out of ferry scrolls.")
-        
-        if f['boost']['isactive']:
-            raise CommandError(f"There is currently an active ferry boost, ending in {format_seconds(f['boost']['remainingtime'], size=TimeSize.LONG, include_zero=False)}.")
-        await send_multichat_command("?fs", "0", "", channel.channel_id, channel.channel_name)
+        await use_scroll(ctx, channel, ScrollKind.FERRY, "?fs")
 
     @command(name="ts")
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
@@ -786,16 +720,10 @@ class GameCog(Cog):
         Args:
             channel: Target channel (defaults to the current channel).
         """
-        scrolls = await get_scroll_counts(channel.channel_id)
-        if scrolls.get("status") != 200:
-            raise CommandError("Could not get the scroll stock. Try again later.")
-        # a multichat build before v0.9.8 has no key for it
-        if scrolls["data"]["channel"].get("Tower Boss Scroll", 0) == 0:
-            raise CommandError("Currently out of tower boss scrolls.")
-        if channel.is_restarting():
-            raise CommandError("Ravenfall is restarting")
-        if channel.get_seconds_until_restart() <= 60:
-            raise CommandError("Ravenfall will restart soon")
+        await check_scroll(channel, ScrollKind.TOWER)
+        if channel.helper_commands == BOT:
+            await answer(ctx, await use_scrolls(channel, ScrollKind.TOWER))
+            return
 
         def scroll_reply(msg) -> bool:
             match = channel.rfloc.identify_string(msg['Format'])
@@ -826,21 +754,8 @@ class GameCog(Cog):
         Args:
             channel: Target channel (defaults to the current channel).
         """
-        scrolls = await get_scroll_counts(channel.channel_id)
-        scroll_names = {
-            "Raid Scroll": "channel",
-            "Dungeon Scroll": "channel",
-            "Exp Multiplier Scroll": "total",
-            "Ferry Scroll": "channel",
-            # v0.9.8; a multichat build without it returns no key
-            "Tower Boss Scroll": "channel",
-        }
-        scroll_list = []
-        for name, scope in scroll_names.items():
-            count = scrolls["data"][scope].get(name, 0)
-            scroll_list.append(f"{pl(count, name)}")
-        await ctx.message.reply(f"Available channel scrolls: {', '.join(scroll_list)}")
-        
+        await ctx.message.reply(await scrolls_text(channel))
+
     @on_message(lambda e: re.match(r"^\?(rs|ds|exps|fs|ts)", e.text, re.IGNORECASE))
     async def scrolls_use_aliases(self, ctx: MessageEvent, result: re.Match):
         await self.event_manager.execute_text(ctx.text[1:], ctx)
@@ -893,23 +808,18 @@ class GameCog(Cog):
         if item.id == Items.ExpMultiplierScroll.value:
             use_all_users = True
             
-        chars = await get_char_info()
-        if chars['status'] != 200:
-            raise CommandError("Could not get character info.")
-        
+        chars = await get_helpers(channel)
         char_list = []
         users_used = set()
-        for char in chars["data"]:
-            username = char["user_name"]
-            if char["channel_id"] == channel.channel_id and not username in users_used:
-                char_list.append({"username": username, "id": str(char['index'])})
-                users_used.add(username)
+        for char in chars:
+            if char.town_id == channel.channel_id and not char.login in users_used:
+                char_list.append({"username": char.login, "id": str(char.index)})
+                users_used.add(char.login)
         if use_all_users:
-            for char in chars["data"]:
-                username = char["user_name"]
-                if not username in users_used:
-                    char_list.append({"username": username, "id": str(char['index'])})
-                    users_used.add(username)
+            for char in chars:
+                if not char.login in users_used:
+                    char_list.append({"username": char.login, "id": str(char.index)})
+                    users_used.add(char.login)
 
         await ctx.message.reply(f"Restocking {count}x {item.name}, please wait...")
         item_id_map = {
@@ -942,15 +852,9 @@ class GameCog(Cog):
         if self.web_op_lock.locked():
             raise CommandError("There is currently an ongoing operation. Try again later.")
 
-        chars = await get_char_info()
-        if chars['status'] != 200:
-            raise CommandError("Could not get character info.")
-        channel_char_list = set()
-        char_list = set()
-        for char in chars["data"]:
-            if char["channel_id"] == channel.channel_id:
-                channel_char_list.add(char["user_name"])
-            char_list.add(char['user_name'])
+        chars = await get_helpers(channel)
+        channel_char_list = {char.login for char in chars if char.town_id == channel.channel_id}
+        char_list = {char.login for char in chars}
         await ctx.message.reply(f"Counting loyalty points, please wait...")
         try:
             async with self.web_op_lock:

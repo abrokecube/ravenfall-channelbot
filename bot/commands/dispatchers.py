@@ -253,6 +253,8 @@ class CommandDispatcher(BaseDispatcher):
                 return CommandDispatchResult(None, None)
 
             command = self.listeners_and_aliases[command_name]
+            if command.available is not None and not command.available(global_context, event):
+                return CommandDispatchResult(None, None)
 
             new_event = CommandEvent(
                 message=event,

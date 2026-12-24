@@ -1,6 +1,8 @@
-"""`!helper add`, `!helper remove` and `!helper list`: the owner's helper accounts.
+"""The owner's helpers: `!helper` for the accounts, and `?sailall` and the like for what they do.
 
 Only added with `HELPER_REGISTRY_ENABLED` on. The accounts are kept in `bot/helpers/registry.py`.
+The `?` commands are for towns whose `helper_commands` is "bot". In the others ravenfall-multichat
+answers them, so the bot stays silent there.
 """
 
 from __future__ import annotations
@@ -9,22 +11,30 @@ import logging
 import re
 import time
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 
 from bot.commands.bans import lookup_twitch_id
 from bot.commands.checks import MinPermissionLevel
 from bot.commands.cog import Cog
-from bot.commands.decorators import checks, command
-from bot.commands.enums import UserRole
-from bot.commands.events import CommandEvent
+from bot.commands.converters import RFChannelConverter
+from bot.commands.decorators import checks, command, cooldown, parameter
+from bot.commands.enums import BucketType, Prefixes, UserRole
+from bot.commands.events import CommandEvent, MessageEvent
 from bot.commands.exceptions import CommandError
+from bot.config import BOT, REGISTRY, get_settings
+from bot.helpers.commands import answer, run_command
 from bot.helpers.compare import Comparison
 from bot.helpers.refresh import read_account, town_desyncs
 from bot.helpers.registry import NEVER_RANDOM_LOGINS, HelperAccount, HelperCharacter, HelperRegistry
+from bot.ravenfallchannel import RFChannel
 from database.session import get_async_session
 from database.utils import seen_user_id
 from utils.format_time import format_seconds
 from utils.markdown import md_escape, md_table
 from utils.utils import upload_to_bin
+
+if TYPE_CHECKING:
+    from bot.commands.global_context import GlobalContext
 
 logger = logging.getLogger(__name__)
 
@@ -37,9 +47,21 @@ def describe(char: HelperCharacter) -> str:
     return f"{char.index} ({name}{char.training or 'not training'})"
 
 
+def town_of(g_ctx: GlobalContext, message: MessageEvent) -> RFChannel | None:
+    """The town whose chat a message is in."""
+    manager = g_ctx.ravenfall_manager
+    return manager.get_channel(channel_name=message.room_name) if manager is not None else None
+
+
+def in_bot_town(g_ctx: GlobalContext, message: MessageEvent) -> bool:
+    town = town_of(g_ctx, message)
+    return town is not None and town.helper_commands == BOT
+
+
 class HelpersCog(Cog):
     help_doc = """
-    The streamer's helper accounts: which there are and which town each of their characters is in.
+    The streamer's helper accounts: which there are, which town each of their characters is in,
+    and what they do there. The `?` commands act on the helpers in the town they're used in.
 
     **Examples**
 
@@ -48,6 +70,11 @@ class HelpersCog(Cog):
     !helper add someaccount
     !helper add 123456789
     !helper remove someaccount
+    !helper join someaccount 2 -c=town1
+    !helper leave someaccount
+    ?sailall
+    ?say !multiplier
+    ?say -as:someaccount !sail heim
     ```
     """
 
@@ -112,10 +139,11 @@ class HelpersCog(Cog):
             mark=mark, added_by=ctx.message.author_login,
         )
         characters = ", ".join(describe(c) for c in read.characters)
-        await ctx.message.reply(
-            f"Added {login} (id {twitch_id}). Characters: {characters}. Once !control uses this list, "
-            "anyone who can use !control will be able to control them."
-        )
+        in_use = get_settings().helper_reads == REGISTRY
+        await ctx.message.reply(f"Added {login} (id {twitch_id}). Characters: {characters}. " + (
+            "Anyone who can use !control can control them now." if in_use else
+            "Once !control uses this list, anyone who can use !control will be able to control them."
+        ))
 
     @command(name="helper remove", aliases=["helper delete"])
     @checks(MinPermissionLevel(UserRole.ADMINISTRATOR))
@@ -153,6 +181,105 @@ class HelpersCog(Cog):
             url = None
         count = f"{len(accounts)} helper accounts, {len(characters)} characters"
         await ctx.message.reply(f"{count} ✦ {url}" if url else f"{count}. Couldn't upload the list.")
+
+    def _characters(self, account: str) -> list[HelperCharacter]:
+        account = account.lstrip("@").lower()
+        known = self._registry().account(account)
+        if known is None:
+            raise CommandError(f"{account} is not a helper account")
+        return [c for c in self._registry().characters() if c.twitch_id == known.twitch_id]
+
+    @command(name="helper join")
+    @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
+    @checks(MinPermissionLevel(UserRole.ADMINISTRATOR))
+    async def helper_join(self, ctx: CommandEvent, account: str, number: int = None, *, channel: RFChannel = 'this'):
+        """Put a helper in a town whose helpers the bot commands.
+
+        Args:
+            account: The account's username or Twitch id.
+            number: Which of its characters (defaults to the one last in this town, or else 1).
+            channel: Target channel (defaults to the current channel).
+        """
+        if channel.helper_commands != BOT:
+            raise CommandError(f"{channel.channel_name} still uses multichat for its helpers")
+        characters = self._characters(account)
+        if number is None:
+            number = next((c.index for c in characters if c.town_id == channel.channel_id), 1)
+        char = next((c for c in characters if c.index == number), None)
+        if char is None:
+            raise CommandError(f"{account} has no character {number}")
+        await answer(ctx, await self.manager.helper_actions.join(char, channel))
+
+    @command(name="helper leave")
+    @checks(MinPermissionLevel(UserRole.ADMINISTRATOR))
+    async def helper_leave(self, ctx: CommandEvent, account: str, number: int = None):
+        """Take a helper out of its town until `!helper join` or `?joinall`.
+
+        Args:
+            account: The account's username or Twitch id.
+            number: Which of its characters (defaults to the one in this town, or else its only one in a town).
+        """
+        towns = {c.channel_id: c for c in self.manager.channels}
+        characters = [c for c in self._characters(account) if number in (None, c.index) and c.town_id in towns]
+        here = town_of(self.global_context, ctx.message)
+        if len(characters) > 1 and here is not None:
+            characters = [c for c in characters if c.town_id == here.channel_id] or characters
+        if not characters:
+            raise CommandError(f"{account}{f' ({number})' if number else ''} isn't in one of the bot's towns")
+        if len(characters) > 1:
+            raise CommandError(
+                "Which one? " + ", ".join(f"{c.index} is in {towns[c.town_id].channel_name}" for c in characters)
+            )
+        if towns[characters[0].town_id].helper_commands != BOT:
+            raise CommandError(f"{towns[characters[0].town_id].channel_name} still uses multichat for its helpers")
+        await answer(ctx, await self.manager.helper_actions.leave(characters[0]))
+
+    async def _run(self, ctx: CommandEvent, text: str) -> None:
+        await answer(ctx, await run_command(town_of(self.global_context, ctx.message), text))
+
+    @command(name="say", prefixes=Prefixes.HELPER, available=in_bot_town)
+    @parameter("text", raw=True)
+    @checks(MinPermissionLevel(UserRole.ADMINISTRATOR))
+    async def say(self, ctx: CommandEvent, text: str):
+        """Have a helper in this town give a game command, like `?say !multiplier`.
+
+        Any helper does it, or the one named first, like `?say -as:someaccount !sail heim`. Only
+        the game commands `!control` allows work.
+
+        Args:
+            text: The game command, after `-as:<login>` if a certain helper has to give it.
+        """
+        await self._run(ctx, f"?say {text}")
+
+    @command(name="sailall", prefixes=Prefixes.HELPER, available=in_bot_town)
+    @checks(MinPermissionLevel(UserRole.ADMINISTRATOR))
+    async def sailall(self, ctx: CommandEvent):
+        """Have every helper in this town sail."""
+        await self._run(ctx, "?sailall")
+
+    @command(name="raidall", prefixes=Prefixes.HELPER, available=in_bot_town)
+    @checks(MinPermissionLevel(UserRole.ADMINISTRATOR))
+    async def raidall(self, ctx: CommandEvent):
+        """Turn on auto raid for every helper in this town."""
+        await self._run(ctx, "?raidall")
+
+    @command(name="joinall", prefixes=Prefixes.HELPER, available=in_bot_town)
+    @checks(MinPermissionLevel(UserRole.ADMINISTRATOR))
+    async def joinall(self, ctx: CommandEvent):
+        """Put this town's helpers that aren't in the game back in."""
+        await self._run(ctx, "?joinall")
+
+    @command(name="resync", aliases=["relog", "randrelog"], prefixes=Prefixes.HELPER, available=in_bot_town)
+    @cooldown(1, 60, BucketType.CHANNEL)
+    async def resync(self, ctx: CommandEvent):
+        """Have a random helper leave and rejoin, which can fix a town that is out of sync."""
+        await self._run(ctx, "?resync")
+
+    # `?desync` is a character's (bot/cogs/helper/characters.py)
+    @command(name="towndesync", prefixes=Prefixes.HELPER, available=in_bot_town)
+    async def towndesync(self, ctx: CommandEvent):
+        """Show how far this town is out of sync with RavenNest."""
+        await self._run(ctx, "?towndesync")
 
 
 def build_list(

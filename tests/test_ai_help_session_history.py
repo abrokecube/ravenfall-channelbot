@@ -46,6 +46,7 @@ from bot.config import Settings
 from database.models import Base, UserCredits
 from tests.ai_help_fakes import ScriptedClient, calls, text
 from tests.async_case import AsyncTestCase
+from tests.fake_multichat import multichat_source, scroll_data
 
 
 def ctx_for(user: str, user_id: str, channel: str = "town1", cid: str = "100") -> AskContext:
@@ -523,7 +524,10 @@ class ServiceHistoryIntegrationTests(AsyncTestCase):
         )
         self.client = ScriptedClient({"small": [], "tiny": []})
         self.gctx = GlobalContext()
-        self.gctx.ravenfall_manager = SimpleNamespace(channels=[FakeTown()])
+        source = multichat_source(
+            desync={"towns": {}, "last_updated": time.time()}, scrolls=scroll_data(), coins=[], items=[],
+        )
+        self.gctx.ravenfall_manager = SimpleNamespace(channels=[FakeTown()], helper_source=source)
         self.service = AiHelpService(
             settings, self.gctx, channelbot_root=self.base,
             client=self.client, syncer=SourceSyncer([]),
@@ -603,7 +607,6 @@ class ServiceHistoryIntegrationTests(AsyncTestCase):
             async with AsyncSession(engine) as session:
                 yield session
 
-        multichat_ok = {"status": 200, "data": {"towns": {}, "last_updated": time.time()}}
         self.client.script["small"] += [
             calls(("delegate_task", {"agent": "data", "title": "My credits",
                                      "task": "What are my credits?", "mode": "wait"})),
@@ -613,17 +616,7 @@ class ServiceHistoryIntegrationTests(AsyncTestCase):
             calls(("get_town_bot_state", {"channel": "town1"})),
             text("You have 12,345 credits."),
         ]
-        with (
-            mock.patch.object(data_agent_module, "get_async_session", session_factory),
-            mock.patch.object(data_agent_module.multichat_command, "get_desync_info",
-                             mock.AsyncMock(return_value=multichat_ok)),
-            mock.patch.object(data_agent_module.multichat_command, "get_scroll_counts",
-                             mock.AsyncMock(return_value={"status": 200, "data": {}})),
-            mock.patch.object(data_agent_module.multichat_command, "get_char_coins",
-                             mock.AsyncMock(return_value={"status": 200, "data": []})),
-            mock.patch.object(data_agent_module.multichat_command, "get_char_items",
-                             mock.AsyncMock(return_value={"status": 200, "data": []})),
-        ):
+        with mock.patch.object(data_agent_module, "get_async_session", session_factory):
             first = await self.service.ask(CTX_ALICE, "what are my credits?")
         await engine.dispose()
         self.assertEqual(first.reply, "You have 12,345 credits.")

@@ -20,7 +20,9 @@ from .townlink import TownLink
 from .ravenfallrestarttask import RFRestartTask, RestartReason, WARNING_MSG_TIMES
 from .ravenfallupdater import version_at_least
 from .cooldown import Cooldown, CooldownBucket
-from .multichat_command import send_multichat_command, get_scroll_counts
+from .multichat_command import send_multichat_command
+from .helpers.actions import ActionResult, ScrollKind, ScrollOutcome, ScrollResult, multichat_scroll_use
+from .helpers.registry import StockUnknown
 from .messageprocessor import RavenMessage, MessageMetadata
 from .ravenfallloc import RavenfallLocalization, TranslatedString, decode_obscured, round_skill_bonuses, FSTRINGS
 from .chatbursts import ChatBursts, BurstEntry, NAME_ARGS, ARRIVALS, DROPS
@@ -66,7 +68,7 @@ from .commands.middlewares import filter_text
 from bot import middleman
 from .clients.query import QueryClient
 from .clients.townquery import TownQuery, normalize_query
-from .config import KICK, PLATFORMS, TWITCH, ChannelConfig, get_settings
+from .config import BOT, KICK, MULTICHAT, PLATFORMS, TWITCH, ChannelConfig, get_settings
 from .prometheus import get_prometheus_instant
 from database.session import get_async_session
 from database.models import AutoRaidStatus, Character, User
@@ -129,6 +131,18 @@ MAX_SCROLL_QUEUE_FAILURES = 5  # Consecutive failed scroll uses before the whole
 SCROLL_USE_WAIT = 10
 SCROLL_USE_MAX_WAIT = 90
 SCROLL_USE_HOLD = 30  # Seconds the queue waits for the queries to show a scroll the game said it used
+# In towns whose helpers the bot commands: seconds before a scroll that couldn't be used is tried
+# again (most refusals come at once, and `MAX_SCROLL_QUEUE_FAILURES` of them refund the queue),
+# and in which the game's message about a scroll is the one `HelperActions` has counted already
+SCROLL_BLOCKED_HOLD = 30
+SCROLL_COUNTED_SECONDS = 5
+# How long a restart waits for a helper to leave and, once it's over, to come back. What isn't
+# done by then goes on by itself.
+HELPER_LEAVE_WAIT = 15
+HELPERS_BACK_WAIT = 60
+ASK_MULTIPLIER_WAIT = 5
+
+_helper_tasks: set[asyncio.Task] = set()  # keeps those that go on from being collected
 
 STREAM_QUEST_LEVEL_WINDOW_SECONDS = 60 * 60
 STREAM_QUEST_CHECK_SECONDS = 60
@@ -212,9 +226,16 @@ class RFChannel:
             - platforms (list, optional): Where the town streams, "twitch" and "kick". Defaults to ["twitch"]
             - ravenbot (str, optional): "local" for our RavenBot.exe, "hosted" for the official one. Defaults to 'local'
             - middleman_url (str, optional): The API of the town's middleman. Defaults to MIDDLEMAN_URL
+            - helper_commands (str, optional): "multichat" or "bot", who sends the helpers' commands. Defaults to 'multichat'
     """
 
+    # Whether the queue is waiting because the scroll stock isn't known, to log it once
+    scroll_stock_unknown: bool = False
+    # Whether it's waiting because the helpers with a scroll aren't in the game, to say it once
+    scroll_helpers_absent: bool = False
     middleman_connection_id: str = ""
+    # MULTICHAT or BOT (bot/config.py): who sends the helper accounts' commands here
+    helper_commands: str = MULTICHAT
     # The stream's tower climb, a row of the `tower` table (v0.9.8.3a), read
     # with the dungeon and raid each second. None on older games.
     tower: TowerInfo | None = None
@@ -301,6 +322,7 @@ class RFChannel:
         self.ravenfall_start_script: str = config.ravenfall_start_script
         self.middleman_connection_id: str = config.middleman_connection_id
         self._link = TownLink.from_config(config)
+        self.helper_commands = config.helper_commands
         self.ravenfall_loc_strings_path: str | None = config.ravenfall_loc_strings_path
         self.auto_restore_raids: bool = config.auto_restore_raids
         self.restart_timeout: int = config.restart_timeout
@@ -471,8 +493,51 @@ class RFChannel:
         self.stream_quest_routine.cancel()
         self.ravenbot_fallback_routine.cancel()
 
+    async def relog_helper(self) -> None:
+        """Have a random helper leave and rejoin, which has the game and RavenNest agree on it again."""
+        if self.helper_commands == BOT:
+            await self._have_helpers("relog", self.manager.helper_actions.relog_random(self))
+        else:
+            await self.multichat("?resync")
+
+    async def ask_multiplier(self) -> None:
+        """Have a helper ask for the multiplier, whose answer updates the game's."""
+        if self.helper_commands == BOT:
+            await self._have_helpers(
+                "ask for the multiplier", self.manager.helper_actions.ask_multiplier(self), wait=ASK_MULTIPLIER_WAIT,
+            )
+        else:
+            await self.multichat(f"?say {self.ravenbot_prefixes[0]}multiplier")
+
+    async def _have_helpers(self, what: str, action: Awaitable[ActionResult], *, wait: float | None = None) -> None:
+        """Runs one of `HelperActions` for the town and logs what came of it. Raises nothing.
+
+        After `wait` seconds the caller goes on, and so does the action by itself: cutting it
+        off could leave a helper out of the town.
+        """
+        async def run() -> None:
+            try:
+                result = await action
+            except Exception:
+                logger.error(f"{self.channel_name}: helpers failed to {what}", exc_info=True)
+                return
+            logger.log(
+                logging.INFO if result.ok else logging.WARNING,
+                f"{self.channel_name}: had helpers {what}: {result.message}",
+            )
+
+        task = asyncio.create_task(run())
+        _helper_tasks.add(task)
+        task.add_done_callback(_helper_tasks.discard)
+        _, late = await asyncio.wait({task}, timeout=wait)
+        if late:
+            logger.warning(f"{self.channel_name}: not waiting any longer for the helpers to {what}")
+
     async def multichat(self, text: str) -> None:
         """Sends a command through multichat as the town, or to chat if multichat fails."""
+        if self.helper_commands == BOT:
+            logger.error(f"{self.channel_name}: not sending {text} to multichat, the bot commands its helpers")
+            return
         r = await send_multichat_command(
             text=text,
             user_id=self.channel_id,
@@ -880,7 +945,9 @@ class RFChannel:
             self.watched_stream_quest = None
             self.next_stream_quest_check = time.time() + STREAM_QUEST_END_DELAY_SECONDS
         elif key in SCROLL_USE_KEYS:
-            self.scroll_uses.append(time.time())
+            counted = self.scroll_uses[-1] if self.scroll_uses else 0
+            if self.helper_commands != BOT or time.time() - counted >= SCROLL_COUNTED_SECONDS:
+                self.scroll_uses.append(time.time())
         elif key in eventinfo.TOWER_RUSH_KEYS:
             self.tower_rush_seen_at = time.monotonic()
             if key == "tower_rush_started" and self.freeze_restart_pending():
@@ -891,6 +958,9 @@ class RFChannel:
             self.tower_rush_seen_at = None
         elif key in freezewatch.RUSH_STOP_VOTE_KEYS:
             self.note_rush_stop_vote(message)
+        if self.helper_commands == MULTICHAT and (helpers := getattr(self.manager, "helpers", None)) is not None:
+            # In the other towns `HelperActions` has taken it off
+            multichat_scroll_use(helpers, self.channel_id, match, message)
         if key == "not_playing" and message['CorrelationId'] in self.named_observes:
             return {'block': True}
         if key == "busy_in_tower" and message['CorrelationId'] in self.island_info_requests and self.has_chat:
@@ -1801,7 +1871,7 @@ class RFChannel:
                 await self.manager.global_resync_lock.acquire()
                 locked_global_resync = True
             try:
-                await self.multichat("?resync")
+                await self.relog_helper()
             except Exception as e:
                 if locked_global_resync:
                     self.manager.global_resync_lock.release()
@@ -2043,11 +2113,12 @@ class RFChannel:
             return skip("the town has no players or the player list wasn't available")
         raid_scrolls = dungeon_scrolls = 0
         if any(offer.objective in (RAID, DUNGEON) for offer in offers):
-            scrolls = await get_scroll_counts(self.channel_id)
-            if scrolls['status'] != 200:
-                return skip(f"the scroll counts weren't available: {scrolls.get('error')}")
-            raid_scrolls = scrolls['data']['channel']['Raid Scroll']
-            dungeon_scrolls = scrolls['data']['channel']['Dungeon Scroll']
+            try:
+                scrolls = await self.manager.helper_source.scroll_counts(self.channel_id)
+                raid_scrolls = scrolls.in_town('Raid Scroll')
+                dungeon_scrolls = scrolls.in_town('Dungeon Scroll')
+            except StockUnknown as e:
+                return skip(f"the scroll counts weren't available: {e}")
         queue = list(self.scroll_queue)
         return TownActivity(
             players=players,
@@ -2122,6 +2193,7 @@ class RFChannel:
             return
         if len(self.scroll_queue) == 0:
             self.scroll_queue_failures = 0
+            self.scroll_helpers_absent = False
             return
         if not self.events_known:
             # The game isn't answering queries (it may be loading a dungeon), so
@@ -2129,63 +2201,60 @@ class RFChannel:
             return
         if time.monotonic() < self.scroll_queue_hold_until:
             return
-        scrolls = await get_scroll_counts(self.channel_id)
-        if scrolls['status'] != 200:
-            logger.error(f"Failed to fetch scroll counts for {self.channel_name}: {scrolls.get('error')}")
-            return
-        stock = 0
+        stock_name = ''
         name = ''
         command = ''
         expected_event = RFChannelEvent.NONE
         next_scroll = self.scroll_queue[0]
         if next_scroll.scroll == ScrollType.RAID:
-            stock = scrolls['data']['channel']['Raid Scroll']
+            stock_name = 'Raid Scroll'
             name = 'raid'
             command = '?rs'
             expected_event = RFChannelEvent.RAID
         elif next_scroll.scroll == ScrollType.DUNGEON:
-            stock = scrolls['data']['channel']['Dungeon Scroll']
+            stock_name = 'Dungeon Scroll'
             name = 'dungeon'
             command = '?ds'
             expected_event = RFChannelEvent.DUNGEON
         else:
             return
+        try:
+            scrolls = await self.manager.helper_source.scroll_counts(self.channel_id)
+            stock = scrolls.in_town(stock_name)
+        except StockUnknown as e:
+            # Not the same as none left, so the entry stays and waits, however long it takes
+            if not self.scroll_stock_unknown:
+                logger.error(f"Failed to fetch scroll counts for {self.channel_name}, the queue waits: {e}")
+            self.scroll_stock_unknown = True
+            return
+        self.scroll_stock_unknown = False
         if stock <= 0:
-            logger.warning(f"Out of {name} scrolls in {self.channel_name}, removing queue entry")
-            self.scroll_queue.popleft()
-            await self._refund_scroll(next_scroll)
-            await self.save_scroll_queue()
-            refunded = " and refunded it" if next_scroll.reward_id or next_scroll.credits_spent else ""
-            await self.send_chat_message(
-                f"Out of {name} scrolls! Removed one from the queue{refunded}.",
-                ignore_error=True
-            )
+            await self._drop_scroll_none_left(next_scroll, name)
             return
         self.scroll_in_use = next_scroll
         try:
-            sent_at = time.monotonic()
-            sent_wall = time.time()
-            await send_multichat_command(command, "0", self.channel_name, self.channel_id, self.channel_name)
-            for waited in range(1, SCROLL_USE_MAX_WAIT + 1):
-                await asyncio.sleep(1)
-                used = bool(self.scroll_uses) and self.scroll_uses[-1] >= sent_wall
-                if self.event == expected_event or used:
-                    if self.event != expected_event:
-                        # The game said it used a scroll before its queries show the event
-                        self.scroll_queue_hold_until = time.monotonic() + SCROLL_USE_HOLD
-                    self.scroll_queue_failures = 0
-                    self.scroll_queue.popleft()
-                    await self.save_scroll_queue()
-                    if next_scroll.reward_id:
-                        await self._close_redemption(next_scroll, TwitchCustomRewardRedemptionStatus.FULFILLED)
+            if self.helper_commands == BOT:
+                failure = await self._use_queued_scroll(next_scroll, name, expected_event)
+                if failure is None:
                     return
-                if waited >= SCROLL_USE_WAIT and self.events_known and self.events_answered_at > sent_at:
-                    break
+            else:
+                sent_at = time.monotonic()
+                sent_wall = time.time()
+                await send_multichat_command(command, "0", self.channel_name, self.channel_id, self.channel_name)
+                for waited in range(1, SCROLL_USE_MAX_WAIT + 1):
+                    await asyncio.sleep(1)
+                    used = bool(self.scroll_uses) and self.scroll_uses[-1] >= sent_wall
+                    if self.event == expected_event or used:
+                        await self._finish_queued_scroll(next_scroll, expected_event)
+                        return
+                    if waited >= SCROLL_USE_WAIT and self.events_known and self.events_answered_at > sent_at:
+                        break
+                failure = f"Expected event {expected_event} did not occur"
         finally:
             self.scroll_in_use = None
         self.scroll_queue_failures += 1
         logger.warning(
-            f"Scroll queue: Expected event {expected_event} did not occur "
+            f"Scroll queue: {failure} "
             f"({self.scroll_queue_failures}/{MAX_SCROLL_QUEUE_FAILURES})"
         )
         if self.scroll_queue_failures >= MAX_SCROLL_QUEUE_FAILURES:
@@ -2196,6 +2265,82 @@ class RFChannel:
                 f"{utils.pl(refunded, 'scroll')} {utils.pl2(refunded, 'was', 'were', False)} refunded due to failures.",
                 ignore_error=True
             )
+
+    async def _use_queued_scroll(self, entry: QueuedScroll, name: str, expected_event: RFChannelEvent) -> str | None:
+        """Has a helper use the scroll at the head of the queue, in a town whose helpers the bot commands.
+
+        Returns why it couldn't be used, for the entry to stay and be tried again, or None when
+        the entry is settled or waits for helpers that aren't in the game. One whose scroll may or may not be gone is never tried again: if
+        the event doesn't show up in the end, the entry is refunded and chat is told.
+        """
+        kind = ScrollKind.RAID if expected_event == RFChannelEvent.RAID else ScrollKind.DUNGEON
+        try:
+            result = await self.manager.helper_actions.use_scroll(self, kind)
+        except Exception:
+            logger.error(f"{self.channel_name}: using a queued {name} scroll failed", exc_info=True)
+            result = ScrollResult(ScrollOutcome.UNKNOWN)
+        if result.outcome is ScrollOutcome.BLOCKED:
+            self.scroll_queue_hold_until = time.monotonic() + SCROLL_BLOCKED_HOLD
+            if not result.absent:
+                self.scroll_helpers_absent = False
+                return f"Couldn't use a {name} scroll: {result.message}"
+            # Nothing was sent and they may come back, so the queue waits, however long it takes
+            if not self.scroll_helpers_absent:
+                self.scroll_helpers_absent = True
+                logger.warning(f"{self.channel_name}: the scroll queue waits: {result.message}")
+                await self.send_chat_message(
+                    f"The helpers with a {name} scroll aren't in the game, so the scroll queue waits for them.",
+                    ignore_error=True,
+                )
+            return None
+        self.scroll_helpers_absent = False
+        if result.outcome is ScrollOutcome.NONE_LEFT:
+            await self._drop_scroll_none_left(entry, name)
+        elif result.outcome is ScrollOutcome.USED or await self._event_comes(expected_event):
+            await self._finish_queued_scroll(entry, expected_event)
+            if result.outcome is ScrollOutcome.USED and result.message and not result.shown:
+                await self.send_chat_message(result.message, ignore_error=True)
+        else:
+            logger.warning(f"{self.channel_name}: can't tell if a queued {name} scroll was used, not trying it again")
+            self.scroll_queue_hold_until = time.monotonic() + SCROLL_USE_HOLD
+            await self._drop_queued_scroll(
+                entry, f"The game didn't say if a {name} scroll was used. Removed it from the queue{{refunded}}."
+            )
+        return None
+
+    async def _event_comes(self, expected_event: RFChannelEvent) -> bool:
+        """Waits until the game answers queries, to say whether an event is on. False if it restarts or never does."""
+        since = time.monotonic()
+        for _ in range(SCROLL_USE_MAX_WAIT):
+            if self.event == expected_event:
+                return True
+            if self.is_restarting() or (self.events_known and self.events_answered_at > since):
+                return False
+            await asyncio.sleep(1)
+        return False
+
+    async def _finish_queued_scroll(self, entry: QueuedScroll, expected_event: RFChannelEvent) -> None:
+        """Takes the head of the queue off, whose scroll was used."""
+        if self.event != expected_event:
+            # The game said it used a scroll before its queries show the event
+            self.scroll_queue_hold_until = time.monotonic() + SCROLL_USE_HOLD
+        self.scroll_queue_failures = 0
+        self.scroll_queue.popleft()
+        await self.save_scroll_queue()
+        if entry.reward_id:
+            await self._close_redemption(entry, TwitchCustomRewardRedemptionStatus.FULFILLED)
+
+    async def _drop_scroll_none_left(self, entry: QueuedScroll, name: str) -> None:
+        logger.warning(f"Out of {name} scrolls in {self.channel_name}, removing queue entry")
+        await self._drop_queued_scroll(entry, f"Out of {name} scrolls! Removed one from the queue{{refunded}}.")
+
+    async def _drop_queued_scroll(self, entry: QueuedScroll, message: str) -> None:
+        """Takes the head of the queue off unused, refunds it, and says `message` in chat."""
+        self.scroll_queue.popleft()
+        await self._refund_scroll(entry)
+        await self.save_scroll_queue()
+        refunded = " and refunded it" if entry.reward_id or entry.credits_spent else ""
+        await self.send_chat_message(message.format(refunded=refunded), ignore_error=True)
 
     def get_seconds_until_restart(self):
         if not (self.restart_task and (not self.restart_task.finished())):
@@ -2235,19 +2380,27 @@ class RFChannel:
         return count
     
     async def add_scroll_to_queue(self, scroll: Literal['dungeon', 'raid'], redeem_ctx: TwitchRedemptionEvent = None, user_id: str = None, credits_spent: int = 0):
-        scrolls = await get_scroll_counts(self.channel_id)
+        """Adds a scroll to the queue.
+
+        Raises:
+            OutOfStockError: The town doesn't have enough for the ones already in the queue and this one.
+            StockUnknown: It can't be told whether it does.
+        """
+        scrolls = await self.manager.helper_source.scroll_counts(self.channel_id)
         stock = 0
         scroll_id = ScrollType.NONE
         if scroll == 'dungeon':
-            stock = scrolls['data']['channel']['Dungeon Scroll']
+            stock = scrolls.town['Dungeon Scroll']
             scroll_id = ScrollType.DUNGEON
         elif scroll == 'raid':
-            stock = scrolls['data']['channel']['Raid Scroll']
+            stock = scrolls.town['Raid Scroll']
             scroll_id = ScrollType.RAID
         else:
             raise ValueError("Scroll must be 'dungeon' or 'raid")
         amount_in_queue = self.get_scroll_count_in_queue(scroll)
         if amount_in_queue >= stock:
+            if scrolls.unread:
+                raise StockUnknown(f"{len(scrolls.unread)} helpers haven't been read yet")
             raise OutOfStockError(amount_in_queue, stock, f"Out of {scroll.capitalize()} scrolls!")
         if redeem_ctx:
             queue_obj = QueuedScroll(scroll_id, redeem_ctx.data.reward.id, redeem_ctx.data.id, user_id, credits_spent)
@@ -2257,7 +2410,8 @@ class RFChannel:
         await self.save_scroll_queue()
         
     async def remove_scrolls_from_queue(self, start_pos: int):
-        while len(self.scroll_queue) > start_pos:
+        """Refunds the queued scrolls from `start_pos` on, but for the one the queue routine is using."""
+        while len(self.scroll_queue) > start_pos and self.scroll_queue[-1] is not self.scroll_in_use:
             await self._refund_scroll(self.scroll_queue.pop())
         await self.save_scroll_queue()
 
@@ -2460,7 +2614,12 @@ class RFChannel:
         if not await self.fetch_all_training():
             logger.warning("Pre-restart: Ravenfall is offline, skipping")
             return
-        await self.multichat("?randleave")
+        if self.helper_commands == BOT:
+            await self._have_helpers(
+                "leave before the restart", self.manager.helper_actions.leave_random(self), wait=HELPER_LEAVE_WAIT,
+            )
+        else:
+            await self.multichat("?randleave")
 
     async def _restart_ravenfall(
         self,
@@ -2657,7 +2816,13 @@ class RFChannel:
         else:
             logger.warning(f"Timed out waiting for players to finish joining in {self.channel_name}")
 
-        await self.multichat("?undorandleave")
+        if self.helper_commands == BOT:
+            # `restore_leavers` keeps out of the town until channel_post_restart_lock is released
+            await self._have_helpers(
+                "come back after the restart", self.manager.helper_actions.undo_leaves(self), wait=HELPERS_BACK_WAIT,
+            )
+        else:
+            await self.multichat("?undorandleave")
         # if not self.manager.middleman_connected:
         #     r = await send_multichat_command(
         #         text="?sailall",

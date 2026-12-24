@@ -8,7 +8,7 @@
 | RavenBot | Separate process, one per Sandboxie box or town | Reads chat commands and forwards them to the game |
 | Ravenfall | Game client, one per town, inside a Sandboxie box | The town. Exposes a local HTTP query API |
 | Middleman | `ravenfall-middleman` (Go) | Proxy on the RavenBot to game connection. Sends each message to this bot, which can rewrite or block it |
-| Multichat | `ravenfall-multichat` | Separate chat bot: `?` commands, item and coin tracking, desync data, per-town character and scroll data. Being [retired](multichat-retirement-plan.md) in favour of the bot's own [helper registry](#helper-accounts) |
+| Multichat | `ravenfall-multichat` | Separate chat bot: `?` commands, item and coin tracking, desync data, per-town character and scroll data. Being [retired](multichat-retirement-plan.md): the bot can do all of it itself ([helper accounts](#helper-accounts)) |
 | WebOps | `ravenfall-webops` | Website actions the API doesn't cover, such as item redemption and loyalty point totals, used through `bot/rf_webops_client.py` |
 | Watchdog | `watchdog` | Process watcher used through `bot/process_watchdog_client.py` |
 | RavenNest | `ravenpy/` | Game API: login, items, online status |
@@ -75,8 +75,9 @@ A town without `"twitch"` in its `platforms` (`RFChannel.on_twitch`, which never
 machine (`utils/single_instance.py`, a named Windows mutex that covers every checkout
 but not other PCs), writes a `pid` file, configures one log file per logger
 (`middleman.log`, `rfmsgproc.log`, `rfchannels.log`, `streamquests.log` and so on), and
-reads `channels.json` at import. `run()` stops at once if multichat's address isn't
-set, then does this in order:
+reads `channels.json` at import. `run()` stops at once if the helper settings
+can't work together or multichat's address isn't set while something still uses it
+(`check_helper_settings`), then does this in order:
 
 1. `update_schema()` creates missing tables and adds missing columns. It never
    drops or alters anything.
@@ -86,11 +87,12 @@ set, then does this in order:
 4. Creates `RFChannelManager` and starts it unless
    `DISABLE_RAVENFALL_INTEGRATION` is set.
 5. Starts `SomeEndpoints` (`bot/server.py`), which serves `/metrics` from
-   `MetricsManager` (`bot/prom_metrics.py`).
+   `MetricsManager` (`bot/prom_metrics.py`) and the helpers' [endpoints](#helper-endpoints).
 6. Starts `TwitchConnection` in the background. Nothing waits for it.
 
 `RFChannelManager.start()` starts each `RFChannel`, its own routines
-(`mult_check_routine`, `resync_routine`, `update_boosts_routine`), and
+(`mult_check_routine`, `resync_routine`, `update_boosts_routine`, and
+`restore_leavers_routine` with the helper registry on), and
 `MessageProcessor`, but the processor only when `RF_MIDDLEMAN_PROCESSOR_HOST` and
 `RF_MIDDLEMAN_PROCESSOR_PORT` are set.
 
@@ -231,7 +233,8 @@ aren't resent.
 | Route | Used through |
 | --- | --- |
 | Chat message, read by RavenBot | `RFChannel.send_chat_message`, which also starts the watchdog |
-| `?` commands through multichat | `RFChannel.multichat`, which falls back to chat, or `send_multichat_command` |
+| As a helper, in towns with `"helper_commands": "bot"` | `manager.helper_actions` (`bot/helpers/actions.py`) |
+| `?` commands through multichat, in the other towns | `RFChannel.multichat`, which falls back to chat, or `send_multichat_command` |
 | Middleman, to the game | `RFChannel.link`: `send_to_game`, `send_to_game_and_wait`, and `send_ravenfall` in `bot/gameio.py` |
 | Middleman, to RavenBot | `RFChannel.link.send_to_ravenbot`, `RFChannel.send_message_as_ravenbot` |
 | Game HTTP query API | `RFChannel.get_query`, through the town's `TownQuery` (`RFChannel.game_query`, `bot/clients/townquery.py`) and `QueryClient` (`bot/clients/query.py`), for `GET {rf_query_url}/select * from session` and similar. Returns `None` on every failure, and for a query it didn't send. `RFChannel.get_player` picks one player out of the shared `players` list. Tables include `session`, `village`, `multiplier`, `dungeon`, `raid`, `players` |
@@ -506,21 +509,31 @@ lock (`ravenfall-site`) and writes its pid to `site.pid` for the watchdog.
 | Routine | Every | Does |
 | --- | --- | --- |
 | `mult_check_routine` | 45 s | Checks RavenNest online status and the global multiplier, restarts on `MULTIPLIER_DESYNC` |
-| `resync_routine` | 60 s | Sends `?resync` when multichat reports 30 s or more of desync |
+| `resync_routine` | 60 s | Has a helper relog (`RFChannel.relog_helper`) in a town with 30 s or more of desync |
+| `restore_leavers_routine` | 60 s | Puts back helpers the bot took out of a town that haven't come back |
 | `update_boosts_routine` | 3 h | Refreshes boosts |
 
 ## Helper accounts
 
-`bot/helpers/` is the bot's own registry of the owner's helper accounts, which will replace
-multichat's ([the plan](multichat-retirement-plan.md)). It is off unless
-`HELPER_REGISTRY_ENABLED=1`, sends nothing to the game, and so far only `!helper` and the
-comparison with multichat read it. `RFChannelManager` creates and starts it (`manager.helpers`,
-None while it's off).
+`bot/helpers/` replaces multichat ([the plan](multichat-retirement-plan.md)): it knows the owner's
+helper accounts and has them act in the game. Three settings switch it on, and with none of them
+everything goes through multichat:
+
+| Setting | Does |
+| --- | --- |
+| `HELPER_REGISTRY_ENABLED=1` | Keeps the registry up to date (`manager.helpers`), adds `!helper`, and makes `manager.helper_actions`. Both are None while it's off |
+| `HELPER_READS=registry` | Everything that reads the helpers' characters, items, coins, scrolls or desync asks the registry instead of multichat |
+| `"helper_commands": "bot"`, for a town in `channels.json` | The bot commands the town's helpers and sends multichat nothing for it. Needs both of the others |
+
+Once every town is on `bot`, multichat's address can be left out.
 
 | Module | Does |
 | --- | --- |
 | `registry.py` | `HelperRegistry`: the accounts, each character's last known town (both saved), and its items, coins, training and desync (in memory) |
 | `refresh.py` | `HelperRefresher`: reads every account from RavenNest, two at a time and characters 1 to 3, with 5 s between rounds. Once a minute it looks for the characters in each town's `players` rows (an answer up to 2 minutes old will do). Also the desync calculation |
+| `source.py` | `manager.helper_source`, a `MultichatSource` or `RegistrySource`. Every read of the helpers' data goes through it. What isn't known raises `StockUnknown` or is left out |
+| `actions.py` | `HelperActions`: use a scroll, join, leave, relog, sail, auto raid, say a command |
+| `commands.py` | The `?` commands and the scroll commands' checks, shared by chat and `POST /helpers/command` |
 | `compare.py` | `MultichatComparison`: every 5 minutes, compares accounts, towns, items, coins, scrolls and desync with multichat |
 
 - A read that fails changes nothing, and each character has the time it was last read. After
@@ -528,6 +541,8 @@ None while it's off).
 - A character no game shows keeps its town, and `in_game` turns False (None when a town
   didn't answer). So a restarting town still has its stock.
 - `town_stock` raises `StockUnknown` when the stock can't be told, and never says 0 for that.
+  When only some of a town's helpers couldn't be read, `!stock`, `!exchange` and `/items`
+  (`partial` in the `stock` payload) say that not all is counted yet.
 - `track_item_use` and `track_coin_use` take off what was just sent. A read that began before
   that leaves those counts alone.
 - A character RavenNest leaves out of three full reads in a row is dropped: it was deleted or
@@ -537,7 +552,33 @@ None while it's off).
   current ones.
 - `python -m scripts.import_helpers <channels.json> <users.json>` imports multichat's accounts,
   with `--dry-run` to only see what it would do. The bot loads the accounts when it starts.
-- RavenNest requests are never cancelled: `ravenpy` would wait for an interrupted login for good.
+- `HelperActions` never sends a command again that may have worked. After a timeout it looks at
+  the game's raid, dungeon, ferry or multiplier. When they don't settle it, a scroll is
+  `UNKNOWN` and counts as used until the next read.
+- A helper that leaves for a relog or a restart is saved in `helper_leavers` first and stays
+  there until the game shows it again. `restore_leavers` retries, also after the bot restarts,
+  but not in a town whose post-restart step is running, which brings them back itself.
+- Joins use only what was read from RavenNest: an unknown id makes a new account there, a
+  wrong name renames the character, and a number the account doesn't have makes a new character.
+  So an account that wasn't read in the last 2 minutes is read again before its join. If that
+  fails nothing is sent, and `restore_leavers` doesn't count it as one of its tries.
+- The registry can be minutes behind on who is in the game, so before `HelperActions` says that
+  nobody with a scroll is there, it looks at a fresh `players` answer.
+
+### Helper endpoints
+
+On the private server (`PRIVATE_SERVER_HOST`, `PRIVATE_SERVER_PORT`), which runs on the main loop:
+
+- `GET /helpers/towns`, without a login: `{"towns": {"<channel id>": {"desync_s": 1.5, "item_count": 123}},
+  "last_updated": 1766000000.0}`. What isn't known is null. `last_updated` is the desync's. It names no account.
+- `POST /helpers/command` with `Authorization: Bearer <HELPER_COMMAND_TOKEN>` and
+  `{"channel_id": "...", "text": "?sailall"}` answers `{"ok": true, "message": "..."}`. Without a token set it
+  is always a 403, a wrong one is a 401, a bad body a 400 and an unknown town a 404. A town still on multichat
+  is `ok: false`, and nothing is done. After 95 s it answers that it's still working; the
+  command goes on, and `logs/httpserver.log` has how it ended.
+- The texts are the `?` commands in `bot/helpers/commands.py`, one line at a time. `?sail <player> <island>`
+  works for any player: it goes out as the streamer, whose own character has to be in the game. The game
+  answers only when it refuses, so 5 s of silence counts as sent.
 
 ## Database
 

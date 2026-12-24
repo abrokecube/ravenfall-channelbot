@@ -25,6 +25,7 @@ from ..commands.exceptions import CommandError
 from ..ravenfallmanager import RFChannelManager
 from ..ravenfallloc import pl
 from ..exceptions import OutOfStockError
+from ..helpers.registry import StockUnknown
 from ..models import ScrollType, RFChannelEvent
 from bot import sitepush
 from bot.config import get_settings
@@ -40,6 +41,7 @@ from bot.gameio import (
     RecipientNotFoundError,
 )
 from bot.gifting import (
+    NOT_ALL_COUNTED,
     get_all_item_count,
     get_coins_count,
     get_item_count,
@@ -50,7 +52,7 @@ from database.session import get_async_session
 from database.utils import add_credits, get_user_credits, get_channel
 import logging
 import json
-from typing import List
+from typing import Awaitable, List
 from collections import defaultdict
 from ravenpy import ravenpy
 from ravenpy.ravenpy import Item
@@ -243,6 +245,15 @@ class RedeemRFCog(Cog):
                             f"Idle town earnings ({character.id})",
                             record_transaction=False
                         )
+
+    @staticmethod
+    async def _read_stock[T](read: Awaitable[T]) -> T:
+        """A stock count, or an error for the chatter if it isn't known."""
+        try:
+            return await read
+        except StockUnknown as e:
+            logger.warning(f"Couldn't read the stock: {e}")
+            raise CommandError("Could not read the stock. Try again later.")
 
     async def send_coins_redeem(self, ctx: TwitchRedemptionEvent, amount: int):
         """Handle a coin redemption and attempt to send `amount` coins to the redeemer."""
@@ -492,9 +503,10 @@ class RedeemRFCog(Cog):
         Args:
             channel: Ravenfall channel to check stock for.
         """
-        count = await get_coins_count(channel)
+        count, uncounted = await self._read_stock(get_coins_count(channel))
         await ctx.message.reply(
-            f"There {pl(count, 'is', 'are')} currently {count:,} {pl(count, 'coin', 'coins')} in stock."
+            f"There {pl(count, 'is', 'are')} currently {count:,} {pl(count, 'coin', 'coins')} in stock"
+            f"{NOT_ALL_COUNTED if uncounted else ''}."
         )
 
     @command(
@@ -520,9 +532,10 @@ class RedeemRFCog(Cog):
             warning = " (This item cannot be redeemed.)"
         elif not self.item_price_dict.get(item.name.lower(), 0):
             warning = " (This item cannot be redeemed because it has no price.)"
-        _, count = await get_item_count(channel, item.name)
+        _, count, uncounted = await self._read_stock(get_item_count(channel, item.name))
         await ctx.message.reply(
-            f"There {pl(count, 'is', 'are')} currently {count:,}× {item.name}{pl(count, '', '(s)')} in stock.{warning}"
+            f"There {pl(count, 'is', 'are')} currently {count:,}× {item.name}{pl(count, '', '(s)')} in stock"
+            f"{NOT_ALL_COUNTED if uncounted else ''}.{warning}"
         )
     
     @command(name="stock all")
@@ -550,9 +563,9 @@ class RedeemRFCog(Cog):
 
     async def _upload_stock_list(self, channel: RFChannel) -> str:
         """Upload `!stock all --paste`'s list for `channel` and return its link."""
-        item_counts = await get_all_item_count(channel)
+        item_counts, uncounted = await self._read_stock(get_all_item_count(channel))
         out_str = [
-            "Stock list for channel: " + channel.channel_name,
+            "Stock list for channel: " + channel.channel_name + (NOT_ALL_COUNTED if uncounted else ""),
             ""
         ]
         categories: dict[str, list[str]] = {group: [] for group in GROUPS}
@@ -722,6 +735,8 @@ class RedeemRFCog(Cog):
                 await channel.add_scroll_to_queue('dungeon', ctx)
         except OutOfStockError:
             raise CommandError("We are out of dungeon scrolls.")
+        except StockUnknown:
+            raise CommandError("Could not check the dungeon scroll stock. Try again later.")
         
         await ctx.send("Added a Dungeon Scroll to the queue.")
         if queue_is_empty:
@@ -754,6 +769,8 @@ class RedeemRFCog(Cog):
                 await channel.add_scroll_to_queue('raid', ctx)
         except OutOfStockError:
             raise CommandError("We are out of raid scrolls.")
+        except StockUnknown:
+            raise CommandError("Could not check the raid scroll stock. Try again later.")
         
         await ctx.send("Added a Raid Scroll to the queue.")
         if queue_is_empty:
@@ -856,6 +873,7 @@ class RedeemRFCog(Cog):
                 total_cost = to_add * cost
 
         added_count = 0
+        stock_known = True
         try:
             for _ in range(to_add):
                 if queue_is_empty:
@@ -866,7 +884,12 @@ class RedeemRFCog(Cog):
                 added_count += 1
         except OutOfStockError:
              pass
-             
+        except StockUnknown as e:
+             logger.warning(f"Couldn't check the scroll stock of {channel.channel_name}: {e}")
+             stock_known = False
+
+        if added_count == 0 and not stock_known:
+            raise CommandError(f"Could not check the {scroll_type} scroll stock. Try again later.")
         if added_count == 0:
             raise CommandError(f"We are out of {scroll_type} scrolls.")
 
@@ -894,6 +917,8 @@ class RedeemRFCog(Cog):
                  msg += f" (Limit {max_user_add} at a time)"
             elif balance < (count * cost) and added_count == (balance // cost):
                  msg += " (Not enough credits)"
+            elif not stock_known:
+                 msg += " (Could not check the stock for more)"
             else:
                  msg += " (Ran out of stock)"
         

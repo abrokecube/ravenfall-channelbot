@@ -22,7 +22,8 @@ from typing import TYPE_CHECKING, Any
 import ravenpy
 from sqlalchemy import func, select
 
-from bot import multichat_command
+from bot.config import MULTICHAT
+from bot.helpers.registry import StockUnknown
 from bot.streamquests import describe_bounty
 from bot.ai_help.client import OpenCodeClient, ToolError, describe_tool_exception, run_agent_loop
 from bot.ai_help.compaction import DATA_COMPACTION_PROMPT, DEFAULT_CONTEXT_LIMIT_TOKENS, ContextTracker
@@ -73,7 +74,6 @@ PATREON_CACHE_TTL = 600.0
 DEFAULT_VENDOR_ROWS = 25
 MAX_VENDOR_ROWS = 60
 MAX_PATRONS = 200
-DESYNC_STALE_SECONDS = 300.0
 MAX_USED_IN = 40
 MAX_LIST_ITEMS = 60
 # `get_town_players` rows: compact rows page up to the larger cap, rows with `skills` to the smaller.
@@ -1025,33 +1025,12 @@ class DataAgent:
         return rows
 
     async def _fetch_desync_map(self) -> dict[str, float]:
-        """Return `{channel_id: desync_s}` from MultiChat if fresh (<= 5 min), else `{}`."""
+        """Return `{channel_id: desync_s}` for the towns with a recent desync (<= 5 min), `{}` if it can't be read."""
         try:
-            resp = await multichat_command.get_desync_info()
+            towns = await self.global_context.ravenfall_manager.helper_source.town_desyncs()
         except Exception:
             return {}
-        if not isinstance(resp, dict) or resp.get("status") != 200:
-            return {}
-        data = resp.get("data")
-        if not isinstance(data, dict):
-            return {}
-        last_updated = data.get("last_updated")
-        if last_updated is not None:
-            try:
-                if time.time() - float(last_updated) > DESYNC_STALE_SECONDS:
-                    return {}
-            except (TypeError, ValueError):
-                return {}
-        towns = data.get("towns")
-        if not isinstance(towns, dict):
-            return {}
-        out: dict[str, float] = {}
-        for cid, value in towns.items():
-            try:
-                out[str(cid)] = round(float(value), 2)
-            except (TypeError, ValueError):
-                continue
-        return out
+        return {str(cid): round(float(value), 2) for cid, value in towns.items() if value is not None}
 
     def _match_items(self, query: str, limit: int = 5) -> list[tuple[Any, int]]:
         """Match items by fuzzy search, with a case-insensitive substring fallback."""
@@ -1435,62 +1414,44 @@ class DataAgent:
         if next_entries:
             scroll_queue_info["next_entries"] = next_entries
 
-        # MultiChat read-only queries (gracefully degraded if unreachable or no helper chars in town)
-        desync_map, scrolls_resp, coins_resp, items_resp = await asyncio.gather(
+        # The helper characters' shared stock (each part left out if it can't be read)
+        source = self.global_context.ravenfall_manager.helper_source
+        desync_map, *answers = await asyncio.gather(
             self._fetch_desync_map(),
-            multichat_command.get_scroll_counts(cid) if cid else asyncio.sleep(0, result=None),
-            multichat_command.get_char_coins(cid) if cid else asyncio.sleep(0, result=None),
-            multichat_command.get_char_items(cid) if cid else asyncio.sleep(0, result=None),
+            source.scroll_counts(cid),
+            source.town_coins(cid),
+            source.town_items(cid),
             return_exceptions=True,
         )
+        for answer in answers:
+            if isinstance(answer, Exception) and not isinstance(answer, StockUnknown):
+                logger.warning("Couldn't read %s's shared stock", town.channel_name, exc_info=answer)
+        scrolls, coins, items = (None if isinstance(a, BaseException) else a for a in answers)
 
-        desync_s = desync_map.get(cid) if isinstance(desync_map, dict) and cid else None
-        multichat_available = False
+        desync_s = desync_map.get(cid) if isinstance(desync_map, dict) else None
+        stock_available = any(a is not None for a in (scrolls, coins, items))
+        scrolls_out = {"channel": dict(scrolls.town), "total": dict(scrolls.total)} if scrolls is not None else None
 
-        scrolls_out: dict[str, Any] | None = None
-        if isinstance(scrolls_resp, dict) and scrolls_resp.get("status") == 200 and isinstance(scrolls_resp.get("data"), dict):
-            multichat_available = True
-            sdata = scrolls_resp["data"]
-            scrolls_out = {
-                "channel": dict(sdata.get("channel") or {}),
-                "total": dict(sdata.get("total") or {}),
-            }
-
-        helper_chars: set[tuple[str, int]] = set()
-        stock_coins: int | None = None
-        if isinstance(coins_resp, dict) and coins_resp.get("status") == 200 and isinstance(coins_resp.get("data"), list):
-            multichat_available = True
-            stock_coins = 0
-            for c in coins_resp["data"]:
-                if isinstance(c, dict):
-                    stock_coins += int(c.get("coins") or 0)
-                    helper_chars.add((str(c.get("user_name") or c.get("twitch_id") or ""), int(c.get("char_index") or 0)))
-
-        item_totals: dict[str, int] = {}
-        items_ok = isinstance(items_resp, dict) and items_resp.get("status") == 200 and isinstance(items_resp.get("data"), list)
-        if items_ok:
-            multichat_available = True
-            for user_entry in items_resp["data"]:
-                if not isinstance(user_entry, dict):
-                    continue
-                helper_chars.add((
-                    str(user_entry.get("user_name") or user_entry.get("twitch_id") or ""),
-                    int(user_entry.get("char_index") or 0),
-                ))
-                for u_item in user_entry.get("items") or []:
-                    if not isinstance(u_item, dict) or u_item.get("equipped"):
-                        continue
-                    item_obj = ravenpy.get_item(str(u_item.get("id") or ""))
-                    if item_obj is None:
-                        continue
-                    item_totals[item_obj.name] = item_totals.get(item_obj.name, 0) + int(u_item.get("amount") or 0)
+        helper_chars = {
+            (c.login or c.twitch_id, c.index)
+            for here in (coins, items) if here is not None
+            for c in here.characters if c.in_game is not False
+        }
+        items_ok = items is not None
+        item_totals = items.item_counts if items is not None else {}
 
         shared_stock: dict[str, Any] = {
             "helper_characters_in_town": len(helper_chars),
-            "coins": stock_coins,
+            "coins": coins.coins if coins is not None else None,
         }
-        if not multichat_available:
-            shared_stock["note"] = "MultiChat server unavailable."
+        unread = items.unread if items is not None else []
+        if not stock_available:
+            shared_stock["note"] = (
+                "MultiChat server unavailable." if source.name == MULTICHAT
+                else f"The helper characters' stock isn't known right now: {answers[0]}."
+            )
+        elif unread:
+            shared_stock["note"] = f"{len(unread)} helper characters haven't been read yet, so the counts are too low."
         elif len(helper_chars) == 0:
             shared_stock["note"] = "No helper characters are currently joined in this town."
 
@@ -1543,7 +1504,7 @@ class DataAgent:
             "restart": restart_info,
             "scroll_queue": scroll_queue_info,
             "desync_s": desync_s,
-            "multichat_available": multichat_available,
+            f"{source.name}_available": stock_available,
             "scrolls": scrolls_out,
             "shared_stock": shared_stock,
         }

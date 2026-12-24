@@ -30,8 +30,8 @@ from bot.gameio import (
     send_ravenfall,
 )
 from bot.gifting import gift_lock
+from bot.helpers.registry import HelperCharacter, StockUnknown
 from bot.message_builders import RavenBotMessageBuilder
-from bot.multichat_command import get_char_info
 from bot.ravenfallchannel import RFChannel
 from database.session import get_async_session
 from utils.utils import upload_to_bin
@@ -73,42 +73,27 @@ ELEVATED_SENDER_FLAGS = (
 )
 
 
-async def get_owner_char_entries() -> list[dict] | None:
-    """The streamer's characters from multichat's `get_char_info()`, or None on failure.
-
-    Each entry has `user_name`, `index` (the character number, 1-based) and the
-    `channel_id` of the town it's in. Only well-formed entries are kept.
-    """
+async def get_helpers(manager) -> list[HelperCharacter] | None:
+    """The streamer's helper characters from `manager.helper_source`, or None if it can't tell who they are."""
     try:
-        resp = await get_char_info()
+        return await manager.helper_source.characters()
+    except StockUnknown as e:
+        logger.warning(f"Couldn't get the streamer's characters: {e}")
     except Exception:
-        logger.warning("Failed to fetch owner characters from multichat", exc_info=True)
-        return None
-    if not isinstance(resp, dict) or resp.get("status") != 200 or not isinstance(resp.get("data"), list):
-        logger.warning(f"Multichat get_char_info returned unexpected response: {resp!r}")
-        return None
-    return [
-        entry for entry in resp["data"]
-        if isinstance(entry, dict)
-        and isinstance(entry.get("user_name"), str)
-        and entry["user_name"].strip()
-    ]
+        logger.warning("Couldn't get the streamer's characters", exc_info=True)
+    return None
 
 
-async def get_owner_characters(entries: list[dict] | None = None) -> set[str] | None:
-    """Return lowercase logins of the streamer's own characters, or None on failure.
+def get_owner_characters(helpers: list[HelperCharacter] | None) -> set[str] | None:
+    """Return lowercase logins of the streamer's own characters.
 
-    Uses multichat's `get_char_info()` (the same character registry used by
-    `restockscrolls` and `countloyaltypoints`) plus `OWNER_TWITCH_USERNAME` from
-    settings. Fails closed (returns None) if multichat does not return HTTP 200.
-    Pass `entries` from `get_owner_char_entries()` to avoid fetching them again.
+    The helper characters (`get_helpers`) plus `OWNER_TWITCH_USERNAME` from settings. Fails
+    closed: None if it isn't known who the helpers are.
     """
-    if entries is None:
-        entries = await get_owner_char_entries()
-    if entries is None:
+    if helpers is None:
         return None
 
-    owners = {entry["user_name"].strip().lower() for entry in entries}
+    owners = {char.login.strip().lower() for char in helpers}
     owner_login = (get_settings().owner_twitch_username or "").strip().lower()
     if owner_login:
         owners.add(owner_login)
@@ -376,8 +361,8 @@ class ControlCog(Cog):
             channel: Target Ravenfall channel.
         """
         await self._ensure_switches_loaded()
-        entries = await get_owner_char_entries()
-        owner_characters = await get_owner_characters(entries) if entries is not None else None
+        helpers = await get_helpers(self.global_context.ravenfall_manager)
+        owner_characters = get_owner_characters(helpers)
         try:
             players = await channel.get_players()
         except Exception:
@@ -392,12 +377,12 @@ class ControlCog(Cog):
             for p in players
             if isinstance(p, dict) and isinstance(p.get("name"), str) and p["name"].strip()
         }
-        # The character number of each account's character in this town.
+        # The character number of each account's character in this town. If two were last
+        # seen here, the one that is known to be in the game comes last and stays.
         numbers = {
-            entry["user_name"].strip().lower(): entry["index"]
-            for entry in entries
-            if str(entry.get("channel_id")) == str(channel.channel_id)
-            and isinstance(entry.get("index"), int)
+            char.login.strip().lower(): char.index
+            for char in sorted(helpers, key=lambda c: c.in_game is True)
+            if char.town_id == str(channel.channel_id) and char.index
         }
         names = [
             f"{name} #{numbers[name]}" if name in numbers else name
@@ -568,7 +553,7 @@ class ControlCog(Cog):
             await self._refuse(ctx, channel, char_lower, raw_text, f"{char_name} can't be controlled.")
             return
 
-        owner_characters = await get_owner_characters()
+        owner_characters = get_owner_characters(await get_helpers(self.global_context.ravenfall_manager))
         if owner_characters is None:
             await self._refuse(
                 ctx,

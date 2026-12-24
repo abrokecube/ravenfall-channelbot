@@ -16,7 +16,7 @@ from bot.commands.enums import Dispatcher
 from bot.clients.session import close_session
 from bot import sitepush
 from bot.viewerlookup import make_viewer_lookup
-from bot.config import get_settings, load_channels
+from bot.config import check_helper_settings, get_settings, load_channels
 from bot.models import *
 from bot.ravenfallmanager import RFChannelManager
 from bot.twitchconnection import TwitchConnection
@@ -140,7 +140,7 @@ async def run():
             return
         logger.error("Caught async exception: %s (%s)", exc, context.get("message"), exc_info=exc)
 
-    settings.multichat_url  # The bot can't run without multichat, so stop here if it isn't set
+    check_helper_settings(settings, channels)  # Stop here if where the helpers' data comes from isn't set up
 
     logger.info("Setting up loop")
     loop = asyncio.get_event_loop()

@@ -15,14 +15,17 @@ from bot import gameio, gifting
 from bot.gameio import GameTimeoutError, RavenfallResponse
 from bot.messagewaiter import BaseMessageWaiter
 from bot.models import RFChannelSubEvent
+from bot.helpers.registry import HelperCharacter
 from tests.async_case import AsyncTestCase
+from tests.fake_multichat import multichat_source
 
 
 ITEM = SimpleNamespace(id="item-id", name="Rune Sword")
 
 
-def make_town(sub_event=RFChannelSubEvent.NONE):
-    return SimpleNamespace(channel_id="gift-test", channel_name="town", sub_event=sub_event)
+def make_town(sub_event=RFChannelSubEvent.NONE, source=None):
+    manager = SimpleNamespace(helper_source=source or multichat_source())
+    return SimpleNamespace(channel_id="gift-test", channel_name="town", sub_event=sub_event, manager=manager)
 
 
 def finish_preparing_after(town, sleeps: int):
@@ -173,13 +176,12 @@ class PlanGiftAllocationTests(unittest.TestCase):
 
 class SendItemsDuringDungeonPreparationTests(AsyncTestCase):
     async def test_items_are_gifted_once_the_dungeon_is_prepared(self):
-        town = make_town(RFChannelSubEvent.DUNGEON_PREPARE)
-        item = SimpleNamespace(id="item-id", name="Rune Sword")
-        char_items = {"data": [
+        town = make_town(RFChannelSubEvent.DUNGEON_PREPARE, multichat_source(items=[
             {"user_name": "stock", "char_index": 0, "items": [
                 {"id": "item-id", "amount": 5, "soulbound": False, "equipped": False},
             ]},
-        ]}
+        ]))
+        item = SimpleNamespace(id="item-id", name="Rune Sword")
         sent_during = []
 
         async def send_ravenfall(channel, message, timeout=15, forward=True):
@@ -192,9 +194,7 @@ class SendItemsDuringDungeonPreparationTests(AsyncTestCase):
         on_busy = mock.AsyncMock()
         with (
             mock.patch.object(gifting.ravenpy, "search_item", return_value=[(item, 100)]),
-            mock.patch.object(gifting, "get_char_items", mock.AsyncMock(return_value=char_items)),
             mock.patch.object(gifting, "get_sender_str", mock.AsyncMock(return_value="sender")),
-            mock.patch.object(gifting, "track_item_use", mock.AsyncMock()),
             mock.patch.object(gifting, "send_ravenfall", send_ravenfall),
             mock.patch.object(gifting, "wait_for_message", never_matches),
             mock.patch.object(gifting.RavenBotTemplates, "gift_item", return_value="gift"),
@@ -217,18 +217,18 @@ class SendItemsAllocationTests(AsyncTestCase):
         A reply is a `(response_id, delivered)` pair or an exception to raise. Once
         the replies run out, each gift delivers its whole requested chunk.
         """
-        town = make_town()
-        char_items = {"data": [
+        source = multichat_source(items=[
             {
                 "user_name": name,
                 "char_index": index,
                 "items": [{"id": ITEM.id, "amount": stock, "soulbound": False, "equipped": False}],
             }
             for index, (name, stock) in enumerate(stocks)
-        ]}
+        ])
+        town = make_town(source=source)
         reply_queue = deque(replies or [])
         gifts = []
-        tracked = mock.AsyncMock()
+        tracked = source.client.track_item_use
 
         async def send_ravenfall(channel, message, timeout=15, forward=True):
             if message == "count":
@@ -254,9 +254,7 @@ class SendItemsAllocationTests(AsyncTestCase):
 
         with (
             mock.patch.object(gifting.ravenpy, "search_item", return_value=[(ITEM, 100)]),
-            mock.patch.object(gifting, "get_char_items", mock.AsyncMock(return_value=char_items)),
             mock.patch.object(gifting, "get_sender_str", mock.AsyncMock(side_effect=lambda _channel, name: name)),
-            mock.patch.object(gifting, "track_item_use", tracked),
             mock.patch.object(gifting, "send_ravenfall", send_ravenfall),
             mock.patch.object(gifting, "wait_for_message", never_matches),
             mock.patch.object(gifting.RavenBotTemplates, "gift_item", side_effect=gift_item),
@@ -323,11 +321,11 @@ class GiftOnceUnrelatedMessageTests(AsyncTestCase):
 
         with (
             mock.patch.object(gifting, "get_sender_str", mock.AsyncMock(return_value="sender")),
-            mock.patch.object(gifting, "track_item_use", mock.AsyncMock()),
             mock.patch.object(gifting, "send_ravenfall", send_ravenfall),
             mock.patch.object(gifting.RavenBotTemplates, "gift_item", return_value="gift"),
         ):
-            return await gifting.gift_once(town, "stock", 0, "viewer", ITEM, 20)
+            giver = HelperCharacter(char_id="c", twitch_id="1", login="stock", index=1)
+            return await gifting.gift_once(town, giver, "viewer", ITEM, 20)
 
     async def test_a_message_without_args_does_not_fail_the_gift(self):
         delivered = await self.gift_during({"Format": "Paprika was found by someone.", "Args": []})
@@ -350,8 +348,9 @@ class SendCoinsTests(AsyncTestCase):
         requested amount, or an exception to raise. Once the replies run out, each
         gift delivers its whole requested chunk.
         """
-        town = make_town()
-        char_coins = {"data": [{"user_name": f"stock{i}", "coins": c} for i, c in enumerate(coins)]}
+        town = make_town(source=multichat_source(
+            coins=[{"user_name": f"stock{i}", "coins": c} for i, c in enumerate(coins)],
+        ))
         reply_queue = deque(replies)
         gifts = []
 
@@ -376,9 +375,7 @@ class SendCoinsTests(AsyncTestCase):
 
         with (
             mock.patch.object(gifting.random, "shuffle", lambda _candidates: None),
-            mock.patch.object(gifting, "get_char_coins", mock.AsyncMock(return_value=char_coins)),
             mock.patch.object(gifting, "get_sender_str", mock.AsyncMock(side_effect=lambda _ch, name: name)),
-            mock.patch.object(gifting, "track_coin_use", mock.AsyncMock()),
             mock.patch.object(gifting, "send_ravenfall", send_ravenfall),
             mock.patch.object(gifting.RavenBotTemplates, "query_resources", return_value="warmup"),
             mock.patch.object(gifting.RavenBotTemplates, "gift_item", side_effect=gift_item),

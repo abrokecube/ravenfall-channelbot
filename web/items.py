@@ -187,8 +187,11 @@ def stock_frame(payload: dict[str, Any]) -> str:
     """A town's `stock` message: its counts, coins, and how old they are in seconds."""
     at = payload.get("at")
     age = max(0.0, time.time() - at) if isinstance(at, (int, float)) else 0.0
-    return encode("stock", {"town": str(payload.get("town") or ""), "items": payload.get("items") or {},
-                            "coins": payload.get("coins"), "age": round(age, 1)})
+    data = {"town": str(payload.get("town") or ""), "items": payload.get("items") or {},
+            "coins": payload.get("coins"), "age": round(age, 1)}
+    if payload.get("partial"):
+        data["partial"] = True  # some of its characters aren't counted yet
+    return encode("stock", data)
 
 
 def offer(q: asyncio.Queue[Outgoing | None], event: Outgoing | None) -> None:

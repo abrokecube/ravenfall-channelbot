@@ -35,6 +35,7 @@ from bot.streamquests import (
 from tests.shared_loc import shared_localization
 from tests.async_case import AsyncTestCase
 from tests.fake_chat import chat_manager
+from tests.fake_multichat import multichat_source, scroll_data
 
 OFFERS_FORMAT = "No stream quest running. Today's: {offers}. The streamer or a mod starts one with !quest stream start 1."
 RUNNING_FORMAT = "Stream quest: {quest} ({progress}/{amount}), {minutes} minutes left, {helpers} helping so far. Reward: {reward}."
@@ -289,13 +290,12 @@ class RoutineTestCase(AsyncTestCase):
         self.prometheus = mock.AsyncMock(return_value=[{"metric": {}, "value": [1, "0"]}])
 
     def scroll_counts(self, raid: int = 0, dungeon: int = 0):
-        data = {"channel": {"Raid Scroll": raid, "Dungeon Scroll": dungeon}}
-        return mock.AsyncMock(return_value={"status": 200, "data": data})
+        return multichat_source(scrolls=scroll_data(raid=raid, dungeon=dungeon))
 
     async def tick(self, town: RFChannel, reply: dict, scrolls=None):
         self.send = mock.AsyncMock(return_value=reply)
+        town.manager.helper_source = scrolls or self.scroll_counts()
         with (
-            mock.patch.object(ravenfallchannel, "get_scroll_counts", scrolls or self.scroll_counts()),
             mock.patch.object(ravenfallchannel, "get_prometheus_instant", self.prometheus),
             mock.patch.object(ravenfallchannel.middleman, "send_to_server_and_wait_response", self.send),
             mock.patch.object(ravenfallchannel.asyncio, "sleep", mock.AsyncMock()),

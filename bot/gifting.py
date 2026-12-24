@@ -10,7 +10,7 @@ import asyncio
 import logging
 import random
 from collections import deque
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from typing import TYPE_CHECKING, Dict, Tuple
 
 from ravenpy import ravenpy
@@ -33,14 +33,17 @@ from bot.gameio import (
 from bot.message_templates import RavenBotTemplates
 from bot.messageprocessor import RavenfallMessage
 from bot.models import RFChannelSubEvent
-from bot.multichat_command import get_char_coins, get_char_items, track_coin_use, track_item_use
-from bot.stockfeed import stock_counts
+from bot.helpers.registry import HelperCharacter, HelperItem, StockUnknown
+from bot.helpers.source import TownHelpers
 
 if TYPE_CHECKING:
     from bot.ravenfallchannel import RFChannel
 
 
 logger = logging.getLogger(__name__)
+
+# Goes after a stock count without the characters that couldn't be read yet
+NOT_ALL_COUNTED = " (not all counted yet)"
 
 # Seconds between the checks of a recipient's inventory after a gift got no reply
 VERIFY_RETRY_DELAY = 3
@@ -55,6 +58,14 @@ DEFAULT_MAX_GIVERS = 4
 ITEM_MIN_CHUNK = 5
 COIN_MIN_CHUNK = 1000
 
+
+class StockNotReadyError(CouldNotSendItemsError):
+    """Nothing was sent: whether there is enough stock isn't known, or what there is can't be sent now.
+
+    Trying again later may work, unlike after an `OutOfItemsError`.
+    """
+
+
 channel_item_gift_locks: Dict[str, asyncio.Lock] = {}
 
 
@@ -67,15 +78,35 @@ def gift_lock(channel: RFChannel) -> asyncio.Lock:
     return lock
 
 
-async def get_coins_count(channel: RFChannel):
-    """Return total coins available across characters in `channel`."""
-    char_coins = await get_char_coins(channel.channel_id)
-    total_coins = 0
-    for user in char_coins["data"]:
-        if user["coins"] <= 0:
-            continue
-        total_coins += user["coins"]
-    return total_coins
+async def get_coins_count(channel: RFChannel) -> Tuple[int, bool]:
+    """Return the total coins across characters in `channel`, and whether some aren't counted yet."""
+    here = await channel.manager.helper_source.town_coins(channel.channel_id)
+    return here.coins, bool(here.unread)
+
+
+def first_stack(char: HelperCharacter, item_id: str, *, sendable: bool = False) -> HelperItem | None:
+    """A character's first stack of an item, which is the one a gift takes from. `sendable` skips soulbound ones."""
+    return next((i for i in char.items if i.item_id == item_id and not (sendable and i.soulbound)), None)
+
+
+def check_stock(here: TownHelpers, available: int, in_town: int, amount: int) -> None:
+    """Raises if a town's helpers can't send `amount`.
+
+    Args:
+        available: What the ones that can send something have.
+        in_town: What all of them have.
+
+    Raises:
+        StockNotReadyError: There may be enough, but not all of it is known or can be sent now.
+        OutOfItemsError: There isn't enough.
+    """
+    if available >= amount:
+        return
+    if here.unread:
+        raise StockNotReadyError("Not all of the stock has been counted yet")
+    if in_town >= amount:
+        raise StockNotReadyError("The characters with the stock aren't in the game right now")
+    raise OutOfItemsError("Not enough stock")
 
 
 def get_item(item_name: str) -> Item:
@@ -88,27 +119,20 @@ def get_item(item_name: str) -> Item:
     return item_search_results[0][0]
 
 
-async def get_item_count(channel: RFChannel, item_name: str) -> Tuple[Item, int]:
-    """Return (Item, total_count) of non-equipped items available in `channel`."""
+async def get_item_count(channel: RFChannel, item_name: str) -> Tuple[Item, int, bool]:
+    """Return (Item, total_count, whether some aren't counted yet) of non-equipped items in `channel`."""
     item = get_item(item_name)
     if item is None:
-        return None, 0
-    char_items = await get_char_items(channel.channel_id)
-    total_items = 0
-    for user in char_items["data"]:
-        for user_item in user["items"]:
-            if user_item['equipped']:
-                continue
-            if user_item["id"] == item.id:
-                total_items += user_item["amount"]
-                break
-    return item, total_items
+        return None, 0, False
+    here = await channel.manager.helper_source.town_items(channel.channel_id)
+    stacks = [first_stack(char, item.id) for char in here.read]
+    return item, sum(stack.amount for stack in stacks if stack is not None), bool(here.unread)
 
 
-async def get_all_item_count(channel: RFChannel) -> Dict[str, int]:
-    """Return mapping of item name to total count available in `channel`."""
-    char_items = await get_char_items(channel.channel_id)
-    return stock_counts(char_items["data"])
+async def get_all_item_count(channel: RFChannel) -> Tuple[Dict[str, int], bool]:
+    """Return a mapping of item name to total count in `channel`, and whether some aren't counted yet."""
+    here = await channel.manager.helper_source.town_items(channel.channel_id)
+    return here.item_counts, bool(here.unread)
 
 
 async def query_player_item_count(channel: RFChannel, user_name: str, item: Item, timeout: int = 10, log=None) -> int | None:
@@ -284,36 +308,34 @@ async def send_coins(target_user_name: str, channel: RFChannel, amount: int, on_
 
     Raises:
         OutOfItemsError: If there are not enough coins.
+        StockNotReadyError: If it isn't known whether there are, or they can't be sent now.
         RecipientNotFoundError: If recipient is not found in-game.
     """
     async with gift_lock(channel):
-        char_coins = await get_char_coins(channel.channel_id)
-        total_coins = 0
-        for user in char_coins["data"]:
-            if user["coins"] <= 0:
-                continue
-            if user["user_name"].lower() == target_user_name.lower():
-                continue
-            total_coins += user["coins"]
+        source = channel.manager.helper_source
+        try:
+            here = await source.town_coins(channel.channel_id)
+        except StockUnknown as e:
+            raise StockNotReadyError("Could not read the stock") from e
 
-        if total_coins < amount:
-            raise OutOfItemsError("Not enough stock")
+        def givers(characters: Iterable[HelperCharacter]) -> list[HelperCharacter]:
+            return [c for c in characters if c.coins > 0 and c.login.lower() != target_user_name.lower()]
+
+        remaining_pool = givers(here.senders)
+        total_coins = sum(c.coins for c in remaining_pool)
+        check_stock(here, total_coins, sum(c.coins for c in givers(here.read)), amount)
 
         if amount != -1:
             coins_remaining = amount
         else:
             coins_remaining = total_coins
         to_send_total = coins_remaining
-        remaining_pool = [
-            user for user in char_coins["data"]
-            if user["coins"] > 0 and user["user_name"].lower() != target_user_name.lower()
-        ]
-        plan: deque[tuple[dict, int]] = deque()
+        plan: deque[tuple[HelperCharacter, int]] = deque()
         one_coin_successful = False
         while coins_remaining > 0 and remaining_pool:
             if not plan:
                 plan.extend(plan_gift_allocation(
-                    [(user, user["coins"]) for user in remaining_pool],
+                    [(char, char.coins) for char in remaining_pool],
                     coins_remaining,
                     min_chunk=COIN_MIN_CHUNK,
                     max_givers=DEFAULT_MAX_GIVERS,
@@ -322,9 +344,9 @@ async def send_coins(target_user_name: str, channel: RFChannel, amount: int, on_
                     break
 
             giver, coins_to_send = plan.popleft()
-            remaining_pool = [user for user in remaining_pool if user is not giver]
+            remaining_pool = [char for char in remaining_pool if char is not giver]
 
-            logger.info(f"Sending {coins_to_send} coins to {target_user_name} from {giver['user_name']}")
+            logger.info(f"Sending {coins_to_send} coins to {target_user_name} from {giver.login}")
 
             if await wait_while_dungeon_prepares(channel, on_busy):
                 on_busy = None
@@ -333,7 +355,7 @@ async def send_coins(target_user_name: str, channel: RFChannel, amount: int, on_
                 try:
                     await send_ravenfall(
                         channel, RavenBotTemplates.query_resources(
-                            sender = await get_sender_str(channel, giver["user_name"]),
+                            sender = await get_sender_str(channel, giver.login),
                         ),
                         timeout=2
                     )
@@ -345,14 +367,14 @@ async def send_coins(target_user_name: str, channel: RFChannel, amount: int, on_
             try:
                 response = await send_ravenfall(
                     channel, RavenBotTemplates.gift_item(
-                        sender = await get_sender_str(channel, giver["user_name"]),
+                        sender = await get_sender_str(channel, giver.login),
                         recipient_user_name = target_user_name,
                         item_name = "coins",
                         item_count = coins_to_send,
                     )
                 )
             except Exception as e:
-                logger.error(f"Failed to send coins to {target_user_name} from {giver['user_name']}: {e!r}", exc_info=True)
+                logger.error(f"Failed to send coins to {target_user_name} from {giver.login}: {e!r}", exc_info=True)
                 response = None
                 send_exception = e
 
@@ -361,7 +383,7 @@ async def send_coins(target_user_name: str, channel: RFChannel, amount: int, on_
                     raise send_exception
                 # Nothing was sent from this character: re-plan the rest
             elif response.response_id not in ("gift_coins", "gift_coins_one"):
-                logger.info(f"Failed to send coins to {target_user_name} from {giver['user_name']}: {response.response_id}")
+                logger.info(f"Failed to send coins to {target_user_name} from {giver.login}: {response.response_id}")
                 if response.response_id in ("gift_player_not_found", "send_player_not_found", "gift_fail_target_missing"):
                     raise RecipientNotFoundError("Recipient is not in the game", to_send_total - coins_remaining)
                 if not one_coin_successful:
@@ -374,9 +396,9 @@ async def send_coins(target_user_name: str, channel: RFChannel, amount: int, on_
                     delivered = int(response.response["Args"][1])
                 if delivered > 0:
                     try:
-                        await track_coin_use(giver["user_name"], delivered)
+                        await source.track_coin_use(giver, delivered)
                     except Exception:
-                        logger.warning(f"Could not track coin use: {giver['user_name']} {delivered}x coin")
+                        logger.warning(f"Could not track coin use: {giver.login} {delivered}x coin")
 
             coins_remaining -= delivered
             if delivered < coins_to_send:
@@ -389,8 +411,7 @@ async def send_coins(target_user_name: str, channel: RFChannel, amount: int, on_
 
 async def gift_once(
     channel: RFChannel,
-    giver_name: str,
-    char_index: int,
+    giver: HelperCharacter,
     recipient_name: str,
     item: Item,
     count: int,
@@ -401,11 +422,13 @@ async def gift_once(
     raise_on_failure: bool = True,
     log=None,
 ) -> int:
-    """Gift one chunk of `count` of `item` from `giver_name` to `recipient_name`.
+    """Gift one chunk of `count` of `item` from `giver` to `recipient_name`.
 
     Returns how many arrived, tracking stock usage when any were delivered.
     """
     log = log or logger
+    giver_name = giver.login
+    source = channel.manager.helper_source
     baseline = None
     if verify_recipient:
         # RecipientNotFoundError goes to the caller: nothing has been sent in this chunk
@@ -485,9 +508,9 @@ async def gift_once(
             )
         if delivered > 0:
             try:
-                await track_item_use(giver_name, char_index, item.id, delivered)
+                await source.track_item_use(giver, item.id, delivered)
             except Exception:
-                log.warning(f"Could not track item use: {giver_name}:{char_index} - {delivered}x {item.name}")
+                log.warning(f"Could not track item use: {giver_name}:{giver.index} - {delivered}x {item.name}")
         return delivered
 
     if send_exception is not None:
@@ -516,9 +539,9 @@ async def gift_once(
             items_sent = 0
     if items_sent > 0:
         try:
-            await track_item_use(giver_name, char_index, item.id, items_sent)
+            await source.track_item_use(giver, item.id, items_sent)
         except Exception as e:
-            log.warning(f"Could not track item use: {giver_name}:{char_index} - {items_sent}x {item.name}")
+            log.warning(f"Could not track item use: {giver_name}:{giver.index} - {items_sent}x {item.name}")
     return items_sent
 
 
@@ -536,7 +559,7 @@ async def send_items(target_user_name: str, channel: RFChannel, item_name: str, 
     treated as failed. `log` is the logger to write to (e.g. an exchange session's).
 
     Raises:
-        ItemNotFoundError, OutOfItemsError, RecipientNotFoundError, PartialSendError,
+        ItemNotFoundError, OutOfItemsError, StockNotReadyError, RecipientNotFoundError, PartialSendError,
         UnconfirmedSendError (only with verify_recipient)
     """
     log = log or logger
@@ -548,38 +571,33 @@ async def send_items(target_user_name: str, channel: RFChannel, item_name: str, 
             raise ItemNotFoundError("Item not found")
         item = item_search_results[0][0]
 
-        char_items = await get_char_items(channel.channel_id)
-        total_items = 0
-        user_items = []
-        for user in char_items["data"]:
-            if user["user_name"].lower() == target_user_name.lower():
-                continue
-            for user_item in user["items"]:
-                if user_item['soulbound'] or user_item['equipped']:
-                    continue
-                if user_item["id"] == item.id:
-                    total_items += user_item["amount"]
-                    user_items.append({
-                        "user_name": user["user_name"],
-                        "char_index": user["char_index"],
-                        "amount": user_item["amount"],
-                    })
-                    break
+        try:
+            here = await channel.manager.helper_source.town_items(channel.channel_id)
+        except StockUnknown as e:
+            raise StockNotReadyError("Could not read the stock") from e
 
-        if total_items < amount:
-            raise OutOfItemsError("Not enough stock")
+        def givers(characters: Iterable[HelperCharacter]) -> list[tuple[HelperCharacter, int]]:
+            stacks = [
+                (c, first_stack(c, item.id, sendable=True)) for c in characters
+                if c.login.lower() != target_user_name.lower()
+            ]
+            return [(char, stack.amount) for char, stack in stacks if stack is not None]
+
+        remaining_pool = givers(here.senders)
+        total_items = sum(stock for _, stock in remaining_pool)
+        check_stock(here, total_items, sum(stock for _, stock in givers(here.read)), amount)
 
         if amount != -1:
             items_remaining = amount
         else:
             items_remaining = total_items
         to_send_total = items_remaining
-        plan: deque[tuple[dict, int]] = deque()
+        plan: deque[tuple[HelperCharacter, int]] = deque()
         one_item_successful = False
-        while items_remaining > 0 and user_items:
+        while items_remaining > 0 and remaining_pool:
             if not plan:
                 plan.extend(plan_gift_allocation(
-                    [(user_item, user_item["amount"]) for user_item in user_items],
+                    remaining_pool,
                     items_remaining,
                     min_chunk=ITEM_MIN_CHUNK,
                     max_givers=DEFAULT_MAX_GIVERS,
@@ -587,18 +605,17 @@ async def send_items(target_user_name: str, channel: RFChannel, item_name: str, 
                 if not plan:
                     break
 
-            user_item, items_to_send = plan.popleft()
-            user_items = [candidate for candidate in user_items if candidate is not user_item]
+            giver, items_to_send = plan.popleft()
+            remaining_pool = [entry for entry in remaining_pool if entry[0] is not giver]
 
-            log.info(f"Sending {items_to_send}x {item.name} to {target_user_name} from {user_item['user_name']}")
+            log.info(f"Sending {items_to_send}x {item.name} to {target_user_name} from {giver.login}")
 
             if await wait_while_dungeon_prepares(channel, on_busy):
                 on_busy = None
 
             delivered = await gift_once(
                 channel,
-                user_item["user_name"],
-                user_item["char_index"],
+                giver,
                 target_user_name,
                 item,
                 items_to_send,

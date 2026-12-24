@@ -1,7 +1,7 @@
 from enum import Enum
 from typing import Dict, NamedTuple
 import logging
-from .multichat_command import get_char_info
+from .helpers.registry import StockUnknown
 
 LOGGER = logging.getLogger(__name__)
 
@@ -117,17 +117,18 @@ class MetricsManager:
             m.add_value("rf_ext_total_item_count", count, channel=channel_name)
             
     async def char_data(self, m: Metrics):
-        chars = await get_char_info()
-        if chars['status'] != 200:
-            LOGGER.error(f"Failed to fetch character data: {chars.get('error', 'Unknown error')}")
+        try:
+            chars = await self.rf_manager.helper_source.character_item_counts()
+        except StockUnknown as e:
+            LOGGER.error(f"Failed to fetch character data: {e}")
             return
         m.add_def("rf_ext_char_total_item_count", "Character's total item count", MetricType.GAUGE)
-        for char_data in chars['data']:
+        for char in chars:
             m.add_value(
-                "rf_ext_char_total_item_count", char_data['total_item_count'], 
-                channel=char_data['channel_name'],
-                username=char_data['user_name'],
-                id=char_data['id'],
+                "rf_ext_char_total_item_count", char.count,
+                channel=char.town_name,
+                username=char.login,
+                id=char.char_id,
             )
             
     async def ravenfall_pids(self, m: Metrics):

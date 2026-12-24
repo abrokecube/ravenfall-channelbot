@@ -31,6 +31,7 @@ from database.utils import add_credits, get_user_credits
 from ravenpy import ravenpy
 from shared_loc import shared_localization
 from tests.async_case import AsyncTestCase
+from tests.fake_multichat import multichat_source
 
 GIFT = "You gifted {giftCount}x {itemName} to {player}!"
 LEAVE = "You have left the game."
@@ -151,7 +152,7 @@ class SessionTestCase(DatabaseTestCase):
             return channel.inventory.get(item.name, 0)
 
         async def stock(channel, exclude_login=""):
-            return dict(channel.stock)
+            return exchange.SendableStock(channel.stock, {("stockbot", 1): dict(channel.stock)})
 
         async def accounts(channel, exclude_login=""):
             return {"stockbot": {"stockbot"}, "stockalt": {"stockalt", "stock_alt"}}
@@ -336,6 +337,20 @@ class ExchangeFlowTests(SessionTestCase):
         await asyncio.wait_for(task, 3)
         self.assertEqual(run.outcome, "rejected")
         self.assertIn("not enough items in stock", self.town.said[-1])
+
+    async def test_out_of_stock_is_only_temporary_if_all_of_it_may_be_there_later(self):
+        self.town.inventory = {ing.name: 100 for ing in RECIPE}
+        elsewhere = {("offline", 1): {ITEM.id: 5}}
+        for stock, text in (
+            (exchange.SendableStock({}, elsewhere), "try again in a few minutes"),
+            (exchange.SendableStock({}, {}, unread=True), "try again in a few minutes"),
+            (exchange.SendableStock({}, {("offline", 1): {"other": 5}}), "not enough items in stock"),
+        ):
+            with mock.patch.object(exchange, "get_sendable_stock", mock.AsyncMock(return_value=stock)):
+                run, task = self.start()
+                await asyncio.wait_for(task, 3)
+            self.assertEqual(run.outcome, "rejected")
+            self.assertIn(text, self.town.said[-1])
 
     async def test_too_few_credits_is_refused(self):
         self.stock_everything()
@@ -696,9 +711,12 @@ class SendItemsVerificationTests(AsyncTestCase):
     """send_items(verify_recipient=True) settles gifts that got no reply by counting."""
 
     async def send(self, counts):
-        town = SimpleNamespace(channel_id="v", channel_name="v", sub_event=RFChannelSubEvent.NONE)
-        char_items = {"status": 200, "data": [{"user_name": "stock", "char_index": 0, "items": [
-            {"id": ITEM.id, "amount": 5, "soulbound": False, "equipped": False}]}]}
+        source = multichat_source(items=[{"user_name": "stock", "char_index": 0, "items": [
+            {"id": ITEM.id, "amount": 5, "soulbound": False, "equipped": False}]}])
+        town = SimpleNamespace(
+            channel_id="v", channel_name="v", sub_event=RFChannelSubEvent.NONE,
+            manager=SimpleNamespace(helper_source=source),
+        )
         counts = list(counts)
 
         async def count(channel, user, item, timeout=10, log=None):
@@ -715,9 +733,7 @@ class SendItemsVerificationTests(AsyncTestCase):
 
         with (
             mock.patch.object(gifting.ravenpy, "search_item", return_value=[(ITEM, 100)]),
-            mock.patch.object(gifting, "get_char_items", mock.AsyncMock(return_value=char_items)),
             mock.patch.object(gifting, "get_sender_str", mock.AsyncMock(return_value={})),
-            mock.patch.object(gifting, "track_item_use", mock.AsyncMock()),
             mock.patch.object(gifting, "send_ravenfall", no_reply),
             mock.patch.object(gifting, "wait_for_message", never),
             mock.patch.object(gifting, "query_player_item_count", count),

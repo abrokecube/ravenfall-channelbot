@@ -25,7 +25,8 @@ What the game does with them (GiftItem.cs, SendItem.cs, ItemResolver.cs):
 
 Inventories come from ravenfall-multichat, so the giver must be one of its
 characters. Its address is MULTICHAT_COMMAND_SERVER_HOST and _PORT, or the url in
-config.toml, or --multichat.
+config.toml, or --multichat. With --db they come from the bot's helper accounts in
+that database and from RavenNest instead (scripts/helperdata.py), without multichat.
 """
 import argparse
 import asyncio
@@ -38,7 +39,9 @@ from pathlib import Path
 import aiohttp
 from dotenv import load_dotenv
 
+from bot.config import load_channels
 from ravenpy import ravenpy
+from scripts.helperdata import log_in, read_inventories, saved_characters
 
 load_dotenv()
 
@@ -150,13 +153,21 @@ def add_giver_arguments(parser: argparse.ArgumentParser, out_file: str) -> None:
     parser.add_argument("--exclude", action="append", default=[], metavar="ITEM", help="an item to keep (repeatable)")
     parser.add_argument("--prefix", default="!", help="the town's game command prefix (default: !)")
     parser.add_argument("--multichat", default=default_multichat_url(), help="ravenfall-multichat's URL")
+    parser.add_argument("--db", metavar="DATA.DB", help="use the bot's database and RavenNest instead of multichat")
     parser.add_argument("--out", default=out_file, help=f"where to write the commands (default: {out_file})")
 
 
-async def get_characters(session: aiohttp.ClientSession, multichat: str | None) -> list[dict]:
-    """Every character multichat controls."""
+async def get_characters(session: aiohttp.ClientSession, args: argparse.Namespace) -> list[dict]:
+    """Every helper character: those multichat controls, or the bot's with `--db`."""
+    if args.db:
+        try:
+            towns = {town.channel_id: town.channel_name for town in load_channels()}
+        except OSError:
+            towns = {}
+        return saved_characters(args.db, towns)
+    multichat = args.multichat
     if not multichat:
-        raise SystemExit("No multichat address: set MULTICHAT_COMMAND_SERVER_HOST and _PORT, or pass --multichat")
+        raise SystemExit("No multichat address: set MULTICHAT_COMMAND_SERVER_HOST and _PORT, or pass --multichat or --db")
     try:
         return (await get_json(session, f"{multichat.rstrip('/')}/get_char_data"))["data"]
     except (aiohttp.ClientError, TimeoutError) as e:
@@ -166,7 +177,7 @@ async def get_characters(session: aiohttp.ClientSession, multichat: str | None) 
 def find_giver(chars: list[dict], user: str, index: int | None) -> dict:
     user_chars = [c for c in chars if c["user_name"].lower() == user]
     if not user_chars:
-        raise SystemExit(f"{user} isn't one of multichat's characters")
+        raise SystemExit(f"{user} isn't one of the helper characters")
     for char in user_chars:
         if char["index"] == index:
             return char
@@ -176,15 +187,17 @@ def find_giver(chars: list[dict], user: str, index: int | None) -> dict:
 
 async def read_gifts(session: aiohttp.ClientSession, giver: dict, args: argparse.Namespace) -> list[str]:
     """`list_gifts` for the giver's inventory, with its notes logged."""
-    item_info, inventories = await asyncio.gather(
-        get_item_info(session),
-        get_json(session, f"{args.multichat.rstrip('/')}/get_char_items/{giver['channel_id']}"),
-    )
-    for char in inventories["data"]:
+    async def read_inventory() -> list[dict]:
+        if args.db:
+            return await read_inventories(await log_in(), [giver])
+        return (await get_json(session, f"{args.multichat.rstrip('/')}/get_char_items/{giver['channel_id']}"))["data"]
+
+    item_info, inventories = await asyncio.gather(get_item_info(session), read_inventory())
+    for char in inventories:
         if char["user_name"] == giver["user_name"] and char["char_index"] == giver["index"]:
             break
     else:
-        raise SystemExit(f"Multichat has no inventory for {describe(giver)}")
+        raise SystemExit(f"There is no inventory for {describe(giver)}")
     gifts, notes = list_gifts(
         char["items"],
         item_info,
@@ -224,7 +237,7 @@ def give_prefix(chars: list[dict], giver: dict, user: str, index: int | None, pr
             f"!gift only reaches a character in the giver's town, {giver['channel_name']}. {user} has:\n{listed}"
         )
     if in_town is None:
-        log(f"{user} isn't one of multichat's characters: check that they're in {giver['channel_name']}")
+        log(f"{user} isn't one of the helper characters: check that they're in {giver['channel_name']}")
     return f"{prefix}gift {user}", describe(in_town) if in_town else user
 
 
@@ -237,7 +250,7 @@ async def main() -> None:
     args = parser.parse_args()
 
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30)) as session:
-        chars = await get_characters(session, args.multichat)
+        chars = await get_characters(session, args)
         giver = find_giver(chars, *args.giver)
         command, target = give_prefix(chars, giver, *args.recipient, args.prefix)
         gifts = await read_gifts(session, giver, args)

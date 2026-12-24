@@ -363,8 +363,8 @@ from `Character.twitch_id`, or only the character ID until a claim resolves it.
 *Claim auto join refund* reward claims in the town the player is in; refunds from
 every town pool. `!autorefund balance` shows the unclaimed total and what a claim
 now would pay. `!autorefund total` (moderators and admins only) shows the combined
-unclaimed balance across all users, leaving out the characters multichat controls
-(`get_char_info`); `-a` counts every character. `autojoinrefund.claim`, under the user's `credit_locks` lock:
+unclaimed balance across all users, leaving out the streamer's helpers
+(`helper_source`); `-a` counts every character. `autojoinrefund.claim`, under the user's `credit_locks` lock:
 
 - A player gets at most 50,000,000 coins in any 12 hours (`autojoin_refund_claims`,
   `AutoJoinRefundClaim`). The oldest unclaimed refunds that fit are paid, stopping at
@@ -475,7 +475,7 @@ that only produce a RavenBot chat reply (`!help`, `!pubsub`) and the debug-only
 - **Listing**: anyone can use `!control list` (aliases `!control who`,
   `!controllable`, `-c` for another town). It lists the streamer's characters in
   the town that aren't blocked, each with its character number (`abrokecube #1`,
-  1 to 3, from multichat's `index` for that town). Over 5 names it shows the first 5 and a paste
+  1 to 3, the `index` the helper source has for that town). Over 5 names it shows the first 5 and a paste
   link to the full list, like `!uses` and `!loot`; if the upload fails it says
   how many more there are.
 - **User bans**: admins use `!control ban <user>`, `!control unban <user>` and
@@ -483,7 +483,7 @@ that only produce a RavenBot chat reply (`!help`, `!pubsub`) and the debug-only
   cover `!control list` too, and refused attempts go to `commands.log`, not
   `control_logs`.
 - **Target validation**: `<character>` must be one of the streamer's characters
-  (from multichat's `get_char_info()` plus `OWNER_TWITCH_USERNAME`) AND present
+  (`helper_source.characters()` plus `OWNER_TWITCH_USERNAME`) AND present
   in the town (`channel.get_players()`). Both lookups fail closed if unavailable.
   `TranslateContext` is built from those sets plus a safe `SenderData` map for
   `find_user` (`!duel`).
@@ -534,21 +534,52 @@ that only produce a RavenBot chat reply (`!help`, `!pubsub`) and the debug-only
 
 ## Shared scrolls
 
-The helper characters that multichat runs carry the town's shared scrolls.
-`get_scroll_counts` reads the stock: `channel` counts the town's characters, and
+The owner's helper characters carry the town's shared scrolls.
+`helper_source.scroll_counts` reads the stock: `town` counts the town's characters, and
 `total` counts every town's. `GameCog` uses the scrolls with `!ds`, `!rs`, `!fs`,
-`!exps` and `!ts` (each also with a `?` prefix). Each one checks the stock, then
-sends `?ds`, `?rs`, `?fs`, `?exps <n>` or `?ts` through multichat with user id
-`"0"`. Multichat picks a character in the town that holds the scroll and types the
-game command as it.
+`!exps` and `!ts` (each also with a `?` prefix). Each one runs the checks in
+`bot/helpers/commands.py` (`check_scroll`, `check_exp_scrolls`). What happens then depends on
+the town's `helper_commands`:
+
+- `multichat`: sends `?ds`, `?rs`, `?fs`, `?exps <n>` or `?ts` through multichat with user id
+  `"0"`. Multichat picks a character in the town that holds the scroll and types the
+  game command as it.
+- `bot`: `HelperActions.use_scroll` or `use_exp_scrolls` has a helper use it, waits for the
+  game's answer, and the bot says how it went unless chat has the answer already. "May have been used" is
+  said as such and never tried again.
+
+`!exps` counts only the helpers it can use: those in `bot` towns whose game is up for a `bot`
+town, and those in the other towns for a `multichat` one. When some aren't counted yet, it says so.
 
 `!ts` uses a Tower Boss Scroll (`!tower scroll`), which calls back every beaten
 tower boss that is still away. No query shows the tower, so `!ts` checks only the
-stock and the restart. The game keeps the scroll when no boss is away. `!ts`
+stock and the restart. The game keeps the scroll when no boss is away. In a `multichat` town `!ts`
 listens for the game's answer (the `tower_scroll_*` keys and `tower_not_ready`)
 for 15 seconds and replies when the scroll was kept or not read. When it was read,
 `!ts` says nothing: the game's own announcement says so. It doesn't know which helper read the scroll,
 so the same answer to anyone in the town would count.
+
+## Helper commands
+
+`bot/cogs/helpers.py`, only with `HELPER_REGISTRY_ENABLED=1`. `!helper add`, `remove`, `list`,
+`join <account> [number] [-c=town]` and `leave <account> [number]` are for admins.
+
+These `?` commands work only in towns with `"helper_commands": "bot"`. In the others multichat
+answers them and the bot says nothing, not even that someone may not use them (`available` in
+`@command`).
+
+| Command | Who | Does |
+| --- | --- | --- |
+| `?say [-as:<login>] <!command>` | admins | A helper gives a game command that `!control` allows |
+| `?sailall` | admins | Helpers without a training board the ferry |
+| `?raidall` | admins | Turns on auto raid for the helpers in combat training |
+| `?joinall` | admins | Puts the town's missing helpers back in |
+| `?resync` (`?relog`, `?randrelog`) | everyone, once a minute | A random helper leaves and rejoins |
+| `?towndesync` | everyone | The town's desync. `?desync` is a character's |
+
+`POST /helpers/command` runs the same ones and `?rs ?ds ?fs ?ts ?exps [n] ?scrolls ?desync` (the
+town's) and `?sail <player> <island>`
+([architecture.md](architecture.md#helper-endpoints)).
 
 ## Scroll queue
 
@@ -571,9 +602,9 @@ already holds all the town's stock.
    restart is about to start, or during an event. It also skips while the game
    doesn't answer the event queries (`events_known`): a game loading a dungeon
    answers none, so the event reads as none then.
-2. Checks stock with `get_scroll_counts`. A failed check keeps the queue. An empty
+2. Checks stock with `helper_source.scroll_counts`. A failed check keeps the queue. An empty
    stock removes the entry, refunds it with `_refund_scroll` and announces that.
-3. Sends `?rs` or `?ds` through multichat with user id `"0"`, then waits for the
+3. In a `bot` town, see below. In a `multichat` one, sends `?rs` or `?ds` through multichat with user id `"0"`, then waits for the
    event to start or the game to say a scroll was used (`SCROLL_USE_KEYS`). It gives
    up after `SCROLL_USE_WAIT` (10) seconds once a query sent after the scroll has
    been answered, and otherwise after `SCROLL_USE_MAX_WAIT` (90): the game's reply
@@ -583,6 +614,16 @@ already holds all the town's stock.
    seconds for the queries to show the event before the next scroll. After
    `MAX_SCROLL_QUEUE_FAILURES` failures in a row it refunds the whole queue through
    `remove_scrolls_from_queue(0)`.
+
+In a town whose helpers the bot commands, step 3 is `HelperActions.use_scroll`, which can take
+about 2 minutes. Only this routine waits for it. What comes of it decides about the entry:
+
+| Outcome | The entry |
+| --- | --- |
+| `USED` | Popped and fulfilled |
+| `NONE_LEFT` | Removed and refunded, as for an empty stock |
+| `BLOCKED` (no scroll is gone) | Stays. Tried again after `SCROLL_BLOCKED_HOLD` (30) seconds, and counts as one of the failures in a row. Not when nobody was asked because the helpers with a scroll aren't in the game (`absent`): then the queue waits for them, and chat is told once |
+| `UNKNOWN` (one may be gone) | Never sent again. The routine waits until the game answers queries, 90 seconds at most. With the event on it was used. If not, or if the game restarts, the entry is removed and refunded, and chat is told that the game didn't say |
 
 `_refund_scroll` cancels the redemption if there is one and returns credits with
 `add_credits`.

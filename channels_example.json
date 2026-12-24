@@ -29,7 +29,8 @@
         "freeze_restart_seconds": 25,
         "platforms": ["twitch"],
         "ravenbot": "local",
-        "middleman_url": ""
+        "middleman_url": "",
+        "helper_commands": "multichat"
     },
     {
         "channel_id": "1253884011",
@@ -61,7 +62,8 @@
         "freeze_restart_seconds": 25,
         "platforms": ["twitch"],
         "ravenbot": "local",
-        "middleman_url": ""
+        "middleman_url": "",
+        "helper_commands": "multichat"
     },
     {
         "channel_id": "1254977587",
@@ -93,7 +95,8 @@
         "freeze_restart_seconds": 25,
         "platforms": ["twitch"],
         "ravenbot": "local",
-        "middleman_url": ""
+        "middleman_url": "",
+        "helper_commands": "multichat"
     },
     {
         "channel_id": "1255781080",
@@ -125,7 +128,8 @@
         "freeze_restart_seconds": 25,
         "platforms": ["twitch"],
         "ravenbot": "local",
-        "middleman_url": ""
+        "middleman_url": "",
+        "helper_commands": "multichat"
     },
     {
         "channel_id": "1255781081",
@@ -139,6 +143,7 @@
         "ravenfall_loc_strings_path": "C:/Users/borkedcube/stuff/rf_strings/strings1.yaml",
         "platforms": ["kick"],
         "ravenbot": "hosted",
-        "middleman_url": "http://127.0.0.1:7111"
+        "middleman_url": "http://127.0.0.1:7111",
+        "helper_commands": "multichat"
     }
 ]

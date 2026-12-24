@@ -30,21 +30,12 @@ from ..gameio import (
     RecipientNotFoundError,
 )
 from ..gifting import send_coins
-from ..multichat_command import get_char_info
+from ..helpers.registry import StockUnknown
 from .redeem_rf import credit_locks
 
 logger = logging.getLogger(__name__)
 
 REDEEM_NAME = "Claim auto join refund"
-
-
-async def multichat_char_ids() -> set[str] | None:
-    """IDs of the characters multichat controls, or None if multichat didn't answer."""
-    resp = await get_char_info()
-    if resp.get("status") != 200 or not isinstance(resp.get("data"), list):
-        logger.warning(f"Multichat get_char_info failed: {resp.get('error')!r}")
-        return None
-    return {str(c["id"]) for c in resp["data"] if isinstance(c, dict) and c.get("id")}
 
 
 class AutoJoinRefundCog(Cog):
@@ -166,16 +157,19 @@ class AutoJoinRefundCog(Cog):
     async def autorefund_total(self, ctx: CommandEvent, all_: bool = False) -> None:
         """Show the combined unclaimed auto-join refund balance across all users.
 
-        Characters multichat controls aren't counted; `-a` counts every character.
+        The streamer's helper characters aren't counted; `-a` counts every character.
         """
         if all_:
             total = await autojoinrefund.total_balance()
             await ctx.message.reply(autojoinrefund.total_balance_text(total))
             return
-        char_ids = await multichat_char_ids()
-        if char_ids is None:
-            await ctx.message.reply("Couldn't get multichat's characters. Use -a to count every character.")
+        try:
+            helpers = await self.global_context.ravenfall_manager.helper_source.characters()
+        except StockUnknown as e:
+            logger.warning(f"Couldn't get the helper characters: {e}")
+            await ctx.message.reply("Couldn't get the helper characters. Use -a to count every character.")
             return
+        char_ids = {c.char_id for c in helpers if c.char_id}
         total = await autojoinrefund.total_balance(exclude_char_ids=char_ids)
         await ctx.message.reply(autojoinrefund.total_balance_text(total))
 

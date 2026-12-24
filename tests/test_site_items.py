@@ -298,10 +298,12 @@ class StockSocket(AsyncTestCase):
         self.assertEqual(first[0][0], "stock")
         self.assertEqual(first[0][1]["items"], {"Coal": 3})
         self.assertGreaterEqual(first[0][1]["age"], 4)
+        self.assertNotIn("partial", first[0][1])
         self.assertEqual(self.demand[-1], ("stock", {"all"}))
-        self.store.put("stock", "def", {"town": "def", "items": {"Logs": 1}, "coins": None, "at": time.time()})
+        self.store.put(
+            "stock", "def", {"town": "def", "items": {"Logs": 1}, "coins": None, "at": time.time(), "partial": True})
         nxt = await ws_messages(ws, count=1)
-        self.assertEqual(nxt[0][1]["town"], "def")
+        self.assertEqual((nxt[0][1]["town"], nxt[0][1]["partial"]), ("def", True))
         # The bot goes away: nothing is sent, and the last counts are kept for new viewers.
         self.store.disconnected()
         self.assertEqual(self.site.stock.stock("abc")["items"], {"Coal": 3})

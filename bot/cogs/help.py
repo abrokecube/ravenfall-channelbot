@@ -69,6 +69,7 @@ COG_CATEGORY_NAMES: dict[str | None, str] = {
     "TestingCog": "Testing",
     "DebugCog": "Debug",
     "ExampleCog": "Example",
+    "HelpersCog": "Helper Accounts",
     "HelperCharactersCog": "Characters (RavenNest)",
     "HelperItemsCog": "Items & Recipes",
     "HelperMarketCog": "Marketplace",

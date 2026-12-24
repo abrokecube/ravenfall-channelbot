@@ -456,6 +456,21 @@ class HelperCharacter(Base):
     town_seen_at = Column(DateTime, nullable=True)
 
 
+class HelperLeaver(Base):
+    """A helper the bot took out of a town and still has to put back (bot/helpers/actions.py).
+
+    Saved before the character leaves and deleted once the game shows it again. Naive UTC.
+    """
+    __tablename__ = 'helper_leavers'
+
+    char_id = Column(String, primary_key=True)
+    town_id = Column(String, nullable=False)  # the town's channel id
+    reason = Column(String, nullable=False)  # relog or restart
+    left_at = Column(DateTime, nullable=False)
+    tries = Column(Integer, nullable=False, default=0)  # rejoins sent by restore_leavers
+    next_try_at = Column(DateTime, nullable=False)  # when restore_leavers may try next
+
+
 async def create_all_tables():
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)

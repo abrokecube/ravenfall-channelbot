@@ -15,13 +15,14 @@ import tempfile
 import unittest
 from collections import deque
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from aiohttp import web
 
 from bot import ravenfallupdater as updater
 from bot.clients.session import close_session
-from bot.models import RFChannelEvent, RFChannelSubEvent
+from bot.models import RFChannelEvent, RFChannelSubEvent, ScrollType
 from bot.ravenfallchannel import RFChannel
 from bot.ravenfallrestarttask import RestartReason
 from bot.ravenfallshutdown import RFTownShutdown
@@ -591,12 +592,12 @@ class UpdateFlowTests(AsyncTestCase):
     async def test_scrolls_are_paused_for_the_whole_update_and_resume_after(self):
         town = make_town(self.manager, "a", "0.9.4.3a", self.log)
         town.update_events_routine_first_iteration = False
-        town.scroll_queue = deque([object()])
+        town.scroll_queue = deque([SimpleNamespace(scroll=ScrollType.RAID)])
         town.scroll_queue_failures = 0
         town.restart_task = None
         calls = []
 
-        async def get_scroll_counts(_channel_id):
+        async def scroll_counts(_channel_id):
             calls.append(self.game_updater.holding_scrolls)
             raise asyncio.CancelledError  # reaching this means a scroll was about to be used
 
@@ -606,7 +607,7 @@ class UpdateFlowTests(AsyncTestCase):
             except asyncio.CancelledError:
                 pass
 
-        with mock.patch("bot.ravenfallchannel.get_scroll_counts", get_scroll_counts):
+        with mock.patch.object(self.manager, "helper_source", SimpleNamespace(scroll_counts=scroll_counts), create=True):
             self.assertTrue(self.game_updater.start(self.release, 1, self.report))
             await try_scroll()  # as soon as the update starts
             while "stop a" not in self.log:

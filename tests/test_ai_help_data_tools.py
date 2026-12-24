@@ -30,6 +30,7 @@ from bot.ai_help.types import AskContext
 from bot.commands.global_context import GlobalContext
 from database.models import Base, UserCredits
 from tests.async_case import AsyncTestCase
+from tests.fake_multichat import multichat_source
 
 CTX = AskContext(
     caller_username="alice",
@@ -163,6 +164,7 @@ class RichFakeTown:
 class FakeManager:
     def __init__(self, *towns: RichFakeTown):
         self.channels = list(towns)
+        self.helper_source = multichat_source()
 
 
 class Phase2DataAgentTests(AsyncTestCase):
@@ -211,9 +213,11 @@ class Phase2DataAgentTests(AsyncTestCase):
 
     async def test_list_towns_includes_tier_version_restarting_and_fresh_desync(self):
         agent = self.agent()
-        fresh_desync = {"status": 200, "data": {"towns": {"100": 4.25, "200": 12.5}, "last_updated": time.time()}}
-        with mock.patch.object(data_agent_module.multichat_command, "get_desync_info", mock.AsyncMock(return_value=fresh_desync)):
-            towns = await agent.list_towns()
+        manager = self.gctx.ravenfall_manager
+        manager.helper_source = multichat_source(
+            desync={"towns": {"100": 4.25, "200": 12.5}, "last_updated": time.time()},
+        )
+        towns = await agent.list_towns()
 
         by_name = {t["channel"]: t for t in towns}
         self.assertEqual(by_name["town1"]["village_tier"], 5)
@@ -224,9 +228,8 @@ class Phase2DataAgentTests(AsyncTestCase):
         self.assertEqual(by_name["town2"]["desync_s"], 12.5)
 
         # Stale desync (> 5 min old) is omitted cleanly
-        stale_desync = {"status": 200, "data": {"towns": {"100": 99.0}, "last_updated": time.time() - 600}}
-        with mock.patch.object(data_agent_module.multichat_command, "get_desync_info", mock.AsyncMock(return_value=stale_desync)):
-            stale_towns = await agent.list_towns()
+        manager.helper_source = multichat_source(desync={"towns": {"100": 99.0}, "last_updated": time.time() - 600})
+        stale_towns = await agent.list_towns()
         self.assertNotIn("desync_s", stale_towns[0])
 
     async def test_get_town_state_tables_islands_redeemables_and_rejects_observed_or_settings(self):
@@ -486,18 +489,15 @@ class Phase2DataAgentTests(AsyncTestCase):
             async with AsyncSession(engine) as session:
                 yield session
 
-        fresh_desync = {"status": 200, "data": {"towns": {"100": 3.5}, "last_updated": time.time()}}
-        scrolls_ok = {
-            "status": 200,
-            "data": {
-                "channel": {"Dungeon Scroll": 4, "Raid Scroll": 2},
-                "total": {"Dungeon Scroll": 10, "Raid Scroll": 6, "Exp Multiplier Scroll": 20},
-            },
+        scrolls = {
+            "channel": {"Dungeon Scroll": 4, "Raid Scroll": 2},
+            "total": {"Dungeon Scroll": 10, "Raid Scroll": 6, "Exp Multiplier Scroll": 20},
         }
-        coins_ok = {"status": 200, "data": [{"user_name": "helper1", "char_index": 1, "coins": 250_000}]}
-        items_ok = {
-            "status": 200,
-            "data": [{
+        self.gctx.ravenfall_manager.helper_source = multichat_source(
+            desync={"towns": {"100": 3.5}, "last_updated": time.time()},
+            scrolls=scrolls,
+            coins=[{"user_name": "helper1", "char_index": 1, "coins": 250_000}],
+            items=[{
                 "user_name": "helper1",
                 "char_index": 1,
                 "items": [
@@ -506,15 +506,9 @@ class Phase2DataAgentTests(AsyncTestCase):
                     {"id": logs.id, "amount": 500, "soulbound": False, "equipped": False},
                 ],
             }],
-        }
+        )
 
-        with (
-            mock.patch.object(data_agent_module, "get_async_session", session_factory),
-            mock.patch.object(data_agent_module.multichat_command, "get_desync_info", mock.AsyncMock(return_value=fresh_desync)),
-            mock.patch.object(data_agent_module.multichat_command, "get_scroll_counts", mock.AsyncMock(return_value=scrolls_ok)),
-            mock.patch.object(data_agent_module.multichat_command, "get_char_coins", mock.AsyncMock(return_value=coins_ok)),
-            mock.patch.object(data_agent_module.multichat_command, "get_char_items", mock.AsyncMock(return_value=items_ok)),
-        ):
+        with mock.patch.object(data_agent_module, "get_async_session", session_factory):
             state = await agent.get_town_bot_state("town1", item_filter="Rune Sword", _caller_user_id="1001")
 
         self.assertEqual(state["restart"]["seconds_until_restart"], 420)
@@ -524,6 +518,7 @@ class Phase2DataAgentTests(AsyncTestCase):
         self.assertEqual(state["scroll_queue"]["counts_by_type"], {"Dungeon": 2, "Raid": 1})
         self.assertNotIn("9999", json.dumps(state["scroll_queue"]))
         self.assertEqual(state["desync_s"], 3.5)
+        self.assertIs(state["multichat_available"], True)
         self.assertEqual(state["scrolls"]["channel"]["Dungeon Scroll"], 4)
         self.assertEqual(state["shared_stock"]["helper_characters_in_town"], 1)
         self.assertEqual(state["shared_stock"]["coins"], 250_000)
@@ -531,14 +526,10 @@ class Phase2DataAgentTests(AsyncTestCase):
         self.assertEqual(state["caller_credits"], 750)
 
         # When 0 helper characters are joined in town AND caller has no DB row -> graceful note + 0 credits WITHOUT inserting a row
-        empty_list = {"status": 200, "data": []}
-        with (
-            mock.patch.object(data_agent_module, "get_async_session", session_factory),
-            mock.patch.object(data_agent_module.multichat_command, "get_desync_info", mock.AsyncMock(return_value={"status": 200, "data": {"towns": {}, "last_updated": time.time()}})),
-            mock.patch.object(data_agent_module.multichat_command, "get_scroll_counts", mock.AsyncMock(return_value=scrolls_ok)),
-            mock.patch.object(data_agent_module.multichat_command, "get_char_coins", mock.AsyncMock(return_value=empty_list)),
-            mock.patch.object(data_agent_module.multichat_command, "get_char_items", mock.AsyncMock(return_value=empty_list)),
-        ):
+        self.gctx.ravenfall_manager.helper_source = multichat_source(
+            desync={"towns": {}, "last_updated": time.time()}, scrolls=scrolls, coins=[], items=[],
+        )
+        with mock.patch.object(data_agent_module, "get_async_session", session_factory):
             no_helper = await agent.get_town_bot_state("town1", _caller_user_id="2002")
 
         self.assertEqual(no_helper["shared_stock"]["helper_characters_in_town"], 0)

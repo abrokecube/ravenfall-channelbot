@@ -698,7 +698,10 @@ class Switch(RegistryCase):
         self.assertIsNone(manager.helpers)
         self.assertIsNone(manager.helper_refresher)
 
-        set_env(self, HELPER_REGISTRY_ENABLED="1")
+        set_env(
+            self, HELPER_REGISTRY_ENABLED="1",
+            MULTICHAT_COMMAND_SERVER_HOST="multichat.invalid", MULTICHAT_COMMAND_SERVER_PORT="1",
+        )
         manager = RFChannelManager([], None, FakeRavenNest({("10", "1"): raven_char(coins=3)}), {})
         await self.add(helper("char-main"))
         manager.helpers._session_factory = self.session

@@ -87,7 +87,9 @@ differently. `pausemon` and `resumemon` stop and start the whole `RFChannel`, wh
 
 `_waiting` counts down, with warnings and the pre-restart step at `WARNING_MSG_TIMES`.
 The last entry runs `_ravenfall_pre_restart` at 20 seconds left, which saves training
-data and sends `?randleave`.
+data and has a random helper leave: `?randleave` through multichat, or `HelperActions.leave_random`
+in a town whose `helper_commands` is `bot`. The restart waits 15 seconds at most for the latter, and
+goes on if it fails.
 
 `_event_watcher` runs alongside it and pauses the countdown during a dungeon, dungeon
 preparation (a v0.9.8.3a gate loading counts) or raid, a tower boss countdown or a tower
@@ -128,9 +130,11 @@ running it (one check at a time, under `manager.ravenbot_start_lock`, since town
 share a box), except on towns with the hosted RavenBot. `auto_restart_routine` also calls it once, on the first answer after the
 bot starts.
 
-`_ravenfall_post_restart` waits for players, sends `?undorandleave`, and calls
+`_ravenfall_post_restart` waits for players, brings the helper back (`?undorandleave`,
+or `HelperActions.undo_leaves`, waiting a minute at most), and calls
 `restore_auto_raids` if the middleman is connected and `auto_restore_raids` is on.
-`channel_post_restart_lock` covers this step.
+`channel_post_restart_lock` covers this step. `restore_leavers`, which puts back whoever is still
+out, leaves a town alone while it's held.
 
 `restore_sailors` exists but isn't called from post restart at the moment.
 
