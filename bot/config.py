@@ -587,5 +587,14 @@ def check_helper_settings(settings: Settings, channels: Iterable[ChannelConfig])
             raise ConfigError(f'"helper_commands": "bot" ({", ".join(by_bot)}) needs HELPER_REGISTRY_ENABLED=1')
     if by_bot and settings.helper_reads != REGISTRY:
         raise ConfigError(f'"helper_commands": "bot" ({", ".join(by_bot)}) needs HELPER_READS=registry')
-    if settings.helper_reads == MULTICHAT or len(by_bot) < len(channels):
-        settings.multichat_url  # raises if it isn't set
+    if settings.has_multichat:
+        return
+    others = [c.channel_name for c in channels if c.helper_commands != BOT]
+    needs = ["HELPER_READS isn't registry"] if settings.helper_reads == MULTICHAT else []
+    if others:
+        needs.append(f'these towns in channels.json don\'t have "helper_commands": "bot": {", ".join(others)}')
+    if needs:
+        raise ConfigError(
+            "MULTICHAT_COMMAND_SERVER_HOST and MULTICHAT_COMMAND_SERVER_PORT must be set, because "
+            + " and ".join(needs)
+        )
