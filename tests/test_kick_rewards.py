@@ -861,7 +861,8 @@ class Commands(Case):
     async def test_the_standard_set(self):
         self.add_reward("get 3,000 item credits")
         said = await self.say("!createrewards")
-        self.assertIn("Receive 25,000 coins (260)", said)
+        cost = next(x.cost for x in load_standard_rewards() if x.title == COINS)
+        self.assertIn(f"{COINS} ({cost:,})", said)
         self.assertIn("Already there: Get 3,000 item credits.", said)
         self.assertNotIn("auto join", said)  # the town doesn't have those
         self.assertEqual(len(self.kick.rewards), 1)

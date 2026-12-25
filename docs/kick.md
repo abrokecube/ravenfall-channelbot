@@ -119,7 +119,7 @@ join refund and lurking. Restarts too, if you make a reward for them.
 ### Setting them up
 
 1. Set `"channel_points_redeems": true` for the town in `channels.json`, and restart the bot.
-2. Look at `data/kick_rewards.yaml`. It has the rewards with their costs, taken from the Twitch ones.
+2. Look at `data/kick_rewards.yaml`. It has the rewards with their costs (why they are what they are is in the file).
    Change what you like.
 3. In the town's Kick chat, as a moderator: `!createrewards` says what it would make, and
    `!createrewards confirm` makes it. Rewards that exist already are left alone.

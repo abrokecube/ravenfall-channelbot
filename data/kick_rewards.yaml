@@ -9,27 +9,28 @@
 # description: optional, at most 200 characters
 # only_with: optional, a setting in channels.json the town must have on
 #
-# These are the titles and costs of the Twitch rewards, from the bot's logs of December 2026. Kick
-# may hand out points faster or slower than Twitch, so look at the costs first.
+# These are the titles of the Twitch rewards. Coins and item credits cost about 3/8 of what they did
+# there: Kick gives 120 points an hour, Twitch about 320 to somebody who clicks every bonus chest.
+# The others cost the same as on Twitch.
 
 - title: Receive 25,000 coins
-  cost: 260
+  cost: 100
   description: Sends 25,000 coins to your character. You have to be playing in this town.
 
 - title: Receive 1,000,000 coins
-  cost: 7590
+  cost: 2850
   description: Sends 1,000,000 coins to your character. You have to be playing in this town.
 
 - title: Get 100 item credits
-  cost: 40
+  cost: 15
   description: "Spend them on items from the town's stock with !credits buy"
 
 - title: Get 3,000 item credits
-  cost: 1260
+  cost: 475
   description: "Spend them on items from the town's stock with !credits buy"
 
 - title: Get 15,000 item credits
-  cost: 6330
+  cost: 2375
   description: "Spend them on items from the town's stock with !credits buy"
 
 - title: Queue Raid scroll
