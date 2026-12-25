@@ -345,7 +345,9 @@ class Coins(Case):
         self.assertEqual(await self.redeem(), "accepted")
         self.send_coins.assert_awaited_once()
         self.assertEqual(self.send_coins.await_args.args, ("Hero", self.town, 25_000))
-        self.assertEqual(await self.chat(), ["Sending 25,000 coins to Hero..."])
+        self.assertEqual(await self.chat(), [
+            "Sending 25,000 coins to Hero...", "@kicker 25,000 coins have been sent to Hero.",
+        ])
 
     async def test_nothing_is_sent_and_the_points_go_back(self):
         stranger = {"id": STRANGER, "name": "Kicker"}
