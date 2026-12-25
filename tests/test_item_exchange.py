@@ -716,7 +716,7 @@ class SendItemsVerificationTests(AsyncTestCase):
             {"id": ITEM.id, "amount": 5, "soulbound": False, "equipped": False}]}])
         town = SimpleNamespace(
             channel_id="v", channel_name="v", sub_event=RFChannelSubEvent.NONE,
-            manager=SimpleNamespace(helper_source=source),
+            manager=SimpleNamespace(helper_source=source), link=SimpleNamespace(hosted=False),
         )
         counts = list(counts)
 

@@ -23,9 +23,10 @@ from tests.fake_multichat import multichat_source
 ITEM = SimpleNamespace(id="item-id", name="Rune Sword")
 
 
-def make_town(sub_event=RFChannelSubEvent.NONE, source=None):
+def make_town(sub_event=RFChannelSubEvent.NONE, source=None, hosted=False, say=None):
     manager = SimpleNamespace(helper_source=source or multichat_source())
-    return SimpleNamespace(channel_id="gift-test", channel_name="town", sub_event=sub_event, manager=manager)
+    return SimpleNamespace(channel_id="gift-test", channel_name="town", sub_event=sub_event, manager=manager,
+                           link=SimpleNamespace(hosted=hosted), send_chat_message=say or mock.AsyncMock())
 
 
 def finish_preparing_after(town, sleeps: int):
@@ -211,7 +212,7 @@ class SendItemsDuringDungeonPreparationTests(AsyncTestCase):
 class SendItemsAllocationTests(AsyncTestCase):
     """send_items balances item requests and re-plans when a gift falls short."""
 
-    async def send(self, stocks, amount, replies=None):
+    async def send(self, stocks, amount, replies=None, **town_options):
         """Run send_items with `(name, stock)` characters and scripted gift replies.
 
         A reply is a `(response_id, delivered)` pair or an exception to raise. Once
@@ -225,7 +226,7 @@ class SendItemsAllocationTests(AsyncTestCase):
             }
             for index, (name, stock) in enumerate(stocks)
         ])
-        town = make_town(source=source)
+        town = make_town(source=source, **town_options)
         reply_queue = deque(replies or [])
         gifts = []
         tracked = source.client.track_item_use
@@ -295,6 +296,22 @@ class SendItemsAllocationTests(AsyncTestCase):
         )
         self.assertEqual(gifts, [("A", 5), ("B", 5), ("C", 8), ("D", 7)])
 
+    async def test_the_hosted_ravenbots_town_hears_who_gifted_what(self):
+        say = mock.AsyncMock()
+        stocks, replies = [("A", 10), ("B", 10), ("C", 10)], [("gift", 5), ("gift_item_not_owned", 0)]
+        await self.send(stocks, 15, replies, say=say)
+        say.assert_not_awaited()  # RavenBot posts the game's answers there
+        await self.send(stocks, 15, replies, hosted=True, say=say)
+        self.assertEqual([c.args[0] for c in say.await_args_list], [
+            f"A gifted 5× {ITEM.name} to viewer.", f"C gifted 10× {ITEM.name} to viewer.",
+        ])
+
+    async def test_a_line_that_cannot_be_said_changes_nothing(self):
+        say = mock.AsyncMock(side_effect=RuntimeError("no chat"))
+        with self.assertLogs(gifting.logger, "WARNING"):
+            gifts, __ = await self.send([("A", 10), ("B", 10)], 10, hosted=True, say=say)
+        self.assertEqual(gifts, [("A", 5), ("B", 5)])
+
     async def test_at_most_four_characters_give_when_they_can_cover_the_request(self):
         gifts, __ = await self.send([(f"char{index}", 50) for index in range(10)], 40)
         self.assertEqual(gifts, [("char0", 10), ("char1", 10), ("char2", 10), ("char3", 10)])
@@ -341,7 +358,7 @@ class GiftOnceUnrelatedMessageTests(AsyncTestCase):
 class SendCoinsTests(AsyncTestCase):
     """send_coins balances coin requests across stock characters, one gift each."""
 
-    async def send(self, replies, amount, coins=(10, 10, 10)):
+    async def send(self, replies, amount, coins=(10, 10, 10), **town_options):
         """Run send_coins with `coins` per stock character and scripted replies.
 
         A reply is a `(response_id, delivered)` pair, a callable taking the
@@ -350,7 +367,7 @@ class SendCoinsTests(AsyncTestCase):
         """
         town = make_town(source=multichat_source(
             coins=[{"user_name": f"stock{i}", "coins": c} for i, c in enumerate(coins)],
-        ))
+        ), **town_options)
         reply_queue = deque(replies)
         gifts = []
 
@@ -389,6 +406,11 @@ class SendCoinsTests(AsyncTestCase):
             amount=15,
         )
         self.assertEqual(gifts, [("stock0", 8), ("stock1", 10), ("stock2", 10)])
+
+    async def test_the_hosted_ravenbots_town_hears_who_gifted_what(self):
+        say = mock.AsyncMock()
+        await self.send([], amount=3001, coins=(5000, 1), hosted=True, say=say)
+        self.assertEqual([c.args[0] for c in say.await_args_list], ["stock0 gifted 3,001 coins to viewer."])
 
     async def test_running_out_reports_what_was_sent(self):
         with self.assertRaises(gifting.PartialSendError) as caught:

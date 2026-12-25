@@ -305,6 +305,16 @@ def plan_gift_allocation[T](
     ]
 
 
+async def say_gift(channel: RFChannel, giver: HelperCharacter, what: str, recipient_name: str) -> None:
+    """Says who gifted what where the official RavenBot runs the town: it isn't given the game's answer to post."""
+    if not channel.link.hosted:
+        return
+    try:
+        await channel.send_chat_message(f"{giver.login} gifted {what} to {recipient_name}.", ignore_error=True)
+    except Exception:  # the gift has arrived, so this mustn't look like it failed
+        logger.warning(f"Could not say that {giver.login} gifted {what} to {recipient_name}", exc_info=True)
+
+
 async def send_coins(target_user_name: str, channel: RFChannel, amount: int, on_busy=None):
     """Send coins to `target_user_name` by aggregating coins from other characters.
 
@@ -406,6 +416,7 @@ async def send_coins(target_user_name: str, channel: RFChannel, amount: int, on_
                         await source.track_coin_use(giver, delivered)
                     except Exception:
                         logger.warning(f"Could not track coin use: {giver.login} {delivered}x coin")
+                    await say_gift(channel, giver, f"{delivered:,} coin{'' if delivered == 1 else 's'}", target_user_name)
 
             coins_remaining -= delivered
             if delivered < coins_to_send:
@@ -635,6 +646,8 @@ async def send_items(target_user_name: str, channel: RFChannel, item_name: str, 
                 log=log,
                 recipient_sender=recipient_sender,
             )
+            if delivered > 0:
+                await say_gift(channel, giver, f"{delivered:,}× {item.name}", target_user_name)
             items_remaining -= delivered
             if delivered < items_to_send:
                 plan.clear()

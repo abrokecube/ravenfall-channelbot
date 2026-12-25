@@ -71,7 +71,7 @@ def registry_source(*characters: HelperCharacter, **state) -> RegistrySource:
 def gift_town(source) -> SimpleNamespace:
     return SimpleNamespace(
         channel_id="a", channel_name="town a", sub_event=RFChannelSubEvent.NONE,
-        manager=SimpleNamespace(helper_source=source),
+        manager=SimpleNamespace(helper_source=source), link=SimpleNamespace(hosted=False),
     )
 
 

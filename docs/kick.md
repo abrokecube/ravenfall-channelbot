@@ -99,6 +99,9 @@ everything and the game answers everything.
   game's message is only kept from RavenBot while the bot can chat. If Kick then doesn't take the
   bot's message, or the chat goes away in between, the bot hands the text to RavenBot, which posts it.
   Not when it may be posted already.
+- **Gifts from stock** (`!giftto`, purchases, coin rewards, `!exchange`): the official RavenBot isn't
+  given the game's answer to the bot's own messages, so the bot says who gifted what, a line per giver
+  (`say_gift` in `bot/gifting.py`).
 - **`!inspect`** is answered when RavenBot's command for it arrives, not from the chat message: that
   one says who the chatter is in the game. **`!loot`, `!tower close` and `!tower rush stop`** are
   answered from chat. If the chat message hasn't arrived 10 seconds after RavenBot's command, the
