@@ -2,7 +2,7 @@
 
 Reads the bot's `.env` (`SITE_PORT`, `SITE_PUSH_PORT`, `SITE_PUSH_TOKEN`,
 `SITE_PUBLIC_URL`, `SITE_DOCS_DIR`,
-`AI_HELP_TRANSCRIPTS_DIR`, `AI_HELP_TRANSCRIPT_RETENTION_DAYS`). Both ports bind
+`AI_HELP_TRANSCRIPTS_DIR`, `AI_HELP_TRANSCRIPT_RETENTION_DAYS`, `KICK_ENABLED`). Both ports bind
 to 127.0.0.1 only. Like the bot, it takes a single-instance lock and writes its
 pid (to `site.pid`) for the watchdog.
 """
@@ -26,9 +26,11 @@ with open("site.pid", "w") as f:
 
 from aiohttp import web
 
+from bot.clients.session import close_session
 from bot.config import get_settings
 from utils.logging_fomatter import setup_logging
 from web.app import Site, SiteConfig
+from web.kick import kick_webhook
 from web.push import PushListener, PushStore
 
 logger = logging.getLogger("web")
@@ -50,6 +52,7 @@ async def serve() -> None:
         store,
         set_demand=listener.set_demand,
         lookup=listener.lookup,
+        kick=kick_webhook(settings, listener.deliver),
     )
     runner = web.AppRunner(
         site.app(), access_log=logging.getLogger("web.access"),
@@ -66,6 +69,7 @@ async def serve() -> None:
     finally:
         await listener.stop()
         await runner.cleanup()
+        await close_session()
 
 
 def main() -> None:

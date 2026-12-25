@@ -73,6 +73,17 @@ class Settings:
     owner_twitch_username: str = "abrokecube"
     ravenbot_user_id: str | None = None
 
+    # The bot's own Kick chat (bot/kick/). Ids are Kick user ids, which can equal somebody's Twitch id
+    kick_enabled: bool = False
+    kick_client_id: str = ""
+    kick_client_secret: str = ""
+    kick_redirect_uri: str = "http://localhost:17564/kick/callback"
+    kick_bot_user_id: str | None = None
+    owner_kick_id: str | None = None
+    # The official RavenBot's account. The @ is part of its name: "Ravenfall" is somebody else
+    kick_ravenbot_username: str = "@Ravenfall"
+    kick_ravenbot_user_id: str | None = None
+
     ravenfall_api_user: str | None = None
     ravenfall_api_pass: str | None = None
 
@@ -237,6 +248,14 @@ class Settings:
             owner_twitch_id=env.get("OWNER_TWITCH_ID"),
             owner_twitch_username=env.get("OWNER_TWITCH_USERNAME", defaults.owner_twitch_username),
             ravenbot_user_id=env.get("RAVENBOT_USER_ID"),
+            kick_enabled=_flag(env, "KICK_ENABLED", defaults.kick_enabled),
+            kick_client_id=(env.get("KICK_CLIENT_ID") or "").strip(),
+            kick_client_secret=(env.get("KICK_CLIENT_SECRET") or "").strip(),
+            kick_redirect_uri=(env.get("KICK_REDIRECT_URI") or "").strip() or defaults.kick_redirect_uri,
+            kick_bot_user_id=(env.get("KICK_BOT_USER_ID") or "").strip() or None,
+            owner_kick_id=(env.get("OWNER_KICK_ID") or "").strip() or None,
+            kick_ravenbot_username=(env.get("KICK_RAVENBOT_USERNAME") or "").strip() or defaults.kick_ravenbot_username,
+            kick_ravenbot_user_id=(env.get("KICK_RAVENBOT_USER_ID") or "").strip() or None,
             ravenfall_api_user=env.get("RAVENFALL_API_USER"),
             ravenfall_api_pass=env.get("RAVENFALL_API_PASS"),
             sandboxie_start_path=env.get("SANDBOXIE_START_PATH"),
@@ -511,6 +530,9 @@ class ChannelConfig:
     freeze_restart_seconds: int = DEFAULT_THRESHOLD_S
     # Where the town streams. The bot only chats on Twitch so far
     platforms: tuple[str, ...] = (TWITCH,)
+    # The Kick user id of the town's channel. `channel_id` stays the town's own key everywhere
+    # (credits, queue, bans, memories), also when it's the Twitch id of a town now on Kick
+    kick_user_id: str = ""
     # LOCAL or HOSTED: which RavenBot the town uses, whatever its platforms
     ravenbot: str = LOCAL
     # The API of the middleman this town goes through; "" for MIDDLEMAN_URL's
@@ -521,6 +543,10 @@ class ChannelConfig:
     @property
     def on_twitch(self) -> bool:
         return TWITCH in self.platforms
+
+    @property
+    def on_kick(self) -> bool:
+        return KICK in self.platforms
 
     @classmethod
     def from_dict(cls, raw: Mapping[str, Any]) -> ChannelConfig:
@@ -557,6 +583,7 @@ class ChannelConfig:
                 "autojoin_refund_daily_limit", defaults.autojoin_refund_daily_limit)),
             freeze_restart_seconds=int(raw.get("freeze_restart_seconds", defaults.freeze_restart_seconds)),
             platforms=_platforms(raw.get("platforms", defaults.platforms), raw["channel_name"]),
+            kick_user_id=str(raw.get("kick_user_id") or defaults.kick_user_id).strip(),
             ravenbot=_ravenbot(raw.get("ravenbot", defaults.ravenbot), raw["channel_name"]),
             middleman_url=(raw.get("middleman_url") or defaults.middleman_url).rstrip("/"),
             helper_commands=_choice(

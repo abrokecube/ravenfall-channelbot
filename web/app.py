@@ -31,6 +31,9 @@ from the `items.json` the bot saves (`bot/itemref.py`) and `web/items.py`.
 The live pages (`/s/`, `/h/` and `/p/`) get their updates over a WebSocket at
 `<page>/events` (`web/livesocket.py`), with a ping the page must answer so a
 viewer that's gone is closed even when `cloudflared` doesn't pass the close on.
+
+With `KICK_ENABLED`, Kick posts its events to `/kick/webhook` (`web/kick.py`).
+It's the only path that takes a POST.
 """
 
 from __future__ import annotations
@@ -82,6 +85,7 @@ from web.history import state_event as history_state_event
 from web.memories import memories_not_found_page, memories_page
 from web.help_render import HELP_RENDER_VERSION, help_missing_page, help_page
 from web.index import THREAD_ID_RE, TranscriptIndex
+from web.kick import WEBHOOK_PATH, KickWebhook
 from web.items import (
     ITEMS_RENDER_VERSION,
     ItemReference,
@@ -380,7 +384,8 @@ class Site:
                  pong_timeout_s: float = PONG_TIMEOUT_S, close_timeout_s: float = CLOSE_TIMEOUT_S,
                  index_refresh_s: float = INDEX_REFRESH_S,
                  set_demand: Callable[[str, set[str]], None] | None = None,
-                 lookup: Callable[..., Awaitable[dict[str, Any] | None]] | None = None):
+                 lookup: Callable[..., Awaitable[dict[str, Any] | None]] | None = None,
+                 kick: KickWebhook | None = None):
         self.config = config
         self.store = store
         self.index = index or TranscriptIndex(config.transcripts_dir)
@@ -402,6 +407,7 @@ class Site:
         # `/items` viewer lookups: the push listener's `lookup`, and their own rate per IP.
         self.lookup = lookup
         self.lookup_limits = Limits(per_minute=LOOKUPS_PER_MINUTE)
+        self.kick = kick
         # How often live viewers are pinged, how long one may stay silent, and
         # how long closing waits for its close frame.
         self.keepalive_s = keepalive_s
@@ -468,6 +474,11 @@ class Site:
 
     @web.middleware
     async def _middleware(self, request: web.Request, handler: Any) -> web.StreamResponse:
+        if request.method == "POST" and request.path == WEBHOOK_PATH:
+            # It has limits of its own: all of Kick's events may come from one address
+            if self.kick is None:
+                return web.Response(status=404, text="Not found")
+            return await self.kick.handle(request, client_ip(request))
         if request.method not in ("GET", "HEAD"):
             return web.Response(status=405, text="Method not allowed", headers={"Allow": "GET, HEAD"})
         if request.content_length:

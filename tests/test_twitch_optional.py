@@ -389,6 +389,27 @@ class Connecting(ConnectionCase):
         FakeAuthenticator.made[1].tokens.set_result(("token-2", "refresh"))
         await until(lambda: "2" in self.ctx.channel_twitches)
 
+    async def test_refused_messages(self):
+        """Chat stays connected while Twitch refuses what the bot says in it."""
+        self.connection().start()
+        await until(lambda: self.manager.chat)
+        notice, = FakeChat.made[0].handlers[ChatEvent.NOTICE]
+        refusals = self.manager.chat_refusals
+
+        async def say(msg_id, room="One"):
+            await notice(SimpleNamespace(msg_id=msg_id, _room_name=room, message="no"))
+
+        await say("msg_ratelimit")
+        self.assertFalse(refusals.refuses("one"))
+        with self.assertLogs("bot.twitchconnection", "WARNING") as logs:
+            await say("msg_banned")
+            await say("msg_banned")
+        self.assertEqual(len(logs.output), 1)
+        self.assertEqual((refusals.refuses("ONE"), refusals.refuses("two")), (True, False))
+        with self.assertLogs("bot.twitchconnection", "WARNING"):
+            await say("msg_user_has_consequence")
+        self.assertTrue(refusals.refuses("two"))
+
     async def test_secrets_stay_out_of_the_log(self):
         error = RuntimeError(f"403, url='https://id.twitch.tv/oauth2/token?client_id=a&client_secret={SECRET}&code=x'")
         self.assertNotIn(SECRET, describe(error))
@@ -443,6 +464,29 @@ class TownWithoutChat(AsyncTestCase):
         ):
             with self.subTest(attribute), mock.patch.object(chat, attribute, value):
                 self.assertFalse(self.town.has_chat)
+
+    def test_has_chat_while_twitch_refuses_messages(self):
+        now = 0.0
+        refusals = self.town.manager.chat_refusals = twitchconnection.ChatRefusals(lambda: now)
+        self.town.manager.chat = ready_chat()
+        self.assertTrue(self.town.has_chat)
+        name = self.town.channel_name
+        for channel in (name, twitchconnection.ChatRefusals.EVERYWHERE):
+            with self.subTest(channel):
+                now += 100_000
+                self.assertEqual(refusals.add(channel), 600)
+                self.assertFalse(self.town.has_chat)
+                self.assertEqual(refusals.add(channel), 0)
+                for length in (1200, 2400, 3600, 3600):
+                    now = refusals._refused[channel][0]
+                    self.assertTrue(self.town.has_chat)  # tries again
+                    self.assertEqual(refusals.add(channel), length)
+                    self.assertFalse(self.town.has_chat)
+                now += 3600
+                self.assertTrue(self.town.has_chat)
+        now += 100_000
+        refusals.add("another")
+        self.assertTrue(self.town.has_chat)
 
     async def test_the_game_gets_the_commands_the_bot_would_answer(self):
         town = self.town

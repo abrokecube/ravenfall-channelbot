@@ -9,6 +9,7 @@ if TYPE_CHECKING:
     from twitchAPI.chat import Chat
     from twitchAPI.twitch import Twitch
     
+    from bot.kick.connection import KickConnection
     from bot.ravenfallmanager import RFChannelManager
     from ravenpy import RavenNest
 
@@ -18,6 +19,8 @@ class GlobalContext:
     twitch_chat: Chat | None = None
     bot_twitch: Twitch | None = None
     channel_twitches: Dict[str, Twitch] = field(default_factory=dict)  # channel id -> Twitch
+    # Set by main.py. It does nothing unless KICK_ENABLED
+    kick: KickConnection | None = None
     
     ravennest: RavenNest = None
     ravenfall_manager: RFChannelManager = None

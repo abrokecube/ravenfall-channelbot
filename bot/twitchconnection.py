@@ -24,7 +24,7 @@ import time
 from typing import TYPE_CHECKING, Any, Callable, Coroutine
 
 from twitchAPI import helper
-from twitchAPI.chat import Chat, ChatMessage, EventData
+from twitchAPI.chat import Chat, ChatMessage, EventData, NoticeEvent
 from twitchAPI.eventsub.websocket import EventSubWebsocket
 from twitchAPI.oauth import UserAuthenticator
 from twitchAPI.twitch import Twitch
@@ -72,9 +72,14 @@ CHAT_DOWN_LIMIT = 300  # the library reconnects by itself; after this long, star
 WATCH_INTERVAL = 5
 RETRY_FIRST = 60
 RETRY_MAX = 1800
+REFUSED_FIRST = 600  # how long a town counts as without chat once Twitch refuses a message there
+REFUSED_MAX = 3600
 LOGIN_TURN = 1800  # how long a login page stays up while another account's is waiting for its turn
 STOP_TIMEOUT = 8
 
+# What Twitch answers (msg-id) when it doesn't post the bot's message: in this channel, and anywhere
+CHANNEL_REFUSALS = frozenset(("msg_channel_suspended", "msg_channel_has_consequence", "msg_banned"))
+ACCOUNT_REFUSALS = frozenset(("msg_user_has_consequence",))
 # Twitch says no to the login itself, so trying it again is no use
 LOGIN_REFUSED = (
     InvalidTokenException, MissingScopeException, InvalidRefreshTokenException, UnauthorizedException,
@@ -125,6 +130,41 @@ async def call_in_thread(func: Callable[[], Any], timeout: float) -> Any:
     return await asyncio.wait_for(future, timeout)
 
 
+class ChatRefusals:
+    """Where Twitch refuses the bot's messages while chat itself stays connected.
+
+    Those towns count as without chat (`RFChannel.has_chat`), so the game's messages reach RavenBot
+    instead of being replaced by ones nobody sees. After a while the bot tries again, and a town
+    that's still refused gets twice as long, up to an hour. Used from the chat's thread and the bot's.
+    """
+
+    EVERYWHERE = ""
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic):
+        self._clock = clock
+        self._lock = threading.Lock()
+        self._refused: dict[str, tuple[float, float]] = {}  # channel -> until when, for how long
+
+    def add(self, channel: str) -> float:
+        """Notes a refusal. Returns for how long, 0 if the channel was already refused."""
+        channel, now = channel.lower(), self._clock()
+        with self._lock:
+            until, length = self._refused.get(channel, (float("-inf"), 0.0))
+            if now < until:
+                return 0
+            # Refused soon after it was tried again: nothing changed
+            length = min(length * 2, REFUSED_MAX) if now - until < REFUSED_MAX else REFUSED_FIRST
+            self._refused[channel] = (now + length, length)
+            return length
+
+    def refuses(self, channel: str) -> bool:
+        now = self._clock()
+        with self._lock:
+            return any(
+                now < self._refused[key][0] for key in (channel.lower(), self.EVERYWHERE) if key in self._refused
+            )
+
+
 class TwitchConnection:
     def __init__(
         self,
@@ -143,6 +183,8 @@ class TwitchConnection:
         # Every login page uses the same port
         self._login_lock = asyncio.Lock()
         self._logins_waiting = 0
+        # Kept when chat reconnects: that doesn't lift a ban
+        self.refusals = manager.chat_refusals = ChatRefusals()
 
     def start(self) -> None:
         """Connects in the background."""
@@ -261,6 +303,21 @@ class TwitchConnection:
                     logger.error(f"Error handling chat message: {result}", exc_info=result)
 
         chat.register_event(ChatEvent.MESSAGE, on_message)
+        chat.register_event(ChatEvent.NOTICE, self._on_notice)
+
+    async def _on_notice(self, notice: NoticeEvent) -> None:
+        if notice.msg_id in ACCOUNT_REFUSALS:
+            channel, where = ChatRefusals.EVERYWHERE, "any channel"
+        elif notice.msg_id in CHANNEL_REFUSALS:
+            channel = where = notice._room_name  # `room` is None for a room the library doesn't know
+        else:
+            return
+        seconds = self.refusals.add(channel)
+        if seconds:
+            logger.warning(
+                f"Twitch refuses the bot's messages in {where} ({notice.msg_id}: {notice.message}). "
+                f"The bot acts as if it had no chat there for {seconds / 60:.0f} min, then tries again"
+            )
 
     async def _watch_chat(self, chat: Chat) -> None:
         """Returns once chat has been down for longer than the library needs to reconnect."""

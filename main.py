@@ -17,6 +17,7 @@ from bot.clients.session import close_session
 from bot import sitepush
 from bot.viewerlookup import make_viewer_lookup
 from bot.config import check_helper_settings, get_settings, load_channels
+from bot.kick.connection import KickConnection
 from bot.models import *
 from bot.ravenfallmanager import RFChannelManager
 from bot.twitchconnection import TwitchConnection
@@ -96,6 +97,10 @@ logger_config = {
     'bot.helpers': {
         'filename': 'helpers.log',
         'console_level': logging.WARNING,
+    },
+    'bot.kick': {
+        'filename': 'kick.log',
+        'console_level': logging.INFO,
     },
     'bot.cogs.control': {
         'filename': 'control.log',
@@ -255,13 +260,19 @@ async def run():
 
     twitch_connection = TwitchConnection(global_ctx, event_manager, rf_manager, channels, settings)
     twitch_connection.start()
+    # Kick connects in the background too, if it's on. Nothing listens to its chat yet
+    kick_connection = KickConnection(channels, settings)
+    global_ctx.kick = kick_connection
+    kick_connection.start()
 
     try:
         while True:
             await asyncio.sleep(9999)
     except asyncio.CancelledError:
         logger.info("Bot is shutting down")
-        await twitch_connection.stop()
+        for r in await asyncio.gather(twitch_connection.stop(), kick_connection.stop(), return_exceptions=True):
+            if isinstance(r, Exception):
+                logger.error(f"Error occurred while disconnecting: {r}")
         tasks = [rf_manager.stop(), event_manager.stop_all()]
         try:
             results = await asyncio.gather(*tasks, return_exceptions=True)

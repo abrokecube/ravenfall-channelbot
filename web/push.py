@@ -16,6 +16,12 @@ them: protocol 1 bots take any line from the site as the connection closing.
 `lookup` line, answered by a `lookup.reply` line with the same id). Only a bot
 on protocol 4 or later gets them; older ones ignore lines they don't know, but
 would never answer.
+
+`deliver()` passes on an event the site received for the bot (`web/kick.py`),
+to a bot on protocol 5 or later that said it handles them. Each event is kept
+until the bot acknowledges it or it's too old, and sent again to the next
+connection, so neither a dropped connection nor a bot that restarts loses it.
+Restarting the site does.
 """
 
 from __future__ import annotations
@@ -25,6 +31,9 @@ import hmac
 import itertools
 import json
 import logging
+import time
+from collections import OrderedDict
+from dataclasses import dataclass
 from typing import Any, Callable
 
 logger = logging.getLogger(__name__)
@@ -34,6 +43,11 @@ AUTH_TIMEOUT_S = 5.0
 DEMAND_PROTOCOL = 2
 # The first protocol whose bot answers lookup lines.
 LOOKUP_PROTOCOL = 4
+# The first protocol whose bot handles event lines.
+EVENT_PROTOCOL = 5
+# Events kept for the bot. Of those that may be lost (chat) the oldest makes room.
+MAX_BRIEF_EVENTS = 500
+MAX_KEPT_EVENTS = 1000
 # How long a lookup waits for the bot's reply.
 LOOKUP_TIMEOUT_S = 20.0
 # Lookups waiting at once; more are refused.
@@ -99,6 +113,52 @@ class PushStore:
             self._changed(topic)
 
 
+@dataclass(frozen=True)
+class _Event:
+    line: bytes
+    expires_at: float
+
+
+class EventBuffer:
+    """The events the bot hasn't acknowledged yet, in order."""
+
+    def __init__(self, clock: Callable[[], float] = time.time) -> None:
+        self._clock = clock
+        # Apart, so a flood of chat never pushes out a reward redemption
+        self._brief: OrderedDict[str, _Event] = OrderedDict()
+        self._kept: OrderedDict[str, _Event] = OrderedDict()
+
+    def add(self, event_id: str, line: bytes, expires_at: float, *, keep: bool) -> bool:
+        """False when there's no room, which only happens to events to `keep`."""
+        self._drop_expired()
+        if keep:
+            if len(self._kept) >= MAX_KEPT_EVENTS:
+                return False
+            self._kept[event_id] = _Event(line, expires_at)
+            return True
+        while len(self._brief) >= MAX_BRIEF_EVENTS:
+            self._brief.popitem(last=False)
+        self._brief[event_id] = _Event(line, expires_at)
+        return True
+
+    def acknowledged(self, event_id: str) -> None:
+        self._brief.pop(event_id, None)
+        self._kept.pop(event_id, None)
+
+    def lines(self) -> list[bytes]:
+        self._drop_expired()
+        return [x.line for events in (self._kept, self._brief) for x in events.values()]
+
+    def _drop_expired(self) -> None:
+        now = self._clock()
+        for events in (self._brief, self._kept):
+            expired = [k for k, x in events.items() if x.expires_at < now]
+            for key in expired:
+                del events[key]
+            if expired and events is self._kept:
+                logger.warning("%d events were never handled by the bot and are too old now", len(expired))
+
+
 class PushListener:
     """Accepts the bot's connection on 127.0.0.1:`port`."""
 
@@ -114,6 +174,8 @@ class PushListener:
         self._current: asyncio.StreamWriter | None = None
         self._current_version = 0
         self._demand: dict[str, list[str]] = {}
+        self.events = EventBuffer()
+        self._wants_events = False
         self._lookup_ids = itertools.count(1)
         # lookup id -> the future its reply resolves
         self._lookups: dict[str, asyncio.Future[dict[str, Any] | None]] = {}
@@ -153,6 +215,39 @@ class PushListener:
             return None
         finally:
             self._lookups.pop(req_id, None)
+
+    def deliver(self, event: dict[str, Any], *, expires_at: float, keep: bool) -> bool:
+        """Passes an event on to the bot, now or once one that handles events connects.
+
+        Args:
+            event: `source`, `id`, `kind`, `version`, `at` and `payload`.
+            expires_at: When it's too old to send, as a Unix time.
+            keep: Whether it matters; one that doesn't is dropped when too many are waiting.
+
+        Returns:
+            False if it can't be kept, so whoever sent it should send it again later.
+        """
+        # ASCII, since a payload can have half a surrogate pair, which UTF-8 can't
+        line = (json.dumps({"type": "event", **event}, separators=(",", ":")) + "\n").encode("ascii")
+        if not self.events.add(event["id"], line, expires_at, keep=keep):
+            return False
+        if self._wants_events:
+            self._send_events([line])
+        return True
+
+    def _send_events(self, lines: list[bytes]) -> None:
+        writer = self._current
+        if writer is None or writer.is_closing() or not lines:
+            return
+        try:
+            writer.write(b"".join(lines))
+        except (ConnectionError, OSError, RuntimeError):
+            logger.debug("Couldn't send events", exc_info=True)
+
+    def _set_wants_events(self, wanted: bool) -> None:
+        before, self._wants_events = self._wants_events, wanted and self._current_version >= EVENT_PROTOCOL
+        if self._wants_events and not before:
+            self._send_events(self.events.lines())
 
     def _end_lookups(self) -> None:
         """The bot is gone: its replies won't come."""
@@ -229,6 +324,7 @@ class PushListener:
                 return
             previous, self._current = self._current, writer
             self._current_version = version
+            self._wants_events = False  # until this bot says so
             if previous is not None:
                 self._end_lookups()
                 previous.close()
@@ -253,6 +349,7 @@ class PushListener:
         finally:
             if self._current is writer:
                 self._current = None
+                self._wants_events = False
                 self._end_lookups()
                 self.store.disconnected()
                 logger.info("Bot disconnected")
@@ -271,6 +368,10 @@ class PushListener:
             self.store.put(msg["topic"], msg["key"], msg.get("payload"))
         elif kind == "synced":
             self.store.synced()
+        elif kind == "events":
+            self._set_wants_events(msg.get("on") is True)
+        elif kind == "event.ack":
+            self.events.acknowledged(str(msg.get("id")))
         elif kind == "lookup.reply":
             future = self._lookups.get(str(msg.get("id")))
             payload = msg.get("payload")

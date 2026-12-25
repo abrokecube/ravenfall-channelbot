@@ -26,6 +26,14 @@ with what `set_lookup_handler()`'s handler returns (see `bot/viewerlookup.py`).
 Replies are not kept: one the connection drops before sending is lost, and the
 site gives up waiting for it.
 
+Protocol 5: events from outside that the site received for the bot (Kick's
+webhooks, `web/kick.py`). The bot sends `{"type": "events", "on": true}` once
+something handles them (`set_event_handler()`), and after each connect. Then
+the site sends `{"type": "event", "source", "id", "kind", "version", "at",
+"payload"}` lines, and the bot answers `{"type": "event.ack", "id"}` once one
+is handled. What wasn't acknowledged is sent again to the next connection, so
+the handler must know an event it has seen.
+
 `publish()` never blocks and is safe from any thread or event loop (twitchAPI
 runs commands on its own loops). It serializes the payload right away, coalesces
 with an update to the same key that hasn't gone out yet, and drops the update
@@ -58,7 +66,7 @@ from typing import Any, Awaitable, Callable
 
 logger = logging.getLogger(__name__)
 
-PROTOCOL_VERSION = 4
+PROTOCOL_VERSION = 5
 DEFAULT_MAX_PENDING = 256
 DEFAULT_MAX_KEYS = 1024
 PING_INTERVAL_S = 15.0
@@ -70,12 +78,16 @@ CONNECT_TIMEOUT_S = 5.0
 WRITE_TIMEOUT_S = 10.0
 MIN_BACKOFF_S = 1.0
 MAX_BACKOFF_S = 30.0
+# The longest line read from the site; web/kick.py keeps its events well under it
+MAX_SITE_LINE_BYTES = 1 << 20
 
 Key = tuple[str, str]
 DemandListener = Callable[[str, frozenset[str]], None]
 MAX_DEMAND_KEYS = 256
 # Answers a lookup: (login, signed key or None) -> the reply's payload.
 LookupHandler = Callable[[str, "str | None"], Awaitable[dict[str, Any]]]
+# Handles an event line. True when it's done with it, False to get it again after a reconnect.
+EventHandler = Callable[[dict[str, Any]], Awaitable[bool]]
 # Lookups answered at once; more get a busy reply.
 MAX_LOOKUPS = 8
 LOOKUP_ID_MAX = 32
@@ -127,6 +139,10 @@ class SitePublisher:
         self.lookup_handler: LookupHandler | None = None
         self._replies: list[str] = []
         self._lookups: set[asyncio.Task[None]] = set()
+        self.event_handler: EventHandler | None = None
+        self._events: set[asyncio.Task[None]] = set()
+        # Lines about events. Not limited like the replies: the site limits the events
+        self._event_lines: list[str] = []
 
     # Any thread
 
@@ -209,6 +225,9 @@ class SitePublisher:
         if msg.get("type") == "lookup":
             self._lookup(msg)
             return
+        if msg.get("type") == "event":
+            self._event(msg)
+            return
         if msg.get("type") != "demand":
             return
         topic, keys = msg.get("topic"), msg.get("keys")
@@ -242,6 +261,37 @@ class SitePublisher:
             logger.exception("Site lookup failed")
             payload = {"login": login, "error": "The lookup failed."}
         self._reply(req_id, payload)
+
+    def _current_event_handler(self) -> EventHandler | None:
+        return self.event_handler or (_event_handler if self is _publisher else None)
+
+    def _event(self, msg: dict[str, Any]) -> None:
+        """Starts handling an event line (main loop). Handlers start in the order of the lines."""
+        handler = self._current_event_handler()
+        if handler is None or not isinstance(msg.get("id"), str):
+            return  # not acknowledged, so the site keeps it
+        task = asyncio.create_task(self._handle_event(handler, msg), name="site-event")
+        self._events.add(task)
+        task.add_done_callback(self._events.discard)
+
+    async def _handle_event(self, handler: EventHandler, msg: dict[str, Any]) -> None:
+        try:
+            done = await handler(msg)
+        except Exception:
+            logger.exception("Handling an event from the site failed")
+            return
+        if done:
+            self._event_lines.append(json.dumps({"type": "event.ack", "id": msg["id"]}))
+            self._signal()
+
+    def event_handler_changed(self) -> None:
+        """Tells the site whether to send events (main loop). A new connection is told by itself."""
+        if self.connected:
+            self._event_lines.append(self._events_line())
+            self._signal()
+
+    def _events_line(self) -> str:
+        return json.dumps({"type": "events", "on": self._current_event_handler() is not None})
 
     def _reply(self, req_id: str | int, payload: dict[str, Any]) -> None:
         try:
@@ -283,19 +333,22 @@ class SitePublisher:
 
     def _take_pending(self) -> list[str]:
         with self._lock:
-            lines = list(self._pending.values()) + self._replies
+            lines = list(self._pending.values()) + self._replies + self._event_lines
             self._pending.clear()
             self._replies = []
+            self._event_lines = []
         return lines
 
     def _take_resync(self) -> list[str]:
         """Every latest snapshot, for a new connection; what was pending goes out with it.
 
-        Lookup replies meant for the last connection are dropped: that site gave up on them.
+        Lookup replies meant for the last connection are dropped: that site gave up on them. So are
+        event acknowledgements: the site sends those events again.
         """
         with self._lock:
             self._pending.clear()
             self._replies = []
+            self._event_lines = []
             return list(self._latest.values())
 
     # Main loop
@@ -316,7 +369,7 @@ class SitePublisher:
                 await task
             except (asyncio.CancelledError, Exception):
                 pass
-        for lookup in list(self._lookups):
+        for lookup in [*self._lookups, *self._events]:
             lookup.cancel()
         self.connected = False
         self._clear_demand()
@@ -326,7 +379,7 @@ class SitePublisher:
         while True:
             try:
                 reader, writer = await asyncio.wait_for(
-                    asyncio.open_connection(self.host, self.port), CONNECT_TIMEOUT_S,
+                    asyncio.open_connection(self.host, self.port, limit=MAX_SITE_LINE_BYTES), CONNECT_TIMEOUT_S,
                 )
             except (OSError, asyncio.TimeoutError) as e:
                 logger.debug("Site push: can't connect to %s:%s (%r)", self.host, self.port, e)
@@ -361,9 +414,10 @@ class SitePublisher:
         auth = json.dumps({"type": "auth", "token": self.token, "v": PROTOCOL_VERSION})
         await self._send(writer, [auth, *self._take_resync(), json.dumps({"type": "synced"})])
         self.connected = True
+        self.event_handler_changed()
         self.connections += 1
         logger.info("Site push connected to %s:%s", self.host, self.port)
-        # The site sends demand and lookup lines; a read that ends means it closed the connection.
+        # The site sends demand, lookup and event lines; a read that ends means it closed the connection.
         closed = asyncio.create_task(self._read(reader))
         try:
             while True:
@@ -388,6 +442,8 @@ _publisher: SitePublisher | None = None
 _demand_listeners: list[DemandListener] = []
 # What answers the process's publisher's lookups (`set_lookup_handler`).
 _lookup_handler: LookupHandler | None = None
+# What handles the process's publisher's events (`set_event_handler`).
+_event_handler: EventHandler | None = None
 
 
 def publisher() -> SitePublisher | None:
@@ -440,6 +496,17 @@ def set_lookup_handler(handler: LookupHandler | None) -> None:
     """
     global _lookup_handler
     _lookup_handler = handler
+
+
+def set_event_handler(handler: EventHandler | None) -> None:
+    """Handles the events the site passes on with `handler(line)`, whichever publisher is the process's.
+
+    Call it on the main loop, where the handler also runs. Without one the site keeps the events a while.
+    """
+    global _event_handler
+    _event_handler = handler
+    if _publisher is not None:
+        _publisher.event_handler_changed()
 
 
 def start_publisher(settings: Any) -> SitePublisher | None:

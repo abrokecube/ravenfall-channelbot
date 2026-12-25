@@ -285,6 +285,10 @@ class RFChannel:
         Twitch is the only chat so far; another one belongs here and in `send_chat_message`.
         """
         chat = self.chat if self.on_twitch else None
+        # Twitch can refuse the bot's messages and stay connected (a suspended channel, a ban)
+        refusals = getattr(self.manager, "chat_refusals", None)
+        if refusals is not None and refusals.refuses(self.channel_name):
+            return False
         return (
             chat is not None and chat.is_ready and chat.is_connected()
             and chat.is_in_room(self.channel_name)

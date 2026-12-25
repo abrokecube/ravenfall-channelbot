@@ -90,6 +90,17 @@ class TwitchAuth(Base):
     access_token = Column(String)
     refresh_token = Column(String)
 
+class KickAuth(Base):
+    """A town channel's Kick login (bot/kick/). `kick_user_id` is a Kick id, never a Twitch one."""
+    __tablename__ = 'kick_auth'
+
+    kick_user_id = Column(Integer, primary_key=True, autoincrement=False)
+    login = Column(String)
+    access_token = Column(String, nullable=False)
+    refresh_token = Column(String, nullable=False)
+    scopes = Column(String, nullable=False, default="")  # space separated
+    expires_at = Column(DateTime)  # naive UTC
+
 class UserCredits(Base):
     __tablename__ = 'user_credits'
     
