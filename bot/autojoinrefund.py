@@ -40,6 +40,7 @@ from typing import Any, Awaitable, Callable, Iterable, Mapping, Sequence
 
 from sqlalchemy import String, case, cast, delete, func, insert, literal, select, update
 
+from database.identity import related_user_ids
 from database.models import AutoJoinRefund, AutoJoinRefundClaim, Character
 from database.session import get_async_session
 
@@ -508,10 +509,15 @@ async def _unclaimed(session, twitch_id: str) -> list[RefundRow]:
 
 
 async def _window_claims(session, twitch_id: str, now: datetime) -> list[tuple[datetime, int]]:
-    """(time, coins) of the user's claims in the last CLAIM_WINDOW, oldest first."""
+    """(time, coins) of the user's claims in the last CLAIM_WINDOW, oldest first.
+
+    Those under another id they had meanwhile count too, or linking and unlinking a Kick
+    account would start a new limit each time.
+    """
+    ids = await related_user_ids(session, twitch_id, now - CLAIM_WINDOW)
     result = await session.execute(
         select(AutoJoinRefundClaim.timestamp, AutoJoinRefundClaim.coins)
-        .where(AutoJoinRefundClaim.twitch_id == str(twitch_id),
+        .where(AutoJoinRefundClaim.twitch_id.in_(ids),
                AutoJoinRefundClaim.timestamp > now - CLAIM_WINDOW)
         .order_by(AutoJoinRefundClaim.timestamp, AutoJoinRefundClaim.id)
     )

@@ -446,7 +446,8 @@ async def _user_ids(session, names: Iterable[str]) -> dict[str, str]:
     for start in range(0, len(names), 500):
         chunk = names[start:start + 500]
         result = await session.execute(
-            select(User.twitch_id, func.lower(User.name)).where(func.lower(User.name).in_(chunk))
+            select(User.twitch_id, func.lower(User.name))
+            .where(func.lower(User.name).in_(chunk), User.twitch_id > 0)  # negative ones are Kick users
         )
         for twitch_id, name in result.all():
             if twitch_id is not None:
@@ -461,8 +462,12 @@ async def record_many(
     *,
     event_id: str | None = None,
     found_at: datetime | None = None,
+    by_name: bool = True,
 ) -> int:
-    """Save one event's loot in one batch. The same player and item are added up. Returns rows written."""
+    """Save one event's loot in one batch. The same player and item are added up. Returns rows written.
+
+    `by_name` finds the players' Twitch ids by their names, which is wrong in a town not on Twitch.
+    """
     merged: dict[tuple[str, str], Loot] = {}
     for loot in loots:
         player, item = loot.player.strip().lstrip("@").lower(), loot.item.strip()
@@ -480,7 +485,7 @@ async def record_many(
     found_at = _naive_utc(found_at) if found_at else utcnow()
     async with get_async_session() as session:
         missing = [l.player for l in merged.values() if not l.user_id]
-        ids = await _user_ids(session, missing) if missing else {}
+        ids = await _user_ids(session, missing) if missing and by_name else {}
         rows = [{
             "channel_id": str(channel_id), "event_id": event_id, "source": source,
             "player_name": l.player, "user_id": l.user_id or ids.get(l.player),
@@ -778,10 +783,11 @@ class LootRecorder:
     """Records one town's loot. Every write runs in its own task, so chat never waits for it."""
 
     def __init__(self, channel_id: str, event_kind: Callable[[], str | None] | None = None,
-                 clock: Callable[[], float] = time.monotonic):
+                 clock: Callable[[], float] = time.monotonic, by_name: bool = True):
         """`event_kind` gives the town's last dungeon-like event (`DUNGEON`, `GATE`,
-        `BREAK`, or `RAID` for a classic raid), or None when it has seen none."""
+        `BREAK`, or `RAID` for a classic raid), or None when it has seen none. `by_name` is as for `record_many`."""
         self.channel_id = str(channel_id)
+        self.by_name = by_name
         self.event_kind = event_kind or (lambda: None)
         self.clock = clock
         self.last_announcement: tuple[str, float] | None = None  # (source, clock time)
@@ -838,7 +844,7 @@ class LootRecorder:
         first = min((t for t in firsts if t is not None), default=None)
         source = self.drop_source(header, first)
         loots = [Loot(player, item) for item, players in drops.items() for player in players]
-        self._spawn(record_many(self.channel_id, source, loots))
+        self._spawn(record_many(self.channel_id, source, loots, by_name=self.by_name))
 
     def on_message(self, key: str, args: Mapping[str, Any], recipient: str = "", user_id: str | None = None) -> None:
         """Save a one-player loot message (`ONE_PLAYER_KEYS`)."""
@@ -848,7 +854,7 @@ class LootRecorder:
         player, items = found
         uid = user_id if user_id and recipient and player.lower() == recipient.lower() else None
         loots = [Loot(player, item, amount, uid) for item, amount in items]
-        self._spawn(record_many(self.channel_id, ONE_PLAYER_KEYS[key], loots))
+        self._spawn(record_many(self.channel_id, ONE_PLAYER_KEYS[key], loots, by_name=self.by_name))
 
 
 # --- [ the AI tool ] ----------------------------------------------------------

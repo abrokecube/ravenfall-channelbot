@@ -6,6 +6,7 @@ from database.models import (
     AiHelpTrustedUser, AiHelpMemory, AiHelpUserPreference, HelperAccount, HelperCharacter,
     HelperLeaver,
 )
+from database.identity import current_user_id, twitch_ids_by_name
 from typing import Any, Iterable, Union, Optional, Tuple
 from sqlalchemy import delete, func, or_, select, update
 from datetime import UTC, datetime
@@ -104,6 +105,48 @@ async def get_character(
 
     return user_obj
 
+# Whose senders a lookup is about, by the platforms of the town's chat
+TWITCH_SENDERS = ("twitch",)
+
+
+def _senders_from(platform: str):
+    """Rows of one platform's chatters. A Kick town may have both: `channel_platform_id` is the town's
+    own key, which stays when it moves."""
+    if platform == "kick":
+        return SenderData.channel_platform == "kick"
+    return or_(SenderData.channel_platform.is_(None), SenderData.channel_platform != "kick")
+
+
+async def get_kick_sender_data(session: AsyncSession, channel_id: Union[int, str], user_name: str):
+    """The Kick chatter known by `user_name` in a town, or None.
+
+    Also None when several are: the official RavenBot sends the Ravenfall account's name for a
+    linked chatter, which can be another chatter's Kick name.
+    """
+    rows = (await session.execute(
+        select(SenderData).where(
+            SenderData.channel_platform_id == str(channel_id), _senders_from("kick"),
+            func.lower(SenderData.username) == user_name.lower(),
+        )
+    )).scalars().all()
+    return rows[0] if len(rows) == 1 else None
+
+
+async def record_kick_sender_data(session: AsyncSession, channel_id: Union[int, str], sender_json: dict) -> None:
+    """Remember a Kick chatter's sender data for a town, by their Kick id (names change)."""
+    kick_id = str(sender_json["PlatformId"])
+    row = (await session.execute(
+        select(SenderData).where(
+            SenderData.channel_platform_id == str(channel_id), _senders_from("kick"),
+            SenderData.platform_id == kick_id,
+        ).order_by(SenderData.id).limit(1)
+    )).scalar_one_or_none()
+    if row is None:
+        row = SenderData()
+        session.add(row)
+    _fill_sender_data(row, "kick", str(channel_id), sender_json)
+
+
 async def get_sender_data(
     session: AsyncSession,
     channel_id: Union[int, str],
@@ -115,6 +158,7 @@ async def get_sender_data(
         select(SenderData)
         .where(
             SenderData.channel_platform_id == channel_id,
+            _senders_from("twitch"),
             (SenderData.username == user_name) | (SenderData.display_name == user_name)
         )
     )
@@ -150,9 +194,15 @@ def _format_sender_data_row(sender_data: SenderData, *, safe: bool = False) -> d
 async def get_formatted_sender_data(
     session: AsyncSession,
     channel_id: Union[int, str],
-    user_name: str
+    user_name: str,
+    platforms: Tuple[str, ...] = TWITCH_SENDERS,
 ):
-    sender_data = await get_sender_data(session, channel_id, user_name)
+    """The sender data of a town's chatter on one of `platforms`. Without ids when the bot
+    hasn't seen them, or can't tell which of several they are."""
+    sender_data = await get_sender_data(session, channel_id, user_name) if "twitch" in platforms else None
+    if "kick" in platforms:
+        on_kick = await get_kick_sender_data(session, channel_id, user_name)
+        sender_data = None if sender_data is not None and on_kick is not None else sender_data or on_kick
     if sender_data is not None:
         return _format_sender_data_row(sender_data)
     else:
@@ -182,8 +232,8 @@ async def get_channel_sender_map(
     *,
     safe: bool = True,
 ) -> dict[str, dict[str, Any]]:
-    """Return lowercase username/display_name -> formatted Sender dict for `channel_id`."""
-    stmt = select(SenderData).where(SenderData.channel_platform_id == str(channel_id))
+    """Return lowercase username/display_name -> formatted Sender dict for `channel_id`'s Twitch chatters."""
+    stmt = select(SenderData).where(SenderData.channel_platform_id == str(channel_id), _senders_from("twitch"))
     if usernames is not None:
         wanted = {name.lower() for name in usernames if name}
         if not wanted:
@@ -286,6 +336,11 @@ async def record_sender_data(
     else:
         sender_data = result
 
+    _fill_sender_data(sender_data, channel_platform, channel_platform_id, sender_json)
+    return sender_data
+
+
+def _fill_sender_data(sender_data: SenderData, channel_platform: str, channel_platform_id: str, sender_json: dict):
     sender_data.channel_platform = channel_platform
     sender_data.channel_platform_id = channel_platform_id
     sender_data.user_id = sender_json.get('Id')
@@ -303,8 +358,6 @@ async def record_sender_data(
     sender_data.is_game_moderator = sender_json.get('IsGameModerator')
     sender_data.sub_tier = sender_json.get('SubTier')
     sender_data.identifier = sender_json.get('Identifier')
-
-    return sender_data
 
 async def get_tokens_raw(session: AsyncSession, user_id: Union[int, str]) -> TwitchAuth | None:
     result = await session.execute(
@@ -340,10 +393,22 @@ async def get_user_credits_raw(session: AsyncSession, user_id: Union[int, str]) 
     return result_obj
 
 async def get_user_credits(session: AsyncSession, user_id: Union[int, str]) -> int:
-    user_credits = await get_user_credits_raw(session, user_id)
-    return user_credits.credits
+    """A user's balance. A Kick user's old id (bot/identity.py) gives that of the id it was merged into."""
+    user_id = await current_user_id(session, user_id)
+    credits = (await session.execute(
+        select(UserCredits.credits).where(UserCredits.user_id == user_id)
+    )).scalar_one_or_none()
+    return credits or 0
 
 async def add_credits(session: AsyncSession, user_id: Union[int, str], amount: int, description: str = "", record_transaction: bool=True) -> int:
+    """Add to (or take from) a user's credits. Returns the transaction's id, -1 without one."""
+    # Changes nothing, but takes the write lock. Until the commit, no merge can move the
+    # credits elsewhere (`merge_user`), and no other session can add a second row for the user.
+    await session.execute(
+        update(UserCredits).where(UserCredits.user_id == user_id).values(credits=UserCredits.credits)
+        .execution_options(synchronize_session=False)
+    )
+    user_id = await current_user_id(session, user_id)
     user_credits = await get_user_credits_raw(session, user_id)
     await session.flush()
     # Changed in the database, so an update from another session can't be overwritten
@@ -826,9 +891,8 @@ async def clear_ai_help_user_prefs(session: AsyncSession, user_id: str) -> int:
 
 async def seen_user_id(session: AsyncSession, login: str) -> Optional[str]:
     """The Twitch id of a login the bot has seen play, or None. The login may be another user's by now."""
-    result = await session.execute(select(User.twitch_id).where(func.lower(User.name) == login.lower()).limit(1))
-    twitch_id = result.scalar_one_or_none()
-    return str(twitch_id) if twitch_id is not None else None
+    found = await twitch_ids_by_name(session, login)
+    return str(found[0]) if found else None
 
 
 async def load_helper_accounts(session: AsyncSession) -> list[HelperAccount]:

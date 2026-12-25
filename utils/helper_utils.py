@@ -30,7 +30,7 @@ from typing import TYPE_CHECKING, Any
 import ravenpy
 from async_lru import alru_cache
 
-from bot.config import get_settings
+from bot.identity import is_owner_user
 from utils.filter_username import filter_username
 from utils.format_time import TimeSize, format_seconds, format_timedelta
 from utils.is_twitch_username import is_twitch_username
@@ -145,12 +145,8 @@ def is_bot_owner():
 
     def bot_owner(event) -> bool:
         """Bot owner"""
-        owner_id = get_settings().owner_twitch_id
-        if not owner_id:
-            return False
         message = getattr(event, "message", event)
-        author_id = getattr(message, "author_id", None)
-        return author_id is not None and str(author_id) == str(owner_id)
+        return is_owner_user(getattr(message, "author_id", None))
 
     return bot_owner
 

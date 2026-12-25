@@ -25,7 +25,8 @@ from ravenpy import ravenpy
 from ravenpy.ravenpy import Item
 
 from bot import gifting
-from bot.config import get_settings
+from bot.config import KICK, get_settings
+from bot.creditlocks import credit_locks
 from bot.ravenfallchannel import RFChannel
 from bot.exchange_log import (
     SessionLogAdapter, exchange_logger, flush_exchange_logs, install_db_log_handler,
@@ -38,9 +39,10 @@ from bot.gameio import (
 )
 from bot.gifting import NOT_ALL_COUNTED, StockNotReadyError, first_stack, query_player_item_count
 from bot.helpers.registry import StockUnknown
+from bot.identity import current_user_id
 from bot.models import RFChannelSubEvent
 from bot.ravenfallloc import pl
-from database.models import ExchangeLogEntry, ExchangeSession, PendingExchangeDelivery, SenderData
+from database.models import Character, ExchangeLogEntry, ExchangeSession, PendingExchangeDelivery, SenderData
 from database.session import get_async_session
 from database.utils import add_credits, get_user_credits
 from utils.routines import routine
@@ -217,6 +219,9 @@ async def get_stock_account_names(channel, exclude_login: str = "") -> Dict[str,
         rows = await session.execute(
             select(SenderData.username, SenderData.display_name).where(
                 SenderData.channel_platform_id == str(channel.channel_id),
+                # A helper is a Twitch login. On Kick somebody else can have its name, and then any
+                # display name would pass for a stock account
+                SenderData.channel_platform.is_distinct_from(KICK),
             )
         )
         for username, display_name in rows.all():
@@ -234,6 +239,23 @@ async def load_rows(stmt) -> list:
         rows = list((await session.execute(stmt)).scalars())
         session.expunge_all()
     return rows
+
+
+async def rows_of_players(channel, rows: List[PendingExchangeDelivery]) -> List[PendingExchangeDelivery]:
+    """The rows whose user is the one playing under that name in a Kick town.
+
+    There a name proves nothing: a Kick player can have the one of a Twitch user who is owed items.
+    """
+    chars: Dict[str, set[str]] = {}
+    for p in await channel.get_players() or []:
+        if p.get("name") and p.get("id"):
+            chars.setdefault(p["name"].lower(), set()).add(p["id"])
+    wanted = {c for row in rows for c in chars.get(row.user_login.lower(), ())}
+    owners = {c.id: str(c.twitch_id) for c in await load_rows(select(Character).where(Character.id.in_(wanted)))}
+    return [
+        row for row in rows
+        if row.twitch_user_id in {owners.get(c) for c in chars.get(row.user_login.lower(), ())}
+    ]
 
 
 async def player_names(channel) -> Optional[set[str]]:
@@ -270,7 +292,7 @@ class ExchangeRun:
         self.id = new_session_id()
         self.user_login: str = ctx_message.author_login.lower()
         self.user_display: str = (ctx_message.author_name or ctx_message.author_login).lower()
-        self.user_id: str = str(ctx_message.author_id)
+        self.user_id: str = current_user_id(ctx_message.author_id)
         self.reply_id: Optional[str] = getattr(ctx_message, "id", None)
         self.item = item
         self.count = count
@@ -299,6 +321,7 @@ class ExchangeRun:
         self.queue: Optional[asyncio.Queue] = None
         self.cancel_requested = False
         self._force_poll = False
+        self.pinned = False  # whether `user_id` is, in `credit_locks`
 
     # ---- plumbing
 
@@ -391,6 +414,9 @@ class ExchangeRun:
             self.cog.active.pop(self.user_id, None)
             self.ended_at = datetime.now()
             await self.save()
+            if self.pinned:
+                self.pinned = False
+                credit_locks.unpin(self.user_id)
             self.log.info(
                 f"summary: {self.direction} {self.item.name} x{self.count} user={self.user_login} "
                 f"result={self.outcome or self.status} received={by_name(self.received)} sent={dict(self.sent)} "
@@ -1056,6 +1082,8 @@ class ExchangeCog(Cog):
             if not names:
                 continue
             by_user: Dict[str, List[PendingExchangeDelivery]] = {}
+            if channel.on_kick:
+                channel_rows = await rows_of_players(channel, channel_rows)
             for row in channel_rows:
                 by_user.setdefault(row.user_login.lower(), []).append(row)
             for login, user_rows in by_user.items():
@@ -1278,7 +1306,7 @@ class ExchangeCog(Cog):
             asyncio.run_coroutine_threadsafe(run.run(), loop)
 
     async def _begin(self, ctx: CommandEvent, item: Item, count: Optional[int], channel, direction: str):
-        user_id = str(ctx.message.author_id)
+        user_id = current_user_id(ctx.message.author_id)
         existing = self.active.get(user_id)
         if existing is not None:
             await ctx.message.reply(f"You already have an exchange in progress. ({existing.id})")
@@ -1294,7 +1322,9 @@ class ExchangeCog(Cog):
             await ctx.message.reply(problem)
             return
         run = ExchangeRun(self, channel, ctx.message, item, count, direction)
-        self.active[user_id] = run
+        # Their id stays the same until the end of `run`
+        run.user_id, run.pinned = credit_locks.pin(user_id), True
+        self.active[run.user_id] = run
         run.log.info(f"Command: {ctx.prefix}{ctx.invoked_with} {ctx.parameters_text}")
         self._start(run)
 
@@ -1343,7 +1373,7 @@ class ExchangeCog(Cog):
 
         Cannot be used once the bot has already started sending your output items.
         """
-        run = self.active.get(str(ctx.message.author_id))
+        run = self.active.get(current_user_id(ctx.message.author_id))
         if run is None:
             await ctx.message.reply("You don't have an exchange in progress.")
             return

@@ -7,35 +7,28 @@ to the same list.
 from __future__ import annotations
 
 import logging
-import re
 from datetime import UTC, datetime
 from itertools import groupby
 from typing import Optional
 
-from bot.commands.bans import ALL_COMMANDS, CommandBan, lookup_twitch_id, utcnow
+from bot.commands.bans import ALL_COMMANDS, CommandBan, FoundUser, find_user, utcnow
 from bot.commands.checks import MinPermissionLevel
 from bot.commands.cog import Cog
 from bot.commands.decorators import checks, command, parameter
 from bot.commands.enums import UserRole
 from bot.commands.events import CommandEvent
 from bot.commands.exceptions import CommandError
+from bot.config import TWITCH
+from bot.identity import chat_platform
 from bot.lootlog import parse_duration
 from utils.format_time import TimeSize, format_seconds
 from utils.utils import upload_to_bin
 
 logger = logging.getLogger(__name__)
 
-TWITCH_LOGIN_RE = re.compile(r"^[a-z0-9_]{1,25}$")
 # The longest list `!cmdbans` writes in chat; longer ones are a paste.
 INLINE_CHARS = 400
 ALL_WORDS = ("all", "everything", "*")
-
-
-def parse_login(user: str) -> str:
-    login = user.lstrip("@").lower()
-    if not TWITCH_LOGIN_RE.match(login):
-        raise CommandError(f"'{user}' is not a Twitch username")
-    return login
 
 
 def parse_end(text: str) -> datetime:
@@ -56,10 +49,11 @@ def time_left(ban: CommandBan) -> str:
 
 class CommandBansCog(Cog):
     help_doc = """
-    Keep a Twitch user from some or all of the bot's commands, in every town.
+    Keep a user from some or all of the bot's commands, in every town.
 
     - A ban covers the command's aliases and subcommands, on both prefixes: one from `stock` covers `!stock all`.
-    - Bans follow the account, not the name. They end by themselves with `--for=7d`.
+    - A name is one on the platform of the chat you say it in, or on the other when nobody there has it. `kick:someone` and `twitch:someone` say which.
+    - Bans follow the account, not the name, also when a Kick user links their Twitch login on Ravenfall. They end by themselves with `--for=7d`.
     - The game's own commands (`!raid`, `!train`, ...) and channel point rewards aren't covered.
 
     **Examples**
@@ -72,6 +66,9 @@ class CommandBansCog(Cog):
     !cmdbans someone
     ```
     """
+
+    async def _find(self, ctx: CommandEvent, user: str) -> FoundUser:
+        return await find_user(self.global_context, user, prefer=chat_platform(ctx.message))
 
     def _resolve(self, text: str) -> list[str]:
         """The commands named in `text` (separated by commas), by their own names.
@@ -122,26 +119,28 @@ class CommandBansCog(Cog):
         self, ctx: CommandEvent, user: str, commands: str, *,
         for_: Optional[str] = None, reason: Optional[str] = None,
     ):
-        """Ban a Twitch user from some or all of the bot's commands, in every town.
+        """Ban a user from some or all of the bot's commands, in every town.
 
         Args:
-            user: Twitch username to ban.
+            user: Username to ban, or kick:name or twitch:name.
             commands: The commands, separated by commas, or all.
             for_: How long the ban lasts, e.g. 12h, 7d or 2w. Without it, until lifted.
             reason: A note for the ban list.
         """
-        login = parse_login(user)
         targets = self._resolve(commands)
         expires_at = parse_end(for_) if for_ else None
-        user_id = await lookup_twitch_id(self.global_context, login)
+        found = await self._find(ctx, user)
         bans = self.global_context.command_bans
         await bans.ban(
-            login, user_id, targets, added_by=ctx.message.author_login, reason=reason, expires_at=expires_at,
+            found.login, found.user_id, targets, added_by=ctx.message.author_login, reason=reason,
+            expires_at=expires_at, platform=found.platform,
         )
-        text = f"{login} can no longer use {self._labels(targets)}"
+        text = f"{found.name} can no longer use {self._labels(targets)}"
         if expires_at is not None:
             text += f" until {expires_at:%d %B %Y %H:%M} UTC"
-        if user_id is None:
+        if found.user_id is None and found.platform != TWITCH:
+            text += ". I haven't seen that account yet, so the ban goes by name only"
+        elif found.user_id is None:
             text += ". Twitch didn't find that account, so the ban goes by name only"
         await ctx.message.reply(f"{text}.")
 
@@ -152,15 +151,18 @@ class CommandBansCog(Cog):
         """Lift a user's command bans.
 
         Args:
-            user: Twitch username to unban.
+            user: Username to unban, or kick:name or twitch:name.
             commands: The commands, separated by commas. Without them, every ban is lifted.
         """
-        login = parse_login(user)
         targets = self._resolve(commands) if commands else [ALL_COMMANDS]
         everything = targets == [ALL_COMMANDS]
-        user_id = await lookup_twitch_id(self.global_context, login)
+        found = await self._find(ctx, user)
+        login = found.name
         bans = self.global_context.command_bans
-        lifted = await bans.unban(login, user_id, None if everything else targets, by=ctx.message.author_login)
+        lifted = await bans.unban(
+            found.login, found.user_id, None if everything else targets, by=ctx.message.author_login,
+            platform=found.platform,
+        )
         if everything:
             if lifted:
                 await ctx.message.reply(f"{login} can use {self._labels([b.target for b in lifted])} again.")
@@ -170,7 +172,7 @@ class CommandBansCog(Cog):
 
         parts = []
         # Still banned by a wider ban: everything, or the command this is a subcommand of
-        left = bans.of_user(login, user_id)
+        left = bans.of_user(found.login, found.user_id, found.platform)
         still = {t: next((b for b in left if b.covers(t)), None) for t in targets}
         lifted_targets = {b.target for b in lifted}
         if free := [t for t in targets if still[t] is None and t in lifted_targets]:
@@ -194,19 +196,19 @@ class CommandBansCog(Cog):
         """
         bans = self.global_context.command_bans
         if user:
-            login = parse_login(user)
-            found = bans.of_user(login, await lookup_twitch_id(self.global_context, login))
+            who = await self._find(ctx, user)
+            found = bans.of_user(who.login, who.user_id, who.platform)
             if not found:
-                await ctx.message.reply(f"{login} has no command bans.")
+                await ctx.message.reply(f"{who.name} has no command bans.")
                 return
-            await ctx.message.reply(f"{login} is banned from {'; '.join(self._details(b) for b in found)}")
+            await ctx.message.reply(f"{who.name} is banned from {'; '.join(self._details(b) for b in found)}")
             return
 
         active = bans.active()
         if not active:
             await ctx.message.reply("No one is banned from any command.")
             return
-        users = [(login, list(group)) for login, group in groupby(active, key=lambda b: b.login)]
+        users = [(login, list(group)) for login, group in groupby(sorted(active, key=lambda b: b.name), key=lambda b: b.name)]
         inline = "; ".join(f"{login}: {self._labels([b.target for b in group])}" for login, group in users)
         if len(inline) <= INLINE_CHARS:
             await ctx.message.reply(f"Command bans: {inline}")

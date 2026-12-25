@@ -39,6 +39,7 @@ from .command_parser import CommandArgs
 from utils.format_time import format_seconds, TimeSize
 from .cooldown import Cooldown
 from .bans import ALL_COMMANDS, utcnow
+from bot.identity import chat_platform
 
 LOGGER = logging.getLogger(__name__)
 
@@ -283,7 +284,7 @@ class CommandDispatcher(BaseDispatcher):
     def _check_ban(self, g_ctx: GlobalContext, event: CommandEvent, command: CommandListener):
         """Raises CommandBanned when the user is banned from `command`."""
         msg = event.message
-        ban = g_ctx.command_bans.find(msg.author_login, msg.author_id, command.name)
+        ban = g_ctx.command_bans.find(msg.author_login, msg.author_id, command.name, chat_platform(msg))
         if ban is None:
             return
         what = "this bot's commands" if ban.target == ALL_COMMANDS else f"{self.prefix}{event.invoked_with.lower()}"

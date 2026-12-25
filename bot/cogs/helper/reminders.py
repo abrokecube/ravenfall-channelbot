@@ -28,6 +28,7 @@ from ...commands.cog import Cog
 from ...commands.decorators import command, cooldown
 from ...commands.enums import Prefixes
 from ...commands.events import CommandEvent
+from ...identity import UserChange, subscribe
 
 logger = logging.getLogger(__name__)
 
@@ -109,6 +110,18 @@ class ReminderCog(Cog):
         self.unsent_messages: list[UnsentMessage] = []
         self._tasks: set[asyncio.Task] = set()
         self._pruned_unjoined = False
+        subscribe(self._user_changed)
+
+    def _user_changed(self, change: UserChange):
+        """The reminders of a Kick user stay theirs when their id becomes their Twitch one."""
+        if not change.merged:
+            return
+        for reminder in list(self.active_reminders):
+            if str(reminder.user_id) == str(change.old_id):
+                self._remove_active_user(reminder)
+                reminder.user_id = str(change.new_id)
+                key = f"{reminder.channel_name}_{reminder.user_id}"
+                self.active_reminders_user.setdefault(key, []).append(reminder)
 
     async def setup(self):
         await self.load_reminders_from_db()

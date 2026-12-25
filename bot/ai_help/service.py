@@ -93,6 +93,7 @@ from bot.ai_help.types import (
 from bot.ai_help.wiki import AsyncWikiFetcher, WikiRefresher, WikiRefreshResult, WikiStore
 from bot.ai_help.writer import ChatWriter
 from bot.config import Settings
+from bot.identity import is_bot_user, is_ravenbot_user
 from utils.utils import upload_to_bin
 
 if TYPE_CHECKING:
@@ -1019,9 +1020,9 @@ class AiHelpService:
             return "user"
         value = str(author_id)
         settings = self.settings
-        if settings.ravenbot_user_id and value == str(settings.ravenbot_user_id):
+        if settings.ravenbot_user_id and value == str(settings.ravenbot_user_id) or is_ravenbot_user(value):
             return "ravenbot"
-        if settings.bot_user_id and value == str(settings.bot_user_id):
+        if settings.bot_user_id and value == str(settings.bot_user_id) or is_bot_user(value):
             return "self"
         return "user"
 

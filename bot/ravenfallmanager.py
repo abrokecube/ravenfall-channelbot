@@ -24,6 +24,7 @@ from .helpers.compare import MultichatComparison
 from .helpers.refresh import HelperRefresher
 from .helpers.registry import HelperRegistry
 from .helpers.source import HelperSource, MultichatSource, RegistrySource
+from .identity import Identities
 from .prometheus import get_prometheus_instant
 from utils.alert_monitor import BatchAlertMonitor
 from utils.runshell import runshell
@@ -40,6 +41,8 @@ class RFChannelManager:
         # Both come and go with the Twitch connection (bot/twitchconnection.py)
         self.chat = chat
         self.twitches = twitches
+        # Who Kick users are, and whose characters play in Kick towns
+        self.identities = Identities(rfapi)
         self.channels: List[RFChannel] = []
         self.channel_id_to_channel: Dict[str, RFChannel] = {}
         self.channel_name_to_channel: Dict[str, RFChannel] = {}
@@ -109,6 +112,7 @@ class RFChannelManager:
             self.channel_name_to_channel[channel.channel_name] = channel    
         
     async def start(self):
+        await self.identities.start()
         for channel in self.channels:
             await channel.start()
         self.mult_check_routine.start()
@@ -145,6 +149,7 @@ class RFChannelManager:
 
     async def stop(self):
         self.started = False
+        await self.identities.stop()
         for channel in self.channels:
             await channel.stop()
         self.mult_check_routine.cancel()

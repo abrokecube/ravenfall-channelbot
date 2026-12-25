@@ -18,12 +18,14 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from dataclasses import dataclass
 from enum import Enum
 from uuid import uuid4
 
 from . import middleman
-from .config import HOSTED, LOCAL, TWITCH, ChannelConfig
+from .config import HOSTED, KICK, LOCAL, TWITCH, ChannelConfig
+from .identity import kick_id_of
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +34,8 @@ NO_ID = "00000000-0000-0000-0000-000000000000"
 # unchanged: the game sends `session` only right after it connects, and a hosted
 # bot that misses it doesn't know the town.
 CONNECTION_IDENTIFIERS = frozenset(("session", "ping", "pong"))
+# A sender with the bot's own id for a Kick user (bot/identity.py), which nobody else knows
+_NEGATIVE_ID = re.compile(r'"PlatformId"\s*:\s*"?-')
 
 
 class Origin(Enum):
@@ -81,6 +85,10 @@ class TownLink:
         return TWITCH in self.platforms
 
     @property
+    def on_kick(self) -> bool:
+        return KICK in self.platforms
+
+    @property
     def _where(self) -> dict[str, str]:
         return {"api_url": self.middleman_url} if self.middleman_url else {}
 
@@ -110,6 +118,8 @@ class TownLink:
         sender = data.get("Sender") or {}
         if data.get("Identifier") != "join" or not (sender.get("Platform") and sender.get("PlatformId")):
             raise ValueError("Only a join with a platform id may keep its sender")
+        if kick_id_of(sender["PlatformId"]) is not None:
+            raise ValueError("RavenNest would make an account for an id only this bot knows")
         if not data.get("CorrelationId"):
             data["CorrelationId"] = str(uuid4())
         return await self._to_game(json.dumps(data))
@@ -139,14 +149,20 @@ class TownLink:
         player of a Kick town a Twitch user, whom the hosted bot then doesn't answer.
         So a sender from a platform the town isn't on loses its ids, and the game
         finds the player by name.
+
+        A negative id is the bot's own for a Kick user (bot/identity.py): a Kick town gets
+        the Kick id in it, and no town ever the id itself.
         """
-        if self.on_twitch and not self.hosted:
+        if self.on_twitch and not self.hosted and not _NEGATIVE_ID.search(message):
             return message
         data = json.loads(message)
         # The middleman tells the replies by it, and the game ignores a repeated one
         if not data.get("CorrelationId"):
             data["CorrelationId"] = str(uuid4())
         sender = data.get("Sender")
+        kick = kick_id_of(sender.get("PlatformId")) if sender else None
+        if kick is not None:
+            sender = data["Sender"] = {**sender, "Platform": KICK, "PlatformId": str(kick)}
         if sender and (sender.get("Platform") or "").lower() not in self.platforms:
             data["Sender"] = {**sender, "Id": NO_ID, "CharacterId": NO_ID, "Platform": None, "PlatformId": None}
         return json.dumps(data)

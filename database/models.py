@@ -19,6 +19,7 @@ class Base(AsyncAttrs, DeclarativeBase):
 class User(Base):
     __tablename__ = 'users'
 
+    # A Kick user without a linked Twitch login has the negative of their Kick id (bot/identity.py)
     twitch_id = Column(Integer, primary_key=True)
     name_tag_color = Column(String, default="#7F7F7F")
     name = Column(String)
@@ -100,6 +101,38 @@ class KickAuth(Base):
     refresh_token = Column(String, nullable=False)
     scopes = Column(String, nullable=False, default="")  # space separated
     expires_at = Column(DateTime)  # naive UTC
+
+class KickIdentity(Base):
+    """A Kick user and the id the rest of the database knows them by (bot/identity.py).
+
+    `user_id` is their Twitch id when their Ravenfall account is linked to a Twitch login,
+    and the negative of `kick_id` otherwise. Only bot/identity.py changes it. Naive UTC.
+    """
+    __tablename__ = 'kick_identities'
+
+    kick_id = Column(Integer, primary_key=True, autoincrement=False)
+    user_id = Column(Integer, nullable=False, index=True)
+    # Their Ravenfall account and one of its characters, once RavenNest showed the Kick login on it
+    account_id = Column(String, nullable=True, index=True)
+    char_id = Column(String, nullable=True)
+    login = Column(String, nullable=True)  # lowercase, as Kick says it
+    display_name = Column(String, nullable=True)
+    color = Column(String, nullable=True)
+    checked_at = Column(DateTime, nullable=True)  # when RavenNest last answered about them
+    seen_at = Column(DateTime, nullable=True)
+
+
+class IdentityChange(Base):
+    """A Kick user's id changing, because their Ravenfall account was linked or unlinked. Naive UTC."""
+    __tablename__ = 'identity_changes'
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    kick_id = Column(Integer, nullable=False, index=True)
+    old_id = Column(Integer, nullable=False)
+    new_id = Column(Integer, nullable=False)
+    account_id = Column(String, nullable=True)
+    changed_at = Column(DateTime, nullable=False)
+
 
 class UserCredits(Base):
     __tablename__ = 'user_credits'
@@ -272,10 +305,11 @@ class ControlBlockedCharacter(Base):
 
 
 class CommandBan(Base):
-    """A Twitch user banned from one of the bot's commands, in every town.
+    """A user banned from one of the bot's commands, in every town.
 
     Matched by user id when it was found at ban time, so a rename doesn't get
-    around it, and by login otherwise. `target` is the command's own name in
+    around it, and by login otherwise. The id is the bot's own for a user (a negative
+    one is a Kick user, see bot/identity.py). `target` is the command's own name in
     lowercase (its subcommands are banned too), or "*" for every command.
     Times are naive UTC; a ban without `expires_at` doesn't end.
     """
@@ -283,6 +317,7 @@ class CommandBan(Base):
 
     id = Column(Integer, primary_key=True, autoincrement=True)
     login = Column(String, nullable=False)  # lowercase login at ban time
+    platform = Column(String, nullable=True)  # whose login it is: kick, or None for Twitch
     user_id = Column(String, nullable=True)
     target = Column(String, nullable=False)
     reason = Column(String, nullable=True)
@@ -324,10 +359,10 @@ class AiHelpBannedUser(Base):
 
 
 class AiHelpTrustedUser(Base):
-    """A Twitch user trusted to add, edit, or delete AI help memories (in addition to moderators+)."""
+    """A user trusted to add, edit, or delete AI help memories (in addition to moderators+)."""
     __tablename__ = 'ai_help_trusted_users'
 
-    login = Column(String, primary_key=True)  # lowercase login
+    login = Column(String, primary_key=True)  # lowercase login, "kick:<login>" for a Kick one
     user_id = Column(String, nullable=True, index=True)
     added_by = Column(String, nullable=True)
     added_at = Column(DateTime, nullable=True)

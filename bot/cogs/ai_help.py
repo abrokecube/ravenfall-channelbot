@@ -57,14 +57,16 @@ from bot.ai_help.service import (
 )
 from bot.ai_help.types import AskContext, AskSession, RouteDecision
 from bot.ai_help.user_prefs import UserPrefError, pref_owner
-from bot.commands.bans import lookup_twitch_id
+from bot.commands.bans import FoundUser, find_user, lookup_twitch_id
 from bot.commands.checks import MinPermissionLevel
 from bot.commands.cog import Cog
 from bot.commands.converters import RFChannelConverter, TwitchUsername
 from bot.commands.decorators import checks, command, cooldown, on_message, parameter
 from bot.commands.enums import BucketType, UserRole
 from bot.commands.events import CommandEvent, MessageEvent
-from bot.config import get_settings
+from bot.commands.exceptions import CommandError
+from bot.config import KICK, TWITCH, get_settings
+from bot.identity import UserChange, chat_platform, platform_of, subscribe
 from bot.ravenfallchannel import RFChannel
 from database.session import get_async_session
 from database.utils import (
@@ -231,6 +233,11 @@ def reply_question(text: str, parent_login: str | None) -> str | None:
     return text or None
 
 
+def _trust_key(user: FoundUser) -> str:
+    """What the trusted list has a user under. A Twitch login has no colon."""
+    return f"{KICK}:{user.login}" if user.platform == KICK else user.login
+
+
 class AiHelpCog(Cog):
     """`!ask` and the commands that manage it."""
 
@@ -285,7 +292,8 @@ class AiHelpCog(Cog):
         self.service = service or AiHelpService(get_settings(), self.global_context, event_manager=event_manager)
         self._global_enabled = True
         self._town_enabled: dict[str, bool] = {}
-        self._trusted: dict[str, str | None] = {}
+        self._trusted: dict[str, str | None] = {}  # by login ("kick:<login>" for a Kick one), with their ids
+        subscribe(self._user_changed)
         self._loaded = False
         self._tasks: set[asyncio.Task] = set()
         self._rate_notified: dict[str, float] = {}
@@ -335,15 +343,26 @@ class AiHelpCog(Cog):
         """Whether `!ask` is on in `channel_id`."""
         return self._town_enabled.get(str(channel_id), self._global_enabled)
 
-    def is_banned(self, login: str, user_id: str | int | None) -> bool:
-        """Whether this user is banned from `!ask`."""
-        return self.global_context.command_bans.is_banned(login, user_id, BAN_TARGET)
+    def _user_changed(self, change: UserChange) -> None:
+        """Who was trusted under the id of a Kick user goes on being trusted under their Twitch id."""
+        if change.merged:
+            self._trusted = {
+                login: str(change.new_id) if user_id == str(change.old_id) else user_id
+                for login, user_id in self._trusted.items()
+            }
 
-    def is_trusted(self, login: str, user_id: str | int | None, roles: set[UserRole]) -> bool:
-        """Whether this user can create, edit, or delete bot memories."""
+    def is_banned(self, login: str, user_id: str | int | None, platform: str | None = None) -> bool:
+        """Whether this user is banned from `!ask`. `platform` is the login's, by default the id's."""
+        return self.global_context.command_bans.is_banned(login, user_id, BAN_TARGET, platform)
+
+    def is_trusted(
+        self, login: str, user_id: str | int | None, roles: set[UserRole], platform: str | None = None,
+    ) -> bool:
+        """Whether this user can create, edit, or delete bot memories. `platform` is as for `is_banned`."""
         if _highest_role(roles).level() >= UserRole.MODERATOR.level():
             return True
-        if login and login.lower() in self._trusted:
+        # Kick chatters always have an id, and their name may be a trusted Twitch user's
+        if login and (platform or platform_of(user_id)) == TWITCH and login.lower() in self._trusted:
             return True
         return user_id is not None and str(user_id) in {i for i in self._trusted.values() if i}
 
@@ -368,6 +387,16 @@ class AiHelpCog(Cog):
 
     async def _lookup_twitch_id(self, login: str) -> str | None:
         return await lookup_twitch_id(self.global_context, login)
+
+    async def _find_user(self, msg: MessageEvent, user: str) -> FoundUser | None:
+        """The user a command names. Replies and returns None when that isn't one."""
+        try:
+            return await find_user(
+                self.global_context, user, prefer=chat_platform(msg), twitch_lookup=self._lookup_twitch_id,
+            )
+        except CommandError as e:
+            await msg.reply(f"{e}.")
+            return None
 
     # Chat history
 
@@ -405,7 +434,7 @@ class AiHelpCog(Cog):
             channel_id=str(msg.room_id),
             is_managed_town=managed,
             message_id=msg.id,
-            is_trusted=self.is_trusted(msg.author_login, msg.author_id, msg.author_roles),
+            is_trusted=self.is_trusted(msg.author_login, msg.author_id, msg.author_roles, chat_platform(msg)),
         )
 
     def _recording(
@@ -562,7 +591,7 @@ class AiHelpCog(Cog):
         if reply_target is None and not explicit and not (reply_parent is not None and reply_parent.ai_prefixed):
             # A reply to some other message.
             return
-        if self.is_banned(msg.author_login, msg.author_id):
+        if self.is_banned(msg.author_login, msg.author_id, chat_platform(msg)):
             await msg.reply("You can't use !ask.")
             return
         if not self.is_enabled(msg.room_id):
@@ -662,15 +691,13 @@ class AiHelpCog(Cog):
         Args:
             user: Twitch username to ban (with or without leading @).
         """
-        login = user.lstrip("@").lower()
-        if not TWITCH_LOGIN_RE.match(login):
-            await ctx.message.reply(f"'{user}' is not a Twitch username.")
+        found = await self._find_user(ctx.message, user)
+        if found is None:
             return
-        user_id = await self._lookup_twitch_id(login)
         await self.global_context.command_bans.ban(
-            login, user_id, [BAN_TARGET], added_by=ctx.message.author_login,
+            found.login, found.user_id, [BAN_TARGET], added_by=ctx.message.author_login, platform=found.platform,
         )
-        await ctx.message.reply(f"{login} can no longer use !ask.")
+        await ctx.message.reply(f"{found.name} can no longer use !ask.")
 
     @command(name="aiunban")
     @checks(MinPermissionLevel(UserRole.MODERATOR))
@@ -680,18 +707,19 @@ class AiHelpCog(Cog):
         Args:
             user: Twitch username to unban (with or without leading @).
         """
-        login = user.lstrip("@").lower()
-        user_id = await self._lookup_twitch_id(login)
+        found = await self._find_user(ctx.message, user)
+        if found is None:
+            return
         removed = await self.global_context.command_bans.unban(
-            login, user_id, [BAN_TARGET], by=ctx.message.author_login,
+            found.login, found.user_id, [BAN_TARGET], by=ctx.message.author_login, platform=found.platform,
         )
-        if self.is_banned(login, user_id):
-            await ctx.message.reply(f"{login} is banned from every command. An admin can lift that with !cmdunban.")
+        if self.is_banned(found.login, found.user_id, found.platform):
+            await ctx.message.reply(f"{found.name} is banned from every command. An admin can lift that with !cmdunban.")
             return
         if not removed:
-            await ctx.message.reply(f"{login} was not banned from !ask.")
+            await ctx.message.reply(f"{found.name} was not banned from !ask.")
             return
-        await ctx.message.reply(f"{login} can use !ask again.")
+        await ctx.message.reply(f"{found.name} can use !ask again.")
 
     @command(name="aibanlist", aliases=["aibanned"])
     @checks(MinPermissionLevel(UserRole.MODERATOR))
@@ -833,17 +861,20 @@ class AiHelpCog(Cog):
         Args:
             user: Twitch username to trust (with or without leading @).
         """
-        login = user.lstrip("@").lower()
-        if not TWITCH_LOGIN_RE.match(login):
-            await ctx.message.reply(f"'{user}' is not a Twitch username.")
+        found = await self._find_user(ctx.message, user)
+        if found is None:
+            return
+        if found.platform == KICK and found.user_id is None:
+            # On Kick only the id counts: names can be given up and taken by others
+            await ctx.message.reply(f"I haven't seen a {found.name} yet.")
             return
         await self._ensure_loaded()
-        user_id = await self._lookup_twitch_id(login)
+        key, user_id = _trust_key(found), found.user_id
         async with get_async_session() as session:
-            await trust_ai_help_user(session, login, user_id, ctx.message.author_login)
-        self._trusted[login] = user_id
-        logger.info(f"!ask trusted {login} (id {user_id}) (by {ctx.message.author_login})")
-        await ctx.message.reply(f"{login} is now trusted to manage bot memories.")
+            await trust_ai_help_user(session, key, user_id, ctx.message.author_login)
+        self._trusted[key] = user_id
+        logger.info(f"!ask trusted {key} (id {user_id}) (by {ctx.message.author_login})")
+        await ctx.message.reply(f"{found.name} is now trusted to manage bot memories.")
 
     @command(name="aiuntrust")
     @checks(MinPermissionLevel(UserRole.MODERATOR))
@@ -853,16 +884,19 @@ class AiHelpCog(Cog):
         Args:
             user: Twitch username to remove (with or without leading @).
         """
-        login = user.lstrip("@").lower()
-        await self._ensure_loaded()
-        async with get_async_session() as session:
-            removed = await untrust_ai_help_user(session, login)
-        __ = self._trusted.pop(login, None)
-        if not removed:
-            await ctx.message.reply(f"{login} was not on the trusted list.")
+        found = await self._find_user(ctx.message, user)
+        if found is None:
             return
-        logger.info(f"!ask untrusted {login} (by {ctx.message.author_login})")
-        await ctx.message.reply(f"{login} is no longer on the trusted list.")
+        await self._ensure_loaded()
+        key = _trust_key(found)
+        async with get_async_session() as session:
+            removed = await untrust_ai_help_user(session, key)
+        __ = self._trusted.pop(key, None)
+        if not removed:
+            await ctx.message.reply(f"{found.name} was not on the trusted list.")
+            return
+        logger.info(f"!ask untrusted {key} (by {ctx.message.author_login})")
+        await ctx.message.reply(f"{found.name} is no longer on the trusted list.")
 
     @command(name="aitrustlist", aliases=["aitrusted"])
     @checks(MinPermissionLevel(UserRole.MODERATOR))
@@ -895,7 +929,7 @@ class AiHelpCog(Cog):
         """
         await self._ensure_loaded()
         msg = ctx.message
-        if not self.is_trusted(msg.author_login, msg.author_id, msg.author_roles):
+        if not self.is_trusted(msg.author_login, msg.author_id, msg.author_roles, chat_platform(msg)):
             await msg.reply("Only trusted stream members can inspect memories.")
             return
         scope_norm = (scope or "").strip().lower()
@@ -969,7 +1003,7 @@ class AiHelpCog(Cog):
         """
         await self._ensure_loaded()
         msg = ctx.message
-        if not self.is_trusted(msg.author_login, msg.author_id, msg.author_roles):
+        if not self.is_trusted(msg.author_login, msg.author_id, msg.author_roles, chat_platform(msg)):
             await msg.reply("Only trusted stream members can delete memories.")
             return
         allowed = {str(msg.room_id), GLOBAL_SCOPE}
@@ -999,18 +1033,21 @@ class AiHelpCog(Cog):
         own_login = msg.author_login.lower()
         if not user:
             return pref_owner(msg.author_id, own_login), own_login, True
-        login = user.lstrip("@").lower()
-        if not TWITCH_LOGIN_RE.match(login):
+        if user.lstrip("@").lower() == own_login:
+            return pref_owner(msg.author_id, own_login), own_login, True
+        if ":" not in user and not TWITCH_LOGIN_RE.match(user.lstrip("@").lower()) and chat_platform(msg) == TWITCH:
             await msg.reply(f"'{user}' is not a Twitch username.")
             return None
-        if login == own_login:
-            return pref_owner(msg.author_id, own_login), own_login, True
         if not self._is_mod(msg):
             await msg.reply("Only moderators can manage other users' preferences.")
             return None
-        user_id = await self._lookup_twitch_id(login)
-        owner = await self.service.user_prefs.resolve_user_id(user_id, login)
-        return owner, login, False
+        found = await self._find_user(msg, user)
+        if found is None:
+            return None
+        if found.platform == KICK:
+            return found.user_id, found.name, False  # one of a Kick user is never saved by name
+        owner = await self.service.user_prefs.resolve_user_id(found.user_id, found.login)
+        return owner, found.name, False
 
     @command(name="aiprefs", aliases=["aipreferences", "aipref"])
     @cooldown(1, 5, BucketType.USER)
@@ -1127,7 +1164,7 @@ class AiHelpCog(Cog):
             return
         await self._ensure_loaded()
         msg = ctx.message
-        if not self.is_trusted(msg.author_login, msg.author_id, msg.author_roles):
+        if not self.is_trusted(msg.author_login, msg.author_id, msg.author_roles, chat_platform(msg)):
             await msg.reply("Only trusted stream members can run !aiaudit directly (anyone can ask via !ask).")
             return
         clean = " ".join((topic or "").split())[:MAX_QUESTION_CHARS]
@@ -1171,7 +1208,7 @@ class AiHelpCog(Cog):
             await msg.reply("AI help isn't turned on for this bot.")
             return False
         await self._ensure_loaded()
-        if self.is_banned(msg.author_login, msg.author_id):
+        if self.is_banned(msg.author_login, msg.author_id, chat_platform(msg)):
             await msg.reply("You can't use !ask.")
             return False
         if not self.is_enabled(msg.room_id):
@@ -1188,7 +1225,13 @@ class AiHelpCog(Cog):
             login = user.lstrip("@").lower()
             if login == msg.author_login.lower():
                 return Scope(user_id=str(msg.author_id) if msg.author_id else None, login=login)
-            return Scope(user_id=await self._lookup_twitch_id(login), login=login)
+            try:
+                found = await find_user(
+                    self.global_context, user, prefer=chat_platform(msg), twitch_lookup=self._lookup_twitch_id,
+                )
+            except CommandError:
+                return Scope(user_id=None, login=login)
+            return Scope(user_id=found.user_id, login=found.login)
         if all_:
             return Scope()
         return Scope(user_id=str(msg.author_id) if msg.author_id else None, login=msg.author_login)

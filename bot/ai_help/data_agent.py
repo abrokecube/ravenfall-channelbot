@@ -34,6 +34,7 @@ from bot.lootlog import LOOT_DATA_PROMPT, make_loot_tools
 from bot.ai_help.sandbox import make_compute_tool
 from bot.ai_help.transcript import Transcript
 from bot.ai_help.types import AskContext, Tool, make_time_tool
+from bot.identity import is_kick_only
 from database.models import User, UserCredits
 from database.session import get_async_session
 
@@ -1490,7 +1491,9 @@ class DataAgent:
         caller_credits: int | None = None
         if _caller_user_id:
             try:
-                uid_val: int | str = int(_caller_user_id) if str(_caller_user_id).isdigit() else str(_caller_user_id)
+                uid_val: int | str = (
+                    int(_caller_user_id) if str(_caller_user_id).removeprefix("-").isdigit() else str(_caller_user_id)
+                )
                 async with get_async_session() as db_session:
                     credit_row = (await db_session.execute(
                         select(UserCredits.credits).where(UserCredits.user_id == uid_val).limit(1)
@@ -1562,11 +1565,13 @@ class DataAgent:
         caller_user_id: str | None = None,
     ) -> str | None:
         if caller_username and caller_user_id and login.lower() == caller_username.lower():
-            return str(caller_user_id)
+            # RavenNest and Twitch don't know a Kick user's own id, and the name is somebody else's there
+            return None if is_kick_only(caller_user_id) else str(caller_user_id)
         try:
             async with get_async_session() as session:
                 row = (await session.execute(
-                    select(User.twitch_id).where(func.lower(User.name) == login.lower()).limit(1)
+                    select(User.twitch_id)
+                    .where(func.lower(User.name) == login.lower(), User.twitch_id > 0).limit(1)
                 )).scalar_one_or_none()
             if row is not None:
                 return str(row)

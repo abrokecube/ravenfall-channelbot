@@ -32,6 +32,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from bot.ai_help.client import ToolError
 from bot.ai_help.types import AskContext, Tool
+from bot.identity import is_kick_only
 from database.models import AiHelpUserPreference
 from database.session import get_async_session
 from database.utils import (
@@ -212,14 +213,15 @@ class UserPreferenceStore:
 
         Args:
             user_id: The target's Twitch user id, if it could be looked up.
-            login: The target's login.
+            login: The target's Twitch login.
 
         Returns:
             The owner key, or None with neither an id nor a login.
         """
         if user_id and await self.list_for_user(user_id):
             return user_id
-        by_login = await self.list_for_login(login)
+        # A Kick user may have the same name
+        by_login = [e for e in await self.list_for_login(login) if not is_kick_only(e.user_id)]
         if by_login:
             latest = max(by_login, key=lambda e: (e.updated_at, e.id))
             return latest.user_id

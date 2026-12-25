@@ -53,12 +53,10 @@ from database.utils import add_credits, get_user_credits, get_channel
 import logging
 import json
 from typing import Awaitable, List
-from collections import defaultdict
 from ravenpy import ravenpy
 from ravenpy.ravenpy import Item
 import os
 import asyncio
-from twitchAPI.helper import first
 from utils.utils import upload_to_bin
 from bot.ravenfallrestarttask import RestartReason
 import re
@@ -66,6 +64,10 @@ from urllib.parse import urlencode
 from utils.routines import routine
 from datetime import timedelta, datetime, timezone
 from bot.models import Player
+from bot.commands.bans import find_user
+from bot.config import TWITCH
+from bot.creditlocks import credit_locks
+from bot.identity import chat_platform
 from database.models import UserCreditIdleEarn, Character, Channel
 from sqlalchemy import select
 
@@ -76,9 +78,6 @@ RAID_SCROLL_SIZE = 2
 DUNGEON_SCROLL_SIZE = 8
 MAX_QUEUE_SIZE = 20
 NON_MOD_MAX_BATCH_SCROLLS = 99
-
-# Held from checking a balance until it is deducted, so that a user can't spend it twice
-credit_locks: defaultdict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
 
 assert DUNGEON_SCROLL_SIZE <= NON_MOD_MAX_BATCH_SCROLLS, "Non-mods won't be able to queue dungeon scrolls!"
 assert RAID_SCROLL_SIZE <= NON_MOD_MAX_BATCH_SCROLLS, "Non-mods won't be able to queue raid scrolls!"
@@ -175,6 +174,9 @@ class RedeemRFCog(Cog):
             char_ids = [player.get("id") for player in chars if player.get("id")]
             if not char_ids:
                 continue
+            if ch.on_kick:
+                # Twitch players' characters are known from their commands (`record_character_and_user`)
+                self.global_context.ravenfall_manager.identities.note_characters(char_ids)
 
             async with get_async_session() as session:
                 char_rows = await session.execute(
@@ -420,12 +422,14 @@ class RedeemRFCog(Cog):
         if price == 0:
             await ctx.message.reply(f"{item.name} is not redeemable.")
             return
-        async with credit_locks[ctx.message.author_id]:
-            await self._buy_item(ctx, item, count, price, channel)
+        async with credit_locks[ctx.message.author_id] as user_id:
+            await self._buy_item(ctx, user_id, item, count, price, channel)
 
-    async def _buy_item(self, ctx: CommandEvent, item: Item, count: int, price: int, channel: RFChannel):
+    async def _buy_item(
+        self, ctx: CommandEvent, user_id: str, item: Item, count: int, price: int, channel: RFChannel,
+    ):
         async with get_async_session() as session:
-            balance = await get_user_credits(session, ctx.message.author_id)
+            balance = await get_user_credits(session, user_id)
             if balance < price * count:
                 await ctx.message.reply(
                     f"You do not have enough credits to purchase {count:,}× {item.name}{pl(count, '', '(s)')}. "
@@ -448,7 +452,7 @@ class RedeemRFCog(Cog):
             return
         except PartialSendError as e:
             async with get_async_session() as session:
-                trans_id = await add_credits(session, ctx.message.author_id, -price * e.items_sent, f"Shop purchase: {item.name} x{count}")
+                trans_id = await add_credits(session, user_id, -price * e.items_sent, f"Shop purchase: {item.name} x{count}")
             await ctx.message.send(
                 f"There were not enough {count:,}× {item.name}{pl(count, '', '(s)')} in stock. "
                 f"You received {e.items_sent:,}× {item.name}{pl(e.items_sent, '', '(s)')}. "
@@ -470,7 +474,7 @@ class RedeemRFCog(Cog):
             return
 
         async with get_async_session() as session:
-            trans_id = await add_credits(session, ctx.message.author_id, -price * count, f"Shop purchase: {item.name} x{count}")
+            trans_id = await add_credits(session, user_id, -price * count, f"Shop purchase: {item.name} x{count}")
             balance -= price * count
 
         await asyncio.sleep(0.5)
@@ -554,7 +558,9 @@ class RedeemRFCog(Cog):
         if not paste and sitepush.enabled() and settings.site_public_url:
             login = ctx.message.author_login
             token = settings.site_push_token
-            key = sign_viewer_key(key_secret(token), login) if login and token else None
+            # The key is for a Twitch login, which a Kick chatter may only share
+            on_twitch = chat_platform(ctx.message) == TWITCH
+            key = sign_viewer_key(key_secret(token), login) if login and token and on_twitch else None
             url = stock_site_url(settings.site_link_base, channel.channel_name, login, key)
             await ctx.message.reply(f"Items and stock: {url}")
             return
@@ -657,25 +663,24 @@ class RedeemRFCog(Cog):
         ]
     )
     @checks(MinPermissionLevel(UserRole.ADMINISTRATOR))
-    async def addcredits(self, ctx: CommandEvent, recipient_name: TwitchUsername, amount: int):
+    async def addcredits(self, ctx: CommandEvent, recipient_name: str, amount: int):
         """Add item credits to a user's credit balance.
 
         Args:
-            recipient_name: Twitch username of the recipient.
+            recipient_name: Username of the recipient, or kick:name or twitch:name.
             amount: Number of item credits to add.
         """
-        twitch = self.global_context.bot_twitch
-        if twitch is None:
-            await ctx.message.reply("Twitch isn't connected, so I can't look up that user right now.")
+        user = await find_user(self.global_context, recipient_name, prefer=chat_platform(ctx.message))
+        if user.user_id is None:
+            if user.platform == TWITCH and self.global_context.bot_twitch is None:
+                await ctx.message.reply("Twitch isn't connected, so I can't look up that user right now.")
+            else:
+                await ctx.message.reply(f"User {user.name} not found")
             return
-        user = await first(twitch.get_users(logins=[recipient_name]))
-        if user is None:
-            await ctx.message.reply(f"User {recipient_name} not found")
-            return
-        
+
         async with get_async_session() as session:
-            trans_id = await add_credits(session, user.id, amount, f"Added by {ctx.message.author_login}")
-            await ctx.message.reply(f"Gave {amount:,} {pl(amount, 'credit', 'credits')} to {recipient_name}. (ID: {trans_id})")
+            trans_id = await add_credits(session, user.user_id, amount, f"Added by {ctx.message.author_login}")
+            await ctx.message.reply(f"Gave {amount:,} {pl(amount, 'credit', 'credits')} to {user.name}. (ID: {trans_id})")
 
 
     @on_twitch_redeem(lambda e: e.redeem_name == "Restart Ravenfall")
@@ -796,14 +801,14 @@ class RedeemRFCog(Cog):
             await ctx.message.reply("Channel not found.")
             return
 
-        async with credit_locks[ctx.message.author_id]:
+        async with credit_locks[ctx.message.author_id] as user_id:
             if scroll_type == 'refund':
-                await self._refund_queued_scrolls(ctx, channel)
+                await self._refund_queued_scrolls(ctx, user_id, channel)
             else:
-                await self._queue_scrolls(ctx, scroll_type, count, channel)
+                await self._queue_scrolls(ctx, user_id, scroll_type, count, channel)
 
-    async def _refund_queued_scrolls(self, ctx: CommandEvent, channel: RFChannel):
-        removed = await channel.refund_user_scrolls(ctx.message.author_id)
+    async def _refund_queued_scrolls(self, ctx: CommandEvent, user_id: str, channel: RFChannel):
+        removed = await channel.refund_user_scrolls(user_id)
         if not removed:
             raise CommandError("You have no refundable scrolls in the queue.")
         dungeons = sum(1 for x in removed if x.scroll == ScrollType.DUNGEON)
@@ -819,7 +824,7 @@ class RedeemRFCog(Cog):
             f"{refunded_credits:,} item {pl(refunded_credits, 'credit', 'credits')} {pl(refunded_credits, 'was', 'were')} refunded."
         )
 
-    async def _queue_scrolls(self, ctx: CommandEvent, scroll_type: str, count: int, channel: RFChannel):
+    async def _queue_scrolls(self, ctx: CommandEvent, user_id: str, scroll_type: str, count: int, channel: RFChannel):
         scroll_type = scroll_type.lower()
         cost = 0
         scroll_size = 0
@@ -859,7 +864,7 @@ class RedeemRFCog(Cog):
         total_cost = to_add * cost
 
         async with get_async_session() as session:
-            balance = await get_user_credits(session, ctx.message.author_id)
+            balance = await get_user_credits(session, user_id)
             if balance < total_cost:
                 can_afford = balance // cost
                 if can_afford == 0:
@@ -880,7 +885,7 @@ class RedeemRFCog(Cog):
                     await channel.add_scroll_to_queue(scroll_type)
                     queue_is_empty = False
                 else:
-                    await channel.add_scroll_to_queue(scroll_type, None, ctx.message.author_id, cost)
+                    await channel.add_scroll_to_queue(scroll_type, None, user_id, cost)
                 added_count += 1
         except OutOfStockError:
              pass
@@ -901,7 +906,7 @@ class RedeemRFCog(Cog):
         trans_id = None
         if final_cost > 0:
             async with get_async_session() as session:
-                trans_id = await add_credits(session, ctx.message.author_id, -final_cost, f"Queued {scroll_type} scroll x{added_count}")
+                trans_id = await add_credits(session, user_id, -final_cost, f"Queued {scroll_type} scroll x{added_count}")
         
         msg = f"Added {added_count} {scroll_type.capitalize()} {pl(added_count, 'Scroll', 'Scrolls')} to the queue."
         

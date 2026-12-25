@@ -13,13 +13,14 @@ from datetime import datetime, timezone
 import logging
 import re
 
-from bot.commands.bans import lookup_twitch_id
+from bot.commands.bans import FoundUser, find_user
 from bot.commands.checks import MinPermissionLevel
 from bot.commands.cog import Cog
 from bot.commands.converters import RFChannelConverter
 from bot.commands.decorators import checks, command, parameter
 from bot.commands.enums import UserRole
-from bot.commands.events import CommandEvent
+from bot.commands.events import CommandEvent, MessageEvent
+from bot.commands.exceptions import CommandError
 from bot.config import get_settings
 from bot.gamecommands import CommandRefused, TranslateContext, translate
 from bot.gamecommands.parsers import player_name
@@ -30,6 +31,7 @@ from bot.gameio import (
     send_ravenfall,
 )
 from bot.gifting import gift_lock
+from bot.identity import chat_platform
 from bot.helpers.registry import HelperCharacter, StockUnknown
 from bot.message_builders import RavenBotMessageBuilder
 from bot.ravenfallchannel import RFChannel
@@ -63,7 +65,6 @@ LIST_SHOWN = 5
 # What a ban from !control is saved as in the command bans (bot/commands/bans.py).
 BAN_TARGET = "control"
 
-TWITCH_LOGIN_RE = re.compile(r"^[a-z0-9_]{1,25}$")
 
 ELEVATED_SENDER_FLAGS = (
     "IsBroadcaster",
@@ -413,6 +414,14 @@ class ControlCog(Cog):
         shown = f"{count}: {', '.join(names[:LIST_SHOWN])} and {len(names) - LIST_SHOWN} more"
         return f"{shown} ✦ {paste_url}" if paste_url else shown
 
+    async def _find_user(self, msg: MessageEvent, user: str) -> FoundUser | None:
+        """The user a command names. Replies and returns None when that isn't one."""
+        try:
+            return await find_user(self.global_context, user, prefer=chat_platform(msg))
+        except CommandError as e:
+            await msg.reply(f"{e}.")
+            return None
+
     @command(name="control ban")
     @checks(MinPermissionLevel(UserRole.ADMINISTRATOR))
     async def control_ban(self, ctx: CommandEvent, user: str):
@@ -421,15 +430,13 @@ class ControlCog(Cog):
         Args:
             user: Twitch username to ban from !control.
         """
-        login = user.lstrip("@").lower()
-        if not TWITCH_LOGIN_RE.match(login):
-            await ctx.message.reply(f"'{user}' is not a Twitch username.")
+        found = await self._find_user(ctx.message, user)
+        if found is None:
             return
-        user_id = await lookup_twitch_id(self.global_context, login)
         await self.global_context.command_bans.ban(
-            login, user_id, [BAN_TARGET], added_by=ctx.message.author_login,
+            found.login, found.user_id, [BAN_TARGET], added_by=ctx.message.author_login, platform=found.platform,
         )
-        await ctx.message.reply(f"{login} can no longer use !control.")
+        await ctx.message.reply(f"{found.name} can no longer use !control.")
 
     @command(name="control unban")
     @checks(MinPermissionLevel(UserRole.ADMINISTRATOR))
@@ -439,17 +446,20 @@ class ControlCog(Cog):
         Args:
             user: Twitch username to unban from !control.
         """
-        login = user.lstrip("@").lower()
         bans = self.global_context.command_bans
-        user_id = await lookup_twitch_id(self.global_context, login)
-        removed = await bans.unban(login, user_id, [BAN_TARGET], by=ctx.message.author_login)
-        if bans.is_banned(login, user_id, BAN_TARGET):
-            await ctx.message.reply(f"{login} is banned from every command. !cmdunban lifts that.")
+        found = await self._find_user(ctx.message, user)
+        if found is None:
+            return
+        removed = await bans.unban(
+            found.login, found.user_id, [BAN_TARGET], by=ctx.message.author_login, platform=found.platform,
+        )
+        if bans.is_banned(found.login, found.user_id, BAN_TARGET, found.platform):
+            await ctx.message.reply(f"{found.name} is banned from every command. !cmdunban lifts that.")
             return
         if not removed:
-            await ctx.message.reply(f"{login} was not banned from !control.")
+            await ctx.message.reply(f"{found.name} was not banned from !control.")
             return
-        await ctx.message.reply(f"{login} can use !control again.")
+        await ctx.message.reply(f"{found.name} can use !control again.")
 
     @command(name="control banned")
     @checks(MinPermissionLevel(UserRole.ADMINISTRATOR))
@@ -605,14 +615,17 @@ class ControlCog(Cog):
             )
             return
 
+        sender_map = {}
         try:
-            async with get_async_session() as session:
-                sender_map = await get_channel_sender_map(
-                    session,
-                    channel.channel_id,
-                    players_in_town,
-                    safe=True,
-                )
+            # Those are Twitch ids. In a Kick town the game finds players by name
+            if channel.on_twitch:
+                async with get_async_session() as session:
+                    sender_map = await get_channel_sender_map(
+                        session,
+                        channel.channel_id,
+                        players_in_town,
+                        safe=True,
+                    )
         except Exception:
             logger.warning("Failed to load channel sender map for !control", exc_info=True)
             sender_map = {}

@@ -55,6 +55,7 @@ class FakeTown:
     def __init__(self):
         self.channel_id = "ex-test"
         self.channel_name = "town"
+        self.on_kick = False
         self.sub_event = RFChannelSubEvent.NONE
         self.ravenfall_message_listeners = []
         self.rfloc = shared_localization()

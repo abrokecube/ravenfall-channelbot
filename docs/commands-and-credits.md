@@ -105,8 +105,14 @@ each command's checks and cooldown, also for `execute_text`, and replies "You ca
 - **Commands match** by their own name, so a ban covers every alias. It also covers
   subcommands: `stock` covers `stock all`, not the other way round. A name that is
   different commands on `!` and `?` bans both.
-- **Users match** by the Twitch id looked up at ban time. The login only counts when
-  that lookup failed. The bot (`BOT_USER_ID`) and its owner can't be banned.
+- **Users match** by the [user id](#users-on-twitch-and-kick) found at ban time. The login
+  only counts when none was found, and only on its own platform. The bot and its owner can't
+  be banned, on either platform.
+- **Names** (`find_user`): a plain name is somebody on the platform of the chat it was said
+  in, or on the other one when nobody there has it. `kick:name` and `twitch:name` say which.
+  Without Twitch, names are looked up among the players the bot has seen. A name several
+  of those had gives no id, so the ban goes by name.
+- **Kick users** keep their bans when they link or unlink their Twitch login.
 - **Work done outside the dispatcher** has to ask `is_banned` itself: plain replies to
   `!ask` answers, `!aisessions` and `!aiprefs` (all under `ask`), and yes/no tower votes.
 - Game commands and channel point rewards aren't covered.
@@ -287,9 +293,10 @@ The code is in `bot/cogs/redeem_rf.py`, with storage in `database/models.py`
 (`UserCredits`, `UserCreditIdleEarn`, `UserCreditTransaction`) and helpers in
 `database/utils.py` (`add_credits`, `get_user_credits`).
 
-- **Spending safely**: hold `credit_locks[user_id]` from checking the balance until
-  it's deducted, so a user can't spend the same credits twice. `add_credits` is an
-  atomic SQL update that returns the transaction id, or -1.
+- **Spending safely**: hold `credit_locks[user_id]` (`bot/creditlocks.py`) from checking
+  the balance until it's deducted, so a user can't spend the same credits twice. Use the id
+  it gives (`async with credit_locks[author_id] as user_id`): a Kick user's can have changed.
+  `add_credits` is an atomic SQL update that returns the transaction id, or -1.
 - **Earning**: `idle_points` runs every 15 seconds and uses `idle_earn_rate` and
   `idle_earn_interval` on `Channel`. A gap over 40 seconds counts as rejoining, not
   as time earned. Idle earnings don't record a transaction. Credits also come from
@@ -312,6 +319,83 @@ The code is in `bot/cogs/redeem_rf.py`, with storage in `database/models.py`
   for it.
 
 Keep the deduct-after-success order for anything else that spends credits.
+
+## Users on Twitch and Kick
+
+Everything the bot keeps about a person is under one number, their **user id**:
+
+| Who | User id |
+| --- | --- |
+| A Twitch user | their Twitch id |
+| A Kick user whose Ravenfall account has a Twitch login | that Twitch id |
+| Any other Kick user | the negative of their Kick id |
+
+Kick and Twitch ids are both plain numbers, and one person's Kick id can be another's Twitch
+id. So a Kick id never goes in a table or a check by itself. `bot/identity.py` has it as a
+`KickId`, which isn't a number, and `Identities` (`manager.identities`) turns it into a user
+id. The columns are still called `twitch_id` in places, and hold user ids.
+
+- **`await identities.resolve(KickId.parse(id), login=..., display_name=..., color=...)`**
+  gives an `Identity`, with `user_id`. It can be called from any event loop. It waits for
+  RavenNest at most 5 s, and people asking about the same user share one request.
+- **`is_owner(platform, id)`** and **`is_bot(platform, id)`** check an id as the platform gave it,
+  **`is_owner_user(user_id)`** and **`is_bot_user(user_id)`** a user id.
+- **`kick_id_of(user_id)`** and **`identities.kick_id_for(user_id)`** go back to the Kick id.
+
+**Who is linked** only RavenNest says, in the `connections` it lists with a character. The
+answer has to list the Kick login itself. These prove nothing: the same name on both
+platforms, the account id in a RavenBot message (it only says which account to ask about),
+and the Kick id the game has for a player (the game also finds players by name, and then
+gives them the id of whoever typed). RavenNest can't look an account up by Kick id, so
+the bot finds it in two ways:
+
+- somebody uses a game command, and RavenBot names their account (`note_sender`);
+- a character plays in a Kick town. `idle_points` hands the town's characters to
+  `note_characters`, which asks RavenNest about each one when it's new and then every 12 hours
+  (every hour for an account without a Twitch login). This sends the game no queries.
+
+Known users are asked about again when they use a command: after 10 minutes if
+they aren't linked, after an hour if they are. While RavenNest is down the bot goes by what
+it knew, and somebody new has their negative id until it answers.
+
+**Linking** moves everything from the negative id to the Twitch id in one database
+transaction (`merge_user` in `database/identity.py`). A crash leaves all of it or nothing
+done, and doing it again moves only what was added since.
+
+| Table | On linking |
+| --- | --- |
+| `user_credits` | added up, with a transaction on each side |
+| `user_credit_transaction`, `control_logs`, `exchange_log_entries` | stay as they were written |
+| `characters` | move, and with them `user_credit_idle_earn` and `auto_raid_status` |
+| `autojoin_refunds`, `autojoin_refund_claims` | move, so the 12-hour limit counts both |
+| `exchange_sessions`, `pending_exchange_deliveries`, `reminders`, `loot_records`, `chat_messages` | move |
+| `ai_help_user_preferences` | move; of two with the same key the newer stays |
+| `ai_help_trusted_users` | the id moves |
+| `command_bans` | move; of two bans from the same command the longer stays |
+| `users` | the negative row goes |
+| `sender_data` | stays: it's what the game is told, by platform |
+| `channels.scroll_queue` | keeps the old id, which `current_user_id` follows |
+
+A merge waits while either id holds its credit lock or is in an exchange (`credit_locks.pin`), and
+is tried again soon. `add_credits` and `get_user_credits` follow the old id to the new
+one. What's kept in memory by user id has to `subscribe` to `UserChange`, as the ban
+list, the reminders and `!ask`'s trusted users do.
+
+**Unlinking** gives the Kick user their negative id back, with nothing under it but copies
+of the bans. What had moved stays with the Twitch id. After linking to another
+Ravenfall account they go on with that one's Twitch id, and only what they got in between
+moves there. An account has one Kick login, so a second one that turns up on it (or on its
+Twitch login) ends the first one's link. Each change is in `identity_changes`, and the refund
+limit counts the claims of every id somebody had in its 12 hours.
+
+**Kick towns** (without `"twitch"` in `platforms`):
+
+- The game gets the real Kick id with platform `kick`, never a negative id or a Twitch one
+  (`TownLink.for_game`).
+- `sender_data` holds Kick chatters by Kick id. A Kick town doesn't use the Twitch
+  rows from before it moved. A name that two chatters go by gives no id, and the game goes by the name.
+- Loot isn't tied to a Twitch user by name.
+- Owed exchange items are only gifted when the player of that name is that user's character.
 
 ## Auto join refunds
 
@@ -357,7 +441,7 @@ never reads names:
   bot saw (or with none, after the bot started mid-event) records nothing.
 
 Each joiner is a row in `autojoin_refunds` (`AutoJoinRefund`), with the Twitch ID
-from `Character.twitch_id`, or only the character ID until a claim resolves it.
+from `Character.twitch_id` (a [user id](#users-on-twitch-and-kick)), or only the character ID until a claim resolves it.
 
 **Claiming** (`bot/cogs/autojoin_refund.py`): `!autorefund` (Twitch only) or the
 *Claim auto join refund* reward claims in the town the player is in; refunds from

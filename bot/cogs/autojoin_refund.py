@@ -20,6 +20,7 @@ from ..commands.decorators import checks, command, cooldown, on_twitch_redeem, p
 from ..commands.enums import BucketType, UserRole
 from ..commands.events import CommandEvent, TwitchRedemptionEvent
 from ..config import get_settings
+from ..creditlocks import credit_locks
 from ..gameio import (
     BaseItemSendException,
     CouldNotSendItemsError,
@@ -31,7 +32,6 @@ from ..gameio import (
 )
 from ..gifting import send_coins
 from ..helpers.registry import StockUnknown
-from .redeem_rf import credit_locks
 
 logger = logging.getLogger(__name__)
 
@@ -75,7 +75,7 @@ class AutoJoinRefundCog(Cog):
         if player == {}:
             return False, "You're not in the game. Join the town first, then try again."
         try:
-            async with credit_locks[str(user_id)]:
+            async with credit_locks[user_id] as user_id:
                 result = await autojoinrefund.claim(
                     user_id, town.channel_id,
                     lambda coins: send_coins(login, town, coins, on_busy=on_busy),

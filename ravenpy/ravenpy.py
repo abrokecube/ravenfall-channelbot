@@ -903,7 +903,8 @@ class Character:
         self.char_id: str = self.id
         self.user_id: str = data["userId"]
         self.user_name: str = data["userName"]
-        self.twitch_id: str = data["twitch"]["platformId"]
+        # None for an account without a Twitch login (one made on Kick)
+        self.twitch_id: str | None = (data.get("twitch") or {}).get("platformId")
         self.identifier: str = data["identifier"]
         self.character_index: int = data["characterIndex"] + 1
         self.index: int = self.character_index

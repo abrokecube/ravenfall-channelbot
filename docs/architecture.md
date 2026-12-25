@@ -47,8 +47,9 @@ Hosted RavenBot:
   the official bot queues what it can't post yet.
 - It doesn't reconnect the middleman after a restart. The new game connects by itself.
 
-A town whose chat the bot isn't in: one without `"twitch"` in its `platforms` (nothing of
-the bot is on Kick yet), or a Twitch town while [Twitch isn't connected](#twitch-connection).
+A town whose chat the bot isn't in: one without `"twitch"` in its `platforms` (the bot can
+log in to Kick chat, but [doesn't use it yet](kick.md)), or a Twitch town while
+[Twitch isn't connected](#twitch-connection) or refuses the bot's messages there.
 `RFChannel.has_chat` says which, for right now. It can change at any moment, so ask it
 each time.
 
@@ -89,8 +90,10 @@ can't work together or multichat's address isn't set while something still uses 
 5. Starts `SomeEndpoints` (`bot/server.py`), which serves `/metrics` from
    `MetricsManager` (`bot/prom_metrics.py`) and the helpers' [endpoints](#helper-endpoints).
 6. Starts `TwitchConnection` in the background. Nothing waits for it.
+7. Starts `KickConnection` ([kick.md](kick.md)) the same way. It does nothing unless
+   `KICK_ENABLED=1`.
 
-`RFChannelManager.start()` starts each `RFChannel`, its own routines
+`RFChannelManager.start()` loads the known Kick users (`bot/identity.py`), then starts each `RFChannel`, its own routines
 (`mult_check_routine`, `resync_routine`, `update_boosts_routine`, and
 `restore_leavers_routine` with the helper registry on), and
 `MessageProcessor`, but the processor only when `RF_MIDDLEMAN_PROCESSOR_HOST` and
@@ -114,6 +117,11 @@ towns run the same whether it works or not.
   login) is logged and tried again after 1 minute, then 2, up to 30.
 - Chat that stays down for 5 minutes is torn down and the whole connection starts over.
   Shorter breaks are the library's to reconnect.
+- Twitch can stay connected and refuse what the bot says: a suspended channel, a ban there
+  (`msg_channel_suspended`, `msg_channel_has_consequence`, `msg_banned`), or the bot's account
+  itself, which counts for every channel (`msg_user_has_consequence`). Those towns have no chat
+  (`RFChannel.has_chat`) for 10 minutes, then the bot tries again. Each time it's still refused the
+  wait doubles, up to an hour (`ChatRefusals`).
 - Each channel's redeem login is a task of its own, so one that fails leaves the others alone.
 
 While chat isn't connected `global_ctx.bot_twitch`, `global_ctx.twitch_chat` and
@@ -349,6 +357,19 @@ lock (`ravenfall-site`) and writes its pid to `site.pid` for the watchdog.
   its viewers are watching, on every change and to each new connection. The bot forgets
   all demand when the connection drops. The site sends demand only to a bot whose auth
   line says `v` 2 or later, since a protocol 1 bot takes any line as the site closing.
+  Protocol 5 adds `event` lines: something the site received for the bot, so far
+  [Kick's webhooks](kick.md). They go only to a bot on `v` 5 or later that sent
+  `{"type": "events", "on": true}`, which it does once something handles them
+  (`sitepush.set_event_handler`). The bot answers `event.ack` when it's done with one. Until
+  then the site keeps it (`EventBuffer` in `web/push.py`, at most 500 chat messages and 1000
+  others, in memory) and sends it again to the next connection, so the bot can get one twice.
+- **Kick's webhook.** With `KICK_ENABLED=1`, `POST /kick/webhook` (`web/kick.py`) takes Kick's
+  events; otherwise it's a 404. It's the only path that takes a POST, and it's outside the pages'
+  per-IP limit. A request must have sensible headers and at most 64 KiB, and Kick's RSA signature
+  over them. An address that sends 30 bad requests in a minute is turned away unread. Kick's public
+  key is fetched when it's first needed, and again when a signature doesn't fit, at most once a
+  minute. Repeats and chat older than 60 s are answered with a 200 and dropped: Kick ends
+  a subscription after a day of failures.
 - **Transcripts.** The site reads the `!ask` transcripts (`AI_HELP_TRANSCRIPTS_DIR`)
   from disk. `web/index.py` maps thread id → files across every day folder, re-listing
   only folders whose time changed, every 2 s. `GET /s/<thread_id>` renders the same

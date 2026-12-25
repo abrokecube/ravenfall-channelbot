@@ -237,9 +237,10 @@ class EndingTheRush(AsyncTestCase):
     async def test_a_stop_taken_for_a_vote_is_not_said_again(self):
         town = freeze_town([30] * 5)
         await self.queue(town)
-        settings = SimpleNamespace(bot_user_id="99")
-        with mock.patch("bot.ravenfallchannel.get_settings", return_value=settings):
+        settings = SimpleNamespace(bot_user_id="99", kick_bot_user_id="5")
+        with mock.patch("bot.identity.get_settings", return_value=settings):
             town.note_rush_stop_vote({"Recipent": {"PlatformId": "5"}})
+            town.note_rush_stop_vote({"Recipent": {"Platform": "kick", "PlatformId": "99"}})
             self.assertFalse(town.rush_stops.refused)
             with self.assertLogs("bot.ravenfallchannel", "ERROR"):
                 town.note_rush_stop_vote({"Recipent": {"PlatformId": "99"}})

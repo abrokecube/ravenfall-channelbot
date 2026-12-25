@@ -23,6 +23,7 @@ from .cooldown import Cooldown, CooldownBucket
 from .multichat_command import send_multichat_command
 from .helpers.actions import ActionResult, ScrollKind, ScrollOutcome, ScrollResult, multichat_scroll_use
 from .helpers.registry import StockUnknown
+from .identity import NO_ACCOUNT, Identities, KickId, current_user_id, is_bot, kick_id_of
 from .messageprocessor import RavenMessage, MessageMetadata
 from .ravenfallloc import RavenfallLocalization, TranslatedString, decode_obscured, round_skill_bonuses, FSTRINGS
 from .chatbursts import ChatBursts, BurstEntry, NAME_ARGS, ARRIVALS, DROPS
@@ -295,8 +296,19 @@ class RFChannel:
         )
 
     @property
+    def on_kick(self) -> bool:
+        """Whether the town streams on Kick."""
+        return self.link.on_kick
+
+    @property
+    def identities(self) -> Identities | None:
+        """Who Kick users are (bot/identity.py). None in tests without a real manager."""
+        found = getattr(self.manager, "identities", None)
+        return found if isinstance(found, Identities) else None
+
+    @property
     def platform_senders(self) -> dict[str, dict]:
-        """By lowercase username, the last sender data seen from a platform whose users the database doesn't have."""
+        """By lowercase username, the last sender data seen of each Kick chatter."""
         return self.__dict__.setdefault("_platform_senders", {})
 
     def __init__(
@@ -326,6 +338,7 @@ class RFChannel:
         self.ravenfall_start_script: str = config.ravenfall_start_script
         self.middleman_connection_id: str = config.middleman_connection_id
         self._link = TownLink.from_config(config)
+        self.kick_user_id: str = config.kick_user_id
         self.helper_commands = config.helper_commands
         self.ravenfall_loc_strings_path: str | None = config.ravenfall_loc_strings_path
         self.auto_restore_raids: bool = config.auto_restore_raids
@@ -407,7 +420,7 @@ class RFChannel:
         # (lootlog.DUNGEON, GATE, BREAK, RAID): a won break posts the dungeon
         # victory line, so the loot log asks which it was.
         self.loot_event: str | None = None
-        self.loot = LootRecorder(self.channel_id, event_kind=lambda: self.loot_event)
+        self.loot = LootRecorder(self.channel_id, event_kind=lambda: self.loot_event, by_name=self.on_twitch)
         self.chat_bursts = ChatBursts(self.send_burst_line, town=self.channel_name, on_drops=self.loot.on_drops)
         # Auto join refunds (bot/autojoinrefund.py), in towns that have them on
         self.autojoin: AutoJoinTracker | None = AutoJoinTracker(
@@ -598,6 +611,16 @@ class RFChannel:
 
     async def streamer_sender(self) -> dict:
         """Sender data for the town's streamer."""
+        if not self.on_twitch:
+            # Not whoever has the town's name on Kick: with IsBroadcaster they would run the town
+            kick = KickId.try_parse(getattr(self, "kick_user_id", ""))
+            return SenderBuilder(
+                username=self.channel_name.lower(),
+                display_name=self.channel_name,
+                platform=KICK if kick else None,
+                platform_id=str(kick) if kick else None,
+                is_broadcaster=True,
+            ).build()
         sender = dict(await self.get_sender_data(self.channel_name) or {})
         if not sender.get('PlatformId'):
             sender = SenderBuilder(
@@ -799,16 +822,16 @@ class RFChannel:
 
     async def process_other_platform_command(self, message: RavenBotMessage) -> RavenBotMessage:
         """A command from a chat the bot isn't in (Kick's, so far). The game gets every one, those
-        the bot answers itself on Twitch too. Its users' ids aren't Twitch ids, so the
-        database doesn't get them."""
+        the bot answers itself on Twitch too. Its users' ids aren't Twitch ids: they are kept
+        apart, and only `Identities` makes user ids of them."""
         sender = message.get('Sender') or {}
         username = (sender.get('Username') or '').lower()
         if not username:
             return message
         identifier = message['Identifier']
         if sender.get('PlatformId'):
-            if str(sender['PlatformId']).isdigit():
-                self.platform_senders[username] = sender
+            if KickId.try_parse(sender['PlatformId']) is not None:
+                self._remember_platform_sender(username, sender)
             if identifier == 'task':
                 asyncio.create_task(self.fetch_training(username, wait_first=True))
             elif identifier == 'leave':
@@ -819,6 +842,18 @@ class RFChannel:
         if identifier in ('observe', 'travel', 'set_player_scale') and username in self.platform_senders:
             message['Sender'] = dict(self.platform_senders[username])
         return message
+
+    def _remember_platform_sender(self, username: str, sender: dict) -> None:
+        seen = self.platform_senders.get(username)
+        if seen is not None and seen.get('PlatformId') != sender['PlatformId']:
+            # The name is one's Kick name and another's Ravenfall account's: it's nobody's id then
+            sender = {**sender, 'Id': NO_ACCOUNT, 'CharacterId': NO_ACCOUNT, 'Platform': None, 'PlatformId': None}
+            self.platform_senders[username] = sender
+            return
+        self.platform_senders[username] = sender
+        if self.identities is not None and (sender.get('Platform') or '').lower() == KICK:
+            self.identities.note_sender(sender)
+            asyncio.create_task(self.record_kick_sender_data(sender))
 
     def tower_vote_command(self, message: RavenBotMessage) -> bool:
         """Whether a `tower_command` is `!tower close` or `!tower rush stop` (in any of the
@@ -835,10 +870,9 @@ class RFChannel:
             return False
         if not (eventinfo.tower_closes(arguments) or eventinfo.tower_rush_stops(arguments)):
             return False
-        bot_id = get_settings().bot_user_id
-        if bot_id and str(message['Sender'].get('PlatformId') or '') == str(bot_id):
-            return False
-        return True
+        sender = message['Sender']
+        # RavenBot names no platform for some Twitch senders
+        return not is_bot(sender.get('Platform') or TWITCH, sender.get('PlatformId'))
 
     async def force_tower_command(self, arguments: str, *, correlation_id: str | None = None) -> None:
         """Send `!tower <arguments>` straight to the game as the streamer, so the game
@@ -1021,6 +1055,11 @@ class RFChannel:
                 asyncio.create_task(self.fetch_training(message['Recipent']['PlatformUserName'], wait_first=True, game_reply=True))
             elif key == "clan_join_fail":
                 asyncio.create_task(self.suggest_clan(message['CorrelationId']))
+        elif platform == KICK and self.identities is not None:
+            # Whose character it is, RavenNest says. The recipient's id isn't proof (`note_characters`)
+            char_id = message['Recipent'].get('CharacterId')
+            if char_id and char_id != NO_ACCOUNT:
+                self.identities.note_characters([char_id])
         if platform in PLATFORMS:
             if key in ("village_boost", "village_boost_no_boost"):
                 town_level, exp_left = message_args[0], message_args[1]
@@ -1290,12 +1329,20 @@ class RFChannel:
                 
             character, user = row
             username = default_username or character.id  # Fallback to character ID if no default provided
-            display_name = user.display_name if user else username
-            
+            display_name = user.display_name if user and user.display_name else username
+            platform, platform_id = TWITCH, str(character.twitch_id) if character.twitch_id else ""
+            kick = kick_id_of(character.twitch_id)
+            if kick is None and self.on_kick and not self.on_twitch and self.identities is not None:
+                kick = self.identities.kick_id_for(character.twitch_id)
+            if kick is not None:
+                # A Twitch town's game has no Kick users, so it goes by the name
+                platform, platform_id = (KICK, str(kick)) if self.on_kick else (TWITCH, "")
+
             return SenderBuilder(
                 username=username,
                 display_name=display_name,
-                platform_id=str(character.twitch_id) if character.twitch_id else "",
+                platform=platform,
+                platform_id=platform_id,
                 color=user.name_tag_color if user else None,
             ).build()
             
@@ -1325,12 +1372,25 @@ class RFChannel:
         async with get_async_session() as session:
             await db_utils.record_sender_data(session, "twitch", self.channel_id, sender_json)
 
+    async def record_kick_sender_data(self, sender_json: dict):
+        try:
+            async with get_async_session() as session:
+                await db_utils.record_kick_sender_data(session, self.channel_id, sender_json)
+        except Exception:
+            logger.warning(f"{self.channel_name}: couldn't save a Kick chatter's sender data", exc_info=True)
+
     async def get_sender_data(self, user_name: str):
+        """What the game should be told about a chatter of this town. Never a Twitch chatter in a Kick
+        town, nor the other way around, and without ids when it isn't clear whose the name is."""
         seen = self.platform_senders.get(user_name.lower())
-        if seen is not None and not self.on_twitch:
-            return {**seen, "IsBroadcaster": False, "IsModerator": False}
-        async with get_async_session() as session:
-            return await db_utils.get_formatted_sender_data(session, self.channel_id, user_name)
+        if seen is None or self.on_twitch:
+            async with get_async_session() as session:
+                seen = await db_utils.get_formatted_sender_data(
+                    session, self.channel_id, user_name, platforms=self.link.platforms,
+                )
+        if self.on_twitch and (seen.get("Platform") or "").lower() != KICK:
+            return seen
+        return {**seen, "IsBroadcaster": False, "IsModerator": False}
 
     async def send_split_msgs(self, message: RavenfallMessage, msgs: list[str]):
         for msg in msgs:
@@ -2425,10 +2485,11 @@ class RFChannel:
         The scroll the queue routine is currently using is left alone.
         Returns the removed scrolls.
         """
-        user_id = str(user_id)
+        # A Kick user's id may have changed since they queued (bot/identity.py)
+        user_id = current_user_id(user_id)
         removed = [
             item for item in self.scroll_queue
-            if item.user_id is not None and str(item.user_id) == user_id
+            if item.user_id is not None and current_user_id(item.user_id) == user_id
             and item is not self.scroll_in_use
         ]
         if not removed:
@@ -2604,8 +2665,7 @@ class RFChannel:
         if not self.freeze_restart_pending():
             return
         recipient = message.get('Recipent') or {}
-        bot_id = get_settings().bot_user_id
-        if not bot_id or str(recipient.get('PlatformId') or '') != str(bot_id):
+        if not is_bot(recipient.get('Platform') or TWITCH, recipient.get('PlatformId')):
             return
         if not self.rush_stops.refused:
             self.rush_stops.refused = True

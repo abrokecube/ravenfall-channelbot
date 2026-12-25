@@ -45,6 +45,7 @@ class FakeTown:
         self.middleman_connection_id = f"conn-{channel_id}"
         self.players = ["ownerchar", "stock1", "stock2", "bob", "stranger", "unseen"]
         self.query_error = False
+        self.on_twitch = True
 
     async def get_players(self):
         if self.query_error:
@@ -710,6 +711,12 @@ class SafeSenderAndRoutingTests(ControlTestBase):
         await self.dispatch("!control stock1 !duel unseen", user="u2")
         unseen_target = json.loads(self.sent_calls[1]["message"]["Content"])
         self.assertEqual(unseen_target, minimal_user("unseen"))
+
+    async def test_a_kick_town_gets_no_twitch_ids_from_before_it_moved(self):
+        self.town1.on_twitch = False
+        await self.seed_sender(self.town1.channel_id, "bob", platform_id="555")
+        await self.dispatch("!control stock1 !duel bob", user="u1")
+        self.assertEqual(json.loads(self.sent_calls[0]["message"]["Content"]), minimal_user("bob"))
 
     async def test_silent_command_timeout_is_treated_as_success(self):
         self.send_mock.side_effect = GameTimeoutError("Timed out")

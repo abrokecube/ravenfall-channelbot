@@ -30,6 +30,7 @@ from bot.ai_help.transcript import Transcript
 from bot.ai_help.types import AskContext, Requester, ResearchTicket
 from bot.cogs import ai_help as ai_help_cog
 from bot.cogs.ai_help import AiHelpCog
+from bot.commands.bans import CommandBans
 from bot.commands.dispatchers import CommandDispatcher
 from bot.commands.enums import EventSource, UserRole
 from bot.commands.event_manager import EventManager
@@ -654,7 +655,7 @@ class TestAiHelpCogGlobalMemories(_MemoryDBMixin, AsyncTestCase):
             ai_help_wiki_enabled=False,
             ai_help_chat_log_enabled=False,
         )
-        self.gctx = GlobalContext()
+        self.gctx = GlobalContext(command_bans=CommandBans(self.store._session_factory))
         self.service = AiHelpService(settings, self.gctx, client=ScriptedClient([]), memory=self.store)
         self.event_manager = EventManager(self.gctx)
         self.event_manager.add_dispatcher(CommandDispatcher())

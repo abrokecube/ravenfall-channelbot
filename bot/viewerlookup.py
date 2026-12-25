@@ -242,7 +242,10 @@ def make_viewer_lookup(global_ctx: Any, token: str) -> ViewerLookup:
 
     async def seen_user_id(login: str) -> str | None:
         async with get_async_session() as session:
-            result = await session.execute(select(User.twitch_id).where(func.lower(User.name) == login).limit(1))
+            result = await session.execute(
+                # Negative ids are Kick users, who can have a Twitch user's name
+                select(User.twitch_id).where(func.lower(User.name) == login, User.twitch_id > 0).limit(1)
+            )
             twitch_id = result.scalar_one_or_none()
         return str(twitch_id) if twitch_id is not None else None
 
