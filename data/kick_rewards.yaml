@@ -49,7 +49,6 @@
   cost: 5
   description: Tell us you're lurking, and get 5 item credits.
 
-# Not in those logs, so its cost isn't known. Remove the # signs and choose one to have it.
-# - title: Restart Ravenfall
-#   cost: 1000
-#   description: Restarts the game 30 seconds later.
+- title: Restart Ravenfall
+  cost: 1000
+  description: Restarts the game 30 seconds later.
