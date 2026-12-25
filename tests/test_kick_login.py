@@ -71,6 +71,25 @@ class Tokens(KickCase):
             await self.login.token(rejected=token)
         self.assertEqual(len(self.kick.called("refresh_token")), 1)
 
+    async def test_a_slow_read_does_not_bring_back_the_old_tokens(self):
+        await self.save()
+        gate, real, reads = asyncio.Event(), auth.load_login, []
+
+        async def load(kick_user_id):
+            found = await real(kick_user_id)
+            reads.append(found)
+            if len(reads) == 1:
+                await gate.wait()
+            return found
+
+        with mock.patch.object(auth, "load_login", load):
+            slow = asyncio.create_task(self.login.token())
+            await until(lambda: reads)
+            self.assertEqual(await self.login.token(rejected=await self.login.token()), "access-1")
+            gate.set()
+            self.assertEqual(await slow, "access-1")
+            self.assertEqual(await self.login.token(), "access-1")
+
     async def test_a_cancelled_caller_does_not_lose_the_new_token(self):
         gate = asyncio.Event()
         await self.save(expires_in=60)

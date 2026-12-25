@@ -17,7 +17,7 @@ from bot.kick.store import SavedLogin, StoreError, load_login, save_login
 
 logger = logging.getLogger(__name__)
 
-# Rewards aren't used yet. They're asked for now so they don't need another login later
+# The rewards are asked for everywhere, so switching them on later doesn't need another login
 SCOPES = ("user:read", "chat:write", "channel:rewards:read", "channel:rewards:write", "events:subscribe")
 # Without these a login is no use
 REQUIRED_SCOPES = ("user:read", "chat:write")
@@ -45,8 +45,22 @@ class ChannelLogin:
         self._refreshed_at = float("-inf")
 
     @property
+    def scopes(self) -> tuple[str, ...]:
+        """What the login may do. Empty until `token` was asked for."""
+        return self._saved.scopes if self._saved is not None else ()
+
+    @property
     def refused(self) -> bool:
         return bool(self._refused)
+
+    @property
+    def works(self) -> bool:
+        """Whether there's a login that can be used right now, as far as is known. From any thread."""
+        saved = self._saved
+        return (
+            saved is not None and not self._refused and all(x in saved.scopes for x in REQUIRED_SCOPES)
+            and saved.expires_at > time.time()
+        )
 
     async def token(self, rejected: str | None = None) -> str:
         """An access token that should work.
@@ -59,7 +73,9 @@ class ChannelLogin:
             KickError: The token has expired and can't be refreshed right now.
         """
         if self._saved is None:
-            self._saved = await load_login(self.kick_user_id)
+            loaded = await load_login(self.kick_user_id)
+            if self._saved is None:  # or somebody else read it meanwhile, and may have refreshed it since
+                self._saved = loaded
         saved = self._saved
         if saved is None:
             raise KickLoginNeeded(f"nobody has logged in to {self.town}'s Kick channel")
