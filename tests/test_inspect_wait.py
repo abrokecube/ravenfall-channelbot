@@ -1,9 +1,10 @@
 import asyncio
 import unittest
-from types import SimpleNamespace
 from unittest import mock
 
 from bot import ravenfallchannel
+from bot.chatmessage import TownMessage
+from bot.config import TWITCH
 from bot.ravenfallchannel import RFChannel
 from tests.async_case import AsyncTestCase
 from tests.fake_chat import chat_manager
@@ -22,7 +23,7 @@ def make_town(player) -> RFChannel:
 
 
 def chat(name="a"):
-    return SimpleNamespace(id="msg-1", user=SimpleNamespace(name=name))
+    return TownMessage(TWITCH, "msg-1", "!inspect", "5", name, name)
 
 
 class InspectWait(AsyncTestCase):

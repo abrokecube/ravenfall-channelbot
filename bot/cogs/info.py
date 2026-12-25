@@ -15,6 +15,7 @@ from utils import (
     strutils, utils
 )
 
+from ..chatplayer import GamePlayer, by_character, game_player, only_one_named, sender_for
 from ..commands.cog import Cog
 from ..commands.events import CommandEvent
 from ..commands.decorators import command, parameter, cooldown
@@ -26,7 +27,9 @@ from ..prometheus import get_prometheus_instant, get_prometheus_series
 from ..ravenfallmanager import RFChannelManager
 from ..models import Village, GameSession, GameMultiplier, RFChannelEvent, parse_boost
 from .. import braille, eventinfo, playerlist, sitepush
+from ..commands.exceptions import CommandError
 from ..config import get_settings
+from ..identity import chat_platform
 from ..playerfeed import fetch_exp_series, fetch_tower
 from ..ravenfall import Character, Skills
 
@@ -64,6 +67,31 @@ def _player_combat_level(player: Player) -> int:
         if isinstance(combat, (int, float)) and not isinstance(combat, bool):
             return int(combat)
     return Character(player).combat_level
+
+
+async def _player_meant(ctx: CommandEvent, channel: RFChannel, target_user: str | None) -> GamePlayer | None:
+    """The player a command is about where names aren't enough: from Kick chat, or in a Kick town.
+
+    A name given there is the player's name in the game, as the game shows it. None when a
+    Twitch login is the player's name, as it is between Twitch chat and a Twitch town.
+
+    Raises:
+        CommandError: They aren't in the town.
+    """
+    platform = chat_platform(ctx.message)
+    if not by_character(channel, platform):
+        return None
+    if not target_user:
+        return await game_player(channel, ctx.message.author_id, ctx.message.author_login, platform)
+    players = await channel.get_players()
+    if players is None:
+        raise CommandError("The game isn't answering right now. Try again in a minute.")
+    named = [p for p in players if str(p.get("name") or "").lower() == target_user.lower()]
+    if not named:
+        raise CommandError(f"{target_user} is not in {channel.channel_name}'s town.")
+    if not only_one_named(players, target_user):
+        raise CommandError(f"Two players in {channel.channel_name}'s town are called {target_user}.")
+    return GamePlayer(named[0]["name"], str(named[0]["id"]).lower(), await sender_for(channel, named[0]))
 
 
 class InfoCog(Cog):
@@ -336,9 +364,11 @@ class InfoCog(Cog):
         """Show a player's experience gain rate and 10-minute graph.
 
         Args:
-            target_user: Twitch username to check (defaults to the caller).
+            target_user: Player name to check (defaults to the caller).
             channel: Ravenfall channel to check.
         """
+        if player := await _player_meant(ctx, channel, target_user):
+            target_user = player.name  # the metrics have it as the game writes it
         if not target_user:
             target_user = ctx.message.author_login        
         query = "sum(rate(rf_player_stat_experience_total{player_name=\"%s\",session=\"%s\",stat!=\"health\"}[30s]))" % (target_user, channel.channel_name)
@@ -367,16 +397,18 @@ class InfoCog(Cog):
         the in-game camera to that player (moderators only).
 
         Args:
-            target_user: Twitch username to check (defaults to the caller).
+            target_user: Player name to check (defaults to the caller).
             channel: Ravenfall channel to check.
             silent: Don't post the character status (with 'show', only move the camera).
         """
+        player = await _player_meant(ctx, channel, target_user)
         if not target_user:
-            target_user = ctx.message.author_login        
+            target_user = player.name if player else ctx.message.author_login
         elif ctx.invoked_with.lower() == "show":
             # RavenBot only moves the camera to another player for moderators.
             await channel.link.send_to_game(RavenBotTemplates.observe(
-                username=target_user, sender=await channel.get_sender_data(target_user.lower())
+                username=target_user,
+                sender=player.sender if player else await channel.get_sender_data(target_user.lower()),
             ))
 
         if silent:
@@ -387,6 +419,11 @@ class InfoCog(Cog):
         await self._character_status(ctx, channel, target_user, player_info)
 
     async def _scale_player(self, ctx: CommandEvent, target_user: TwitchUsername | None, channel: RFChannel, scale: float):
+        if player := await _player_meant(ctx, channel, target_user):
+            await channel.link.send_to_game(
+                RavenBotTemplates.set_player_scale(player.name, scale, sender=player.sender)
+            )
+            return
         if not target_user:
             target_user = ctx.message.author_login
         player_info = await channel.get_player(target_user)
@@ -405,7 +442,7 @@ class InfoCog(Cog):
         """Make a player's character big, like RavenBot's !big.
 
         Args:
-            target_user: Twitch username to grow (defaults to the caller).
+            target_user: Player name to grow (defaults to the caller).
             channel: Ravenfall channel the player is in.
         """
         await self._scale_player(ctx, target_user, channel, 3.0)
@@ -416,7 +453,7 @@ class InfoCog(Cog):
         """Make a player's character small, like RavenBot's !small.
 
         Args:
-            target_user: Twitch username to shrink (defaults to the caller).
+            target_user: Player name to shrink (defaults to the caller).
             channel: Ravenfall channel the player is in.
         """
         await self._scale_player(ctx, target_user, channel, 0.25)

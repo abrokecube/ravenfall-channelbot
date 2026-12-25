@@ -7,7 +7,7 @@ import unittest
 from unittest import mock
 
 from bot.kick import api as api_module
-from bot.kick.api import KickError, KickRateLimited, KickTokenRefused, KickUnavailable, _retry_after
+from bot.kick.api import KickError, KickForbidden, KickRateLimited, KickTokenRefused, KickUnavailable, _retry_after
 from bot.kick.auth import KickLoginNeeded
 from bot.kick.sending import INTERVAL_S, MAX_AGE_S, MAX_QUEUED, RATE_LIMITED_S, ChannelSender, SendStatus
 from bot.kick.text import MAX_BYTES, MAX_CHARS, clean, graphemes, split_message
@@ -48,6 +48,17 @@ class Splitting(unittest.TestCase):
         self.assertEqual(split_message("aaaa bbbb", max_chars=4), ["aaaa", "bbbb"])
         self.assertEqual(split_message("aaaa bbbb", max_chars=6), ["aaaa", "bbbb"])
         self.assertEqual(split_message("aaaaaaaaaa", max_chars=4), ["aaaa", "aaaa", "aa"])
+
+    def test_no_later_part_is_a_command(self):
+        for sign in "!?":
+            parts = split_message("a" * 495 + f" {sign}join " + "b" * 600)
+            self.assertEqual(parts[1], f"\u00b7 {sign}join")
+            parts = split_message("a" * 499 + " " + sign * 1200)
+            self.assertEqual("".join(p.removeprefix("\u00b7 ") for p in parts[1:]), sign * 1200)
+            for part in parts:
+                self.assertFalse(part.startswith(("!", "?")))
+                self.assertLessEqual(len(part), MAX_CHARS)
+        self.assertEqual(split_message("!join"), ["!join"])  # the sender's own choice
 
     def test_both_limits_without_cutting_a_character(self):
         for text in (FAMILY * 700, "\u00e9" * 1200, "\u4e2d" * 1500, SCOTLAND * 200, "e\u0301" * 900):
@@ -244,7 +255,7 @@ class SendCalls(KickCase):
             ((500, "oops"), KickUnavailable),
             ((200, "not json"), KickUnavailable),
             ((200, {"data": {"is_sent": False}}), KickError),
-            ((403, {"message": "no access-0 client-secret"}), KickError),
+            ((403, {"message": "no access-0 client-secret"}), KickForbidden),
             (hang, KickUnavailable),
         ):
             with self.subTest(answer), mock.patch.object(api_module, "TIMEOUT", api_module.aiohttp.ClientTimeout(total=0.3)):

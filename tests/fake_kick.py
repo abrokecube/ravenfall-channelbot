@@ -8,6 +8,7 @@ import hashlib
 import socket
 import time
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from typing import Any
 from unittest import mock
 
@@ -72,6 +73,12 @@ class FakeKick:
         self.subscribed: list[dict[str, Any]] = []
         self.counter = 0
         self.url = ""
+        # Rewards by id, as Kick has them, with `ours` for whether the bot's app made them
+        self.rewards: dict[str, dict[str, Any]] = {}
+        # Redemptions by id: Kick's own fields, and `reward` with the reward's id
+        self.redemptions: dict[str, dict[str, Any]] = {}
+        self.page_size = 2
+        self.names: dict[str, str] = {}  # users' names by id
 
     def called(self, name: str) -> list[dict[str, Any]]:
         return [data for n, data in self.requests if n == name]
@@ -83,6 +90,13 @@ class FakeKick:
         app.router.add_post("/public/v1/chat", self._chat)
         app.router.add_get("/public/v1/events/subscriptions", self._list)
         app.router.add_post("/public/v1/events/subscriptions", self._subscribe)
+        rewards = "/public/v1/channels/rewards"
+        app.router.add_get(rewards, self._rewards)
+        app.router.add_post(rewards, self._create_reward)
+        app.router.add_get(f"{rewards}/redemptions", self._redemptions)
+        app.router.add_post(f"{rewards}/redemptions/{{how}}", self._settle)
+        app.router.add_patch(f"{rewards}/{{id}}", self._change_reward)
+        app.router.add_delete(f"{rewards}/{{id}}", self._change_reward)
         self._runner = web.AppRunner(app)
         await self._runner.setup()
         site = web.TCPSite(self._runner, "127.0.0.1", 0)
@@ -147,6 +161,10 @@ class FakeKick:
         user_id = self._user(request)
         if not user_id:
             return web.json_response({"message": "Unauthorized"}, status=401)
+        if ids := request.query.getall("id", []):
+            return web.json_response({"data": [
+                {"user_id": int(x), "name": self.names[x]} for x in ids if x in self.names
+            ]})
         return web.json_response({"data": [{"user_id": int(user_id), "name": f"User{user_id}"}]})
 
     async def _chat(self, request: web.Request) -> web.StreamResponse:
@@ -175,6 +193,124 @@ class FakeKick:
                 "broadcaster_user_id": body["broadcaster_user_id"], "method": body["method"],
             })
         return web.json_response({"data": [{**x, "subscription_id": "s"} for x in body["events"]]})
+
+
+    # Channel rewards
+
+    def add_reward(self, title: str, cost: int = 100, *, ours: bool = True, **values: Any) -> str:
+        reward_id = f"W{len(self.rewards) + 1}"
+        self.rewards[reward_id] = {
+            "id": reward_id, "title": title, "cost": cost, "description": "", "background_color": "#00e701",
+            "is_enabled": True, "is_paused": False, "is_user_input_required": False,
+            "should_redemptions_skip_request_queue": False, "ours": ours, **values,
+        }
+        return reward_id
+
+    def redeem(self, reward_id: str, user_id: int = 55, *, age: float = 0, status: str | None = None) -> str:
+        """Somebody redeems a reward. Returns the redemption's id."""
+        redemption_id = f"R{len(self.redemptions) + 1:03}"
+        skips = self.rewards[reward_id]["should_redemptions_skip_request_queue"]
+        self.redemptions[redemption_id] = {
+            "id": redemption_id, "reward": reward_id, "user_input": "", "redeemer": {"user_id": user_id},
+            "status": status or ("accepted" if skips else "pending"),
+            "redeemed_at": datetime.fromtimestamp(time.time() - age, timezone.utc).isoformat().replace("+00:00", "Z"),
+        }
+        return redemption_id
+
+    def status(self, redemption_id: str) -> str:
+        return self.redemptions[redemption_id]["status"]
+
+    def webhook(self, redemption_id: str, event_id: str | None = None, **changes: Any) -> dict[str, Any]:
+        """The line the site sends the bot for a redemption's webhook."""
+        x = self.redemptions[redemption_id]
+        reward, user_id = self.rewards[x["reward"]], x["redeemer"]["user_id"]
+        return {
+            "type": "event", "source": "kick", "id": event_id or f"event-{redemption_id}", "version": "1",
+            "kind": "channel.reward.redemption.updated", "at": time.time(),
+            "payload": {
+                "id": redemption_id, "user_input": x["user_input"], "status": x["status"],
+                "redeemed_at": x["redeemed_at"],
+                "reward": {k: reward[k] for k in ("id", "title", "cost", "description")},
+                "redeemer": {"user_id": user_id, "username": self.names.get(str(user_id), f"User{user_id}")},
+                "broadcaster": {"user_id": 100, "username": "Town"}, **changes,
+            },
+        }
+
+    async def _checked(self, name: str, request: web.Request, data: dict[str, Any]) -> web.StreamResponse | None:
+        if (planned := await self._planned(name, data)) is not None:
+            return planned
+        if not self._user(request):
+            return web.json_response({"message": "Unauthorized"}, status=401)
+        return None
+
+    async def _rewards(self, request: web.Request) -> web.StreamResponse:
+        if (answer := await self._checked("rewards", request, {})) is not None:
+            return answer
+        found = [{k: v for k, v in x.items() if k != "ours"} for x in self.rewards.values()]
+        return web.json_response({"data": found or None, "message": "OK"})
+
+    async def _create_reward(self, request: web.Request) -> web.StreamResponse:
+        body = await request.json()
+        if (answer := await self._checked("create reward", request, body)) is not None:
+            return answer
+        reward_id = self.add_reward(**{k: v for k, v in body.items()})
+        return web.json_response({"data": {k: v for k, v in self.rewards[reward_id].items() if k != "ours"}, "message": "OK"})
+
+    async def _change_reward(self, request: web.Request) -> web.StreamResponse:
+        body = await request.json() if request.method == "PATCH" else {}
+        if (answer := await self._checked("change reward", request, body)) is not None:
+            return answer
+        reward = self.rewards.get(request.match_info["id"])
+        if reward is None:
+            return web.json_response({"message": "Not Found"}, status=404)
+        if not reward["ours"]:
+            return web.json_response({"message": "Forbidden"}, status=403)
+        if request.method == "DELETE":
+            del self.rewards[reward["id"]]
+            return web.Response(status=204)
+        reward.update(body)
+        return web.json_response({"data": reward, "message": "OK"})
+
+    async def _redemptions(self, request: web.Request) -> web.StreamResponse:
+        ids, status = request.query.getall("id", []), request.query.get("status")
+        if (answer := await self._checked("redemptions", request, {"ids": ids, "status": status})) is not None:
+            return answer
+        if ids and status:
+            return web.json_response({"message": "Bad Request"}, status=400)
+        found = [x for x in self.redemptions.values() if (x["id"] in ids if ids else x["status"] == (status or "pending"))]
+        start = int(request.query.get("cursor") or 0)
+        groups: dict[str, dict[str, Any]] = {}
+        for x in found[start:start + self.page_size]:
+            reward = self.rewards[x["reward"]]
+            group = groups.setdefault(x["reward"], {"redemptions": [], "reward": {
+                "id": reward["id"], "title": reward["title"], "cost": reward["cost"],
+                **({"can_manage": True} if reward["ours"] else {}),
+            }})
+            group["redemptions"].append({k: v for k, v in x.items() if k != "reward"})
+        more = start + self.page_size < len(found)
+        return web.json_response({
+            "data": list(groups.values()), "message": "OK",
+            "pagination": {"next_cursor": str(start + self.page_size) if more else ""},
+        })
+
+    async def _settle(self, request: web.Request) -> web.StreamResponse:
+        how, ids = request.match_info["how"], (await request.json())["ids"]
+        if (answer := await self._checked(how, request, {"ids": ids})) is not None:
+            return answer
+        if not 0 < len(ids) <= 25 or len(set(ids)) != len(ids):
+            return web.json_response({"message": "Bad Request"}, status=400)
+        failed = []
+        for redemption_id in ids:
+            x = self.redemptions.get(redemption_id)
+            if x is None:
+                failed.append({"id": redemption_id, "reason": "NOT_FOUND"})
+            elif not self.rewards[x["reward"]]["ours"]:
+                failed.append({"id": redemption_id, "reason": "NOT_OWNED"})
+            elif x["status"] != "pending":
+                failed.append({"id": redemption_id, "reason": "NOT_PENDING"})
+            else:
+                x["status"] = f"{how}ed"
+        return web.json_response({"data": failed or None, "message": "OK"})
 
 
 class KickCase(AsyncTestCase):

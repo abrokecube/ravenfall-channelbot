@@ -7,12 +7,13 @@ integrated with Ravenfall.
 from bot.ravenfallchannel import RFChannel
 
 from ..commands.cog import Cog
-from ..commands.events import CommandEvent, TwitchRedemptionEvent
+from ..commands.events import MessageEvent
+from ..commands.events import CommandEvent, KickRedemptionEvent, TwitchRedemptionEvent
 from ..commands.decorators import command, checks, parameter, on_twitch_redeem
 from ..commands.cooldown import Cooldown
 from ..commands.enums import BucketType, UserRole
-from ..commands.checks import MinPermissionLevel, TwitchOnly
-from ..commands.converters import RangeInt, Choice, RFChannelConverter, TwitchUsername, RFItemConverter
+from ..commands.checks import ChatOnly, MinPermissionLevel
+from ..commands.converters import AccountName, RangeInt, Choice, RFChannelConverter, RFItemConverter
 from ..commands.exceptions import CommandError
 
 # from ..commands import CommandEvent, Commands, TwitchRedemptionEvent, CommandEvent, checks, parameter, cooldown, Cooldown
@@ -32,6 +33,7 @@ from bot.config import get_settings
 from bot.itemref import GROUPS, item_group
 from bot.viewerlookup import key_secret, sign_viewer_key
 from bot.gameio import (
+    BaseItemSendException,
     CouldNotSendItemsError,
     CouldNotSendMessageError,
     GameTimeoutError,
@@ -64,11 +66,13 @@ from urllib.parse import urlencode
 from utils.routines import routine
 from datetime import timedelta, datetime, timezone
 from bot.models import Player
-from bot.commands.bans import find_user
+from bot.chatplayer import GamePlayer, game_player, named_player
+from bot.commands.bans import find_user, lookup_twitch_id
 from bot.config import TWITCH
 from bot.creditlocks import credit_locks
-from bot.identity import chat_platform
-from database.models import UserCreditIdleEarn, Character, Channel
+from bot.identity import chat_platform, is_kick_only
+from database.identity import twitch_ids_by_name
+from database.models import UserCreditIdleEarn, Character, Channel, User
 from sqlalchemy import select
 
 
@@ -130,7 +134,7 @@ class RedeemRFCog(Cog):
     help_doc = f"""
     **Item Credits**
 
-    - Earn credits passively by idling in a town's Twitch chat, or through Channel Point redeems (*Get N item credits* and *lurking*).
+    - Earn credits passively by playing in a town, or through Channel Point redeems (*Get N item credits* and *lurking*).
     - Check your balance with `!credits balance`, look up an item's price with `!credits value <item>`, and buy items from town stock with `!credits buy <item> [count]`.
     - Credits are only deducted after the in-game gift succeeds. If a bulk order can only be partially delivered, you are charged only for the items actually sent. Soulbound and 0-credit items cannot be redeemed.
 
@@ -257,15 +261,20 @@ class RedeemRFCog(Cog):
             logger.warning(f"Couldn't read the stock: {e}")
             raise CommandError("Could not read the stock. Try again later.")
 
-    async def send_coins_redeem(self, ctx: TwitchRedemptionEvent, amount: int):
+    async def send_coins_redeem(self, ctx: TwitchRedemptionEvent | KickRedemptionEvent, amount: int):
         """Handle a coin redemption and attempt to send `amount` coins to the redeemer."""
-        channel = self.global_context.ravenfall_manager.get_channel(channel_id=ctx.data.broadcaster_user_id)
+        channel = self.global_context.ravenfall_manager.get_channel(channel_id=ctx.room_id)
+        if isinstance(ctx, KickRedemptionEvent):
+            await self._send_coins_on_kick(ctx, channel, amount)
+            return
         if channel is None:
             return
-        await ctx.send(f"Sending {amount:,} coins to {ctx.data.user_login}...")
+        # In a town that's on Kick too, a player with their name can be somebody else
+        name = (await game_player(channel, ctx.author_id, ctx.author_login, TWITCH)).name
+        await ctx.send(f"Sending {amount:,} coins to {name}...")
         try:
             await send_coins(
-                ctx.data.user_login, channel, amount,
+                name, channel, amount,
                 on_busy=lambda: ctx.send("The game is preparing a dungeon. Your coins will be sent once it's ready."),
             )
         except OutOfItemsError as e:
@@ -294,41 +303,106 @@ class RedeemRFCog(Cog):
             await ctx.send(f"❌ An unknown error occurred. Please try again later. You have been refunded.")
             return
         await ctx.fulfill()
+
+    async def _send_coins_on_kick(self, ctx: KickRedemptionEvent, channel: RFChannel | None, amount: int):
+        """`send_coins_redeem` on Kick. The points only go back when no coins can have arrived.
+
+        What it raises refunds them (`KickRedemptionEvent.failed`).
+        """
+        if channel is None:
+            raise CommandError("This town isn't running")
+        # While it's certain that nothing was sent: later a lost connection leaves that open
+        if channel.is_restarting() or channel.link.hosted and not channel.link.game_connected(channel.middleman_connection_status):
+            raise CommandError("The game isn't connected right now. Try again later")
+        # Their Kick name isn't their name in the game, so this finds the player by whose character it is
+        player = await game_player(channel, ctx.author_id, ctx.author_login, chat_platform(ctx))
+        await ctx.send(f"Sending {amount:,} coins to {player.name}...")
+        owner = f"@{get_settings().owner_twitch_username}"
+        try:
+            await send_coins(
+                player.name, channel, amount,
+                on_busy=lambda: ctx.send("The game is preparing a dungeon. Your coins will be sent once it's ready."),
+            )
+        except BaseItemSendException as e:
+            logger.error(f"Error in coin redeem {ctx.id} of {ctx.author_login}: {e!r}, {e.items_sent:,} coins sent")
+            if e.items_sent or isinstance(e, PartialSendError):
+                await ctx.data.accept(f"only {e.items_sent:,} of {amount:,} coins were sent: {e}")
+                await ctx.reply(
+                    f"❌ You only got {e.items_sent:,} of your {amount:,} coins, so your points weren't refunded. "
+                    f"{owner} can send the rest."
+                )
+            elif isinstance(e, OutOfItemsError):
+                raise CommandError("There are not enough coins in stock")
+            elif isinstance(e, RecipientNotFoundError):
+                raise CommandError("You are not in the game")
+            elif isinstance(e, CouldNotSendItemsError):  # the game said no
+                raise CommandError(f"{e}. Please try again later")
+            else:
+                # No answer, or the connection broke, maybe after the game got it
+                await self._leave_coins_open(ctx, owner, repr(e))
+            return
+        except Exception as e:
+            logger.error(f"Unknown error in coin redeem {ctx.id} of {ctx.author_login}", exc_info=True)
+            await self._leave_coins_open(ctx, owner, repr(e))
+            return
+        await ctx.fulfill()
+
+    @staticmethod
+    async def _leave_coins_open(ctx: KickRedemptionEvent, owner: str, problem: str):
+        """The game didn't answer. The coins may have arrived, so a refund could pay twice."""
+        await ctx.leave_open(f"the coins may or may not have arrived: {problem}")
+        await ctx.reply(
+            f"❌ I can't tell if you got your coins. {owner} please check, and accept or reject the reward in "
+            "Kick's reward queue."
+        )
     
     # @Cog.redeem(name="Receive 25,000 coins")
-    # async def coins_25_000(self, ctx: TwitchRedemptionEvent):
+    # async def coins_25_000(self, ctx: TwitchRedemptionEvent | KickRedemptionEvent):
     #     await self.send_coins_redeem(ctx, 25000)
 
     # @Cog.redeem(name="Receive 250,000 coins")
-    # async def coins_250_000(self, ctx: TwitchRedemptionEvent):
+    # async def coins_250_000(self, ctx: TwitchRedemptionEvent | KickRedemptionEvent):
     #     await self.send_coins_redeem(ctx, 250000)
 
     # @Cog.redeem(name="Receive 1,000,000 coins")
-    # async def coins_1_000_000(self, ctx: TwitchRedemptionEvent):
+    # async def coins_1_000_000(self, ctx: TwitchRedemptionEvent | KickRedemptionEvent):
     #     await self.send_coins_redeem(ctx, 1000000)
-    @on_twitch_redeem(lambda e: re.match(r'^[Rr]eceive (?P<amount>[0-9,]+) coins?$', e.redeem_name))
-    async def redeem_coins(self, ctx: TwitchRedemptionEvent, result: re.Match):
+    @on_twitch_redeem(
+        lambda e: re.match(r'^[Rr]eceive (?P<amount>[0-9,]+) coins?$', e.redeem_name), max_age=24 * 3600,
+    )
+    async def redeem_coins(self, ctx: TwitchRedemptionEvent | KickRedemptionEvent, result: re.Match):
         coins_str: str = result.group('amount').replace(',', '')
         coins = int(coins_str)
         await self.send_coins_redeem(ctx, coins)
 
-    async def send_item_credits_redeem(self, ctx: TwitchRedemptionEvent, amount: int, quiet: bool = False):
+    async def send_item_credits_redeem(self, ctx: TwitchRedemptionEvent | KickRedemptionEvent, amount: int, quiet: bool = False):
         """Credit `amount` item credits to the redeemer and optionally notify them."""
+        if isinstance(ctx, KickRedemptionEvent):
+            async with get_async_session() as session:
+                # Together with the credits, so they're given once whatever happens
+                await ctx.data.accept_in(session)
+                trans_id = await add_credits(session, ctx.author_id, amount, "Item credits redeem")
+            if not quiet:
+                await ctx.reply(f"You have been given {amount:,} item credits. (ID: {trans_id})")
+            return
         async with get_async_session() as session:
-            trans_id = await add_credits(session, ctx.data.user_id, amount, "Item credits redeem")
+            trans_id = await add_credits(session, ctx.author_id, amount, "Item credits redeem")
             if not quiet:
                 await ctx.send(f"You have been given {amount:,} item credits. (ID: {trans_id})")
         await ctx.fulfill()
 
-    @on_twitch_redeem(lambda e: "lurking" in e.redeem_name.lower())
-    async def lurking(self, ctx: TwitchRedemptionEvent, result: re.Match):
+    @on_twitch_redeem(lambda e: "lurking" in e.redeem_name.lower(), max_age=None, refund_after_crash=True)
+    async def lurking(self, ctx: TwitchRedemptionEvent | KickRedemptionEvent, result: re.Match):
         if self.lurk_cd.get_retry_after(ctx) <= 0:
             await ctx.send("Thanks for lurking!")
             self.lurk_cd.update_rate_limit(ctx)
-        await self.send_item_credits_redeem(ctx, ctx.data.reward.cost, quiet=True)
+        await self.send_item_credits_redeem(ctx, ctx.redeem_cost, quiet=True)
 
-    @on_twitch_redeem(lambda e: re.match(r'^[Gg]et (?P<amount>[0-9,]+) item credits?$', e.redeem_name))
-    async def redeem_credits(self, ctx: TwitchRedemptionEvent, result: re.Match):
+    @on_twitch_redeem(
+        lambda e: re.match(r'^[Gg]et (?P<amount>[0-9,]+) item credits?$', e.redeem_name),
+        max_age=None, refund_after_crash=True,
+    )
+    async def redeem_credits(self, ctx: TwitchRedemptionEvent | KickRedemptionEvent, result: re.Match):
         credits_str: str = result.group('amount').replace(',', '')
         credits = int(credits_str)
         await self.send_item_credits_redeem(ctx, credits)
@@ -348,7 +422,7 @@ class RedeemRFCog(Cog):
             "credit",
         ]
     )
-    @checks(TwitchOnly)
+    @checks(ChatOnly)
     async def credits_balance(self, ctx: CommandEvent):
         """Check your current item credits balance."""
         async with get_async_session() as session:
@@ -406,7 +480,7 @@ class RedeemRFCog(Cog):
     @parameter("item", regex=r"^([a-zA-Z ]|2[hH])+$", converter=RFItemConverter)
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
     @parameter("count", converter=RangeInt(1, None))
-    @checks(TwitchOnly)
+    @checks(ChatOnly)
     async def credits_buy(self, ctx: CommandEvent, item: Item, count: int = 1, *, channel: RFChannel = 'this'):
         """Buy items with your item credits and receive them in-game.
 
@@ -422,11 +496,14 @@ class RedeemRFCog(Cog):
         if price == 0:
             await ctx.message.reply(f"{item.name} is not redeemable.")
             return
-        async with credit_locks[ctx.message.author_id] as user_id:
-            await self._buy_item(ctx, user_id, item, count, price, channel)
+        msg = ctx.message
+        player = await game_player(channel, msg.author_id, msg.author_login, chat_platform(msg))
+        async with credit_locks[msg.author_id] as user_id:
+            await self._buy_item(ctx, user_id, item, count, price, channel, player)
 
     async def _buy_item(
         self, ctx: CommandEvent, user_id: str, item: Item, count: int, price: int, channel: RFChannel,
+        player: GamePlayer,
     ):
         async with get_async_session() as session:
             balance = await get_user_credits(session, user_id)
@@ -440,7 +517,7 @@ class RedeemRFCog(Cog):
         await ctx.message.reply(f"Sending you {count}× {item.name}{pl(count, "", "(s)")}...")
         try:
             await send_items(
-                ctx.message.author_login, channel, item.name, count,
+                player.name, channel, item.name, count,
                 on_busy=lambda: ctx.message.reply("The game is preparing a dungeon. Your items will be sent once it's ready."),
             )
         except OutOfItemsError as e:
@@ -556,16 +633,33 @@ class RedeemRFCog(Cog):
         settings = get_settings()
         # Without the push channel the page has no stock to show.
         if not paste and sitepush.enabled() and settings.site_public_url:
-            login = ctx.message.author_login
+            login = await self._viewer_login(ctx.message)
             token = settings.site_push_token
-            # The key is for a Twitch login, which a Kick chatter may only share
-            on_twitch = chat_platform(ctx.message) == TWITCH
-            key = sign_viewer_key(key_secret(token), login) if login and token and on_twitch else None
+            key = sign_viewer_key(key_secret(token), login) if login and token else None
             url = stock_site_url(settings.site_link_base, channel.channel_name, login, key)
             await ctx.message.reply(f"Items and stock: {url}")
             return
         url = await self._upload_stock_list(channel)
         await ctx.message.reply(f"Stock list: {url}")
+
+    async def _viewer_login(self, msg: MessageEvent) -> str | None:
+        """The Twitch login whose characters and credits the item page shows a chatter, None for nobody's.
+
+        On Kick it's the login their account is linked to, never their Kick one, which can be a
+        stranger's on Twitch.
+        """
+        if chat_platform(msg) == TWITCH:
+            return msg.author_login
+        if is_kick_only(msg.author_id):
+            return None
+        async with get_async_session() as session:
+            user = await session.get(User, int(msg.author_id))
+            name = user.name if user is not None else None
+            seen = await twitch_ids_by_name(session, name) if name else []
+        # They may have given up the name since, and the page goes by it
+        if self.global_context.bot_twitch is not None and name:
+            return name if await lookup_twitch_id(self.global_context, name) == str(msg.author_id) else None
+        return name if seen == [int(msg.author_id)] else None
 
     async def _upload_stock_list(self, channel: RFChannel) -> str:
         """Upload `!stock all --paste`'s list for `channel` and return its link."""
@@ -614,24 +708,25 @@ class RedeemRFCog(Cog):
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
     @parameter("item_name", regex=r"^[a-zA-Z ]+$")
     @checks(MinPermissionLevel(UserRole.ADMINISTRATOR))
-    async def giftto(self, ctx: CommandEvent, recipient_name: TwitchUsername, item_name: str, count: int, *, channel: RFChannel = 'this'):
+    async def giftto(self, ctx: CommandEvent, recipient_name: AccountName, item_name: str, count: int, *, channel: RFChannel = 'this'):
         """Gift items or coins from stock to a player in-game.
 
         Args:
-            recipient_name: Twitch username of the recipient.
+            recipient_name: Username of the recipient, or kick:name or twitch:name.
             item_name: Name of the item to gift, or "coins".
             count: Number of items or coins to gift (0 defaults to 1).
             channel: Ravenfall channel to send the gift in.
         """
         if count == 0:
             count = 1
-        
+        player = await named_player(self.global_context, channel, recipient_name, chat_platform(ctx.message))
+
         on_busy = lambda: ctx.message.reply("The game is preparing a dungeon. Gifting once it's ready...")
         try:
             if item_name.lower() == "coins":
-                await send_coins(recipient_name, channel, count, on_busy=on_busy)
+                await send_coins(player.name, channel, count, on_busy=on_busy)
             else:
-                await send_items(recipient_name, channel, item_name, count, on_busy=on_busy)
+                await send_items(player.name, channel, item_name, count, on_busy=on_busy)
         except OutOfItemsError as e:
             logger.error(f"Error in item redeem: {e}")
             await ctx.message.send(f"There are not enough items in stock.")
@@ -683,9 +778,9 @@ class RedeemRFCog(Cog):
             await ctx.message.reply(f"Gave {amount:,} {pl(amount, 'credit', 'credits')} to {user.name}. (ID: {trans_id})")
 
 
-    @on_twitch_redeem(lambda e: e.redeem_name == "Restart Ravenfall")
-    async def restart_ravenfall(self, ctx: TwitchRedemptionEvent, result: bool):
-        channel = self.global_context.ravenfall_manager.get_channel(channel_id=ctx.data.broadcaster_user_id)
+    @on_twitch_redeem(lambda e: e.redeem_name == "Restart Ravenfall", max_age=300, refund_after_crash=True)
+    async def restart_ravenfall(self, ctx: TwitchRedemptionEvent | KickRedemptionEvent, result: bool):
+        channel = self.global_context.ravenfall_manager.get_channel(channel_id=ctx.room_id)
         if channel is None:
             await ctx.cancel()
             return
@@ -698,9 +793,9 @@ class RedeemRFCog(Cog):
             await ctx.send("A restart is already scheduled!")
             await ctx.cancel()
             
-    @on_twitch_redeem(lambda e: e.redeem_name == "Restart RavenBot")
-    async def restart_ravenbot(self, ctx: TwitchRedemptionEvent, result: bool):
-        channel = self.global_context.ravenfall_manager.get_channel(channel_id=ctx.data.broadcaster_user_id)
+    @on_twitch_redeem(lambda e: e.redeem_name == "Restart RavenBot", max_age=300, refund_after_crash=True)
+    async def restart_ravenbot(self, ctx: TwitchRedemptionEvent | KickRedemptionEvent, result: bool):
+        channel = self.global_context.ravenfall_manager.get_channel(channel_id=ctx.room_id)
         if channel is None:
             await ctx.cancel()
             return
@@ -714,9 +809,11 @@ class RedeemRFCog(Cog):
         await channel.restart_ravenbot()
         await ctx.send("Done!")
 
-    @on_twitch_redeem(lambda e: e.redeem_name == "Queue Dungeon scroll")
-    async def queue_dungeon(self, ctx: TwitchRedemptionEvent, result: bool):
-        channel = self.global_context.ravenfall_manager.get_channel(channel_id=ctx.data.broadcaster_user_id)
+    @on_twitch_redeem(
+        lambda e: e.redeem_name == "Queue Dungeon scroll", max_age=1800, refund_after_crash=True, lane="scrolls",
+    )
+    async def queue_dungeon(self, ctx: TwitchRedemptionEvent | KickRedemptionEvent, result: bool):
+        channel = self.global_context.ravenfall_manager.get_channel(channel_id=ctx.room_id)
         if channel is None:
             await ctx.cancel()
             return
@@ -748,9 +845,11 @@ class RedeemRFCog(Cog):
             await ctx.cancel()
             return
         
-    @on_twitch_redeem(lambda e: e.redeem_name == "Queue Raid scroll")
-    async def queue_raid(self, ctx: TwitchRedemptionEvent, result: bool):
-        channel = self.global_context.ravenfall_manager.get_channel(channel_id=ctx.data.broadcaster_user_id)
+    @on_twitch_redeem(
+        lambda e: e.redeem_name == "Queue Raid scroll", max_age=1800, refund_after_crash=True, lane="scrolls",
+    )
+    async def queue_raid(self, ctx: TwitchRedemptionEvent | KickRedemptionEvent, result: bool):
+        channel = self.global_context.ravenfall_manager.get_channel(channel_id=ctx.room_id)
         if channel is None:
             await ctx.cancel()
             return

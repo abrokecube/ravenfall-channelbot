@@ -18,6 +18,7 @@ import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+from bot.config import KICK, TWITCH
 from bot.ai_help.client import AiClientError, OpenCodeClient, model_scope, record_completion
 from bot.ai_help.document import (
     DOCUMENT_REPLY_MAX_CHARS,
@@ -236,6 +237,7 @@ class ChatWriter:
         document_title: str | None = None,
         transcript: Transcript | None = None,
         user_preferences: str = "",
+        platform: str = TWITCH,
     ) -> WriterResult:
         """Turn the orchestrator's factual brief into a polished Twitch chat reply.
 
@@ -255,6 +257,7 @@ class ChatWriter:
             document_url: Exact published document URL, when one was published or reused.
             document_title: Published document title, when available.
             transcript: Optional session transcript for usage and event logging.
+            platform: Whose chat the reply is for.
 
         Returns:
             A `WriterResult` with the written reply or fallback metadata.
@@ -281,6 +284,10 @@ class ChatWriter:
                 ),
             },
         ]
+        if platform == KICK:
+            # The same limits and the same plain text, so only the name differs
+            messages[0]["content"] = messages[0]["content"].replace("Twitch", "Kick")
+            messages[1]["content"] = messages[1]["content"].replace("Plain text Twitch chat", "Plain text Kick chat")
         started = time.monotonic()
         try:
             with model_scope("writer", transcript=transcript):

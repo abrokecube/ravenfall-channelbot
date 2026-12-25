@@ -272,4 +272,5 @@ class QueuedScroll:
     reward_redemption_id: str | None
     user_id: str
     credits_spent: int
+    platform: str = "twitch"  # where the reward was redeemed
     

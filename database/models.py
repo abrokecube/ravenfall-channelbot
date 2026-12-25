@@ -122,6 +122,30 @@ class KickIdentity(Base):
     seen_at = Column(DateTime, nullable=True)
 
 
+class KickRedemption(Base):
+    """A channel reward somebody redeemed on Kick, and what came of it (bot/kick/rewards.py).
+
+    `state` is one of database/kick_rewards.py's. Naive UTC. Kept 90 days after it's settled.
+    """
+    __tablename__ = 'kick_redemptions'
+
+    id = Column(String, primary_key=True)  # Kick's id of the redemption
+    channel_id = Column(String, nullable=False)  # the town's own key
+    reward_id = Column(String, nullable=False)
+    title = Column(String, nullable=False)
+    cost = Column(Integer, nullable=False)
+    user_id = Column(String, nullable=False)  # the bot's own id for them (bot/identity.py)
+    login = Column(String, nullable=False)  # on Kick, lowercase
+    display_name = Column(String, nullable=False)
+    text = Column(String, nullable=False, default="")
+    redeemed_at = Column(DateTime, nullable=False)
+    refundable = Column(Boolean, nullable=False, default=True)  # False if Kick accepted it by itself
+    state = Column(String, nullable=False, index=True)
+    note = Column(String, nullable=False, default="")  # why, for a person reading this
+    attempts = Column(Integer, nullable=False, default=0)  # at telling Kick
+    updated_at = Column(DateTime, nullable=False)
+
+
 class IdentityChange(Base):
     """A Kick user's id changing, because their Ravenfall account was linked or unlinked. Naive UTC."""
     __tablename__ = 'identity_changes'
@@ -263,6 +287,7 @@ class Reminder(Base):
     user_name = Column(String)
     channel_id = Column(String, nullable=False)
     channel_name = Column(String)
+    platform = Column(String, nullable=True)  # whose chat it was set in, and `user_name` is from. None: Twitch
 
 
 class ControlLog(Base):

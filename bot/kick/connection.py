@@ -2,7 +2,8 @@
 
 Like Twitch's (`bot/twitchconnection.py`) it runs beside the towns, which never wait for it, and
 each town's part runs on its own. It's off unless `KICK_ENABLED=1`. Received chat goes to the
-listeners; nothing runs commands from it yet, and `RFChannel.has_chat` doesn't know about Kick.
+listeners: the commands (`KickEventSource`) and the towns (`RFChannelManager.event_kick_message`).
+`can_chat` says where the bot can take part in chat right now, which is what `RFChannel.has_chat` asks.
 """
 
 from __future__ import annotations
@@ -10,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import logging
+import time
 from dataclasses import dataclass
 from typing import Callable, Coroutine
 
@@ -17,10 +19,11 @@ from bot import sitepush
 from bot.config import ChannelConfig, Settings
 from bot.kick.api import KickApi, KickError
 from bot.kick.auth import AppToken, ChannelLogin, KickLoginNeeded
+from bot.kick.events import CHAT_MAX_AGE_S
 from bot.kick.login import LoginPages, parse_redirect_uri
 from bot.kick.receiver import EventListener, KickReceiver, MessageListener
 from bot.kick.sending import ChannelSender, SendResult, SendStatus
-from bot.kick.subscriptions import Subscriptions
+from bot.kick.subscriptions import Subscriptions, extra_events
 
 logger = logging.getLogger(__name__)
 
@@ -29,13 +32,25 @@ RETRY_MAX = 1800
 CHECK_LOGIN_EVERY = 300
 CHECK_SUBSCRIPTIONS_EVERY = 600
 STOP_TIMEOUT = 8
+WATCH_EVERY = 5
+# The site keeps chat for the bot this long, so a restart of either loses nothing
+SITE_GONE_S = CHAT_MAX_AGE_S
+# Everything the bot posts comes back as an event. When this many messages in a row haven't, with
+# nothing else heard since the first, Kick's events don't reach the bot. It tries again after a while.
+UNHEARD = 3
+UNHEARD_S = 90.0
+UNHEARD_RETRY_S = 600.0
 
 
-@dataclass(frozen=True)
+@dataclass(eq=False)
 class _Town:
     config: ChannelConfig
     login: ChannelLogin
     sender: ChannelSender
+    subscribed: bool = False  # Kick has said it sends us this channel's chat
+    unheard: int = 0  # messages posted since the last one that came from Kick
+    unheard_since: float = 0.0
+    trouble: str | None = None  # why the bot can't chat here, as last logged
 
     @property
     def name(self) -> str:
@@ -101,9 +116,54 @@ class KickConnection:
         future.set_result(SendResult(SendStatus.FAILED, error=error))
         return future
 
+    def login_of(self, channel_id: str) -> ChannelLogin | None:
+        """A town channel's login, for `api` calls about the channel. Use it on the main loop."""
+        town = self._towns.get(str(channel_id))
+        return town.login if town is not None else None
+
     def has_town(self, channel_id: str) -> bool:
         """Whether the bot chats in this town on Kick. Its login may still be missing."""
         return str(channel_id) in self._towns
+
+    def can_chat(self, channel_id: str) -> bool:
+        """Whether the bot can write in a town's Kick chat and, as far as it knows, reads it too.
+
+        It can change at any moment. A site that's gone for less than a minute doesn't change it:
+        what was said meanwhile still arrives.
+        """
+        town = self._towns.get(str(channel_id))
+        return town is not None and self._trouble(town) is None
+
+    def _trouble(self, town: _Town) -> str | None:
+        """Why the bot can't chat in a town, None if it can."""
+        if self._loop is None or self._stopping:
+            return "Kick isn't connected"
+        if not town.login.works:
+            return "there's no working login for the channel"
+        if town.sender.refused:
+            return "Kick refuses what the bot says there"
+        if not town.subscribed:
+            return "Kick hasn't agreed to send its chat"
+        site = sitepush.publisher()
+        if site is None or not site.connected_within(SITE_GONE_S):
+            return "the site, which passes on its chat, isn't connected"
+        if town.unheard >= UNHEARD and UNHEARD_S < time.monotonic() - town.unheard_since < UNHEARD_RETRY_S:
+            return "nothing said there reaches the bot, not even its own messages"
+        return None
+
+    def has_seen(self, message_id: str | None) -> bool:
+        """Whether this is the id of a message that came from Kick's chat."""
+        return bool(message_id) and self._receiver.has_seen(str(message_id))
+
+    @property
+    def bot_kick_id(self) -> str:
+        """The Kick id of the account the bot's messages come from, "" while it isn't known."""
+        return self._receiver.own_kick_id
+
+    @property
+    def bot_name(self) -> str:
+        """That account's name, "" until the bot has seen a message of its own."""
+        return self._receiver.own_name
 
     # Main loop
 
@@ -142,7 +202,7 @@ class KickConnection:
             logger.warning('Not connecting to Kick: no town in channels.json has "kick" in its platforms and a kick_user_id')
             return
         if not settings.kick_bot_user_id:
-            logger.warning("KICK_BOT_USER_ID isn't set: the bot may not know its own messages in Kick chat")
+            logger.warning("KICK_BOT_USER_ID isn't set. The bot logs the id here once it has said something in Kick chat")
         if not sitepush.enabled():
             logger.warning("The bot can write in Kick chat but not read it: that goes through the site, "
                            "which needs SITE_PUBLIC_URL and SITE_PUSH_TOKEN")
@@ -152,12 +212,16 @@ class KickConnection:
         pages = LoginPages(self.api, settings.kick_redirect_uri)
         for channel in channels:
             login = ChannelLogin(self.api, channel.kick_user_id, channel.channel_name.lower())
-            town = _Town(channel, login, ChannelSender(self.api, login, on_sent=self._receiver.sent))
+            sender = ChannelSender(self.api, login, on_sent=lambda x, key=channel.channel_id: self._sent(key, x))
+            town = _Town(channel, login, sender)
             self._towns[channel.channel_id] = town
             self._run(f"kick-login-{town.name}", lambda town=town: self._keep_login(town, pages))
             self._run(f"kick-sender-{town.name}", town.sender.run)
         subscriptions = Subscriptions(self.api, AppToken(self.api))
         self._run("kick-subscriptions", lambda: self._keep_subscriptions(subscriptions))
+        self._run("kick-watch", self._watch)
+        self._receiver.is_posting = self._is_posting
+        self._receiver.on_heard = self._heard
         self._receiver.set_towns(channels)
         sitepush.set_event_handler(self._receiver.handle)
         logger.info(f"Kick is on for {', '.join(x.name for x in self._towns.values())}")
@@ -199,6 +263,46 @@ class KickConnection:
                 logger.exception(f"{name} failed, starting it again in {RETRY_FIRST} s")
             await asyncio.sleep(RETRY_FIRST)
 
+    def _sent(self, channel_id: str, message_id: str) -> None:
+        town = self._towns.get(channel_id)
+        # One that's back already was heard
+        if town is not None and not self._receiver.has_seen(message_id):
+            now = time.monotonic()
+            if not town.unheard or now - town.unheard_since >= UNHEARD_RETRY_S:
+                town.unheard, town.unheard_since = 0, now
+            town.unheard += 1
+        self._receiver.sent(message_id)
+
+    def _heard(self, channel_id: str) -> None:
+        if town := self._towns.get(channel_id):
+            town.unheard = 0
+
+    def _is_posting(self, channel_id: str, text: str) -> bool:
+        town = self._towns.get(channel_id)
+        return town is not None and bool(text) and town.sender.posting == text
+
+    async def _watch(self) -> None:
+        """Logs when the bot can chat in a town and when it can't any more."""
+        for town in self._towns.values():
+            town.trouble = "the bot just started"
+        while True:
+            site = sitepush.publisher()
+            for town in self._towns.values():
+                if site is None or not site.connected_within(0):
+                    town.unheard = 0  # it says nothing about Kick
+                trouble = self._trouble(town)
+                if trouble == town.trouble:
+                    continue
+                if trouble is None:
+                    logger.info(f"The bot chats in {town.name} on Kick")
+                else:
+                    logger.log(
+                        logging.WARNING if town.trouble is None else logging.INFO,
+                        f"No Kick chat in {town.name}: {trouble}. RavenBot answers there without the bot",
+                    )
+                town.trouble = trouble
+            await asyncio.sleep(WATCH_EVERY)
+
     async def _keep_login(self, town: _Town, pages: LoginPages) -> None:
         """Keeps a town's tokens fresh, and asks for a login when it needs one."""
         delay = RETRY_FIRST
@@ -237,16 +341,20 @@ class KickConnection:
             for town in self._towns.values():
                 try:
                     added = await subscriptions.ensure(town.login.kick_user_id)
+                    # Stays when a later check fails: Kick ends a subscription after a day, not at once
+                    town.subscribed = True
+                    if extra := extra_events(town.config):
+                        added += await subscriptions.ensure(town.login.kick_user_id, extra)
                 except KickError as e:
                     failed = True
                     if problems.get(town.name) != str(e):
-                        logger.warning(f"Kick may not send {town.name}'s chat: {e}")
+                        logger.warning(f"Kick may not send everything from {town.name}: {e}")
                     problems[town.name] = str(e)
                     continue
                 if added:
                     logger.info(f"Asked Kick to send {town.name}'s {', '.join(added)}")
                 elif town.name in problems:
-                    logger.info(f"Kick sends {town.name}'s chat again")
+                    logger.info(f"Kick sends everything from {town.name} again")
                 problems.pop(town.name, None)
             await asyncio.sleep(delay if failed else CHECK_SUBSCRIPTIONS_EVERY)
             delay = min(delay * 2, CHECK_SUBSCRIPTIONS_EVERY) if failed else RETRY_FIRST

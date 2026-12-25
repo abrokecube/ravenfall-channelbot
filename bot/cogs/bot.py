@@ -11,7 +11,7 @@ from ..commands.decorators import (
 from ..commands.checks import MinPermissionLevel
 from ..commands.converters import RFChannelConverter
 from ..commands.enums import UserRole
-from ..commands.events import CommandEvent, TwitchRedemptionEvent
+from ..commands.events import CommandEvent, KickRedemptionEvent, TwitchRedemptionEvent
 from ..commands.exceptions import (
     CommandError
 )
@@ -241,8 +241,8 @@ class BotStuffCog(Cog):
             raise CommandError("One or more watchdogs failed to reload")
         await ctx.message.reply("Okay")
 
-    @on_twitch_redeem(lambda e: e.redeem_name == "Restart RavenHelperBot")
-    async def restart_ravenhelper_redeem(self, ctx: TwitchRedemptionEvent, result: bool):
+    @on_twitch_redeem(lambda e: e.redeem_name == "Restart RavenHelperBot", max_age=300, refund_after_crash=True)
+    async def restart_ravenhelper_redeem(self, ctx: TwitchRedemptionEvent | KickRedemptionEvent, result: bool):
         for watcher in self.watchers:
             try:
                 await ctx.send("Please wait...")

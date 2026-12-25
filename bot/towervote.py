@@ -16,6 +16,8 @@ import re
 from dataclasses import dataclass, field
 from enum import StrEnum
 
+from .config import TWITCH
+from .identity import current_user_id
 
 VOTE_SECONDS = 60
 FAIL_COOLDOWN_SECONDS = 60
@@ -54,19 +56,23 @@ class TowerVote:
     starter_login: str
     message_id: str
     ends_at: float
-    # Each voter's last vote, by Twitch user id
+    # Each voter's last vote, by user id, the latest one last
     votes: dict[str, bool] = field(default_factory=dict)
+    starter_platform: str = TWITCH
 
     def __post_init__(self):
         self.votes.setdefault(self.starter_id, True)
 
     def cast(self, user_id: str, yes: bool) -> None:
+        self.votes.pop(user_id, None)
         self.votes[user_id] = yes
 
     def tally(self) -> tuple[int, int]:
         """(yes, no)"""
-        yes = sum(1 for v in self.votes.values() if v)
-        return yes, len(self.votes) - yes
+        # A Kick voter found to be a Twitch one since has one vote, their last
+        votes = {current_user_id(user_id): yes for user_id, yes in self.votes.items()}
+        yes = sum(votes.values())
+        return yes, len(votes) - yes
 
     def passed(self) -> bool:
         yes, no = self.tally()
@@ -86,8 +92,11 @@ class TowerVotes:
     def cooldown_left(self, kind: TowerVoteKind, now: float) -> float:
         return max(0.0, self.cooldown_until.get(kind, 0.0) - now)
 
-    def open(self, kind: TowerVoteKind, starter_id: str, starter_login: str, message_id: str, now: float) -> TowerVote:
-        self.vote = TowerVote(kind, starter_id, starter_login, message_id, now + VOTE_SECONDS)
+    def open(self, kind: TowerVoteKind, starter_id: str, starter_login: str, message_id: str, now: float,
+             platform: str = TWITCH) -> TowerVote:
+        self.vote = TowerVote(
+            kind, starter_id, starter_login, message_id, now + VOTE_SECONDS, starter_platform=platform,
+        )
         return self.vote
 
     def close(self, now: float) -> TowerVote | None:

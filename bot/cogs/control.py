@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 import logging
 import re
 
+from bot.chatplayer import by_character, character_owners, only_one_named
 from bot.commands.bans import FoundUser, find_user
 from bot.commands.checks import MinPermissionLevel
 from bot.commands.cog import Cog
@@ -21,7 +22,7 @@ from bot.commands.decorators import checks, command, parameter
 from bot.commands.enums import UserRole
 from bot.commands.events import CommandEvent, MessageEvent
 from bot.commands.exceptions import CommandError
-from bot.config import get_settings
+from bot.config import TWITCH, get_settings
 from bot.gamecommands import CommandRefused, TranslateContext, translate
 from bot.gamecommands.parsers import player_name
 from bot.gameio import (
@@ -31,7 +32,7 @@ from bot.gameio import (
     send_ravenfall,
 )
 from bot.gifting import gift_lock
-from bot.identity import chat_platform
+from bot.identity import chat_platform, is_owner_user
 from bot.helpers.registry import HelperCharacter, StockUnknown
 from bot.message_builders import RavenBotMessageBuilder
 from bot.ravenfallchannel import RFChannel
@@ -99,6 +100,22 @@ def get_owner_characters(helpers: list[HelperCharacter] | None) -> set[str] | No
     if owner_login:
         owners.add(owner_login)
     return owners
+
+
+async def controllable_players(channel: RFChannel, helpers: list[HelperCharacter], players: list[dict]) -> set[str]:
+    """Lowercase names of the players in a Kick town that are the streamer's.
+
+    Their characters say so: another player there can have a helper's name. A name two players
+    share is left out, as the game would pick one of them.
+    """
+    players = [p for p in players if isinstance(p, dict) and p.get("id") and isinstance(p.get("name"), str)]
+    own = {char.char_id.lower() for char in helpers if char.char_id}
+    owners = await character_owners(p["id"] for p in players)
+    own |= {char_id for char_id, user_id in owners.items() if is_owner_user(user_id)}
+    return {
+        p["name"].strip().lower() for p in players
+        if str(p["id"]).lower() in own and only_one_named(players, p["name"])
+    }
 
 
 class ControlCog(Cog):
@@ -378,6 +395,8 @@ class ControlCog(Cog):
             for p in players
             if isinstance(p, dict) and isinstance(p.get("name"), str) and p["name"].strip()
         }
+        if by_character(channel, TWITCH):
+            owner_characters = await controllable_players(channel, helpers, players)
         # The character number of each account's character in this town. If two were last
         # seen here, the one that is known to be in the game comes last and stays.
         numbers = {
@@ -425,10 +444,10 @@ class ControlCog(Cog):
     @command(name="control ban")
     @checks(MinPermissionLevel(UserRole.ADMINISTRATOR))
     async def control_ban(self, ctx: CommandEvent, user: str):
-        """Ban a Twitch user from running !control commands.
+        """Ban a user from running !control commands.
 
         Args:
-            user: Twitch username to ban from !control.
+            user: Username to ban from !control, or kick:name or twitch:name.
         """
         found = await self._find_user(ctx.message, user)
         if found is None:
@@ -441,10 +460,10 @@ class ControlCog(Cog):
     @command(name="control unban")
     @checks(MinPermissionLevel(UserRole.ADMINISTRATOR))
     async def control_unban(self, ctx: CommandEvent, user: str):
-        """Unban a Twitch user so they can use !control again.
+        """Unban a user so they can use !control again.
 
         Args:
-            user: Twitch username to unban from !control.
+            user: Username to unban from !control, or kick:name or twitch:name.
         """
         bans = self.global_context.command_bans
         found = await self._find_user(ctx.message, user)
@@ -464,7 +483,7 @@ class ControlCog(Cog):
     @command(name="control banned")
     @checks(MinPermissionLevel(UserRole.ADMINISTRATOR))
     async def control_banned(self, ctx: CommandEvent):
-        """List all Twitch users currently banned from !control."""
+        """List all users currently banned from !control."""
         banned = self.global_context.command_bans.logins_banned_from(BAN_TARGET)
         if not banned:
             await ctx.message.reply("No one is banned from !control.")
@@ -563,7 +582,8 @@ class ControlCog(Cog):
             await self._refuse(ctx, channel, char_lower, raw_text, f"{char_name} can't be controlled.")
             return
 
-        owner_characters = get_owner_characters(await get_helpers(self.global_context.ravenfall_manager))
+        helpers = await get_helpers(self.global_context.ravenfall_manager)
+        owner_characters = get_owner_characters(helpers)
         if owner_characters is None:
             await self._refuse(
                 ctx,
@@ -605,7 +625,9 @@ class ControlCog(Cog):
             for p in players
             if isinstance(p, dict) and isinstance(p.get("name"), str) and p["name"].strip()
         }
-        if char_lower not in players_in_town:
+        if by_character(channel, TWITCH):
+            owner_characters = await controllable_players(channel, helpers, players)
+        if char_lower not in players_in_town or char_lower not in owner_characters:
             await self._refuse(
                 ctx,
                 channel,
@@ -646,6 +668,7 @@ class ControlCog(Cog):
             await self._refuse(ctx, channel, char_lower, raw_text, "Could not process that command.")
             return
 
+        reply = ""
         sender_target = (game_cmd.sender_name or char_lower).lower()
 
         async with AsyncExitStack() as stack:
@@ -671,7 +694,8 @@ class ControlCog(Cog):
                 else DEFAULT_COMMAND_TIMEOUT
             )
             try:
-                await send_ravenfall(channel, payload, timeout=timeout, forward=True)
+                response = await send_ravenfall(channel, payload, timeout=timeout, forward=True)
+                reply = response.formatted_response if channel.link.hosted is True else ""
             except GameTimeoutError as e:
                 if game_cmd.identifier not in SILENT_IDENTIFIERS:
                     await self._log_attempt(
@@ -713,3 +737,6 @@ class ControlCog(Cog):
             sender_name=sender_target,
             refusal_reason=None,
         )
+        if reply:
+            # The hosted RavenBot isn't given the game's answer to what the bot sent
+            await ctx.message.reply(reply)

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Optional, Dict, Any, List, Tuple, TYPE_CHECKING, Literal, Awaitable, Callable, Mapping
+from typing import Optional, Dict, Any, List, Tuple, TYPE_CHECKING, Literal, Awaitable, Callable, Coroutine, Iterable, Mapping
 from datetime import datetime
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -15,6 +15,11 @@ from .models import (
     RavenBotMessage, RavenfallMessage, TownBoost, RFChannelEvent, RFChannelSubEvent,
     ScrollType, QueuedScroll, TowerInfo, MangroveInfo, parse_boost
 )
+from .chatmessage import TownMessage
+from .chatplayer import character_owners, players_of
+from .kick.connection import KickConnection
+from .kick.messages import IncomingMessage
+from .kick.sending import SendResult, SendStatus
 from .messagewaiter import MessageWaiter, RavenBotMessageWaiter, RavenfallMessageWaiter
 from .townlink import TownLink
 from .ravenfallrestarttask import RFRestartTask, RestartReason, WARNING_MSG_TIMES
@@ -63,7 +68,7 @@ from .streamquests import (
 )
 from .streamquests import logger as quest_logger
 from .exceptions import OutOfStockError
-from .commands.events import TwitchRedemptionEvent
+from .commands.events import KickRedemptionEvent, TwitchRedemptionEvent
 from .commands.enums import TwitchCustomRewardRedemptionStatus
 from .commands.middlewares import filter_text
 from bot import middleman
@@ -74,6 +79,7 @@ from .prometheus import get_prometheus_instant
 from database.session import get_async_session
 from database.models import AutoRaidStatus, Character, User
 import database.utils as db_utils
+from database import kick_rewards
 from sqlalchemy import select
 
 if TYPE_CHECKING:
@@ -87,6 +93,7 @@ from utils.strutils import split_by_utf16_bytes
 from utils import utils
 
 import asyncio
+import concurrent.futures
 import re
 import time
 import logging
@@ -125,6 +132,11 @@ CLAN_SUGGEST_DELAY = 2  # Seconds after a failed !clan join before suggesting th
 INSPECT_FIRST_WAIT = 3  # Seconds an !inspect waits for the game before checking the player is in town
 INSPECT_MAX_WAIT = 180  # Seconds an !inspect waits for a hung game (gate or break preparation)
 INSPECT_GRACE = 1  # Seconds an !inspect still waits after a query says the player isn't in town
+CHAT_COMMAND_WAIT = 10  # Seconds a command kept from the game may take to show up in Kick chat
+# Seconds a message still goes out through the hosted RavenBot when the bot can't post it on Kick:
+# after it last kept something from RavenBot to say it itself. A burst of drops is held for two minutes
+KICK_OWED_SECONDS = 150
+KICK_HANDOVER_SECONDS = 30  # A message Kick didn't take is too old for that after this
 MAX_SCROLL_QUEUE_FAILURES = 5  # Consecutive failed scroll uses before the whole queue is refunded
 # Seconds a queued scroll waits for its raid or dungeon. A game that loads a
 # dungeon answers no queries and sends its reply late, so while it hasn't
@@ -143,6 +155,7 @@ HELPER_LEAVE_WAIT = 15
 HELPERS_BACK_WAIT = 60
 ASK_MULTIPLIER_WAIT = 5
 
+_background: set[asyncio.Task] = set()
 _helper_tasks: set[asyncio.Task] = set()  # keeps those that go on from being collected
 
 STREAM_QUEST_LEVEL_WINDOW_SECONDS = 60 * 60
@@ -247,6 +260,8 @@ class RFChannel:
     # The game version the town last reported in its `session` row ("0.9.8.4a"),
     # None until it has answered.
     game_version: str | None = None
+    # time.monotonic() until which what the bot can't post on Kick goes out through RavenBot
+    kick_owed_until: float = float("-inf")
 
     @property
     def event_info(self) -> EventInfo:
@@ -279,12 +294,24 @@ class RFChannel:
 
     @property
     def has_chat(self) -> bool:
-        """Whether the bot can read and write the town's chat right now.
+        """Whether the bot can read and write the town's chat right now, on any of its platforms.
 
         It can change at any time. While it's False nothing may wait for chat, and no
         message may be kept from the game or RavenBot for the bot to answer itself.
-        Twitch is the only chat so far; another one belongs here and in `send_chat_message`.
+        Before keeping one back ask `answers_for_ravenbot`: a town can have two chats.
         """
+        return any(self.can_chat_on(platform) for platform in self.link.platforms)
+
+    @property
+    def kick(self) -> KickConnection | None:
+        """The bot's Kick connection, for a town on Kick. None while there is none."""
+        found = getattr(self.manager, "kick", None)
+        return found if self.on_kick and isinstance(found, KickConnection) else None
+
+    def can_chat_on(self, platform: str) -> bool:
+        """`has_chat` for one platform's chat."""
+        if platform == KICK:
+            return self.kick is not None and self.kick.can_chat(self.channel_id)
         chat = self.chat if self.on_twitch else None
         # Twitch can refuse the bot's messages and stay connected (a suspended channel, a ban)
         refusals = getattr(self.manager, "chat_refusals", None)
@@ -294,6 +321,26 @@ class RFChannel:
             chat is not None and chat.is_ready and chat.is_connected()
             and chat.is_in_room(self.channel_name)
         )
+
+    def answers_for_ravenbot(self, platform: str) -> bool:
+        """Whether the bot can say something in RavenBot's place, so that a message for or from it may be kept back.
+
+        Args:
+            platform: Whose chat it's for, as the game and RavenBot name it. "system" is all of the
+                chats RavenBot writes in, and the bot has to reach each of them.
+        """
+        platform = (platform or "").lower()
+        if platform == "system":
+            wanted = self.link.platforms if self.link.hosted or not self.on_twitch else (TWITCH,)
+        elif platform in PLATFORMS:
+            wanted = (platform,)
+        else:  # RavenBot names no platform for some senders
+            wanted = (TWITCH,) if self.on_twitch else self.link.platforms
+        if not all(self.can_chat_on(p) for p in wanted):
+            return False
+        if KICK in wanted:
+            self.kick_owed_until = time.monotonic() + KICK_OWED_SECONDS
+        return True
 
     @property
     def on_kick(self) -> bool:
@@ -420,7 +467,7 @@ class RFChannel:
         # (lootlog.DUNGEON, GATE, BREAK, RAID): a won break posts the dungeon
         # victory line, so the loot log asks which it was.
         self.loot_event: str | None = None
-        self.loot = LootRecorder(self.channel_id, event_kind=lambda: self.loot_event, by_name=self.on_twitch)
+        self.loot = LootRecorder(self.channel_id, event_kind=lambda: self.loot_event, by_name=self.on_twitch and not self.on_kick)
         self.chat_bursts = ChatBursts(self.send_burst_line, town=self.channel_name, on_drops=self.loot.on_drops)
         # Auto join refunds (bot/autojoinrefund.py), in towns that have them on
         self.autojoin: AutoJoinTracker | None = AutoJoinTracker(
@@ -450,17 +497,39 @@ class RFChannel:
         self.watched_stream_quest: RunningQuest | None = None
         self.watched_stream_quest_answered_at: float = 0
 
-    async def save_scroll_queue(self):
-        encoded = []
-        for item in self.scroll_queue:
-            encoded.append({
-                "scroll": item.scroll.value,
-                "reward_id": item.reward_id,
-                "reward_redemption_id": item.reward_redemption_id,
-                "user_id": item.user_id,
-                "credits_spent": item.credits_spent
-            })
+    async def save_scroll_queue(
+        self, *, redeemed: KickRedemptionEvent | None = None,
+        used: Iterable[QueuedScroll] = (), refunded: Iterable[QueuedScroll] = (),
+    ):
+        """Saves the queue, together with what that means for scrolls paid with a Kick reward.
+
+        If the bot stops at any point, a Kick redemption is still queued with its scroll in the
+        queue, or neither. Kick is told by bot/kick/rewards.py.
+
+        Args:
+            redeemed: The redemption that paid for a scroll that was just added.
+            used, refunded: Entries that were just taken off.
+        """
         async with get_async_session() as session:
+            if redeemed is not None:
+                await redeemed.data.queue_in(session)
+            for item in used:
+                if item.reward_redemption_id and item.platform == KICK:
+                    await kick_rewards.move(session, item.reward_redemption_id, kick_rewards.QUEUED, kick_rewards.ACCEPT)
+            for item in refunded:
+                if item.reward_redemption_id and item.platform == KICK:
+                    await kick_rewards.refund(
+                        session, item.reward_redemption_id, kick_rewards.QUEUED, "the scroll left the queue unused")
+            encoded = []
+            for item in self.scroll_queue:
+                encoded.append({
+                    "scroll": item.scroll.value,
+                    "reward_id": item.reward_id,
+                    "reward_redemption_id": item.reward_redemption_id,
+                    "user_id": item.user_id,
+                    "credits_spent": item.credits_spent,
+                    **({"platform": item.platform} if item.platform != TWITCH else {}),
+                })
             await db_utils.update_scroll_queue(session, self.channel_id, encoded)
     
     async def load_scroll_queue(self):
@@ -474,7 +543,8 @@ class RFChannel:
                 reward_id=item['reward_id'],
                 reward_redemption_id=item['reward_redemption_id'],
                 user_id=item['user_id'],
-                credits_spent=item['credits_spent']
+                credits_spent=item['credits_spent'],
+                platform=item.get('platform', TWITCH),
             ))
         self.scroll_queue = deque(decoded)
         
@@ -566,7 +636,14 @@ class RFChannel:
             await self.send_chat_message(text)
 
     async def send_chat_message(self, message: str, ignore_error: bool = False, reply_id: Optional[str] = None):
-        if not self.has_chat:
+        """Says something in the town's chat: in each one the bot can write in, a reply only where
+        the message it answers is. On Kick it never waits for the message to be posted, and doesn't raise."""
+        platforms = [self.platform_of_message(reply_id)] if reply_id else self.link.platforms
+        if KICK in platforms:
+            self._say_on_kick(message, reply_id)
+        if TWITCH not in platforms:
+            return
+        if not self.can_chat_on(TWITCH):
             logger.debug(f"{self.channel_name} has no chat the bot can write in: {message}")
             return
         try:
@@ -579,7 +656,10 @@ class RFChannel:
                 logger.warning(f"Failed to send chat message for {self.channel_name}: {e}")
     
     async def send_announcement(self, message: str, color: str = None, ignore_error: bool = True):
-        if not self.has_chat:
+        """An announcement on Twitch, and a plain message on Kick, which has none."""
+        if self.on_kick:
+            self._say_on_kick(message)
+        if not self.can_chat_on(TWITCH):
             logger.debug(f"{self.channel_name} has no chat the bot can write in: {message}")
             return
         try:
@@ -590,11 +670,79 @@ class RFChannel:
             else:
                 logger.warning(f"Failed to send announcement for {self.channel_name}: {e}")
 
+    def platform_of_message(self, message_id: str) -> str:
+        """The platform a chat message's id is from."""
+        if len(self.link.platforms) == 1:
+            return self.link.platforms[0]
+        kick = self.kick
+        return KICK if message_id in self.kick_message_ids or kick is not None and kick.has_seen(message_id) else TWITCH
+
+    @property
+    def kick_message_ids(self) -> deque[str]:
+        """The last Kick messages RavenBot sent a command for. The bot may not have seen them itself yet."""
+        return self.__dict__.setdefault("_kick_message_ids", deque(maxlen=200))
+
+    def _is_command_text(self, text: str) -> bool:
+        return text.lstrip().startswith((*self.ravenbot_prefixes, get_settings().helper_command_prefix))
+
+    def _say_on_kick(self, text: str, reply_id: str | None = None) -> None:
+        """Queues a message for Kick chat. What the bot can't post there goes out through the hosted
+        RavenBot, if the bot kept something back lately and viewers may be waiting for it."""
+        if self._is_command_text(text):
+            # The hosted RavenBot would run it, as an ordinary viewer's
+            logger.debug(f"{self.channel_name}: not saying {text} on Kick, it's a command")
+            return
+        text = " - ".join(text.splitlines())
+        if self.can_chat_on(KICK):
+            said_at = time.monotonic()
+            self.kick.send_soon(self.channel_id, text, reply_to=reply_id).add_done_callback(
+                lambda done: self._said_on_kick(done, text, reply_id, said_at)
+            )
+        elif time.monotonic() < self.kick_owed_until:
+            self._hand_to_ravenbot(text, reply_id)
+        else:
+            logger.debug(f"{self.channel_name} has no Kick chat the bot can write in: {text}")
+
+    def _said_on_kick(
+        self, done: concurrent.futures.Future[SendResult], text: str, reply_id: str | None, said_at: float,
+    ) -> None:
+        if done.cancelled() or done.exception() is not None:
+            return
+        result = done.result()
+        # Only what certainly isn't there: never twice
+        if result.ok or result.status is SendStatus.UNKNOWN or result.message_ids:
+            return
+        if time.monotonic() - said_at < KICK_HANDOVER_SECONDS:
+            self._hand_to_ravenbot(text, reply_id)
+
+    def _hand_to_ravenbot(self, text: str, reply_id: str | None) -> None:
+        if not self.link.hosted or not self.manager.middleman_connected:
+            return
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:  # the bot is stopping
+            return
+        logger.info(f"{self.channel_name}: the bot can't post on Kick, so RavenBot says: {text}")
+        self._in_background(self.send_message_as_ravenbot(text, reply_id or "", KICK))
+
+    def _in_background(self, work: Coroutine) -> None:
+        """Runs something nobody waits for, and logs it if it fails."""
+        async def run() -> None:
+            try:
+                await work
+            except Exception:
+                logger.exception(f"{self.channel_name}: {work.__qualname__} failed")
+
+        task = asyncio.create_task(run())
+        _background.add(task)
+        task.add_done_callback(_background.discard)
+
     async def run_streamer_command(self, command: str, identifier: str, content: Any = None, ignore_error: bool = False):
         """Run a game command only the streamer or a moderator may: `command` ("tower rush stop")
-        said in chat where everyone sees it, or, while the bot isn't in the town's chat, sent to the game
-        as the streamer with the `identifier` and `content` RavenBot would send."""
-        if self.has_chat:
+        said in Twitch chat where everyone sees it, or, while the bot isn't there, sent to the game
+        as the streamer with the `identifier` and `content` RavenBot would send. On Kick the official
+        RavenBot takes what the bot says for a viewer's, so there chat only hears what was done."""
+        if self.can_chat_on(TWITCH):
             await self.send_chat_message(f"{self.ravenbot_prefixes[0]}{command}", **({"ignore_error": True} if ignore_error else {}))
             return
         response = await self.link.send_to_game(
@@ -602,6 +750,8 @@ class RFChannel:
         )
         if response.get('success'):
             logger.info(f"{self.channel_name}: sent !{command} to the game as the streamer")
+            if self.can_chat_on(KICK):
+                await self.send_chat_message(f"Sent {self.ravenbot_prefixes[0]}{command} to the game.", ignore_error=True)
         else:
             logger.warning(f"{self.channel_name}: could not send !{command} to the game: {response.get('error')}")
 
@@ -631,14 +781,15 @@ class RFChannel:
         sender['IsBroadcaster'] = True
         return sender
 
-    async def send_message_as_ravenbot(self, text: str, cid: str):
+    async def send_message_as_ravenbot(self, text: str, cid: str, platform: str | None = None):
+        """Has RavenBot say something, as a reply if `cid` is a chat message's id."""
         message = {
             "Identifier": "message",
             "CorrelationId": cid,
             "Recipent": {
                 "UserId": "00000000-0000-0000-0000-000000000000",
                 "CharacterId": "00000000-0000-0000-0000-000000000000",
-                "Platform": self.link.platforms[0],
+                "Platform": platform or self.link.platforms[0],
                 "PlatformId": "",
                 "PlatformUserName": ""
             },
@@ -653,18 +804,28 @@ class RFChannel:
 
     def expect_ravenbot_chat(self, message: RavenfallMessage):
         """A game message the middleman is passing on to RavenBot, to resend if RavenBot drops it."""
-        if self.ravenbot_fallback is not None and self.has_chat:
+        if self.ravenbot_fallback is not None and self.can_chat_on(TWITCH):
             self.ravenbot_fallback.expect(message)
 
     @routine(delta=timedelta(seconds=0.25), max_attempts=99999)
     async def ravenbot_fallback_routine(self):
-        if self.ravenbot_fallback is not None and self.has_chat:
+        if self.ravenbot_fallback is not None and self.can_chat_on(TWITCH):
             await self.ravenbot_fallback.flush()
 
     async def event_twitch_message(self, message: ChatMessage):
-        if self.ravenbot_fallback is not None and message.user.id == get_settings().ravenbot_user_id:
+        seen = TownMessage.from_twitch(message, self.channel_id)
+        if self.ravenbot_fallback is not None and seen.is_ravenbot:
             self.ravenbot_fallback.seen(message.text)
-        await self.twitch_message_waiter.process_message(message)
+        await self.twitch_message_waiter.process_message(seen)
+        await self.event_chat_message(seen)
+
+    async def event_kick_message(self, message: IncomingMessage):
+        # Every message the bot or RavenBot posts comes back. Neither is a command
+        if not (message.is_own or message.is_ravenbot):
+            await self.event_chat_message(TownMessage.from_kick(message))
+
+    async def event_chat_message(self, message: TownMessage):
+        """What the town itself does with a chat message, beside the bot's own commands."""
         if not self.monitoring_paused:
             await self.monitor_ravenfall_command(message=message)
         # Without the invisible characters chat clients add to repeat a message
@@ -678,17 +839,69 @@ class RFChannel:
             if parts:
                 command = parts[0].lower()
                 arguments = parts[1:]
-        if message.first and command == "join":
+        if message.is_first and command == "join":
             await self.first_time_joiner(message)
         if command in SCALE_COMMANDS:
             self.record_scale_command(message.id, arguments[0] if arguments else None)
         if command == "show" and arguments and self.manager.middleman_connected:
             await self.show_for_anyone(message, arguments[0])
         # Without the middleman, RavenBot gets the command and answers it by itself
-        if command == "inspect" and self.manager.middleman_connected:
+        # On Kick it's answered when RavenBot's command comes, which says who the chatter is in the game
+        if command == "inspect" and self.manager.middleman_connected and message.platform == TWITCH:
             asyncio.create_task(self.answer_inspect(message, arguments))
 
-    async def answer_inspect(self, message: ChatMessage, arguments: list[str]):
+    async def answer_inspect(self, message: TownMessage, arguments: list[str]):
+        """Answer a Twitch chatter's !inspect, of themselves or of the player they name."""
+        target = arguments[0].lstrip('@') if arguments else message.login
+        await self._inspect(
+            RavenBotTemplates.inspect(username=target, correlation_id=message.id), message.id,
+            lambda **freshness: self.get_player(target, **freshness), own=target.lower() == message.login.lower(),
+        )
+
+    async def answer_kick_inspect(self, message: RavenBotMessage):
+        """Answer a Kick chatter's !inspect, which RavenBot has sent and the game doesn't get by itself.
+
+        RavenBot's sender is the player to inspect. If it's the chatter, their Kick name can be another
+        player's, so they are found by whose the characters are.
+        """
+        sender, reply_id = message['Sender'], message['CorrelationId']
+        kick = KickId.try_parse(sender.get('PlatformId'))
+        name = (sender.get('Username') or '').lstrip('@')
+
+        async def find(**freshness) -> Player | None:
+            if kick is None:
+                return await self.get_player(name, **freshness)
+            players = await self.get_players(**freshness)
+            if players is None:
+                return None
+            known = self.identities.known(kick) if self.identities is not None else None
+            user_id = str(known.user_id if known is not None else kick.own_user_id)
+            if player := (await players_of(players, [user_id])).get(user_id):
+                return player
+            player = next((p for p in players if str(p.get('name', '')).casefold() == name.casefold()), None)
+            # Theirs, or somebody else's
+            return {} if player is None or await character_owners([player['id']]) else player
+
+        if kick is not None:
+            try:
+                player = await find(timeout=INSPECT_FIRST_WAIT, suppress_timeout_error=True)
+            except Exception:
+                logger.warning(f"{self.channel_name}: could not look up {name} for !inspect", exc_info=True)
+                player = None
+            if player:
+                sender = {**sender, 'CharacterId': player['id']}
+            elif player == {} and (sender.get('Id') or NO_ACCOUNT) == NO_ACCOUNT:
+                # Without an account to go by the game would take whoever has the name
+                await self._reply_not_playing(reply_id, own=True)
+                return
+        await self._inspect(
+            json.dumps({**message, 'Sender': sender}), reply_id, find, own=kick is not None, platform=KICK,
+        )
+
+    async def _inspect(
+        self, request_message: str, reply_id: str, find: Callable[..., Awaitable[Player | None]], *, own: bool,
+        platform: str = TWITCH,
+    ):
         """Send an !inspect to the game and post its answer, or say the player isn't playing.
 
         The game answers nothing for a player who isn't in town, and nothing
@@ -697,25 +910,19 @@ class RFChannel:
         the two apart. The middleman drops an answer that comes after its wait,
         so the request waits as long as a hang can last.
         """
-        target = arguments[0].lstrip('@') if arguments else message.user.name
-        request = asyncio.create_task(self.link.send_to_game_and_wait(
-            RavenBotTemplates.inspect(username=target, correlation_id=message.id),
-            timeout=INSPECT_MAX_WAIT,
-        ))
+        request = asyncio.create_task(self.link.send_to_game_and_wait(request_message, timeout=INSPECT_MAX_WAIT))
         player = None
         done, _ = await asyncio.wait({request}, timeout=INSPECT_FIRST_WAIT)
         if not done:
             try:
-                player = await self.get_player(
-                    target, fresh=True, timeout=INSPECT_MAX_WAIT, suppress_timeout_error=True
-                )
+                player = await find(fresh=True, timeout=INSPECT_MAX_WAIT, suppress_timeout_error=True)
             except Exception:
-                logger.warning(f"{self.channel_name}: could not look up {target} for !inspect", exc_info=True)
+                logger.warning(f"{self.channel_name}: could not look up a player for !inspect", exc_info=True)
             if player == {}:
                 done, _ = await asyncio.wait({request}, timeout=INSPECT_GRACE)
                 if not done:
                     request.cancel()
-                    await self.reply_not_playing(message, target)
+                    await self._reply_not_playing(reply_id, own)
                     return
         try:
             response = await request
@@ -723,24 +930,39 @@ class RFChannel:
             logger.exception(f"Failed to inspect in {self.channel_name}")
             return
         if response.get('responses'):
-            await self.link.send_to_ravenbot(json.dumps(response['responses'][0]))
+            await self._pass_on_reply(response['responses'][0], reply_id, platform)
         elif not response.get('timeout', False):
             logger.error(f"Failed to inspect in {self.channel_name}: {response.get('error')}")
         elif player and player.get('id'):
             # In town, but the game never answered: the link needs only the character id
             await self.send_chat_message(
-                f"https://www.ravenfall.stream/inspect/{player['id']}", reply_id=message.id, ignore_error=True
+                f"https://www.ravenfall.stream/inspect/{player['id']}", reply_id=reply_id, ignore_error=True
             )
         else:
-            await self.reply_not_playing(message, target)
+            await self._reply_not_playing(reply_id, own)
 
-    async def reply_not_playing(self, message: ChatMessage, target: str):
-        if target.lower() == message.user.name.lower():
+    async def _pass_on_reply(self, reply: dict, reply_id: str | None, platform: str) -> None:
+        """Have RavenBot post what the game answered the bot."""
+        if platform == KICK:
+            # The hosted RavenBot only posts on Kick what is for a Kick user. The sender the game
+            # answered may have had no platform
+            reply = {**reply, 'Recipent': {**(reply.get('Recipent') or {}), 'Platform': KICK}, 'CorrelationId': reply_id}
+        await self.link.send_to_ravenbot(json.dumps(reply))
+
+    async def _ask_for_ravenbot(self, message: str, reply_id: str | None) -> None:
+        """Send the game a command and have RavenBot post the answer. On a hosted town that's the
+        only way the answer to something the bot sent gets there."""
+        platform = self.platform_of_message(reply_id) if reply_id else self.link.platforms[0]
+        response = await self.link.send_to_game_and_wait(message)
+        for reply in response.get('responses') or ():
+            await self._pass_on_reply(reply, reply_id, platform)
+
+    async def _reply_not_playing(self, reply_id: str, own: bool):
+        if own:
             text = "You are not currently playing. Use !join to start playing!"
         else:
             text = "The user you are trying to inspect is not currently playing."
-        await self.send_chat_message(text, reply_id=message.id, ignore_error=True)
-
+        await self.send_chat_message(text, reply_id=reply_id, ignore_error=True)
 
     async def event_ravenbot_message(self, message: RavenBotMessage):
         await self.ravenbot_waiter.process_message(message)
@@ -785,7 +1007,7 @@ class RFChannel:
             asyncio.create_task(self.fetch_training(message['Sender']['Username'], wait_first=True))
         elif message['Identifier'] == 'leave':
             await self.fetch_training(message['Sender']['Username'])
-        elif not self.has_chat:
+        elif not self.answers_for_ravenbot(TWITCH):
             # The bot can't answer in chat, so the game does
             return message
         elif message['Identifier'] == 'inspect':
@@ -799,19 +1021,23 @@ class RFChannel:
         elif message['Identifier'] == 'tower_command' and self.refuses_tower_rush(message):
             return None
         elif message['Identifier'] == 'set_player_scale':
-            sender = message['Sender']
-            if not (sender.get('IsModerator') or sender.get('IsBroadcaster')):
-                # RavenBot only scales a named player for moderators and scales
-                # everyone else themselves; scale the named player for anyone.
-                target = await self.scale_target(message['CorrelationId'])
-                if target and target.lower() != sender['Username'].lower():
-                    # The game answers an absent target with "You are not currently
-                    # playing", which reads as if it were about the sender.
-                    self.named_observes.append(message['CorrelationId'])
-                    message['Sender'] = await self.get_sender_data(target)
-                    logger.info(f"{self.channel_name}: {sender['Username']} scaled {target}")
+            await self._scale_named_player(message)
 
         return message
+
+    async def _scale_named_player(self, message: RavenBotMessage) -> None:
+        """RavenBot only scales a named player for moderators and scales everyone else
+        themselves; scale the named player for anyone."""
+        sender = message['Sender']
+        if sender.get('IsModerator') or sender.get('IsBroadcaster'):
+            return
+        target = await self.scale_target(message['CorrelationId'])
+        if target and target.lower() != sender['Username'].lower():
+            # The game answers an absent target with "You are not currently
+            # playing", which reads as if it were about the sender.
+            self.named_observes.append(message['CorrelationId'])
+            message['Sender'] = await self.get_sender_data(target)
+            logger.info(f"{self.channel_name}: {sender['Username']} scaled {target}")
 
     def from_twitch(self, message: RavenBotMessage) -> bool:
         """Whether a RavenBot message is a Twitch chatter's. RavenBot names no platform for some senders."""
@@ -820,15 +1046,23 @@ class RFChannel:
         platform = ((message.get('Sender') or {}).get('Platform') or '').lower()
         return platform not in self.link.platforms or platform == TWITCH
 
-    async def process_other_platform_command(self, message: RavenBotMessage) -> RavenBotMessage:
-        """A command from a chat the bot isn't in (Kick's, so far). The game gets every one, those
-        the bot answers itself on Twitch too. Its users' ids aren't Twitch ids: they are kept
+    async def process_other_platform_command(self, message: RavenBotMessage) -> RavenBotMessage | None:
+        """A command from a Kick chat. The game gets every one, except what the bot answers itself
+        while it can chat there, as on Twitch. Its users' ids aren't Twitch ids: they are kept
         apart, and only `Identities` makes user ids of them."""
         sender = message.get('Sender') or {}
         username = (sender.get('Username') or '').lower()
         if not username:
             return message
         identifier = message['Identifier']
+        if message.get('CorrelationId'):
+            self.kick_message_ids.append(message['CorrelationId'])
+        if identifier == 'inspect' and self.answers_for_ravenbot(KICK):
+            # Without a platform id it names another player
+            if KickId.try_parse(sender.get('PlatformId')) is not None:
+                self._remember_platform_sender(username, sender)
+            self._in_background(self.answer_kick_inspect(message))
+            return None
         if sender.get('PlatformId'):
             if KickId.try_parse(sender['PlatformId']) is not None:
                 self._remember_platform_sender(username, sender)
@@ -836,12 +1070,32 @@ class RFChannel:
                 asyncio.create_task(self.fetch_training(username, wait_first=True))
             elif identifier == 'leave':
                 await self.fetch_training(username)
+            elif identifier == 'island_info':
+                self.island_info_requests.append(message['CorrelationId'])
+            elif identifier in ('get_loot', 'tower_command', 'set_player_scale') and self.answers_for_ravenbot(KICK):
+                if identifier == 'set_player_scale':
+                    await self._scale_named_player(message)
+                elif identifier == 'get_loot' or self.tower_vote_command(message):
+                    self._in_background(self._answer_if_chat_is_missing(message))
+                    return None
+                elif self.refuses_tower_rush(message):
+                    return None
             return message
         if identifier in ('observe', 'set_player_scale'):
             self.named_observes.append(message['CorrelationId'])
         if identifier in ('observe', 'travel', 'set_player_scale') and username in self.platform_senders:
             message['Sender'] = dict(self.platform_senders[username])
         return message
+
+    async def _answer_if_chat_is_missing(self, message: RavenBotMessage) -> None:
+        """Let the game answer a Kick command after all when the bot never got the chat message with
+        it, which it would have answered."""
+        await asyncio.sleep(CHAT_COMMAND_WAIT)
+        kick = self.kick
+        if kick is not None and kick.has_seen(message['CorrelationId']):
+            return
+        logger.warning(f"{self.channel_name}: a {message['Identifier']} never showed up in Kick chat, so the game gets it")
+        await self._ask_for_ravenbot(json.dumps(message), message['CorrelationId'])
 
     def _remember_platform_sender(self, username: str, sender: dict) -> None:
         seen = self.platform_senders.get(username)
@@ -879,18 +1133,24 @@ class RFChannel:
         carries it out at once (it only counts a viewer's as a vote). Doesn't depend on
         the bot's account being a moderator, and the game's reply, if any, goes to chat
         as a reply to `correlation_id`."""
-        await self.link.send_to_game(
-            RavenBotTemplates.tower_command(await self.streamer_sender(), arguments, correlation_id=correlation_id),
-        )
+        await self._send_tower_command(await self.streamer_sender(), arguments, correlation_id)
         logger.info(f"{self.channel_name}: sent !tower {arguments} as the streamer")
 
-    async def send_tower_as(self, username: str, arguments: str = "", *, correlation_id: str | None = None) -> None:
+    async def send_tower_as(
+        self, username: str, arguments: str = "", *, correlation_id: str | None = None, sender: dict | None = None,
+    ) -> None:
         """Send `!tower <arguments>` to the game as `username`, with their recorded sender
-        data (the game copies the sender onto the player, so a bare one blanks their badges)."""
-        sender = await self.get_sender_data(username.lower())
-        await self.link.send_to_game(
-            RavenBotTemplates.tower_command(sender, arguments, correlation_id=correlation_id),
-        )
+        data (the game copies the sender onto the player, so a bare one blanks their badges),
+        or with `sender` where the name isn't enough."""
+        sender = sender or await self.get_sender_data(username.lower())
+        await self._send_tower_command(sender, arguments, correlation_id)
+
+    async def _send_tower_command(self, sender: dict, arguments: str, correlation_id: str | None) -> None:
+        message = RavenBotTemplates.tower_command(sender, arguments, correlation_id=correlation_id)
+        if self.link.hosted and correlation_id:
+            self._in_background(self._ask_for_ravenbot(message, correlation_id))
+        else:
+            await self.link.send_to_game(message)
 
     def refuses_tower_rush(self, message: RavenBotMessage) -> bool:
         """Whether to keep a `!tower rush` from the game: any that starts a rush while a
@@ -913,7 +1173,7 @@ class RFChannel:
         asyncio.create_task(self.send_chat_message(reply, reply_id=message['CorrelationId'], ignore_error=True))
         return True
 
-    async def show_for_anyone(self, message: ChatMessage, target: str):
+    async def show_for_anyone(self, message: TownMessage, target: str):
         """Point the camera at a named player or island for any chatter.
 
         RavenBot refuses a named !show unless the chatter is a moderator (or a
@@ -923,11 +1183,8 @@ class RFChannel:
         target = target.lstrip('@').lower()
         if not target:
             return
-        user = message.user
-        badges = user.badges or {}
-        is_mod = user.mod or 'broadcaster' in badges or str(user.id) == str(self.channel_id)
-        is_vip = user.vip or 'vip' in badges
-        if is_mod or (is_vip and target in RAVENBOT_SHOW_ISLANDS):
+        is_mod = message.is_moderator or message.is_broadcaster
+        if is_mod or (message.is_vip and target in RAVENBOT_SHOW_ISLANDS):
             return
         self.named_observes.append(message.id)
         await self.link.send_to_game(
@@ -937,7 +1194,7 @@ class RFChannel:
                 sender=await self.get_sender_data(target),
             ),
         )
-        logger.info(f"{self.channel_name}: {user.name} pointed the camera at {target}")
+        logger.info(f"{self.channel_name}: {message.login} pointed the camera at {target}")
 
     def record_scale_command(self, message_id: str, target: str | None):
         """Remember a !big/!small chat message and the player it names, if any."""
@@ -1001,10 +1258,14 @@ class RFChannel:
             multichat_scroll_use(helpers, self.channel_id, match, message)
         if key == "not_playing" and message['CorrelationId'] in self.named_observes:
             return {'block': True}
-        if key == "busy_in_tower" and message['CorrelationId'] in self.island_info_requests and self.has_chat:
+        platform = (message['Recipent']['Platform'] or '').lower()
+        if (
+            key == "busy_in_tower" and message['CorrelationId'] in self.island_info_requests
+            and self.answers_for_ravenbot(platform)
+        ):
             # !where refuses in the tower; say where in the tower instead
             asyncio.create_task(self.reply_tower_location(
-                message['Recipent']['PlatformUserName'], message['CorrelationId']
+                message['Recipent']['PlatformUserName'], message['CorrelationId'], self._kick_character(message),
             ))
             return {'block': True}
         if match is not None and key in EVENT_INFO_KEYS:
@@ -1034,14 +1295,12 @@ class RFChannel:
             if not ravebridge_cd.is_rate_limited():
                 ravebridge_cd.update_rate_limit()
                 await self.run_streamer_command("ravebridge end", "quest_command", "ravebridge end")
-        platform = (message['Recipent']['Platform'] or '').lower()
         # Without chat the bot can't announce these itself
-        if platform == 'system' and self.has_chat:
-            if key in (
+        if platform == 'system' and key in (
                 "dungeon_spawned", "dungeon_auto_joined", "dungeon_auto_joined_count", "dungeon_countdown",
                 "raid_start", "raid_auto_joined", "raid_auto_joined_count", 
-                "multiplier_ends", "multiplier_ended"):
-                return {'block': True}
+                "multiplier_ends", "multiplier_ended") and self.answers_for_ravenbot(platform):
+            return {'block': True}
         if platform == 'twitch':
             asyncio.create_task(self.record_character(
                 message['Recipent']['CharacterId'],
@@ -1055,11 +1314,13 @@ class RFChannel:
                 asyncio.create_task(self.fetch_training(message['Recipent']['PlatformUserName'], wait_first=True, game_reply=True))
             elif key == "clan_join_fail":
                 asyncio.create_task(self.suggest_clan(message['CorrelationId']))
-        elif platform == KICK and self.identities is not None:
+        elif platform == KICK:
             # Whose character it is, RavenNest says. The recipient's id isn't proof (`note_characters`)
-            char_id = message['Recipent'].get('CharacterId')
-            if char_id and char_id != NO_ACCOUNT:
+            char_id = self._kick_character(message)
+            if char_id and self.identities is not None:
                 self.identities.note_characters([char_id])
+            if key == "clan_join_fail" and self.can_chat_on(KICK):
+                asyncio.create_task(self.suggest_clan(message['CorrelationId']))
         if platform in PLATFORMS:
             if key in ("village_boost", "village_boost_no_boost"):
                 town_level, exp_left = message_args[0], message_args[1]
@@ -1067,7 +1328,7 @@ class RFChannel:
                 additional_args['requiredExp'] = level_exp
                 additional_args['currentExp'] = (level_exp - exp_left)
                 additional_args['levelPercent'] = f"{(level_exp - exp_left) / level_exp:.2%}"
-            elif key == "loot" and platform == 'twitch' and self.has_chat:
+            elif key == "loot" and self.answers_for_ravenbot(platform):
                 loots = [x.strip() for x in message['Format'].split(". ")]
                 if len(loots) > 3:
                     paste_out = []
@@ -1088,11 +1349,12 @@ class RFChannel:
                     if no_exp_key(key) in self.rfloc.translated_strings or self._translation_uses(key, EXP_PERCENT_ARG):
                         translation_key = self._no_exp_translation_key(key)
                 elif self._translation_uses(key, EXP_PERCENT_ARG):
-                    player = await self.get_player(message['Recipent']['PlatformUserName'])
+                    player = await self._recipient_player(
+                        message['Recipent']['PlatformUserName'], self._kick_character(message))
                     additional_args[EXP_PERCENT_ARG] = exp_percent(reward, player) or "?%"
-        if match is not None and self.has_chat and platform != KICK:
+        if match is not None and self.has_chat:
             group = self._bursts().group_for(key, announcement=platform == 'system')
-            if group is not None:
+            if group is not None and self.answers_for_ravenbot(platform):
                 entry = self._burst_entry(message, match, key, additional_args)
                 if entry is not None:
                     # an empty translation silences the message, alone or in a burst
@@ -1116,11 +1378,28 @@ class RFChannel:
             message['Args'] = []
         return message
     
-    async def reply_tower_location(self, username: str, correlation_id: str):
+    @staticmethod
+    def _kick_character(message: RavenfallMessage) -> str | None:
+        """The character a game message to a Kick player is for. Their name in it can be the Kick one."""
+        recipient = message['Recipent']
+        char_id = recipient.get('CharacterId')
+        is_kick = (recipient.get('Platform') or '').lower() == KICK
+        return char_id if is_kick and char_id and char_id != NO_ACCOUNT else None
+
+    async def _recipient_player(self, username: str, char_id: str | None) -> Player | None:
+        """The player a game message is for: `char_id`'s (`_kick_character`), or else the one with the name."""
+        if char_id is None:
+            return await self.get_player(username)
+        players = await self.get_players()
+        if players is None:
+            return None
+        return next((p for p in players if str(p.get('id', '')).lower() == char_id.lower()), {})
+
+    async def reply_tower_location(self, username: str, correlation_id: str, char_id: str | None = None):
         """Answer a !where the game refused with busy_in_tower: the tower floor, or the tower town."""
         place = "in the tower"
         try:
-            player = await self.get_player(username)
+            player = await self._recipient_player(username, char_id)
             if player:
                 place = GameCharacter(player).place_text() or place
         except Exception:
@@ -1182,10 +1461,16 @@ class RFChannel:
             logger.warning(f"{self.channel_name}: could not read the loot in {message['Format']!r}", exc_info=True)
             return
         recipient = message['Recipent']
-        is_twitch = (recipient.get('Platform') or '').lower() == 'twitch'
+        platform = (recipient.get('Platform') or '').lower()
+        is_twitch = platform == 'twitch'
+        name = (recipient.get('PlatformUserName') or '') if platform in PLATFORMS else ''
+        if char_id := self._kick_character(message):
+            # The log has players by their name in the game
+            players = self.cached_players() or ()
+            name = next((p['name'] for p in players if str(p.get('id', '')).lower() == char_id.lower()), name)
         loot.on_message(
             key, args,
-            recipient=(recipient.get('PlatformUserName') or '') if is_twitch else '',
+            recipient=name,
             user_id=str(recipient.get('PlatformId') or '') or None if is_twitch else None,
         )
 
@@ -1234,7 +1519,7 @@ class RFChannel:
         ]
         text = self.rfloc.translate_string(fmt, shown, match, additional_args).strip()
         recipient = ""
-        if (message['Recipent']['Platform'] or '').lower() == 'twitch':
+        if (message['Recipent']['Platform'] or '').lower() in PLATFORMS:
             recipient = message['Recipent']['PlatformUserName'] or ""
             if text and recipient:
                 text = f"{utils.unping(recipient)}, {text}"
@@ -1412,9 +1697,11 @@ class RFChannel:
     async def monitor_ravenfall_command(
         self,
         *,
-        message: ChatMessage | None = None,
+        message: TownMessage | None = None,
         content: str | None = None,
     ):
+        if message is not None and message.platform == KICK and not self.link.hosted:
+            return  # our own RavenBot doesn't read Kick
         if message is None:
             content = content  # this is here because of typing yes
         else:
@@ -1436,15 +1723,21 @@ class RFChannel:
             await asyncio.sleep(0.5)
             dungeon = self.dungeon
             if (message is not None) and eventinfo.gate_loading(dungeon):
-                await message.reply("(Loading) Game is busy loading a new gate... (Use !event to check progress)")
+                await self._respond(message, "(Loading) Game is busy loading a new gate... (Use !event to check progress)")
             elif (message is not None) and dungeon and dungeon['enemies'] < 48:
-                await message.reply(f"(Loading) Game is busy preparing a new dungeon... ({dungeon['enemies']}/49) (Use !event to check progress)")
+                await self._respond(message, f"(Loading) Game is busy preparing a new dungeon... ({dungeon['enemies']}/49) (Use !event to check progress)")
         else:
             if message is None:
                 resend_text = content
             else:
-                resend_text = message.text if message.user.id == get_settings().bot_user_id else None
+                resend_text = message.text if message.is_bot else None
             self.monitor_ravenbot_response(command, timeout=timeout, resend_text=resend_text)
+
+    async def _respond(self, message: TownMessage, text: str) -> None:
+        if message.respond is not None:
+            await message.respond(text)
+        else:
+            await self.send_chat_message(text, reply_id=message.id, ignore_error=True)
                         
     async def wait_for_ravenbot_command(self, command: str, timeout: float = 10.0) -> Optional[RavenBotMessage]:
         return await self.ravenbot_waiter.wait_for_command(command, timeout=timeout)
@@ -1977,7 +2270,7 @@ class RFChannel:
             return
         self.middleman_connection_status = conn_status
 
-    async def first_time_joiner(self, msg: ChatMessage):
+    async def first_time_joiner(self, msg: TownMessage):
         if not self.welcome_message:
             return
         cd = self.cooldowns.scoped(
@@ -1989,13 +2282,13 @@ class RFChannel:
         await asyncio.sleep(3)
         boost = await self.get_town_boost()
         if not boost:
-            logger.warning(f"No town boost to welcome {msg.user.name} with in {self.channel_name}")
+            logger.warning(f"No town boost to welcome {msg.login} with in {self.channel_name}")
             return
         welcome_msg = self.welcome_message.format_map({
             "townSkillLower": boost[0].skill.lower(),
             "townSkill": boost[0].skill,
-            "userName": msg.user.name,
-            "userDisplayName": msg.user.display_name
+            "userName": msg.login,
+            "userDisplayName": msg.display_name
         })
         await self.send_chat_message(welcome_msg)
         cd.update_rate_limit()
@@ -2390,7 +2683,7 @@ class RFChannel:
             self.scroll_queue_hold_until = time.monotonic() + SCROLL_USE_HOLD
         self.scroll_queue_failures = 0
         self.scroll_queue.popleft()
-        await self.save_scroll_queue()
+        await self.save_scroll_queue(used=[entry])
         if entry.reward_id:
             await self._close_redemption(entry, TwitchCustomRewardRedemptionStatus.FULFILLED)
 
@@ -2402,7 +2695,7 @@ class RFChannel:
         """Takes the head of the queue off unused, refunds it, and says `message` in chat."""
         self.scroll_queue.popleft()
         await self._refund_scroll(entry)
-        await self.save_scroll_queue()
+        await self.save_scroll_queue(refunded=[entry])
         refunded = " and refunded it" if entry.reward_id or entry.credits_spent else ""
         await self.send_chat_message(message.format(refunded=refunded), ignore_error=True)
 
@@ -2443,7 +2736,7 @@ class RFChannel:
                 count += 1
         return count
     
-    async def add_scroll_to_queue(self, scroll: Literal['dungeon', 'raid'], redeem_ctx: TwitchRedemptionEvent = None, user_id: str = None, credits_spent: int = 0):
+    async def add_scroll_to_queue(self, scroll: Literal['dungeon', 'raid'], redeem_ctx: TwitchRedemptionEvent | KickRedemptionEvent = None, user_id: str = None, credits_spent: int = 0):
         """Adds a scroll to the queue.
 
         Raises:
@@ -2466,6 +2759,16 @@ class RFChannel:
             if scrolls.unread:
                 raise StockUnknown(f"{len(scrolls.unread)} helpers haven't been read yet")
             raise OutOfStockError(amount_in_queue, stock, f"Out of {scroll.capitalize()} scrolls!")
+        if isinstance(redeem_ctx, KickRedemptionEvent):
+            queue_obj = QueuedScroll(scroll_id, redeem_ctx.redeem_id, redeem_ctx.id, user_id, credits_spent, KICK)
+            self.scroll_queue.append(queue_obj)
+            try:
+                await self.save_scroll_queue(redeemed=redeem_ctx)
+            except BaseException:
+                # It's refunded then
+                self.scroll_queue = deque(x for x in self.scroll_queue if x is not queue_obj)
+                raise
+            return
         if redeem_ctx:
             queue_obj = QueuedScroll(scroll_id, redeem_ctx.data.reward.id, redeem_ctx.data.id, user_id, credits_spent)
         else:
@@ -2475,9 +2778,26 @@ class RFChannel:
         
     async def remove_scrolls_from_queue(self, start_pos: int):
         """Refunds the queued scrolls from `start_pos` on, but for the one the queue routine is using."""
+        removed: list[QueuedScroll] = []
         while len(self.scroll_queue) > start_pos and self.scroll_queue[-1] is not self.scroll_in_use:
-            await self._refund_scroll(self.scroll_queue.pop())
-        await self.save_scroll_queue()
+            removed.append(self.scroll_queue.pop())
+            await self._refund_scroll(removed[-1])
+        await self.save_scroll_queue(refunded=removed)
+
+    async def remove_refunded_scroll(self, redemption_id: str) -> bool:
+        """Takes a scroll off the queue whose Kick redemption somebody refunded there. Whether it did.
+
+        The one the queue routine is using stays.
+        """
+        removed = [
+            item for item in self.scroll_queue
+            if item.platform == KICK and item.reward_redemption_id == redemption_id and item is not self.scroll_in_use
+        ]
+        if not removed:
+            return False
+        self.scroll_queue = deque(item for item in self.scroll_queue if not any(item is r for r in removed))
+        await self.save_scroll_queue(refunded=removed)
+        return True
 
     async def refund_user_scrolls(self, user_id: str) -> list[QueuedScroll]:
         """Removes and refunds every queued scroll that `user_id` paid for.
@@ -2504,6 +2824,8 @@ class RFChannel:
 
     async def _close_redemption(self, item: QueuedScroll, status: TwitchCustomRewardRedemptionStatus) -> None:
         """Marks the channel point redeem that paid for a scroll as used or refunded, if Twitch can be reached."""
+        if item.platform == KICK:
+            return  # `save_scroll_queue` does it
         twitch = self.twitch
         if twitch is None:
             logger.warning(
@@ -2966,10 +3288,10 @@ class RFChannel:
         # Wait for any message from RavenBot
         watches_chat = not self.manager.middleman_connected
         if watches_chat:
-            if not self.has_chat:
+            if not self.can_chat_on(TWITCH):
                 return False  # no way to see whether it responds
             response = await self.twitch_message_waiter.wait_for_message(
-                check=lambda m: m.user.id == get_settings().ravenbot_user_id,
+                check=lambda m: m.is_ravenbot,
                 timeout=timeout,
                 max_age=1  
             )
@@ -2985,7 +3307,7 @@ class RFChannel:
             # The game going down is why it didn't respond, so don't count this as a failure
             if self._restart_in_progress():
                 return False
-            if watches_chat and not self.has_chat:
+            if watches_chat and not self.can_chat_on(TWITCH):
                 return False  # chat went away, not RavenBot
 
             # No response, handle retry or restart

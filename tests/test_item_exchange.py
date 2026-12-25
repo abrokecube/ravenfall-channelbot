@@ -147,7 +147,7 @@ class SessionTestCase(DatabaseTestCase):
         self.cog = FakeCog()
         self.send_items = mock.AsyncMock()
 
-        async def count(channel, user, item, timeout=10, log=None):
+        async def count(channel, user, item, timeout=10, log=None, sender=None):
             if user not in channel.players:
                 raise RecipientNotFoundError("not in the game")
             return channel.inventory.get(item.name, 0)
@@ -720,7 +720,7 @@ class SendItemsVerificationTests(AsyncTestCase):
         )
         counts = list(counts)
 
-        async def count(channel, user, item, timeout=10, log=None):
+        async def count(channel, user, item, timeout=10, log=None, sender=None):
             value = counts.pop(0)
             if isinstance(value, Exception):
                 raise value

@@ -10,7 +10,7 @@ from unittest import mock
 
 from sqlalchemy import select
 
-from bot import autojoinrefund, identity, lootlog, ravenfallchannel
+from bot import autojoinrefund, chatplayer, identity, lootlog, ravenfallchannel
 from bot.ai_help import data_agent
 from bot.ai_help.data_agent import DataAgent
 from bot.ai_help.user_prefs import UserPreferenceStore
@@ -97,7 +97,7 @@ class TownCase(DBCase):
         await super().asyncSetUp()
         self.town = kick_town()
         self.town.manager.identities = self.identities
-        for module in (ravenfallchannel, redeem_rf, exchange, lootlog, data_agent, autojoinrefund):
+        for module in (ravenfallchannel, redeem_rf, exchange, lootlog, data_agent, autojoinrefund, chatplayer):
             patcher = mock.patch.object(module, "get_async_session", self.session)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -244,10 +244,14 @@ class EarningTests(TownCase):
 class ExchangeTests(TownCase):
     async def test_owed_items_go_to_their_owner_not_to_the_name(self):
         rows = [PendingExchangeDelivery(twitch_user_id=who, user_login="alice") for who in ("5", "-77")]
-        channel = SimpleNamespace(get_players=mock.AsyncMock(return_value=[{"id": CHAR, "name": "Alice"}]))
-        self.assertEqual(await exchange.rows_of_players(channel, rows), [])
+        players = [{"id": CHAR, "name": "Alice"}]
+        self.assertEqual(await exchange.owed_here(self.town, players, rows), [])
         await self.add(Character(id=CHAR, twitch_id=-77))
-        self.assertEqual([r.twitch_user_id for r in await exchange.rows_of_players(channel, rows)], ["-77"])
+        owed, = await exchange.owed_here(self.town, players, rows)
+        self.assertEqual((owed.user_id, owed.name, owed.rows), ("-77", "Alice", rows[1:]))
+        self.assertEqual((owed.sender["CharacterId"], owed.sender["PlatformId"]), (CHAR, "77"))
+        two = players + [{"id": "other", "name": "alice"}]
+        self.assertEqual(await exchange.owed_here(self.town, two, rows), [], "the game could give them to either")
 
     async def test_a_kick_name_does_not_pass_for_a_stock_account(self):
         await self.add(

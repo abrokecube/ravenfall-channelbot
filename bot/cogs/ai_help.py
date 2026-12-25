@@ -14,7 +14,7 @@ import logging
 import re
 import time
 from datetime import UTC, datetime
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Awaitable, Callable, Optional
 
 from bot.ai_help.chat_transcript import (
@@ -57,16 +57,18 @@ from bot.ai_help.service import (
 )
 from bot.ai_help.types import AskContext, AskSession, RouteDecision
 from bot.ai_help.user_prefs import UserPrefError, pref_owner
+from bot.chatplayer import player_of
 from bot.commands.bans import FoundUser, find_user, lookup_twitch_id
 from bot.commands.checks import MinPermissionLevel
 from bot.commands.cog import Cog
-from bot.commands.converters import RFChannelConverter, TwitchUsername
+from bot.commands.converters import AccountName, RFChannelConverter
 from bot.commands.decorators import checks, command, cooldown, on_message, parameter
 from bot.commands.enums import BucketType, UserRole
-from bot.commands.events import CommandEvent, MessageEvent
+from bot.commands.events import CommandEvent, KickMessageEvent, KickRedemptionEvent, MessageEvent
 from bot.commands.exceptions import CommandError
 from bot.config import KICK, TWITCH, get_settings
-from bot.identity import UserChange, chat_platform, platform_of, subscribe
+from bot.identity import UserChange, chat_platform, is_bot, platform_of, subscribe
+from bot.kick.messages import IncomingMessage, RepliedTo
 from bot.ravenfallchannel import RFChannel
 from database.session import get_async_session
 from database.utils import (
@@ -89,6 +91,8 @@ BANLIST_INLINE_CHARS = 350
 BAN_TARGET = "ask"
 # `!aisessions` and `!aisession` reply with one chat message.
 SESSIONS_LINE_BUDGET = TWITCH_MAX_MESSAGE
+# How long `!ask` waits for the game to say who a Kick chatter's player is
+PLAYER_WAIT = 4
 
 
 def _cut_items(items: list[str], room: int) -> str:
@@ -151,7 +155,7 @@ _ASK_RE = re.compile(r"^!ask\b\s*", re.IGNORECASE)
 
 @dataclass(frozen=True)
 class ReplyParent:
-    """The bot's chat line that a Twitch reply answers.
+    """The bot's chat line that a reply answers.
 
     Attributes:
         text: The line's text. The vendored IRC parser cuts tag values at the
@@ -179,12 +183,29 @@ def unescape_irc_tag(value: str) -> str:
     return "".join(out)
 
 
+def kick_reply(event: MessageEvent) -> RepliedTo | None:
+    """The message that a Kick message replies to."""
+    data = getattr(event, "data", None)
+    return data.reply if isinstance(data, IncomingMessage) else None
+
+
+def _is_bots(event: KickMessageEvent, reply: RepliedTo) -> bool:
+    sender = reply.sender_id
+    return sender is not None and (is_bot(sender.platform, sender.id) or sender.id == event.kick.bot_kick_id)
+
+
 def reply_parent_of(event: MessageEvent) -> ReplyParent | None:
-    """The bot's own chat line that `event` replies to on Twitch, or None.
+    """The bot's own chat line that `event` replies to, or None.
 
     Only the first line of an answer starts with `[AI]`; a reply to any other bot
     line counts only if `AiHelpService.find_replied_session` matches it.
     """
+    if isinstance(event, KickMessageEvent):
+        reply = kick_reply(event)
+        if reply is None or event.data.is_own or not _is_bots(event, reply) or not reply.text.strip():
+            return None
+        text = reply.text.strip()
+        return ReplyParent(text, text.startswith(AI_PREFIX.strip()))
     data = getattr(event, "data", None)
     parent_user = getattr(data, "reply_parent_user_id", None)
     bot_id = getattr(event, "bot_user_id", None)
@@ -202,7 +223,9 @@ def reply_parent_of(event: MessageEvent) -> ReplyParent | None:
 
 
 def reply_ids(event: MessageEvent) -> tuple[str | None, str | None]:
-    """`(parent id, thread root id)` of a Twitch reply; both None for a plain message."""
+    """`(parent id, thread root id)` of a reply; both None for a plain message. Kick doesn't say the root."""
+    if (reply := kick_reply(event)) is not None:
+        return reply.message_id or None, None
     data = getattr(event, "data", None)
     parent = getattr(data, "reply_parent_msg_id", None)
     root = getattr(data, "reply_thread_parent_msg_id", None)
@@ -213,7 +236,9 @@ def reply_ids(event: MessageEvent) -> tuple[str | None, str | None]:
 
 
 def parent_is_bot_or_author(event: MessageEvent) -> bool:
-    """Whether the message `event` replies to on Twitch was sent by the bot or by `event`'s author."""
+    """Whether the message `event` replies to was sent by the bot or by `event`'s author."""
+    if (reply := kick_reply(event)) is not None:
+        return _is_bots(event, reply) or reply.sender_id == event.data.sender_id
     parent_user = getattr(getattr(event, "data", None), "reply_parent_user_id", None)
     if not parent_user:
         return False
@@ -221,7 +246,7 @@ def parent_is_bot_or_author(event: MessageEvent) -> bool:
 
 
 def reply_question(text: str, parent_login: str | None) -> str | None:
-    """The question in a Twitch reply, without Twitch's leading `@bot` mention; None for a command."""
+    """The question in a reply, without Twitch's leading `@bot` mention; None for a command."""
     text = " ".join(text.split())
     if parent_login and text.lower().startswith(f"@{parent_login.lower()}"):
         text = text[len(parent_login) + 1:].lstrip(" ,:")
@@ -263,7 +288,7 @@ class AiHelpCog(Cog):
         - **Game, bot & live info:** Answers questions about Ravenfall mechanics, bot commands, and live town, player, item, and marketplace data (including your own credit balance).
         - **History & trends:** Answers questions about the past from recorded stats: EXP per hour, levels gained over a day or week, dungeons and raids finished, and town trends like player counts and desync.
         - **Source-code checks:** If a mechanic isn't known yet or looks outdated, it checks the game/bot source code in the background and pings you when the verified answer is ready. You can also ask it to double-check something (or use `!aiaudit` if trusted).
-        - **Follow-ups & long answers:** Remembers your recent `!ask` conversations — send another `!ask`, or reply to one of its answers on Twitch, to follow up or adjust an in-progress question. Follow-ups work in any of the bot's channels: a conversation started in one channel carries on in another, and the answer comes where you asked. Long tables, charts, or guides are shared as a web link.
+        - **Follow-ups & long answers:** Remembers your recent `!ask` conversations — send another `!ask`, or reply to one of its answers in chat, to follow up or adjust an in-progress question. Follow-ups work in any of the bot's channels: a conversation started in one channel carries on in another, and the answer comes where you asked. Long tables, charts, or guides are shared as a web link.
         - **Stream memories:** Mods and trusted regulars (`!aitrust`) can ask the bot to remember channel-specific or global stream notes, and inspect or remove them with `!aimemories` and `!aiforget`.
         - **Your preferences:** Anyone can ask it to remember things about themselves, in every channel: pronouns, a nickname, your timezone, your main character or town, or how short you like answers (`!ask remember I'm in EST`). See them with `!aiprefs` and remove one (or `all`) with `!aiforgetpref`.
         - **Past conversations & memories:** `!aisessions` shows running questions and links a live page of your `!ask` conversations from the last 24 hours across all channels (including tool steps; stays live for 24 hours). Filter with `--since=3d` (up to 7 days), `--search=sailing`, `@user`, or `--all`. `!aisession` opens your latest conversation (or pass a UTC start time like `!aisession 14:32`). `!aimemories` links the channel's saved bot memories.
@@ -402,14 +427,16 @@ class AiHelpCog(Cog):
 
     @on_message(lambda e: True)
     async def record_chat(self, ctx: MessageEvent, _result: bool):
-        """Feeds each chat message to the local chat log."""
+        """Feeds each chat message to the local chat log. The bot's own come back from Kick too."""
         service = self.service
-        if not service.settings.ai_help_enabled:
+        if not service.settings.ai_help_enabled or isinstance(ctx, KickRedemptionEvent):
             return
         try:
             data = getattr(ctx, "data", None)
             sent = getattr(data, "sent_timestamp", None)
             reply_to = getattr(data, "reply_parent_msg_id", None)
+            if isinstance(data, IncomingMessage):
+                sent, reply_to = data.sent_at.timestamp(), reply_ids(ctx)[0]
             __ = service.record_chat_message(
                 str(ctx.room_id), ctx.room_name, ctx.author_login,
                 str(ctx.author_id) if ctx.author_id else None,
@@ -435,7 +462,23 @@ class AiHelpCog(Cog):
             is_managed_town=managed,
             message_id=msg.id,
             is_trusted=self.is_trusted(msg.author_login, msg.author_id, msg.author_roles, chat_platform(msg)),
+            platform=chat_platform(msg),
         )
+
+    async def _with_player(self, msg: MessageEvent, ask_ctx: AskContext) -> AskContext:
+        """`ask_ctx` with the caller's player in the town, which on Kick their name doesn't say."""
+        if ask_ctx.platform != KICK or not ask_ctx.is_managed_town:
+            return ask_ctx
+        town = self.global_context.ravenfall_manager.get_channel(channel_id=msg.room_id)
+        try:
+            player = await player_of(
+                town, ask_ctx.caller_user_id, msg.author_login, KICK,
+                timeout=PLAYER_WAIT, suppress_timeout_error=True,
+            )
+        except Exception:
+            logger.warning("Couldn't find the player of a Kick chatter for !ask", exc_info=True)
+            player = None
+        return replace(ask_ctx, player_name=player["name"]) if player else ask_ctx
 
     def _recording(
         self,
@@ -537,7 +580,7 @@ class AiHelpCog(Cog):
         Uses the knowledge base and live town/character data for fast answers.
         For missing or outdated game mechanics (or when you ask it to check the
         code), it queues a background source lookup and pings you with the result.
-        Replying to one of its answers on Twitch works like `!ask` and continues
+        Replying to one of its answers in chat works like `!ask` and continues
         that conversation, and so does replying to the `!ask` that started it.
 
         Args:
@@ -553,7 +596,7 @@ class AiHelpCog(Cog):
         await self._start_ask(ctx.message, question, explicit=True)
 
     def _find_reply_target(self, ask_ctx: AskContext, msg: MessageEvent, question: str) -> ReplyTarget | None:
-        """The `!ask` turn that `msg` replies to on Twitch, or None.
+        """The `!ask` turn that `msg` replies to, or None.
 
         Looks at the message replied to (one of the caller's own `!ask` messages,
         or one of the bot's answer lines), then at the reply thread's first message.
@@ -579,7 +622,7 @@ class AiHelpCog(Cog):
         Args:
             msg: The chat message that asked.
             question: The question, whitespace already collapsed.
-            explicit: Whether `msg` is an `!ask` command. A plain Twitch reply
+            explicit: Whether `msg` is an `!ask` command. A plain reply
                 counts only when it replies to an `!ask` conversation or to one
                 of the bot's `[AI]` answers.
         """
@@ -614,6 +657,7 @@ class AiHelpCog(Cog):
             # too old to find): show the model the message being replied to.
             question = quote_reply(reply_parent.text, question)
         clean_q = question
+        ask_ctx = await self._with_player(msg, ask_ctx)
         session = None
         if reply_target is None:
             session = self.service.try_open_if_idle(ask_ctx, clean_q, reply_fn=msg.reply)
@@ -626,7 +670,7 @@ class AiHelpCog(Cog):
 
     @on_message(lambda e: reply_ids(e)[0] is not None)
     async def reply_follow_up(self, ctx: MessageEvent, _result: bool):
-        """A Twitch reply to an `!ask` conversation, handled like `!ask`."""
+        """A reply to an `!ask` conversation, handled like `!ask`."""
         if not self.service.settings.ai_help_enabled:
             return
         if str(ctx.author_id) == str(ctx.bot_user_id):
@@ -635,7 +679,10 @@ class AiHelpCog(Cog):
         if _COMMAND_RE.match(text):
             # A command sent as a reply; `!ask` looks up the reply itself.
             return
-        question = reply_question(text, getattr(ctx.data, "reply_parent_user_login", None))
+        kick = kick_reply(ctx)
+        question = reply_question(
+            text, kick.username if kick is not None else getattr(ctx.data, "reply_parent_user_login", None),
+        )
         if question is None:
             return
         await self._start_ask(ctx, question, explicit=False)
@@ -683,13 +730,13 @@ class AiHelpCog(Cog):
     @command(name="aiban")
     @checks(MinPermissionLevel(UserRole.MODERATOR))
     async def aiban(self, ctx: CommandEvent, user: str):
-        """Ban a Twitch user from using !ask.
+        """Ban a user from using !ask.
 
-        Matches by both Twitch user ID (when resolvable) and username, and
+        Matches by both user ID (when resolvable) and username, and
         persists across restarts.
 
         Args:
-            user: Twitch username to ban (with or without leading @).
+            user: Username to ban, or kick:name or twitch:name (with or without leading @).
         """
         found = await self._find_user(ctx.message, user)
         if found is None:
@@ -705,7 +752,7 @@ class AiHelpCog(Cog):
         """Remove a user from the !ask ban list.
 
         Args:
-            user: Twitch username to unban (with or without leading @).
+            user: Username to unban, or kick:name or twitch:name (with or without leading @).
         """
         found = await self._find_user(ctx.message, user)
         if found is None:
@@ -854,12 +901,12 @@ class AiHelpCog(Cog):
     @command(name="aitrust")
     @checks(MinPermissionLevel(UserRole.MODERATOR))
     async def aitrust(self, ctx: CommandEvent, user: str):
-        """Allow a Twitch user to add, edit, or delete AI help stream memories.
+        """Allow a user to add, edit, or delete AI help stream memories.
 
         Moderators, broadcasters, and bot admins are already trusted automatically.
 
         Args:
-            user: Twitch username to trust (with or without leading @).
+            user: Username to trust, or kick:name or twitch:name (with or without leading @).
         """
         found = await self._find_user(ctx.message, user)
         if found is None:
@@ -882,7 +929,7 @@ class AiHelpCog(Cog):
         """Remove a user from the AI help trusted list.
 
         Args:
-            user: Twitch username to remove (with or without leading @).
+            user: Username to remove, or kick:name or twitch:name (with or without leading @).
         """
         found = await self._find_user(ctx.message, user)
         if found is None:
@@ -1254,11 +1301,14 @@ class AiHelpCog(Cog):
             return None
 
     @staticmethod
-    def _whose(scope: Scope, viewer_login: str) -> tuple[bool, str]:
+    def _whose(scope: Scope, msg: MessageEvent) -> tuple[bool, str]:
         """Whether `scope` is the viewer's own conversations, and how to name them in chat."""
         if scope.everyone:
             return False, "all !ask conversations"
-        if (scope.login or "").lower() == viewer_login.lower():
+        # The same name on Twitch and Kick can be two people
+        if (scope.login or "").lower() == msg.author_login.lower() and (
+            not scope.user_id or str(scope.user_id) == str(msg.author_id)
+        ):
             return True, "your !ask conversations"
         return False, f"{scope.login}'s !ask conversations"
 
@@ -1272,7 +1322,7 @@ class AiHelpCog(Cog):
         return f"{scope.login} has no !ask {what}"
 
     @command(name="aisessions", aliases=["aihistory"])
-    @parameter("user", converter=TwitchUsername)
+    @parameter("user", converter=AccountName)
     @parameter("all_", display_name="all", aliases=["all", "a"])
     @parameter("since", aliases=["since", "last"])
     @parameter("search", aliases=["search", "s"])
@@ -1311,7 +1361,7 @@ class AiHelpCog(Cog):
         convs = build_conversations(files, live)
         chosen = select(convs, scope, since_s=since_r.seconds, now=now, search=search)
         queued = queued_standalone(live, scope, convs) if not (search or "").strip() else []
-        own, whose = self._whose(scope, msg.author_login)
+        own, whose = self._whose(scope, msg)
         range_label = last_range_text(since_r.seconds)
         if not chosen and not queued:
             found = " matching that" if (search or "").strip() else ""
@@ -1373,7 +1423,7 @@ class AiHelpCog(Cog):
         now = time.time()
         convs = select(build_conversations(files, self.service.live_state()), scope, since_s=MAX_LOOKBACK_S, now=now)
         hits = find_by_time(convs, query)
-        own, _whose = self._whose(scope, msg.author_login)
+        own, _whose = self._whose(scope, msg)
         if not hits:
             if query.last:
                 await msg.reply(self._no_conversations(scope, own, "conversations in the last 7 days."))

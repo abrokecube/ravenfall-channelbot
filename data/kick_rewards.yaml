@@ -1,0 +1,55 @@
+# The rewards `!createrewards` makes on Kick (docs/kick.md, Rewards). Change what you like: it only
+# matters when you use the command, and rewards that exist on Kick already aren't changed.
+#
+# title: what the bot goes by, at most 50 characters. It knows:
+#   "Receive N coins", "Get N item credits" (N is any number), "Queue Raid scroll",
+#   "Queue Dungeon scroll", "Claim auto join refund", "Restart Ravenfall", and anything with
+#   "lurking" in it, which gives as many item credits as it costs
+# cost: in channel points, at least 1
+# description: optional, at most 200 characters
+# only_with: optional, a setting in channels.json the town must have on
+#
+# These are the titles and costs of the Twitch rewards, from the bot's logs of December 2026. Kick
+# may hand out points faster or slower than Twitch, so look at the costs first.
+
+- title: Receive 25,000 coins
+  cost: 260
+  description: Sends 25,000 coins to your character. You have to be playing in this town.
+
+- title: Receive 1,000,000 coins
+  cost: 7590
+  description: Sends 1,000,000 coins to your character. You have to be playing in this town.
+
+- title: Get 100 item credits
+  cost: 40
+  description: "Spend them on items from the town's stock with !credits buy"
+
+- title: Get 3,000 item credits
+  cost: 1260
+  description: "Spend them on items from the town's stock with !credits buy"
+
+- title: Get 15,000 item credits
+  cost: 6330
+  description: "Spend them on items from the town's stock with !credits buy"
+
+- title: Queue Raid scroll
+  cost: 10
+  description: Starts a raid as soon as there's room for one. Refunded if the queue was empty or the scroll can't be used.
+
+- title: Queue Dungeon scroll
+  cost: 10
+  description: Starts a dungeon as soon as there's room for one. Refunded if the queue was empty or the scroll can't be used.
+
+- title: Claim auto join refund
+  cost: 9
+  description: Sends you the coins that auto joining raids and dungeons cost you. Refunded if there's nothing to claim.
+  only_with: autojoin_refunds
+
+- title: Lurking!
+  cost: 5
+  description: Tell us you're lurking, and get 5 item credits.
+
+# Not in those logs, so its cost isn't known. Remove the # signs and choose one to have it.
+# - title: Restart Ravenfall
+#   cost: 1000
+#   description: Restarts the game 30 seconds later.

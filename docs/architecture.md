@@ -47,11 +47,11 @@ Hosted RavenBot:
   the official bot queues what it can't post yet.
 - It doesn't reconnect the middleman after a restart. The new game connects by itself.
 
-A town whose chat the bot isn't in: one without `"twitch"` in its `platforms` (the bot can
-log in to Kick chat, but [doesn't use it yet](kick.md)), or a Twitch town while
-[Twitch isn't connected](#twitch-connection) or refuses the bot's messages there.
-`RFChannel.has_chat` says which, for right now. It can change at any moment, so ask it
-each time.
+A town whose chat the bot isn't in: a Kick town while the bot [can't chat on Kick](kick.md#in-a-kick-towns-chat),
+or a Twitch town while [Twitch isn't connected](#twitch-connection) or refuses the bot's messages
+there. `RFChannel.has_chat` says which, for right now, and `can_chat_on(platform)` for one chat of a
+town that has two. It can change at any moment, so ask it each time. Before keeping a message from
+RavenBot or the game, ask `answers_for_ravenbot(platform)`.
 
 - The bot neither reads nor writes chat. `send_chat_message` and `send_announcement` only
   log at debug level.
@@ -60,7 +60,7 @@ each time.
   commands the bot answers itself on Twitch (`!inspect`, `!loot`, `!tower close`).
 - Commands the bot says in chat (`!town <skill>`, `!dungeon stop`, `!ravebridge end`,
   `!quest stream start`, `!tower rush stop`) go to the game as the streamer
-  (`run_streamer_command`).
+  (`run_streamer_command`). On Kick they always do.
 - What RavenBot drops isn't tracked or resent, and item drops posted as announcements
   don't reach the loot log, which reads them from the bursts.
 
@@ -68,7 +68,7 @@ A town without `"twitch"` in its `platforms` (`RFChannel.on_twitch`, which never
 
 - Stored senders are Twitch users, and the game copies a sender's platform onto the
   player, so `TownLink.for_game` takes those ids off. Kick senders seen in RavenBot's
-  messages are kept in memory only (`platform_senders`).
+  messages are kept in `platform_senders` and in the database.
 
 ## Startup
 
@@ -90,7 +90,8 @@ can't work together or multichat's address isn't set while something still uses 
 5. Starts `SomeEndpoints` (`bot/server.py`), which serves `/metrics` from
    `MetricsManager` (`bot/prom_metrics.py`) and the helpers' [endpoints](#helper-endpoints).
 6. Starts `TwitchConnection` in the background. Nothing waits for it.
-7. Starts `KickConnection` ([kick.md](kick.md)) the same way. It does nothing unless
+7. Starts `KickConnection` ([kick.md](kick.md)) the same way, with the commands
+   (`KickEventSource`) and the towns listening to its chat. It does nothing unless
    `KICK_ENABLED=1`.
 
 `RFChannelManager.start()` loads the known Kick users (`bot/identity.py`), then starts each `RFChannel`, its own routines
@@ -140,11 +141,23 @@ together, so a slow command can't make a town miss the reply it's waiting for:
 - `TwitchAPIEventSource.on_message` builds a `TwitchMessageEvent` and hands it to
   `EventManager`, which runs the commands.
 - `RFChannelManager.event_twitch_message` passes it to the town's
-  `RFChannel.event_twitch_message`. That feeds `twitch_message_waiter`, starts the
+  `RFChannel.event_twitch_message`, which makes a `TownMessage` of it (`bot/chatmessage.py`, the
+  same for Kick). That feeds `twitch_message_waiter`, starts the
   RavenBot watchdog if the text is a monitored command (`monitor_ravenfall_command`),
   and handles the `inspect` command.
 
 RavenBot reads the same chat separately. The bot does not relay chat to it.
+
+### Kick chat to the bot
+
+```
+Kick -> webhook on the site (web/kick.py) -> push channel -> KickReceiver
+          -> KickEventSource.on_message -> EventManager
+          -> RFChannelManager.event_kick_message -> RFChannel.event_kick_message
+```
+
+Each message gets a task of its own for each of the two, on the main loop, so a slow command holds
+up nothing but itself. See [kick.md](kick.md).
 
 ### RavenBot to the game
 
@@ -240,7 +253,7 @@ aren't resent.
 
 | Route | Used through |
 | --- | --- |
-| Chat message, read by RavenBot | `RFChannel.send_chat_message`, which also starts the watchdog |
+| Chat message on Twitch, read by RavenBot | `RFChannel.send_chat_message`, which also starts the watchdog |
 | As a helper, in towns with `"helper_commands": "bot"` | `manager.helper_actions` (`bot/helpers/actions.py`) |
 | `?` commands through multichat, in the other towns | `RFChannel.multichat`, which falls back to chat, or `send_multichat_command` |
 | Middleman, to the game | `RFChannel.link`: `send_to_game`, `send_to_game_and_wait`, and `send_ravenfall` in `bot/gameio.py` |

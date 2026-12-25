@@ -26,7 +26,7 @@ from bot.identity import (
 from database import identity as db_identity, utils as db_utils
 from database.models import (
     AiHelpTrustedUser, AiHelpUserPreference, AutoJoinRefund, AutoJoinRefundClaim, Base, Character, ChatMessage,
-    CommandBan, ExchangeSession, IdentityChange, KickIdentity, LootRecord, PendingExchangeDelivery,
+    CommandBan, ExchangeSession, IdentityChange, KickIdentity, KickRedemption, LootRecord, PendingExchangeDelivery,
     Reminder, User, UserCreditIdleEarn, UserCredits, UserCreditTransaction,
 )
 from tests.async_case import AsyncTestCase
@@ -369,6 +369,8 @@ class MergeTests(DBCase):
                 AutoJoinRefundClaim(twitch_id=who, channel_id="1", coins=5, timestamp=now),
                 AiHelpTrustedUser(login=f"kick:u{n}", user_id=who),
                 CommandBan(login="someone", platform="kick", user_id=who, target="stock"),
+                KickRedemption(id=f"R{n}", channel_id="1", reward_id="W", title="t", cost=1, user_id=who,
+                               login="someone", display_name="Someone", redeemed_at=now, state="queued", updated_at=now),
                 Character(id=f"char{n}", twitch_id=int(who)),
                 UserCreditIdleEarn(char_id=f"char{n}", total_time=50),
             )

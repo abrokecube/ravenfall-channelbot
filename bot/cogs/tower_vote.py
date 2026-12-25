@@ -14,10 +14,12 @@ import time
 from typing import Any, Mapping, Optional
 
 from .. import eventinfo
+from ..chatplayer import NotPlaying, by_character, game_player
 from ..commands.cog import Cog
 from ..commands.decorators import command, on_message, parameter
 from ..commands.enums import UserRole
-from ..commands.events import CommandEvent, MessageEvent, TwitchMessageEvent
+from ..commands.events import CommandEvent, KickMessageEvent, MessageEvent, TwitchMessageEvent
+from ..identity import chat_platform
 from ..ravenfall import is_away
 from ..towervote import (
     FAIL_COOLDOWN_SECONDS, VOTE_ACTIONS, VOTE_SECONDS, TowerVote, TowerVoteKind, TowerVotes, parse_ballot,
@@ -102,7 +104,7 @@ class TowerVoteCog(Cog):
 
     async def _start(self, ctx: CommandEvent, kind: TowerVoteKind):
         msg = ctx.message
-        if not isinstance(msg, TwitchMessageEvent):
+        if not isinstance(msg, (TwitchMessageEvent, KickMessageEvent)):
             return
         if str(msg.author_id) == str(msg.bot_user_id):
             return  # the freeze watch's own !tower rush stop goes to the game
@@ -133,7 +135,9 @@ class TowerVoteCog(Cog):
             if vote is not None and vote.kind == kind:
                 votes.vote = None  # decided: its timer finds it gone and says nothing
             logger.info(f"{channel.channel_name}: {msg.author_login} used !{kind.value} as a moderator")
-            await self._carry_out(channel, kind, msg.author_login, msg.id)
+            await self._carry_out(
+                channel, kind, msg.author_login, msg.id, user_id=str(msg.author_id), platform=chat_platform(msg),
+            )
             return
 
         left = votes.cooldown_left(kind, now)
@@ -143,7 +147,7 @@ class TowerVoteCog(Cog):
             )
             return
 
-        vote = votes.open(kind, str(msg.author_id), msg.author_login, msg.id, now)
+        vote = votes.open(kind, str(msg.author_id), msg.author_login, msg.id, now, chat_platform(msg))
         logger.info(f"{channel.channel_name}: {msg.author_login} started a vote to {VOTE_ACTIONS[kind]}")
         await msg.send(
             f"@{msg.author_login} wants to {VOTE_ACTIONS[kind]}. Type yes or no in chat within {VOTE_SECONDS} seconds!"
@@ -154,7 +158,7 @@ class TowerVoteCog(Cog):
 
     @on_message(lambda e: parse_ballot(e.text) is not None)
     async def ballot(self, ctx: MessageEvent, result: Any):
-        if not isinstance(ctx, TwitchMessageEvent) or str(ctx.author_id) == str(ctx.bot_user_id):
+        if not isinstance(ctx, (TwitchMessageEvent, KickMessageEvent)) or str(ctx.author_id) == str(ctx.bot_user_id):
             return
         channel = self._town(ctx.room_name)
         if channel is None:
@@ -162,11 +166,13 @@ class TowerVoteCog(Cog):
         votes = self.towns.get(str(channel.channel_id))
         if votes is None or votes.vote is None:
             return
-        if self.global_context.command_bans.is_banned(ctx.author_login, ctx.author_id, votes.vote.kind.value):
+        if self.global_context.command_bans.is_banned(
+            ctx.author_login, ctx.author_id, votes.vote.kind.value, platform=chat_platform(ctx),
+        ):
             return
         votes.vote.cast(str(ctx.author_id), parse_ballot(ctx.text))
 
-    async def _finish(self, channel, votes: TowerVotes, vote: TowerVote, msg: TwitchMessageEvent):
+    async def _finish(self, channel, votes: TowerVotes, vote: TowerVote, msg: MessageEvent):
         await asyncio.sleep(max(0.0, vote.ends_at - time.monotonic()))
         if votes.vote is not vote:
             return
@@ -185,9 +191,14 @@ class TowerVoteCog(Cog):
             await msg.send(f"The vote to {what} passed ({yes} yes, {no} no), but: {refusal}")
             return
         await msg.send(f"The vote to {what} passed ({yes} yes, {no} no).")
-        await self._carry_out(channel, vote.kind, vote.starter_login, vote.message_id)
+        await self._carry_out(
+            channel, vote.kind, vote.starter_login, vote.message_id,
+            user_id=vote.starter_id, platform=vote.starter_platform,
+        )
 
-    async def _carry_out(self, channel, kind: TowerVoteKind, login: str, message_id: str):
+    async def _carry_out(
+        self, channel, kind: TowerVoteKind, login: str, message_id: str, *, user_id: str, platform: str,
+    ):
         if kind == TowerVoteKind.RUSH_STOP:
             # The game announces the end to everyone
             await channel.force_tower_command("rush stop", correlation_id=message_id)
@@ -195,6 +206,9 @@ class TowerVoteCog(Cog):
         # The game replies that the tower closed; the starter's !tower opens it again
         await channel.force_tower_command("close", correlation_id=message_id)
         await asyncio.sleep(REOPEN_DELAY_SECONDS)
+        if by_character(channel, platform):
+            await self._reopen_as_player(channel, login, message_id, user_id, platform)
+            return
         players = await channel.get_players()
         name = login.casefold()
         if players is not None and not any(str(p.get('name', '')).casefold() == name for p in players):
@@ -205,3 +219,17 @@ class TowerVoteCog(Cog):
             return
         await channel.send_tower_as(login, "", correlation_id=message_id)
         logger.info(f"{channel.channel_name}: restarted the tower, opened again by {login}")
+
+    @staticmethod
+    async def _reopen_as_player(channel, login: str, message_id: str, user_id: str, platform: str):
+        """Open the closed tower for the starter's own player, who may have another name than in chat."""
+        try:
+            player = await game_player(channel, user_id, login, platform)
+        except NotPlaying:
+            await channel.send_chat_message(
+                f"The tower is closed. {channel.ravenbot_prefixes[0]}tower opens it again.",
+                reply_id=message_id, ignore_error=True,
+            )
+            return
+        await channel.send_tower_as(player.name, "", correlation_id=message_id, sender=player.sender)
+        logger.info(f"{channel.channel_name}: restarted the tower, opened again by {player.name}")

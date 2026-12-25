@@ -132,6 +132,7 @@ class SitePublisher:
         self._task: asyncio.Task[None] | None = None
         self.dropped = 0
         self.connected = False
+        self._lost_at: float | None = None  # when the last connection ended
         self.connections = 0
         # topic -> the keys the site wants now (main loop only)
         self._demand: dict[str, frozenset[str]] = {}
@@ -145,6 +146,13 @@ class SitePublisher:
         self._event_lines: list[str] = []
 
     # Any thread
+
+    def connected_within(self, seconds: float) -> bool:
+        """Whether the site is connected, or was at most so long ago. From any thread."""
+        if self.connected:
+            return True
+        lost = self._lost_at
+        return lost is not None and time.monotonic() - lost <= seconds
 
     def publish(self, topic: str, key: str, payload: Any) -> bool:
         """Queues the latest `payload` for (topic, key); None removes the key. Returns False if dropped."""
@@ -390,6 +398,8 @@ class SitePublisher:
                 except (OSError, asyncio.TimeoutError, ConnectionError) as e:
                     logger.info("Site push connection lost: %r", e)
                 finally:
+                    if self.connected:
+                        self._lost_at = time.monotonic()
                     self.connected = False
                     self._clear_demand()
                     if self.connections > before:

@@ -11,7 +11,7 @@ import logging
 import random
 from collections import deque
 from collections.abc import Iterable, Sequence
-from typing import TYPE_CHECKING, Dict, Tuple
+from typing import TYPE_CHECKING, Any, Dict, Tuple
 
 from ravenpy import ravenpy
 from ravenpy.ravenpy import Item
@@ -135,8 +135,12 @@ async def get_all_item_count(channel: RFChannel) -> Tuple[Dict[str, int], bool]:
     return here.item_counts, bool(here.unread)
 
 
-async def query_player_item_count(channel: RFChannel, user_name: str, item: Item, timeout: int = 10, log=None) -> int | None:
+async def query_player_item_count(channel: RFChannel, user_name: str, item: Item, timeout: int = 10, log=None,
+                                  sender: dict[str, Any] | None = None) -> int | None:
     """Ask the game how many of `item` a player has, as that player, without posting the reply in chat.
+
+    `sender` speaks for exactly that player (`GamePlayer.sender`). Without it, it's whatever Twitch
+    sender the bot has seen under the name.
 
     Returns None if the game gave no usable answer.
 
@@ -145,10 +149,12 @@ async def query_player_item_count(channel: RFChannel, user_name: str, item: Item
             seen them in this town and so can't speak for them.
     """
     log = log or logger
-    sender = await get_sender_str(channel, user_name)
+    exact = sender is not None
+    if sender is None:
+        sender = await get_sender_str(channel, user_name)
     # RavenBot leaves Id empty for almost everyone, and the game then finds the
     # player by Platform and PlatformId, so only that has to be known
-    if not sender.get("PlatformId"):
+    if not exact and not sender.get("PlatformId"):
         raise RecipientNotFoundError(f"No sender data for {user_name} in {channel.channel_name}")
     try:
         response = await send_ravenfall(
@@ -188,7 +194,8 @@ async def query_player_item_count(channel: RFChannel, user_name: str, item: Item
     return None
 
 
-async def verify_gift(channel: RFChannel, user_name: str, item: Item, baseline: int | None, sent: int, log=None) -> int | None:
+async def verify_gift(channel: RFChannel, user_name: str, item: Item, baseline: int | None, sent: int, log=None,
+                      sender: dict[str, Any] | None = None) -> int | None:
     """After a gift got no reply, work out how many of it arrived from the recipient's count.
 
     Returns the number delivered (0 to `sent`), or None if it couldn't be found out.
@@ -208,7 +215,7 @@ async def verify_gift(channel: RFChannel, user_name: str, item: Item, baseline: 
         if channel.sub_event == RFChannelSubEvent.DUNGEON_PREPARE:
             continue
         attempts += 1
-        count = await query_player_item_count(channel, user_name, item, log=log)
+        count = await query_player_item_count(channel, user_name, item, log=log, sender=sender)
         if count is None:
             log.info(f"Check {attempts}/{VERIFY_ATTEMPTS} of the gift of {sent}x {item.name} to {user_name}: no answer")
             continue
@@ -421,6 +428,7 @@ async def gift_once(
     sent_so_far: int = 0,
     raise_on_failure: bool = True,
     log=None,
+    recipient_sender: dict[str, Any] | None = None,
 ) -> int:
     """Gift one chunk of `count` of `item` from `giver` to `recipient_name`.
 
@@ -432,7 +440,7 @@ async def gift_once(
     baseline = None
     if verify_recipient:
         # RecipientNotFoundError goes to the caller: nothing has been sent in this chunk
-        baseline = await query_player_item_count(channel, recipient_name, item, log=log)
+        baseline = await query_player_item_count(channel, recipient_name, item, log=log, sender=recipient_sender)
         log.info(f"{recipient_name} has {baseline if baseline is not None else '?'}x {item.name} before the gift")
 
     send_exception = None
@@ -490,7 +498,7 @@ async def gift_once(
     if send_exception is not None and verify_recipient:
         # The gift may have gone through without a reply: count what the recipient has now
         try:
-            delivered = await verify_gift(channel, recipient_name, item, baseline, count, log=log)
+            delivered = await verify_gift(channel, recipient_name, item, baseline, count, log=log, sender=recipient_sender)
         except RecipientNotFoundError:
             log.warning(f"{recipient_name} left before the gift of {count}x {item.name} could be checked")
             raise UnconfirmedSendError(
@@ -546,7 +554,7 @@ async def gift_once(
 
 
 async def send_items(target_user_name: str, channel: RFChannel, item_name: str, amount: int, on_busy=None,
-                     verify_recipient: bool = False, log=None):
+                     verify_recipient: bool = False, log=None, recipient_sender: dict[str, Any] | None = None):
     """Send `amount` of `item_name` to `target_user_name` from available stock in `channel`.
 
     Waits out dungeon preparation before each gift, awaiting `on_busy` the first time.
@@ -556,7 +564,8 @@ async def send_items(target_user_name: str, channel: RFChannel, item_name: str, 
 
     With `verify_recipient`, the recipient's count of the item is taken before each
     gift, and a gift that gets no reply is settled by counting again instead of being
-    treated as failed. `log` is the logger to write to (e.g. an exchange session's).
+    treated as failed. `recipient_sender` is what those counts ask as (see `query_player_item_count`).
+    `log` is the logger to write to (e.g. an exchange session's).
 
     Raises:
         ItemNotFoundError, OutOfItemsError, StockNotReadyError, RecipientNotFoundError, PartialSendError,
@@ -624,6 +633,7 @@ async def send_items(target_user_name: str, channel: RFChannel, item_name: str, 
                 sent_so_far=to_send_total - items_remaining,
                 raise_on_failure=not one_item_successful,
                 log=log,
+                recipient_sender=recipient_sender,
             )
             items_remaining -= delivered
             if delivered < items_to_send:

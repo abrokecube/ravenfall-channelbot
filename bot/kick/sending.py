@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Awaitable, Callable
 
-from bot.kick.api import KickApi, KickError, KickRateLimited, KickTokenRefused, KickUnavailable
+from bot.kick.api import KickApi, KickError, KickForbidden, KickRateLimited, KickTokenRefused, KickUnavailable
 from bot.kick.auth import ChannelLogin, KickLoginNeeded
 from bot.kick.text import split_message
 
@@ -22,6 +22,10 @@ RATE_LIMITED_S = 5.0
 MAX_QUEUED = 50  # messages, after splitting
 MAX_AGE_S = 120.0  # nobody wants an older answer
 RETRY_FIRST_S = 2.0
+# After so many refusals in a row (a ban, a login without rights) the channel counts as one the bot
+# can't write in, for a while. One can be about the message.
+REFUSALS = 2
+REFUSED_S = 600.0
 
 
 class SendStatus(Enum):
@@ -79,6 +83,18 @@ class ChannelSender:
         self._wake = asyncio.Event()
         self._not_before = float("-inf")
         self._closed = False
+        self._refusals = 0
+        self._refused_at = float("-inf")
+        self.posting = ""  # the text Kick is being asked to post right now
+
+    @property
+    def refused(self) -> bool:
+        """Whether Kick lately refused what the bot says here, whatever it said. From any thread."""
+        return self._refusals >= REFUSALS and self._clock() - self._refused_at < REFUSED_S
+
+    def _note_refusal(self) -> None:
+        self._refusals += 1
+        self._refused_at = self._clock()
 
     async def send(self, text: str, reply_to: str | None = None) -> SendResult:
         """Queues a message and waits for what becomes of it. Cancelling takes back what isn't posted yet."""
@@ -162,14 +178,18 @@ class ChannelSender:
                 raise _NotPosted(SendStatus.DROPPED, "nobody is waiting for it any more")
             self._hold(INTERVAL_S)
             job.posting = True
+            self.posting = text
             try:
-                return await self.api.send_chat(token, text, reply_to)
+                message_id = await self.api.send_chat(token, text, reply_to)
+                self._refusals = 0
+                return message_id
             except KickRateLimited as e:
                 wait = RATE_LIMITED_S if e.retry_after is None else max(e.retry_after, INTERVAL_S)
                 logger.warning(f"{self.login.town}: Kick says we send too fast, waiting {wait:.0f} s")
                 self._hold(wait)
             except KickTokenRefused as e:
                 if rejected is not None:
+                    self._note_refusal()
                     raise _NotPosted(SendStatus.FAILED, str(e)) from None
                 rejected = token
             except KickUnavailable as e:
@@ -177,8 +197,13 @@ class ChannelSender:
                     raise _NotPosted(SendStatus.UNKNOWN, str(e)) from None
                 self._hold(delay)
                 delay *= 2
+            except KickForbidden as e:
+                self._note_refusal()
+                raise _NotPosted(SendStatus.FAILED, str(e)) from None
             except KickError as e:
                 raise _NotPosted(SendStatus.FAILED, str(e)) from None
+            finally:
+                self.posting = ""
             job.posting = False
 
     def _hold(self, seconds: float) -> None:

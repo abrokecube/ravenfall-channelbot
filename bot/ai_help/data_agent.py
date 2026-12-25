@@ -34,9 +34,11 @@ from bot.lootlog import LOOT_DATA_PROMPT, make_loot_tools
 from bot.ai_help.sandbox import make_compute_tool
 from bot.ai_help.transcript import Transcript
 from bot.ai_help.types import AskContext, Tool, make_time_tool
-from bot.identity import is_kick_only
+from bot.config import KICK
+from bot.identity import Identities, is_kick_only
 from database.models import User, UserCredits
 from database.session import get_async_session
+from utils.charutils import get_account_characters, get_user_id_characters
 
 if TYPE_CHECKING:
     from bot.commands.global_context import GlobalContext
@@ -50,7 +52,7 @@ DATA_CACHE_KEY = "ai-help-data"
 # game takes up to 5 s to give up on one (bot/clients/townquery.py).
 QUERY_TIMEOUT = 15
 RAW_FIELD_CHARS = 1500
-PLAYER_NAME_RE = re.compile(r"^[A-Za-z0-9_]{1,25}$")
+PLAYER_NAME_RE = re.compile(r"^[A-Za-z0-9_-]{1,30}$")  # Twitch's names and Kick's
 TOWN_TABLES = ("session", "village", "multiplier", "dungeon", "raid", "ferry")
 EXTRA_TOWN_TABLES = (
     "islands", "redeemables",
@@ -553,6 +555,12 @@ def _count_by(players: list[dict[str, Any]], key: Callable[[dict[str, Any]], Any
         label = str(key(p) or "").strip() or "none"
         counts[label] = counts.get(label, 0) + 1
     return dict(sorted(counts.items(), key=lambda kv: (-kv[1], kv[0].lower())))
+
+
+_UNKNOWN_KICK_CALLER = (
+    "It isn't known which player the caller is: RavenNest hasn't said yet whose their characters are. "
+    "They can play in this town for a minute and ask again, or say their player's name."
+)
 
 
 def _clean_name(username: str) -> str:
@@ -1563,6 +1571,7 @@ class DataAgent:
         *,
         caller_username: str | None = None,
         caller_user_id: str | None = None,
+        ask_twitch: bool = True,
     ) -> str | None:
         if caller_username and caller_user_id and login.lower() == caller_username.lower():
             # RavenNest and Twitch don't know a Kick user's own id, and the name is somebody else's there
@@ -1578,6 +1587,8 @@ class DataAgent:
         except Exception:
             logger.warning("Couldn't look up %s in the user table", login, exc_info=True)
 
+        if not ask_twitch:
+            return None
         twitch = self.global_context.bot_twitch  # None while Twitch isn't connected
         if twitch is not None and hasattr(twitch, "get_users"):
             try:
@@ -1587,6 +1598,35 @@ class DataAgent:
             except Exception:
                 logger.warning("Couldn't look up %s via Twitch API", login, exc_info=True)
         return None
+
+    async def _characters_on_kick(self, username: str, ctx: AskContext) -> list[Any]:
+        """All characters of somebody named in a Kick chat: the caller, a player in a town, or a Kick chatter.
+
+        A Kick name isn't looked up on Twitch, where it can be somebody else's.
+
+        Raises:
+            ToolError: It's the caller, and their Ravenfall account isn't known.
+        """
+        rf = self._require_ravennest()
+        name = _clean_name(username)
+        user_id = None
+        if name.lower() in {ctx.caller_username.lower(), (ctx.player_name or "").lower()}:
+            chars = await get_user_id_characters(rf, ctx.caller_user_id)
+            if chars is not None:
+                return chars
+            if name.lower() != (ctx.player_name or "").lower():
+                raise ToolError(_UNKNOWN_KICK_CALLER)
+        found = await self._find_player(name, None, ctx.channel_name)
+        if found is not None and found[1].get("id"):
+            char = await rf.get_character_from_id(str(found[1]["id"]))
+            if char is not None:
+                return await get_account_characters(rf, str(char.user_id)) or [char]
+        identities = getattr(self.global_context.ravenfall_manager, "identities", None)
+        if isinstance(identities, Identities) and len(known := identities.by_login(name)) == 1:
+            user_id = str(known[0].user_id)
+        else:
+            user_id = await self._twitch_id_for(name, ask_twitch=False)
+        return await get_user_id_characters(rf, user_id) or [] if user_id is not None else []
 
     async def _fetch_all_characters(
         self,
@@ -1629,9 +1669,21 @@ class DataAgent:
         _prefer: str | None = None,
         _caller_username: str | None = None,
         _caller_user_id: str | None = None,
+        _kick: AskContext | None = None,
     ) -> dict[str, Any] | None:
         """A character's full persistent data from RavenNest."""
         rf = self._require_ravennest()
+        if _kick is not None:
+            chars = await self._characters_on_kick(username, _kick)
+            here = None
+            if char_index is None and len(chars) > 1:
+                here = await self._find_player(chars[0].user_name, None, _prefer)
+            char = next((
+                c for c in chars
+                if (c.character_index == int(char_index) if char_index else
+                    here is None or str(here[1].get("id")).lower() == str(c.id).lower())
+            ), chars[0] if chars and not char_index else None)
+            return _format_character_dict(char, datetime.now(UTC), detailed=True) if char is not None else None
         name = _clean_name(username)
         character = None
         if char_index is None:
@@ -1656,9 +1708,10 @@ class DataAgent:
         _prefer: str | None = None,
         _caller_username: str | None = None,
         _caller_user_id: str | None = None,
+        _kick: AskContext | None = None,
     ) -> dict[str, Any] | None:
         """All characters (1-3) for a user, with status, training ETA, auto settings, effects, and net worth."""
-        chars = await self._fetch_all_characters(
+        chars = await self._characters_on_kick(username, _kick) if _kick else await self._fetch_all_characters(
             username,
             prefer=_prefer,
             caller_username=_caller_username,
@@ -1688,13 +1741,18 @@ class DataAgent:
         _prefer: str | None = None,
         _caller_username: str | None = None,
         _caller_user_id: str | None = None,
+        _kick: AskContext | None = None,
     ) -> dict[str, Any] | None:
         """Check how many of one or more items a user's character(s) own, including equipped stacks."""
         raw_query = str(item_query or "").strip()
         if not raw_query:
             raise ToolError("Pass an item name to check")
 
-        if char_index is not None:
+        if _kick is not None:
+            chars = await self._characters_on_kick(username, _kick)
+            if char_index is not None:
+                chars = [c for c in chars if c.character_index == int(char_index)]
+        elif char_index is not None:
             rf = self._require_ravennest()
             name = _clean_name(username)
             twitch_id = await self._twitch_id_for(
@@ -2462,8 +2520,14 @@ class DataAgent:
         prefer = ctx.channel_name
         caller_user = ctx.caller_username
         caller_uid = ctx.caller_user_id
+        kick = ctx if ctx.platform == KICK else None
 
         async def player_in_town(username: str, channel: str | None = None) -> Any:
+            if kick is not None and str(username).strip().lstrip("@").lower() == caller_user.lower():
+                # The player with their Kick name can be somebody else
+                if ctx.player_name is None:
+                    raise ToolError(_UNKNOWN_KICK_CALLER)
+                username = ctx.player_name
             found = await self.get_player_in_town(username, channel, _prefer=prefer)
             if found is None:
                 where = f"in {channel}" if channel else "in any town"
@@ -2476,6 +2540,7 @@ class DataAgent:
         async def character_profile(username: str, char_index: int | None = None) -> Any:
             profile = await self.get_character_profile(
                 username, char_index, _prefer=prefer, _caller_username=caller_user, _caller_user_id=caller_uid,
+                _kick=kick,
             )
             if profile is None:
                 slot = f" in slot {char_index}" if char_index else ""
@@ -2485,6 +2550,7 @@ class DataAgent:
         async def user_characters(username: str) -> Any:
             chars = await self.get_user_characters(
                 username, _prefer=prefer, _caller_username=caller_user, _caller_user_id=caller_uid,
+                _kick=kick,
             )
             if chars is None:
                 return {"found": False, "message": f"RavenNest has no characters for {username}."}
@@ -2493,6 +2559,7 @@ class DataAgent:
         async def character_items(username: str, item_query: str, char_index: int | None = None) -> Any:
             return await self.check_character_items(
                 username, item_query, char_index, _prefer=prefer, _caller_username=caller_user, _caller_user_id=caller_uid,
+                _kick=kick,
             )
 
         tools = [

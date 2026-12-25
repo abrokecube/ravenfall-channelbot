@@ -738,7 +738,7 @@ class Cog(DBCase):
 
     def redeem(self):
         ctx = mock.Mock()
-        ctx.data = SimpleNamespace(broadcaster_user_id="100", user_id="1", user_login="alice")
+        ctx.room_id, ctx.author_id, ctx.author_login = "100", "1", "alice"
         ctx.cancel = mock.AsyncMock()
         ctx.fulfill = mock.AsyncMock()
         ctx.send = mock.AsyncMock()

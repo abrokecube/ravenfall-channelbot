@@ -246,11 +246,22 @@ class Term:
     value: Any  # a frozenset of sources, an item substring, or a frozenset of sources
 
 
+@dataclass(frozen=True)
+class LootUser:
+    """Somebody whose chat name isn't their name in the game: a Kick chatter."""
+
+    user_id: str
+    name: str | None = None  # their player in the town `here`, None when they aren't in it
+    here: str | None = None
+
+
 @dataclass
 class LootQuery:
     """What to look for. Times are naive UTC."""
 
     player: str | None = None
+    # Instead of `player`, one user's loot: what was recorded under their id, and `name` in the town `here`
+    user: LootUser | None = None
     channel_ids: Sequence[str] | None = None
     window: timedelta = DEFAULT_WINDOW
     window_set: bool = False  # the window was asked for, not the default
@@ -533,7 +544,14 @@ def _scope(q: LootQuery, now: datetime, *, with_window: bool = True) -> list:
         conds.append(LootRecord.found_at >= q.since(now))
     if q.until is not None:
         conds.append(LootRecord.found_at <= q.until)
-    if q.player:
+    if q.user is not None:
+        whose = LootRecord.user_id == q.user.user_id
+        if q.user.name and q.user.here:
+            whose = or_(whose, and_(LootRecord.channel_id == str(q.user.here),
+                                    LootRecord.player_name == q.user.name.lower(),
+                                    LootRecord.user_id.is_(None)))  # else somebody's who had the name before
+        conds.append(whose)
+    elif q.player:
         conds.append(LootRecord.player_name == q.player.lower().lstrip("@"))
     if q.channel_ids is not None:
         conds.append(LootRecord.channel_id.in_([str(c) for c in q.channel_ids]))
@@ -729,8 +747,11 @@ async def answer(
     upload: Upload,
     here: str | None = None,
     now: datetime | None = None,
+    user: LootUser | None = None,
 ) -> str | None:
     """The !loot reply, or None for `!loot clear` (which does nothing).
+
+    `asker` is their chat name. `user` says who that is in the loot log when it isn't their name there too.
 
     `here` is the channel id of the town it was asked in: loot from other towns names its town
     in chat. The paste always has a Town column.
@@ -743,6 +764,12 @@ async def answer(
     player = (cmd.player or asker).lower().lstrip("@")
     own = player == asker.lower()
     q = cmd.query
+    if user is not None:
+        # A Kick name given with --player is a player's name like any other
+        own = cmd.player is None
+        if own:
+            q.user = user
+            player = (user.name or asker).lower()
     q.player = player
     rows, total = await query(q, now=now)
     label = window_label(q.window if q.window_set or not any(t.kind == "last" for t in q.terms) else RETENTION)

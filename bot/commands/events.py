@@ -1,11 +1,19 @@
 from __future__ import annotations
 from typing import List, Dict, Any, TYPE_CHECKING, Set, Tuple
 from dataclasses import dataclass, field
+import asyncio
 import logging
 
 LOGGER = logging.getLogger(__name__)
 
+# How long a command waits for its message to be posted on Kick, which takes one per 1.1 s and
+# can be down. The message goes out all the same, in order, but whatever the command holds (credits,
+# the town's gifts) isn't held up by it.
+KICK_SEND_WAIT = 5.0
+_kick_sends: set[asyncio.Future] = set()
+
 from .enums import BucketType, EventCategory, EventSource, UserRole, TwitchCustomRewardRedemptionStatus
+from .exceptions import CommandError
 from .modals import ChatRoomCapabilities
 from twitchAPI.type import TwitchResourceNotFound
 from utils.strutils import split_by_utf16_bytes
@@ -76,6 +84,9 @@ if TYPE_CHECKING:
     from twitchAPI.twitch import Twitch
     from twitchAPI.chat import ChatMessage as TwitchChatMessage
     from twitchAPI.chat import Chat as TwitchChat
+    from bot.kick.connection import KickConnection
+    from bot.kick.messages import IncomingMessage
+    from bot.kick.rewards import OpenRedemption
     
 @dataclass(kw_only=True)
 class TwitchMessageEvent(MessageEvent):
@@ -127,6 +138,39 @@ class TwitchMessageEvent(MessageEvent):
             await self._send(text_, use_http=use_http, reply_id=self.id)
 
 @dataclass(kw_only=True)
+class KickMessageEvent(MessageEvent):
+    """A message in a town's Kick chat.
+
+    `author_id` and `bot_user_id` are the bot's own ids for a user (bot/identity.py: a Twitch id or
+    a negative number), never Kick ids; the Kick id is in `data.sender_id`. `room_id` is the town's
+    own key (`ChannelConfig.channel_id`) and `room_name` its name, as on Twitch.
+    """
+    platform: EventSource = EventSource.Kick
+    kick: KickConnection
+    data: IncomingMessage
+    room_capabilities: ChatRoomCapabilities = ChatRoomCapabilities(
+        multiline=False,
+        max_message_length=500
+    )
+
+    async def send(self, text: str, *, me: bool = False, use_http: bool = True, reply_id: str | None = None):
+        """Kick has no /me and one way to send: `me` and `use_http` are only there for Twitch."""
+        text = " - ".join(text.splitlines())
+        if text.lstrip().startswith(("!", "?")):
+            # The official RavenBot runs commands from every account, this bot's too
+            text = f"· {text.lstrip()}"
+        # The connection splits long texts by Kick's own limits, and logs what isn't posted
+        sending = asyncio.ensure_future(self.kick.send(self.room_id, text, reply_to=reply_id))
+        _kick_sends.add(sending)
+        sending.add_done_callback(_kick_sends.discard)
+        done, _ = await asyncio.wait({sending}, timeout=KICK_SEND_WAIT)
+        if done:
+            sending.result()
+
+    async def reply(self, text: str, *, use_http: bool = True):
+        await self.send(text, reply_id=self.id)
+
+@dataclass(kw_only=True)
 class TwitchRedemptionEvent(TwitchMessageEvent):
     categories: List[EventCategory] = (EventCategory.Generic,)
     data: ChannelPointsCustomRewardRedemptionData
@@ -160,3 +204,47 @@ class TwitchRedemptionEvent(TwitchMessageEvent):
     async def reply(self, text, *, use_http = True):
         return await super().send(f"@{self.author_login} {text}", use_http=use_http)
 
+@dataclass(kw_only=True)
+class KickRedemptionEvent(KickMessageEvent):
+    """A channel reward redeemed on Kick, for the same listeners as Twitch's.
+
+    `id` is the redemption's, which no message can reply to. `author_id` is the bot's own id for the
+    user, as in every `KickMessageEvent`. `redeem_id` is the reward's id, as on Twitch.
+
+    The first of `fulfill`, `cancel`, `leave_open` and `OpenRedemption`'s methods decides, for good:
+    it's in the database before they return, and the others do nothing after it. Kick is told later.
+    A handler that decides nothing has fulfilled it.
+    """
+    categories: List[EventCategory] = (EventCategory.Generic,)
+    data: OpenRedemption
+    redeem_name: str
+    redeem_id: str
+    redeem_cost: int
+
+    async def send(self, text: str, *, me: bool = False, use_http: bool = True, reply_id: str | None = None):
+        """Says something without waiting for Kick to post it, so that chat never holds up a redemption."""
+        self.kick.send_soon(self.room_id, " - ".join(text.splitlines()))
+
+    async def fulfill(self) -> bool:
+        """Keeps the points. False if something else was decided before."""
+        return await self.data.accept()
+
+    async def cancel(self) -> bool:
+        """Gives the points back. False if they can't be: see `OpenRedemption.reject`."""
+        return await self.data.reject()
+
+    async def leave_open(self, note: str) -> None:
+        """Leaves it to a person, because nobody can tell if the user got what they paid for."""
+        await self.data.leave_open(note)
+
+    async def failed(self, error: Exception) -> None:
+        """Refunds it after a handler raised, unless something was decided before that."""
+        refunded = await self.data.reject(f"{type(error).__name__}: {error}")
+        if isinstance(error, CommandError):
+            text = error.message.rstrip('.')
+        else:
+            text = "An error occurred"
+        await self.send(f"❌ {text}." + (" (Points refunded)" if refunded else ""))
+
+    async def reply(self, text: str, *, use_http: bool = True):
+        await self.send(f"@{self.author_login} {text}")

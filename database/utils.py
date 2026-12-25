@@ -132,6 +132,17 @@ async def get_kick_sender_data(session: AsyncSession, channel_id: Union[int, str
     return rows[0] if len(rows) == 1 else None
 
 
+async def get_kick_sender_by_id(session: AsyncSession, channel_id: Union[int, str], kick_id: str) -> dict[str, Any] | None:
+    """The formatted sender data a town has of a Kick user, None without any."""
+    row = (await session.execute(
+        select(SenderData).where(
+            SenderData.channel_platform_id == str(channel_id), _senders_from("kick"),
+            SenderData.platform_id == str(kick_id),
+        ).order_by(SenderData.id).limit(1)
+    )).scalar_one_or_none()
+    return None if row is None else _format_sender_data_row(row, safe=True)
+
+
 async def record_kick_sender_data(session: AsyncSession, channel_id: Union[int, str], sender_json: dict) -> None:
     """Remember a Kick chatter's sender data for a town, by their Kick id (names change)."""
     kick_id = str(sender_json["PlatformId"])

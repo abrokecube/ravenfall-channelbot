@@ -7,14 +7,14 @@
 | File | Holds |
 | --- | --- |
 | `event_manager.py` | `EventManager`: event sources, dispatchers, cogs, `process_event`, `execute_text` |
-| `event_sources.py` | `TwitchAPIEventSource`: turns Twitch callbacks into events and assigns roles |
-| `events.py` | `MessageEvent`, `CommandEvent`, `TwitchMessageEvent`, `TwitchRedemptionEvent` |
+| `event_sources.py` | `TwitchAPIEventSource` and `KickEventSource`: turn chat messages into events and assign roles |
+| `events.py` | `MessageEvent`, `CommandEvent`, `TwitchMessageEvent`, `KickMessageEvent`, `TwitchRedemptionEvent`, `KickRedemptionEvent` |
 | `dispatchers.py` | `CommandDispatcher`, `TwitchRedeemDispatcher`, `SimpleDispatcher` |
 | `listeners.py` | `CommandListener` builds parameters from the signature and docstring |
 | `decorators.py` | `command`, `parameter`, `cooldown`, `checks`, `verification`, `on_match`, `on_message`, `on_twitch_redeem` |
-| `checks.py` | `MinPermissionLevel`, `HasRole`, `TwitchOnly`, `FunctionCheck` |
+| `checks.py` | `MinPermissionLevel`, `HasRole`, `ChatOnly` (Twitch or Kick chat, not `execute_text` elsewhere), `TwitchOnly`, `FunctionCheck` |
 | `bans.py` | `CommandBans` (`global_context.command_bans`): who may not use which commands |
-| `converters.py` | `RFChannelConverter`, `RFItemConverter`, `TwitchUsername`, `RFSkill`, `Choice`, `RangeInt` and others |
+| `converters.py` | `RFChannelConverter`, `RFItemConverter`, `TwitchUsername` (a player's name), `AccountName` (somebody for `find_user`), `RFSkill`, `Choice`, `RangeInt` and others |
 | `cog.py` | `Cog` collects decorated methods; `setup` and `stop` are the lifecycle hooks |
 | `global_context.py` | `GlobalContext`: what cogs reach through `self.global_context` |
 | `enums.py`, `exceptions.py` | `UserRole`, `BucketType`, `Prefixes`, and `CommandError` and friends |
@@ -86,9 +86,45 @@ as an alias.
 - Roles come from `TwitchAPIEventSource`: `BOT_USER_ID` and `OWNER_TWITCH_ID` are
   `BOT_ADMINISTRATOR`, the broadcaster and lead moderators are `ADMINISTRATOR`, and
   moderators are `MODERATOR`. Redemptions always run as `USER`.
-- `TwitchRedeemDispatcher` refunds a redemption automatically if the handler raises.
+- `TwitchRedeemDispatcher` refunds a redemption automatically if the handler raises. It runs the
+  `on_twitch_redeem` handlers for Twitch and for Kick (`KickRedemptionEvent`, from `bot/kick/rewards.py`).
+  The decorator's `max_age`, `refund_after_crash` and `lane` only matter on Kick. Set `refund_after_crash`
+  only when a handler that was cut off can't have given anything. See [Rewards](kick.md#rewards).
 - Messages are limited to 500 characters. `TwitchMessageEvent` sends over HTTP and
-  falls back to IRC.
+  falls back to IRC. `KickMessageEvent` has no `/me`, and waits at most 5 s for Kick.
+- `name:value` is a flag, except `kick:name` and `twitch:name`, which are people.
+
+### Commands from Kick chat
+
+Every command works from Twitch and from Kick, unless the table below says otherwise. Kick's run on
+the bot's main loop, so one that blocks holds up the towns. When writing a command:
+
+- `ctx.message.author_id` is a [user id](#users-on-twitch-and-kick) on both, and `room_id` the town's
+  key. Only Twitch's events have `bot_twitch`, `channel_twitch` and `twitch_chat`.
+- **A Kick login isn't a name in the game.** The game has the Ravenfall account's name there, and the
+  player with a chatter's Kick name can be somebody else. `game_player` (`bot/chatplayer.py`) finds the
+  chatter's player by their characters, and raises `NotPlaying` with a message for chat when it
+  can't. Use the `name` it gives, and its `sender`, for everything sent to the game. `named_player` does the same
+  for somebody named in a command. A Twitch chatter in a Twitch town is still found by login.
+- A player who just joined isn't known until RavenNest has said whose character it is. The
+  chatter is told to try again in a minute.
+- When two players in a Kick town have the same name, nothing is sent to it: the game would pick one.
+- For somebody named in a command, use `find_user` with `prefer=chat_platform(ctx.message)`.
+- An answer that starts with `!` or `?` gets a `·` in front on Kick. The official RavenBot runs
+  commands from every account.
+
+| Command | On Kick |
+| --- | --- |
+| `!credits buy`, `!autorefund`, `!exchange`, `!giftto` | Go to the player found by character |
+| `!loot` | What was recorded under the chatter's user id, or under their player's name in this town |
+| `!stock all` | The link shows the asker's own characters and credits only if they have a linked Twitch login |
+| `!exprate`, `!character`, `!big`, `!small` | Without a name: the chatter's own player. With one: the player with that name in the game |
+| `?training`, `?items`, `?where` and the other character lookups | By the chatter's Ravenfall account. Somebody else is found by Kick name first |
+| `!control` | The streamer's characters are found by character id. In a town with the official RavenBot the bot posts the game's answer |
+| `!towerrestart` | Opened again as the starter's own player |
+| `!remind` | Pings on the platform it was set on, without `/me` |
+| `!ask` | See [below](#ask-on-kick) |
+| `?hello`, `!help`, stock, credits, queue, bans, town commands | The same |
 
 ### Command bans
 
@@ -114,7 +150,8 @@ each command's checks and cooldown, also for `execute_text`, and replies "You ca
   of those had gives no id, so the ban goes by name.
 - **Kick users** keep their bans when they link or unlink their Twitch login.
 - **Work done outside the dispatcher** has to ask `is_banned` itself: plain replies to
-  `!ask` answers, `!aisessions` and `!aiprefs` (all under `ask`), and yes/no tower votes.
+  `!ask` answers, `!aisessions` and `!aiprefs` (all under `ask`), and yes/no tower votes. Give it the
+  chatter's `platform`.
 - Game commands and channel point rewards aren't covered.
 - The old `control_banned_users` and `ai_help_banned_users` rows are moved over at
   startup. An older build of the bot doesn't see them after that.
@@ -138,7 +175,7 @@ Added in this order in `main.py`:
 | `HelpCog` | `bot/cogs/help.py` | Help |
 | `ExampleCog` | `bot/cogs/example.py` | Only with `COMMAND_TESTING=1` |
 | `TestingCog` | `bot/cogs/testing.py` | Framework test commands |
-| `RedeemCog` | `bot/cogs/redeem.py` | `createreward` |
+| `RedeemCog` | `bot/cogs/redeem.py` | `createreward`, `createrewards` (Kick) |
 | `RedeemRFCog` | `bot/cogs/redeem_rf.py` | Redeems, credits, stock, scroll queue |
 | `ExchangeCog` | `bot/cogs/exchange.py` | `exchange` (craft, uncraft, cancel, pending, log) |
 | `LootCog` | `bot/cogs/loot.py` | `loot` (the loot log, in place of the game's `!loot`) and the hourly loot purge |
@@ -185,6 +222,19 @@ channel when a conversation spans several. The channel rate limit, the
 The model's `chat_log` tool reads the asking channel by default and can read the
 bot's other channels (the `channels.json` towns and the channels `!ask` is on
 in), never any other. Details are in [ai-help-spec.md](ai-help-spec.md).
+
+### `!ask` on Kick
+
+- The model is told the chat is on Kick and the asker's name in the game, in the facts about the
+  question. A question from Twitch looks as it always did. When a conversation moves from Kick to Twitch, it's
+  told that too.
+- Kick replies only say which message they answer, not what started the thread. A reply to one of the
+  bot's answers, or to one's own `!ask`, is a follow-up.
+- The data agent finds the asker's characters by their Ravenfall account, and never looks a Kick name
+  up on Twitch.
+- The chat log records Kick chat from the same events, the bot's own messages too. The public Twitch
+  log mirrors aren't read for a town that is only on Kick, so it goes back 24 hours at most.
+- Conversations, preferences, trust and limits are by user id, so a linked user has the same ones on both.
 
 ## Loot log
 
@@ -240,6 +290,9 @@ missing.
   `!loot` was typed in names its town (`Dragon Sword - from raid in town2 1d 3h ago.`); the
   paste names the towns and has a Town column for every row.
 
+On Kick, `!loot` without a name takes the rows with the chatter's user id, plus those of their player's
+name in the town they ask in that have no user id. Loot in Kick towns is recorded by name, without one.
+
 `LootCog.purge` deletes rows older than 30 days every hour. The `!ask` data agent
 reads the same log with its `search_loot` tool (`make_loot_tools`).
 
@@ -258,6 +311,7 @@ through: the freeze watch says `!tower rush stop` in chat (`RFChannel.stop_tower
 - Any chatter starts a 60 s vote, counted as their yes. Chat answers with a line that is
   just `yes` or `no`; a voter's last answer counts, and the command again is a yes. One
   vote at a time per town.
+- Votes are counted by user id, so somebody linked who answers on both Twitch and Kick has one.
 - More yes than no passes. A loss or a tie keeps that command from starting a vote in the
   town for 60 s.
 - The streamer and moderators skip the vote (and decide an open one of the same kind).
@@ -267,7 +321,7 @@ through: the freeze watch says `!tower rush stop` in chat (`RFChannel.stop_tower
   straight to the game as the streamer (`IsBroadcaster`), so it needn't be a moderator's.
   A restart sends `close`, waits 5 s, then `!tower` as the chatter who started it
   (`send_tower_as`) to open it again; players with auto join follow. If they aren't
-  playing, chat is told `!tower` opens it again.
+  playing, chat is told `!tower` opens it again. In a Kick town it's sent as their own player, by character.
 
 ## Reminders
 
@@ -286,6 +340,9 @@ through: the freeze watch says `!tower rush stop` in chat (`RFChannel.stop_tower
   `GlobalContext.twitch_chat` by channel name; a failed send is retried every
   10 s until it works. One due while the bot isn't in its channel's chat waits, in the
   table too, until it is.
+- `Reminder.platform` is where it was set (empty means Twitch), and it's only sent there: the
+  same name on the other platform can be somebody else. So one set on Twitch waits while the town has no Twitch
+  chat. On Kick a message Kick refused is tried again, and one that may have been posted isn't.
 
 ## Credits
 
@@ -443,7 +500,7 @@ never reads names:
 Each joiner is a row in `autojoin_refunds` (`AutoJoinRefund`), with the Twitch ID
 from `Character.twitch_id` (a [user id](#users-on-twitch-and-kick)), or only the character ID until a claim resolves it.
 
-**Claiming** (`bot/cogs/autojoin_refund.py`): `!autorefund` (Twitch only) or the
+**Claiming** (`bot/cogs/autojoin_refund.py`): `!autorefund` or the
 *Claim auto join refund* reward claims in the town the player is in; refunds from
 every town pool. `!autorefund balance` shows the unclaimed total and what a claim
 now would pay. `!autorefund total` (moderators and admins only) shows the combined
@@ -611,6 +668,8 @@ that only produce a RavenBot chat reply (`!help`, `!pubsub`) and the debug-only
   `pending_exchange_deliveries` and gifted by `deliver_pending` once they're back.
   Sessions still open when the bot stopped are settled by `recover_interrupted` at
   startup. A session that was mid-send is marked `interrupted_sending` for the owner.
+- **On Kick** the user is their player by character, not the player with their Kick name. The user is
+  checked again before anything is sent, and owed items wait until that same user is back.
 - **Logs**: `bot.exchange` writes to `logs/exchange.log`. Lines from a
   `SessionLogAdapter` carry the session ID (`EX-…`, also shown to the user) and are
   saved to `exchange_log_entries` in batches. Sessions older than 60 days are purged
@@ -671,7 +730,9 @@ Commands are in `bot/cogs/redeem_rf.py`; the queue is in `RFChannel`.
 
 `RFChannel.scroll_queue` is a deque of `QueuedScroll` (`bot/models.py`), saved to
 `Channel.scroll_queue` as JSON by `save_scroll_queue` and read back by
-`load_scroll_queue`.
+`load_scroll_queue`. A Kick redemption's entry has `"platform": "kick"`. Whether its scroll was used
+or refunded is saved in the same transaction as the queue (`save_scroll_queue(used=..., refunded=...)`),
+and `bot/kick/rewards.py` tells Kick afterwards.
 
 Entry points: the "Queue Dungeon scroll" and "Queue Raid scroll" redeems, and
 `queuescroll`. Limits are the constants at the top of `redeem_rf.py`

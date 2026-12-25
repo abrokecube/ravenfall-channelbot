@@ -71,6 +71,16 @@ class MinPermissionLevel(BaseCheck):
         return f"You do not have permission to use this command."
         
 
+class ChatOnly(BaseCheck):
+    title = "Chat only"
+    help = "Can only be run in a town's chat"
+    hide_in_help = True
+
+    async def check(self, g_ctx, event):
+        if event.message.platform not in (EventSource.Twitch, EventSource.Kick):
+            return "This command can only be run in chat."
+        return True
+
 class TwitchOnly(BaseCheck):
     title = "Twitch only"
     help = "Can only be run in Twitch"

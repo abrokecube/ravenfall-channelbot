@@ -15,6 +15,7 @@ class EventSource(IntEnum):
     RavenBot = auto()
     Ravenfall = auto()
     HTTPRequest = auto()
+    Kick = auto()
 
 class Dispatcher(IntEnum):
     Base = auto()

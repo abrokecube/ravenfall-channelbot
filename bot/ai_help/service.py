@@ -92,7 +92,7 @@ from bot.ai_help.types import (
 )
 from bot.ai_help.wiki import AsyncWikiFetcher, WikiRefresher, WikiRefreshResult, WikiStore
 from bot.ai_help.writer import ChatWriter
-from bot.config import Settings
+from bot.config import KICK, Settings
 from bot.identity import is_bot_user, is_ravenbot_user
 from utils.utils import upload_to_bin
 
@@ -415,6 +415,7 @@ class AiHelpService:
                 max_days=s.ai_help_chat_log_max_days_per_query or DEFAULT_MAX_DAYS,
                 max_lines=s.ai_help_chat_log_tool_max_lines or DEFAULT_MAX_LINES,
                 max_chars=s.ai_help_chat_log_tool_max_chars or DEFAULT_MAX_CHARS,
+                has_mirror=self._on_twitch,
             )
         self._bot_reply_lock = threading.Lock()
         self._bot_reply_dedupe: deque[tuple[str, str, float]] = deque(maxlen=100)
@@ -891,6 +892,9 @@ class AiHelpService:
         """
         async def send(text: str) -> None:
             target = self._current_context(ctx, parent_session_id)
+            if target.platform == KICK:
+                await self._send_on_kick(target, text)
+                return
             chat = self.global_context.twitch_chat
             if chat is None:
                 logger.warning("No Twitch chat to post the research answer in %s", target.channel_name)
@@ -900,6 +904,23 @@ class AiHelpService:
             self.record_bot_reply(target, text)
 
         return send
+
+    async def _send_on_kick(self, target: AskContext, text: str) -> None:
+        kick = self.global_context.kick
+        if kick is None:
+            logger.warning("No Kick chat to post the research answer in %s", target.channel_name)
+            return
+        result = await kick.send(str(target.channel_id), text, reply_to=target.message_id or None)
+        if not result.ok:
+            logger.warning("Kick didn't post a research answer in %s: %s", target.channel_name, result.error)
+
+    def _on_twitch(self, channel_id: str) -> bool:
+        """Whether a channel is one of Twitch's. A town that's only on Kick may have a Twitch channel's name."""
+        manager = getattr(self.global_context, "ravenfall_manager", None)
+        for channel in getattr(manager, "channels", None) or ():
+            if str(getattr(channel, "channel_id", "")) == str(channel_id):
+                return getattr(channel, "on_twitch", True) is not False
+        return True
 
     def submit_research(
         self,
@@ -1150,8 +1171,11 @@ class AiHelpService:
         return True
 
     def record_bot_reply(self, ctx: AskContext, text: str) -> None:
-        """Remembers one of the helper's own replies to `ctx.caller_username`."""
-        if self.chat_log_buffer is None:
+        """Remembers one of the helper's own replies to `ctx.caller_username`.
+
+        Not on Kick, where everything the bot posts comes back as a chat message.
+        """
+        if self.chat_log_buffer is None or ctx.platform == KICK:
             return
         now = time.time()
         self.chat_log_buffer.append(ChatLogEntry(

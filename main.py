@@ -10,6 +10,7 @@ import ravenpy
 
 from bot.commands.global_context import GlobalContext
 from bot.commands.event_manager import EventManager
+from bot.commands.event_sources import KickEventSource
 from bot.commands.dispatchers import CommandDispatcher, TwitchRedeemDispatcher
 from bot.commands.enums import Dispatcher
 
@@ -18,6 +19,7 @@ from bot import sitepush
 from bot.viewerlookup import make_viewer_lookup
 from bot.config import check_helper_settings, get_settings, load_channels
 from bot.kick.connection import KickConnection
+from bot.kick.rewards import KickRewards
 from bot.models import *
 from bot.ravenfallmanager import RFChannelManager
 from bot.twitchconnection import TwitchConnection
@@ -260,16 +262,26 @@ async def run():
 
     twitch_connection = TwitchConnection(global_ctx, event_manager, rf_manager, channels, settings)
     twitch_connection.start()
-    # Kick connects in the background too, if it's on. Nothing listens to its chat yet
+    # Kick connects in the background too, if it's on
     kick_connection = KickConnection(channels, settings)
-    global_ctx.kick = kick_connection
+    global_ctx.kick = rf_manager.kick = kick_connection
+    kick_source = KickEventSource(kick_connection, rf_manager.identities, event_manager.command_prefixes)
+    event_manager.add_event_source(kick_source)
+    # Each gets every message in a task of its own, so a slow command holds up neither the town nor other chatters
+    kick_connection.add_listener(kick_source.on_message)
+    kick_connection.add_listener(rf_manager.event_kick_message)
     kick_connection.start()
+    kick_rewards = KickRewards(global_ctx, event_manager, channels)
+    global_ctx.kick_rewards = kick_rewards
+    kick_rewards.start()
 
     try:
         while True:
             await asyncio.sleep(9999)
     except asyncio.CancelledError:
         logger.info("Bot is shutting down")
+        # First, so what it's in the middle of can finish
+        await asyncio.gather(kick_rewards.stop(), return_exceptions=True)
         for r in await asyncio.gather(twitch_connection.stop(), kick_connection.stop(), return_exceptions=True):
             if isinstance(r, Exception):
                 logger.error(f"Error occurred while disconnecting: {r}")

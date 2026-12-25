@@ -8,6 +8,11 @@ Sessions run on the main event loop, where game messages arrive, whichever loop
 the command came in on. Items owed to a user who has left are saved in
 pending_exchange_deliveries and gifted when they rejoin. Every step is logged
 to the bot.exchange logger and saved per session (see bot/exchange_log.py).
+
+In a Twitch town a Twitch user is their login, in chat and in the game. For somebody on
+Kick, and for everybody in a Kick town, names prove nothing: the user is whoever plays one
+of their characters (bot/chatplayer.py), a gift counts by the character it came from, and
+a stock account is the helper's own character.
 """
 
 from __future__ import annotations
@@ -19,13 +24,15 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Dict, List, Mapping, Optional
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from ravenpy import ravenpy
 from ravenpy.ravenpy import Item
 
 from bot import gifting
-from bot.config import KICK, get_settings
+from bot.chatplayer import GamePlayer, by_character, game_player, only_one_named, players_of, sender_for
+from bot.commands.bans import find_user
+from bot.config import KICK, TWITCH, get_settings
 from bot.creditlocks import credit_locks
 from bot.ravenfallchannel import RFChannel
 from bot.exchange_log import (
@@ -39,21 +46,22 @@ from bot.gameio import (
 )
 from bot.gifting import NOT_ALL_COUNTED, StockNotReadyError, first_stack, query_player_item_count
 from bot.helpers.registry import StockUnknown
-from bot.identity import current_user_id
+from bot.identity import NO_ACCOUNT, chat_platform, current_user_id, is_kick_only
 from bot.models import RFChannelSubEvent
 from bot.ravenfallloc import pl
-from database.models import Character, ExchangeLogEntry, ExchangeSession, PendingExchangeDelivery, SenderData
+from database.models import ExchangeLogEntry, ExchangeSession, PendingExchangeDelivery, SenderData
 from database.session import get_async_session
 from database.utils import add_credits, get_user_credits
 from utils.routines import routine
 from utils.utils import upload_to_bin
 
-from ..commands.checks import MinPermissionLevel, TwitchOnly
+from ..commands.checks import ChatOnly, MinPermissionLevel
 from ..commands.cog import Cog
-from ..commands.converters import RangeInt, RFChannelConverter, RFItemConverter, TwitchUsername
+from ..commands.converters import RangeInt, RFChannelConverter, RFItemConverter
 from ..commands.decorators import checks, command, parameter
 from ..commands.enums import UserRole
 from ..commands.events import CommandEvent
+from ..commands.exceptions import CommandError
 
 FEE = 10
 GIFT_WINDOW = 120.0  # seconds of unpaused time to send the gifts
@@ -241,28 +249,67 @@ async def load_rows(stmt) -> list:
     return rows
 
 
-async def rows_of_players(channel, rows: List[PendingExchangeDelivery]) -> List[PendingExchangeDelivery]:
-    """The rows whose user is the one playing under that name in a Kick town.
+@dataclass
+class Owed:
+    """What a player who is in the town now is owed."""
+    user_id: str
+    name: str  # in the game
+    mention: str  # in chat
+    rows: List[PendingExchangeDelivery]
+    sender: Optional[dict] = None  # as `GamePlayer.sender`
 
-    There a name proves nothing: a Kick player can have the one of a Twitch user who is owed items.
+
+async def owed_here(channel, players: List[dict], rows: List[PendingExchangeDelivery]) -> List[Owed]:
+    """The rows of a town whose users are playing there, by user.
+
+    A Twitch user in a Twitch town is the player with their login. A name proves nothing for a Kick
+    user, nor in a Kick town, where a player can have the one of a Twitch user who is owed items:
+    there it's whoever plays one of the user's characters.
     """
-    chars: Dict[str, set[str]] = {}
-    for p in await channel.get_players() or []:
-        if p.get("name") and p.get("id"):
-            chars.setdefault(p["name"].lower(), set()).add(p["id"])
-    wanted = {c for row in rows for c in chars.get(row.user_login.lower(), ())}
-    owners = {c.id: str(c.twitch_id) for c in await load_rows(select(Character).where(Character.id.in_(wanted)))}
-    return [
-        row for row in rows
-        if row.twitch_user_id in {owners.get(c) for c in chars.get(row.user_login.lower(), ())}
-    ]
+    names = player_names(players)
+    by_login: Dict[str, List[PendingExchangeDelivery]] = {}
+    by_id: Dict[str, List[PendingExchangeDelivery]] = {}
+    for row in rows:
+        if channel.on_kick or is_kick_only(row.twitch_user_id):
+            by_id.setdefault(current_user_id(row.twitch_user_id), []).append(row)
+        elif row.user_login.lower() in names:
+            by_login.setdefault(row.user_login.lower(), []).append(row)
+    owed = [Owed(user_rows[0].twitch_user_id, login, login, user_rows) for login, user_rows in by_login.items()]
+    found = await players_of(players, by_id) if by_id else {}
+    for user_id, player in found.items():
+        if only_one_named(players, player["name"]):
+            owed.append(Owed(
+                user_id, player["name"], chat_name(channel, user_id, player["name"]), by_id[user_id],
+                await sender_for(channel, player, user_id),
+            ))
+    return owed
 
 
-async def player_names(channel) -> Optional[set[str]]:
-    players = await channel.get_players()
-    if players is None:
-        return None
+def chat_name(channel, user_id: str, name: str) -> str:
+    """What to call a user in the town's chat: their Kick login on Kick, where `name` may be nobody or somebody else."""
+    identities = getattr(channel, "identities", None)
+    if not channel.on_kick or identities is None:
+        return name
+    kick = identities.kick_id_for(user_id)
+    known = identities.known(kick) if kick is not None else None
+    return known.login if known is not None and known.login else name
+
+
+def player_names(players: List[dict]) -> set[str]:
     return {p["name"].lower() for p in players if p.get("name")}
+
+
+def by_user(table, login: str, platform: str, user_id: Optional[str]):
+    """The rows of `ExchangeSession` or `PendingExchangeDelivery` that are a user's.
+
+    A Twitch login is the name in the row. A Kick login isn't, so there only the id counts.
+    """
+    own = table.twitch_user_id == str(user_id)
+    if platform != TWITCH:
+        return own
+    named = (table.user_login == login.lower()) & or_(
+        table.twitch_user_id.is_(None), table.twitch_user_id.not_like("-%"))
+    return or_(own, named) if user_id is not None else named
 
 
 def message_key(channel, message) -> Optional[str]:
@@ -293,6 +340,13 @@ class ExchangeRun:
         self.user_login: str = ctx_message.author_login.lower()
         self.user_display: str = (ctx_message.author_name or ctx_message.author_login).lower()
         self.user_id: str = current_user_id(ctx_message.author_id)
+        self.platform = chat_platform(ctx_message)
+        # Whether the user has to be told by their character, not their login
+        self.by_char = by_character(channel, self.platform)
+        self.player: Optional[GamePlayer] = None  # with `by_char`, who they last were in the game
+        self.char_ids: set[str] = set()  # with `by_char`, the characters they played since the start
+        self.baseline_char: Optional[str] = None
+        self.chat = channel  # the town to talk to them in
         self.reply_id: Optional[str] = getattr(ctx_message, "id", None)
         self.item = item
         self.count = count
@@ -325,6 +379,45 @@ class ExchangeRun:
 
     # ---- plumbing
 
+    @property
+    def game_name(self) -> str:
+        """What the game knows the user by."""
+        return self.player.name if self.player is not None else self.user_login
+
+    @property
+    def _as_user(self) -> dict:
+        """The sender that asks the game about the user, for `query_player_item_count`."""
+        return {"sender": self.player.sender} if self.player is not None else {}
+
+    async def _is_here(self, players: List[dict]) -> bool:
+        """Whether the user is among the town's players. Notes who they are now."""
+        if not self.by_char:
+            return bool({self.user_login, self.user_display} & player_names(players))
+        found = (await players_of(players, [self.user_id])).get(self.user_id)
+        if found is None or not only_one_named(players, found["name"]):
+            return False
+        char_id = str(found["id"]).lower()
+        self.char_ids.add(char_id)
+        if self.player is None or (self.player.name, self.player.char_id) != (found["name"], char_id):
+            self.player = GamePlayer(found["name"], char_id, await sender_for(self.channel, found, self.user_id))
+            self.log.info(f"User plays as {found['name']} ({char_id})")
+        return True
+
+    def _is_from_user(self, recipient: Mapping) -> bool:
+        """Whether a game reply is to the user."""
+        if not self.by_char:
+            return (recipient.get("PlatformUserName") or "").lower() in (self.user_login, self.user_display)
+        # The game fills in the character that acted, also when it found it by the name of whoever typed
+        char_id = str(recipient.get("CharacterId") or "").lower()
+        if char_id and char_id != NO_ACCOUNT:
+            return char_id in self.char_ids
+        platform, platform_id = (recipient.get("Platform") or "").lower(), str(recipient.get("PlatformId") or "")
+        if platform == KICK:
+            identities = getattr(self.channel, "identities", None)
+            kick = identities.kick_id_for(self.user_id) if identities is not None else None
+            return kick is not None and platform_id == str(kick)
+        return platform == TWITCH and platform_id == self.user_id
+
     def missing(self) -> Dict[Item, int]:
         return {it: n - self.received[it] for it, n in self.give.items() if self.received[it] < n}
 
@@ -349,7 +442,7 @@ class ExchangeRun:
         if not reply or not self.reply_id:
             text = f"@{self.user_login} {text}"
         try:
-            await self.channel.send_chat_message(text, reply_id=self.reply_id if reply else None)
+            await self.chat.send_chat_message(text, reply_id=self.reply_id if reply else None)
         except Exception:
             self.log.warning(f"Could not send chat message: {text!r}", exc_info=True)
             return
@@ -359,7 +452,8 @@ class ExchangeRun:
         row = dict(
             id=self.id,
             twitch_user_id=self.user_id,
-            user_login=self.user_login,
+            # What the game calls them, which `recover_interrupted` delivers to
+            user_login=self.game_name.lower(),
             channel_id=str(self.channel.channel_id),
             channel_name=self.channel.channel_name,
             direction=self.direction,
@@ -439,9 +533,16 @@ class ExchangeRun:
         )
         await self.save()
 
+        # On Kick, who they are in the game comes first: the login doesn't tell
+        players = None
+        if self.by_char:
+            players = await self._find_in_game()
+            if players is None:
+                return
+
         # Stock
         try:
-            stock = await get_sendable_stock(self.channel, self.user_login)
+            stock = await get_sendable_stock(self.channel, self.game_name)
         except StockUnavailableError as e:
             await self._reject("❌ Error: Could not read the stock. Please try again.", f"stock unavailable: {e}")
             return
@@ -474,23 +575,17 @@ class ExchangeRun:
             return
 
         # The user's inventory, which is also the baseline for later checks
-        try:
-            await wait_while_dungeon_prepares(
-                self.channel,
-                on_wait=lambda: self.say("The game is preparing a dungeon. Your exchange will start once it's ready."),
-            )
-        except GameTimeoutError:
-            await self._reject(
-                "The game is still preparing a dungeon. Please try again later.", "dungeon preparation took too long"
-            )
-            return
-        names = await player_names(self.channel)
-        if names is not None and not ({self.user_login, self.user_display} & names):
-            await self._reject("❌ Error: You are not in the game.", "not in the town's player list")
-            return
+        if not self.by_char:
+            if not await self._wait_for_dungeon():
+                return
+            players = await self.channel.get_players()
+            if players is not None and not await self._is_here(players):
+                await self._reject("❌ Error: You are not in the game.", "not in the town's player list")
+                return
+        self.baseline_char = self.player.char_id if self.player is not None else None
         for it, n in self.give.items():
             try:
-                have = await query_player_item_count(self.channel, self.user_login, it, log=log)
+                have = await query_player_item_count(self.channel, self.game_name, it, log=log, **self._as_user)
             except RecipientNotFoundError as e:
                 await self._reject("❌ Error: You are not in the game.", str(e))
                 return
@@ -511,7 +606,7 @@ class ExchangeRun:
             return
 
         # Where to gift
-        await self._refresh_accounts(names)
+        await self._refresh_accounts(players)
         if not self.present_accounts:
             await self._reject("❌ Error: No exchange account is in this town.", "no stock account in town")
             return
@@ -532,9 +627,42 @@ class ExchangeRun:
         else:
             await self._abort()
 
+    async def _wait_for_dungeon(self) -> bool:
+        """Wait until the game answers. False when it took too long, and the exchange was refused."""
+        try:
+            await wait_while_dungeon_prepares(
+                self.channel,
+                on_wait=lambda: self.say("The game is preparing a dungeon. Your exchange will start once it's ready."),
+            )
+        except GameTimeoutError:
+            await self._reject(
+                "The game is still preparing a dungeon. Please try again later.", "dungeon preparation took too long"
+            )
+            return False
+        return True
+
+    async def _find_in_game(self) -> Optional[List[dict]]:
+        """The town's players, the user among them. None when the exchange was refused."""
+        if not await self._wait_for_dungeon():
+            return None
+        try:
+            await game_player(self.channel, self.user_id, self.user_login, self.platform)
+        except CommandError as e:
+            await self._reject(f"❌ {e.message}", "not found among the town's players")
+            return None
+        players = await self.channel.get_players()
+        if not players or not await self._is_here(players):
+            await self._reject("❌ Error: Could not find you in the game. Please try again.", "gone from the player list")
+            return None
+        return players
+
     # ---- presence
 
-    async def _refresh_accounts(self, names: Optional[set[str]]) -> None:
+    async def _refresh_accounts(self, players: Optional[List[dict]]) -> None:
+        if self.channel.on_kick:
+            await self._refresh_kick_accounts(players)
+            return
+        names = player_names(players) if players is not None else None
         try:
             accounts = await get_stock_account_names(self.channel, self.user_login)
         except Exception:
@@ -551,13 +679,36 @@ class ExchangeRun:
             self.log.info(f"Stock accounts in town: {self.present_accounts} -> {present}")
         self.present_accounts = present
 
-    async def _poll(self) -> None:
-        names = await player_names(self.channel)
-        if names is None:
+    async def _refresh_kick_accounts(self, players: Optional[List[dict]]) -> None:
+        """The stock accounts in a Kick town, by their characters: another player can have a helper's name."""
+        if players is None:
+            return
+        try:
+            helpers = (await get_town_helpers(self.channel)).characters
+        except StockUnavailableError as e:
+            self.log.warning(f"Could not list stock accounts: {e}")
+            return
+        logins = {c.char_id.lower(): c.login.lower() for c in helpers if c.char_id}
+        accounts: Dict[str, set[str]] = {}
+        for p in players:
+            char_id = str(p.get("id") or "").lower()
+            # Gifts go to a name, so one that somebody else here has too can't be used
+            if char_id in logins and char_id not in self.char_ids and only_one_named(players, p["name"]):
+                accounts.setdefault(p["name"].lower(), {p["name"].lower()})
+        if sorted(accounts) != self.present_accounts:
+            self.log.info(f"Stock accounts in town: {self.present_accounts} -> {sorted(accounts)}")
+        self.accounts = accounts
+        # Only the ones there now: once a helper has left, somebody else may come with its name
+        self.account_names_seen = set(accounts)
+        self.present_accounts = sorted(accounts)
+
+    async def _poll(self, **freshness) -> None:
+        players = await self.channel.get_players(**freshness)
+        if players is None:
             self.log.debug("Player list query failed")
             return
         preparing = self.channel.sub_event == RFChannelSubEvent.DUNGEON_PREPARE
-        here = bool({self.user_login, self.user_display} & names)
+        here = await self._is_here(players)
         if here and not self.user_present:
             self.log.info("User is in the player list again")
             self.user_present = True
@@ -566,7 +717,7 @@ class ExchangeRun:
             self.log.info("User is no longer in the player list")
             self.user_present = False
         before = list(self.present_accounts)
-        await self._refresh_accounts(None if (preparing and not names) else names)
+        await self._refresh_accounts(None if (preparing and not players) else players)
         if preparing and not self.present_accounts and before:
             self.present_accounts = before
 
@@ -589,7 +740,7 @@ class ExchangeRun:
             return False
         recipient = message.get("Recipent") or {}
         from_name = (recipient.get("PlatformUserName") or "").lower()
-        from_user = from_name in (self.user_login, self.user_display)
+        from_user = self._is_from_user(recipient)
         args = message.get("Args") or []
 
         if key == "gift" and from_user:
@@ -619,7 +770,9 @@ class ExchangeRun:
         if key == "leave" and from_user:
             self.log.info("User left the game (leave reply)")
             self.user_present = False
-        elif key == "kick_player" and args and str(args[0]).lower() in (self.user_login, self.user_display):
+        elif key == "kick_player" and args and str(args[0]).lower() in (
+            (self.game_name.lower(),) if self.by_char else (self.user_login, self.user_display)
+        ):
             self.log.info("User was kicked from the game")
             self.user_present = False
         elif key == "kick_players":
@@ -629,6 +782,14 @@ class ExchangeRun:
             self.log.info(f"Stock account {from_name} left the game")
             self._force_poll = True
         return False
+
+    def _may_be_ours(self, message) -> bool:
+        """Whether a message is a gift of an item the user has to send."""
+        args = message.get("Args") or []
+        return (
+            message_key(self.channel, message) == "gift" and len(args) > 2
+            and str(args[1]).lower() in self.give_by_name
+        )
 
     async def _collect(self) -> None:
         loop = asyncio.get_running_loop()
@@ -708,6 +869,9 @@ class ExchangeRun:
                 continue
             counted = False
             try:
+                if self.by_char and self._may_be_ours(message):
+                    # Who has these names and characters right now, also if somebody just came or left
+                    await self._poll(fresh=True)
                 counted = self._handle_message(message)
             except Exception:
                 self.log.warning("Could not handle a game message", exc_info=True)
@@ -724,6 +888,8 @@ class ExchangeRun:
         result = GiveResult()
         if n <= 0:
             return result
+        if self.by_char and (players := await self.channel.get_players()) is not None:
+            self.user_present = await self._is_here(players)
         if not self.user_present:
             self.log.info(f"User is away: saving {n}x {it.name} ({kind}) for later")
             await self._add_pending(it, n, kind, "user away")
@@ -732,9 +898,10 @@ class ExchangeRun:
         self.log.info(f"Gifting {n}x {it.name} ({kind})")
         try:
             await gifting.send_items(
-                self.user_login, self.channel, it.name, n,
+                self.game_name, self.channel, it.name, n,
                 on_busy=lambda: self.say("The game is preparing a dungeon. Your items will be sent once it's ready."),
                 verify_recipient=True, log=self.log,
+                **({"recipient_sender": self.player.sender} if self.player is not None else {}),
             )
             result.delivered = n
         except PartialSendError as e:
@@ -792,7 +959,7 @@ class ExchangeRun:
             session.add(PendingExchangeDelivery(
                 session_id=self.id,
                 twitch_user_id=self.user_id,
-                user_login=self.user_login,
+                user_login=self.game_name.lower(),
                 channel_id=str(self.channel.channel_id),
                 item_id=it.id,
                 item_name=it.name,
@@ -901,8 +1068,10 @@ class ExchangeRun:
         """Count gifts whose reply never arrived, from the user's and the stock's counts."""
         if not self.user_present or not any(self.received[it] < n for it, n in self.give.items()):
             return
+        if self.player is not None and self.player.char_id != self.baseline_char:
+            return  # they came back with another character, whose items were never counted
         try:
-            stock_now = await get_sendable_stock(self.channel, self.user_login)
+            stock_now = await get_sendable_stock(self.channel, self.game_name)
         except Exception:
             self.log.warning("Could not read stock for the final check", exc_info=True)
             return
@@ -910,7 +1079,7 @@ class ExchangeRun:
             if self.received[it] >= n:
                 continue
             try:
-                now = await query_player_item_count(self.channel, self.user_login, it, log=self.log)
+                now = await query_player_item_count(self.channel, self.game_name, it, log=self.log, **self._as_user)
             except RecipientNotFoundError:
                 self.log.info("User left before the final inventory check")
                 return
@@ -1078,28 +1247,24 @@ class ExchangeCog(Cog):
             channel = manager.get_channel(channel_id=channel_id)
             if channel is None or channel.sub_event == RFChannelSubEvent.DUNGEON_PREPARE:
                 continue
-            names = await player_names(channel)
-            if not names:
+            players = await channel.get_players()
+            if not players:
                 continue
-            by_user: Dict[str, List[PendingExchangeDelivery]] = {}
-            if channel.on_kick:
-                channel_rows = await rows_of_players(channel, channel_rows)
-            for row in channel_rows:
-                by_user.setdefault(row.user_login.lower(), []).append(row)
-            for login, user_rows in by_user.items():
-                if login not in names:
-                    continue
+            for owed in await owed_here(channel, players, channel_rows):
                 # A user with an open exchange gets everything at the end of it
-                if any(r.user_login == login for r in self.active.values()):
+                if owed.user_id in self.active or any(
+                    r.game_name.lower() == owed.name.lower() for r in list(self.active.values())
+                ):
                     continue
-                lock = self._delivery_locks.setdefault(login, asyncio.Lock())
+                lock = self._delivery_locks.setdefault(owed.name.lower(), asyncio.Lock())
                 async with lock:
-                    await self._deliver_rows(channel, login, user_rows)
+                    await self._deliver_rows(channel, owed)
 
-    async def _deliver_rows(self, channel, login: str, rows: List[PendingExchangeDelivery]) -> None:
+    async def _deliver_rows(self, channel, owed: Owed) -> None:
+        login = owed.mention
         delivered: Dict[str, Counter] = {"output": Counter(), "refund": Counter()}
         session_ids = set()
-        for row in rows:
+        for row in owed.rows:
             if channel.sub_event == RFChannelSubEvent.DUNGEON_PREPARE:
                 break
             log = SessionLogAdapter(row.session_id or "EX-?", login, channel.channel_name)
@@ -1108,7 +1273,7 @@ class ExchangeCog(Cog):
                 log.error(f"Pending delivery {row.id}: unknown item {row.item_id}")
                 continue
             try:
-                got, gone = await self._deliver_row(channel, login, row, item, log)
+                got, gone = await self._deliver_row(channel, owed, row, item, log)
             except Exception:
                 log.error(f"Pending delivery {row.id} failed", exc_info=True)
                 continue
@@ -1124,12 +1289,15 @@ class ExchangeCog(Cog):
         if delivered["refund"]:
             await self._say(channel, f"@{login} Returned your {fmt_items(delivered['refund'])} from your exchange. ({ids})")
 
-    async def _deliver_row(self, channel, login: str, row: PendingExchangeDelivery, item: Item, log) -> tuple[int, bool]:
+    async def _deliver_row(self, channel, owed: Owed, row: PendingExchangeDelivery, item: Item, log) -> tuple[int, bool]:
         """Try to settle one row. Returns (items now with the user, whether the user is gone)."""
         got = 0
+        login = owed.mention
         if row.unconfirmed:
             try:
-                now = await query_player_item_count(channel, login, item, log=log)
+                now = await query_player_item_count(
+                    channel, owed.name, item, log=log, **({"sender": owed.sender} if owed.sender else {}),
+                )
             except RecipientNotFoundError:
                 return 0, True
             if now is None:
@@ -1148,7 +1316,10 @@ class ExchangeCog(Cog):
         log.info(f"Pending row {row.id}: gifting {row.count}x {item.name} ({row.kind})")
         n = row.count
         try:
-            await gifting.send_items(login, channel, item.name, n, verify_recipient=True, log=log)
+            await gifting.send_items(
+                owed.name, channel, item.name, n, verify_recipient=True, log=log,
+                **({"recipient_sender": owed.sender} if owed.sender else {}),
+            )
             await self._update_row(row, count=0)
             return got + n, False
         except PartialSendError as e:
@@ -1322,6 +1493,10 @@ class ExchangeCog(Cog):
             await ctx.message.reply(problem)
             return
         run = ExchangeRun(self, channel, ctx.message, item, count, direction)
+        if run.platform == KICK:
+            # Where they asked, which with -c isn't the exchange's town
+            manager = self.global_context.ravenfall_manager
+            run.chat = manager.get_channel(channel_id=ctx.message.room_id) or channel
         # Their id stays the same until the end of `run`
         run.user_id, run.pinned = credit_locks.pin(user_id), True
         self.active[run.user_id] = run
@@ -1334,7 +1509,7 @@ class ExchangeCog(Cog):
     @parameter("item", regex=ITEM_REGEX, converter=RFItemConverter)
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
     @parameter("count", converter=RangeInt(1, None))
-    @checks(TwitchOnly)
+    @checks(ChatOnly)
     async def exchange_craft(self, ctx: CommandEvent, item: Item, count: int = None, *, channel: RFChannel = 'this'):
         """Trade crafting ingredients for a crafted item from stock.
 
@@ -1352,7 +1527,7 @@ class ExchangeCog(Cog):
     @parameter("item", regex=ITEM_REGEX, converter=RFItemConverter)
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)
     @parameter("count", converter=RangeInt(1, None))
-    @checks(TwitchOnly)
+    @checks(ChatOnly)
     async def exchange_uncraft(self, ctx: CommandEvent, item: Item, count: int = None, *, channel: RFChannel = 'this'):
         """Trade a crafted item for its crafting ingredients from stock.
 
@@ -1367,7 +1542,7 @@ class ExchangeCog(Cog):
         await self._begin(ctx, item, count, channel, "uncraft")
 
     @command(name="exchange cancel", aliases=["ex cancel", "trade cancel", "excancel", "exchangecancel"])
-    @checks(TwitchOnly)
+    @checks(ChatOnly)
     async def exchange_cancel(self, ctx: CommandEvent):
         """Cancel your active exchange and return any gifted items.
 
@@ -1384,24 +1559,28 @@ class ExchangeCog(Cog):
         run.request_cancel()
 
     @command(name="exchange pending", aliases=["exchange refunds", "exchange owed", "ex pending", "ex refunds", "ex owed"])
-    @checks(TwitchOnly)
-    async def exchange_pending(self, ctx: CommandEvent, user: TwitchUsername = None):
+    @checks(ChatOnly)
+    async def exchange_pending(self, ctx: CommandEvent, user: str = None):
         """List items owed to you from incomplete or interrupted exchanges.
 
         Pending items are automatically gifted once you are back in the game.
 
         Args:
-            user: Twitch username to inspect (administrators only).
+            user: Username to inspect, or kick:name or twitch:name (administrators only).
         """
-        login = ctx.message.author_login.lower()
-        if user is not None and user.lower() != login:
+        login, platform = ctx.message.author_login.lower(), chat_platform(ctx.message)
+        user_id, whose = str(ctx.message.author_id), "You have"
+        if user is not None and user.lstrip("@").lower() != login:
             if not any(r.level() >= UserRole.ADMINISTRATOR.level() for r in ctx.message.author_roles):
                 await ctx.message.reply("Only admins can look at other users' exchanges.")
                 return
-            login = user.lower()
-        rows = await load_rows(select(PendingExchangeDelivery).where(PendingExchangeDelivery.user_login == login))
+            found = await find_user(self.global_context, user, prefer=platform)
+            login, platform, user_id, whose = found.login, found.platform, found.user_id, f"{found.name} has"
+        rows = await load_rows(select(PendingExchangeDelivery).where(
+            by_user(PendingExchangeDelivery, login, platform, user_id)
+        ))
         if not rows:
-            await ctx.message.reply(f"{'You have' if login == ctx.message.author_login.lower() else login + ' has'} nothing owed from exchanges.")
+            await ctx.message.reply(f"{whose} nothing owed from exchanges.")
             return
         owed: Dict[str, Counter] = {"output": Counter(), "refund": Counter()}
         for r in rows:
@@ -1435,18 +1614,23 @@ class ExchangeCog(Cog):
 
     @command(name="exchange log user", aliases=["ex log user"])
     @checks(MinPermissionLevel(UserRole.ADMINISTRATOR))
-    async def exchange_log_user(self, ctx: CommandEvent, user: TwitchUsername):
+    async def exchange_log_user(self, ctx: CommandEvent, user: str):
         """Upload a user's exchange logs from the last 60 days.
 
         Args:
-            user: Twitch username whose exchange logs to upload.
+            user: Username whose exchange logs to upload, or kick:name or twitch:name.
         """
+        found = await find_user(self.global_context, user, prefer=chat_platform(ctx.message))
+        user = found.name
         await flush_exchange_logs()
         since = datetime.now() - LOG_LOOKBACK
         async with get_async_session() as session:
             ids = [r[0] for r in (await session.execute(
                 select(ExchangeSession.id)
-                .where(ExchangeSession.user_login == user.lower(), ExchangeSession.created_at >= since)
+                .where(
+                    by_user(ExchangeSession, found.login, found.platform, found.user_id),
+                    ExchangeSession.created_at >= since,
+                )
                 .order_by(ExchangeSession.created_at.desc())
             )).all()]
         if not ids:
@@ -1508,7 +1692,9 @@ class ExchangeCog(Cog):
         if problem:
             await ctx.message.reply(problem)
             return
-        stock = await get_sendable_stock(channel, ctx.message.author_login)
+        # Not their own characters'. On Kick the login doesn't say which those are
+        own = "" if by_character(channel, chat_platform(ctx.message)) else ctx.message.author_login
+        stock = await get_sendable_stock(channel, own)
         recipe = recipe_of(item)
         await ctx.message.reply(
             f"{recipe_yield(item):,}× {item.name} = {fmt_items(recipe)}. In stock: {stock.get(item.id, 0):,}× {item.name}; "

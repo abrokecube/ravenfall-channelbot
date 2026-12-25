@@ -25,6 +25,8 @@ from .helpers.refresh import HelperRefresher
 from .helpers.registry import HelperRegistry
 from .helpers.source import HelperSource, MultichatSource, RegistrySource
 from .identity import Identities
+from .kick.connection import KickConnection
+from .kick.messages import IncomingMessage
 from .prometheus import get_prometheus_instant
 from utils.alert_monitor import BatchAlertMonitor
 from utils.runshell import runshell
@@ -41,6 +43,8 @@ class RFChannelManager:
         # Both come and go with the Twitch connection (bot/twitchconnection.py)
         self.chat = chat
         self.twitches = twitches
+        # The bot's Kick connection. Set by main.py; `can_chat` says whether it works
+        self.kick: KickConnection | None = None
         # Who Kick users are, and whose characters play in Kick towns
         self.identities = Identities(rfapi)
         self.channels: List[RFChannel] = []
@@ -173,6 +177,12 @@ class RFChannelManager:
         for channel in self.channels:
             if channel.channel_id == message.room.room_id:
                 await channel.event_twitch_message(message)
+
+    async def event_kick_message(self, message: IncomingMessage):
+        if not self.started:
+            return
+        if channel := self.channel_id_to_channel.get(message.channel_id):
+            await channel.event_kick_message(message)
 
     async def handle_processor_message(self, message: RavenMessage, metadata: MessageMetadata, client_info: ClientInfo):
         out_message = message.copy()

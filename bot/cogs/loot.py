@@ -16,10 +16,13 @@ from utils import utils
 from utils.routines import routine
 
 from .. import lootlog
+from ..chatplayer import NotPlaying, game_player
 from ..commands.cog import Cog
 from ..commands.decorators import command, cooldown, parameter
 from ..commands.enums import BucketType
-from ..commands.events import CommandEvent, TwitchMessageEvent
+from ..commands.events import CommandEvent, KickMessageEvent, MessageEvent, TwitchMessageEvent
+from ..config import KICK
+from ..identity import current_user_id, is_kick_only
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +37,7 @@ class LootCog(Cog):
       `!loot raid or dungeon`, `!loot sword and raid`.
     - **Window:** `!loot 5d`, `!loot --time=12h` (or `-t 12h`), `!loot all` (30 days).
     - **Someone else:** `!loot --player=name` (or `-p name`).
+    - On Kick your own loot is found by your player in this town, so join it first.
     - Long lists show the latest 3 items with a paste link for the rest. `!loot clear` does nothing.
     """
 
@@ -61,18 +65,39 @@ class LootCog(Cog):
             text: A filter (`raid`, `last dungeon`, `tower`, an item name, `... and ...`, `... or ...`), a window (`5d`, `--time=12h`, `-t all`), and `--player=name` / `-p name` for someone else's loot.
         """
         msg = ctx.message
-        if not isinstance(msg, TwitchMessageEvent):
+        if not isinstance(msg, (TwitchMessageEvent, KickMessageEvent)):
             return
         manager = getattr(self.global_context, "ravenfall_manager", None)
         town = manager.get_channel(channel_name=msg.room_name) if manager is not None else None
         if town is None:
             return  # towns only: there is no game to have loot from elsewhere
+        wanted = lootlog.parse_command(text)
+        user = None
+        if isinstance(msg, KickMessageEvent) and wanted.player is None and wanted.query.text.strip().lower() != "clear":
+            user = await self._kick_user(msg, town)
         reply = await lootlog.answer(
-            lootlog.parse_command(text),
+            wanted,
             asker=msg.author_login,
             towns=self._towns(),
             upload=utils.upload_to_bin,
             here=str(town.channel_id),
+            user=user,
         )
         if reply:
             await msg.reply(reply)
+
+    @staticmethod
+    async def _kick_user(msg: MessageEvent, town) -> lootlog.LootUser:
+        """Whose loot a Kick chatter's `!loot` means. Not that of the player with their Kick name.
+
+        Raises:
+            NotPlaying: They aren't in the town, and have no Twitch login whose loot there could be.
+        """
+        user_id = current_user_id(msg.author_id)
+        try:
+            player = await game_player(town, user_id, msg.author_login, KICK)
+        except NotPlaying:
+            if is_kick_only(user_id):
+                raise
+            return lootlog.LootUser(user_id)
+        return lootlog.LootUser(user_id, player.name, str(town.channel_id))

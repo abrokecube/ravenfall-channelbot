@@ -8,6 +8,8 @@ from typing import Any
 SOURCE = "kick"
 CHAT_EVENT = "chat.message.sent"
 CHAT_VERSION = 1
+REDEMPTION_EVENT = "channel.reward.redemption.updated"
+REDEMPTION_VERSION = 1
 
 # A command that comes later than this would surprise everyone, so old chat is dropped
 CHAT_MAX_AGE_S = 60.0

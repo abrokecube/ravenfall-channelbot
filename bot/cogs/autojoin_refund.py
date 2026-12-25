@@ -14,12 +14,13 @@ from utils.routines import routine
 
 from .. import autojoinrefund
 from ..autojoinrefund import CLAIM_LIMIT, LimitReached, NothingToClaim, TownLimitReached
-from ..commands.checks import MinPermissionLevel, TwitchOnly
+from ..commands.checks import ChatOnly, MinPermissionLevel
 from ..commands.cog import Cog
 from ..commands.decorators import checks, command, cooldown, on_twitch_redeem, parameter
 from ..commands.enums import BucketType, UserRole
-from ..commands.events import CommandEvent, TwitchRedemptionEvent
-from ..config import get_settings
+from ..commands.events import CommandEvent, KickRedemptionEvent, TwitchRedemptionEvent
+from ..chatplayer import NotPlaying, by_character, game_player
+from ..config import TWITCH, get_settings
 from ..creditlocks import credit_locks
 from ..gameio import (
     BaseItemSendException,
@@ -32,6 +33,7 @@ from ..gameio import (
 )
 from ..gifting import send_coins
 from ..helpers.registry import StockUnknown
+from ..identity import chat_platform
 
 logger = logging.getLogger(__name__)
 
@@ -69,10 +71,17 @@ class AutoJoinRefundCog(Cog):
             return None
         return manager.get_channel(channel_id=channel_id, channel_name=channel_name)
 
-    async def _claim(self, town, user_id: str, login: str, on_busy) -> tuple[bool, str]:
-        """Claim for a user in a town. Returns (whether coins were sent, the reply)."""
-        player = await town.get_player(login)
-        if player == {}:
+    async def _claim(self, town, user_id: str, login: str, on_busy, platform: str = TWITCH) -> tuple[bool, str]:
+        """Claim for a user in a town. Returns (whether coins were sent, the reply).
+
+        `login` is their name on `platform`.
+        """
+        if by_character(town, platform):
+            try:
+                login = (await game_player(town, user_id, login, platform)).name
+            except NotPlaying as e:
+                return False, e.message
+        elif await town.get_player(login) == {}:
             return False, "You're not in the game. Join the town first, then try again."
         try:
             async with credit_locks[user_id] as user_id:
@@ -108,7 +117,7 @@ class AutoJoinRefundCog(Cog):
         return True, autojoinrefund.sent_text(result)
 
     @command(name="autorefund", aliases=["autojoinrefund", "autorefund claim"])
-    @checks(TwitchOnly)
+    @checks(ChatOnly)
     @cooldown(1, 10, BucketType.USER)
     async def autorefund(self, ctx: CommandEvent):
         """Claim your auto join refunds: the coins raid and dungeon auto joins cost you, from town stock."""
@@ -122,11 +131,12 @@ class AutoJoinRefundCog(Cog):
         _, reply = await self._claim(
             town, msg.author_id, msg.author_login,
             on_busy=lambda: msg.reply("The game is preparing a dungeon. Your coins will be sent once it's ready."),
+            platform=chat_platform(msg),
         )
         await msg.reply(reply)
 
     @command(name="autorefund balance", aliases=["autojoinrefund balance", "autorefund bal"])
-    @checks(TwitchOnly)
+    @checks(ChatOnly)
     @cooldown(1, 5, BucketType.USER)
     async def autorefund_balance(self, ctx: CommandEvent):
         """Show your unclaimed auto join refunds and how much you can claim now."""
@@ -173,23 +183,27 @@ class AutoJoinRefundCog(Cog):
         total = await autojoinrefund.total_balance(exclude_char_ids=char_ids)
         await ctx.message.reply(autojoinrefund.total_balance_text(total))
 
-    @on_twitch_redeem(lambda e: e.redeem_name == REDEEM_NAME)
-    async def claim_redeem(self, ctx: TwitchRedemptionEvent, result=None):
-        town = self._town(channel_id=ctx.data.broadcaster_user_id)
+    @on_twitch_redeem(lambda e: e.redeem_name == REDEEM_NAME, max_age=24 * 3600)
+    async def claim_redeem(self, ctx: TwitchRedemptionEvent | KickRedemptionEvent, result=None):
+        town = self._town(channel_id=ctx.room_id)
         if town is None:
+            if isinstance(ctx, KickRedemptionEvent):
+                await ctx.cancel()
             return
         if not town.autojoin_refunds:
             await ctx.cancel()
-            await ctx.send(f"@{ctx.data.user_login} Auto-join refunds aren't enabled in this town. Your points were refunded.")
+            await ctx.send(f"@{ctx.author_login} Auto-join refunds aren't enabled in this town. Your points were refunded.")
             return
         sent, reply = await self._claim(
-            town, ctx.data.user_id, ctx.data.user_login,
+            town, ctx.author_id, ctx.author_login,
             on_busy=lambda: ctx.send("The game is preparing a dungeon. Your coins will be sent once it's ready."),
+            platform=chat_platform(ctx),
         )
         if sent:
             await ctx.fulfill()
         else:
-            await ctx.cancel()
-            reply += " Your points were refunded."
+            # Kick can't refund every redemption, and says so with False
+            if await ctx.cancel() is not False:
+                reply += " Your points were refunded."
         await asyncio.sleep(0.5)
-        await ctx.send(f"@{ctx.data.user_login} {reply}")
+        await ctx.send(f"@{ctx.author_login} {reply}")

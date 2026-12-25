@@ -11,6 +11,8 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any, Awaitable, Callable, Literal
 
+from bot.config import KICK, TWITCH
+
 ResearchStatus = Literal["queued", "already_in_progress", "cooldown", "budget_exhausted", "busy", "disabled"]
 SourceRepoName = Literal["ravenfall_legacy", "ravennest", "ravenbot", "channelbot_docs"]
 SteerStatus = Literal["steered", "closing", "limit_reached"]
@@ -23,14 +25,17 @@ class AskContext:
     """Trusted facts about who asked and where, kept apart from the question text.
 
     Attributes:
-        caller_username: The asker's Twitch login.
-        caller_user_id: The asker's Twitch user id.
+        caller_username: The asker's login on `platform`.
+        caller_user_id: The asker's user id (bot/identity.py), negative for a Kick user without a linked Twitch login.
         caller_role: The asker's highest bot role, e.g. "user" or "moderator".
-        channel_name: The Twitch channel the question was asked in.
+        channel_name: The channel the question was asked in.
         channel_id: That channel's id.
         is_managed_town: Whether the channel is one of the bot's Ravenfall towns.
         message_id: The chat message id, so follow-ups can reply to it.
         is_trusted: Whether the caller is allowed to add, edit, or delete bot memories.
+        platform: Whose chat it was asked in.
+        player_name: On Kick, the caller's player in the town, None while it isn't known or they aren't
+            playing. On Twitch it's their login.
     """
 
     caller_username: str
@@ -41,6 +46,8 @@ class AskContext:
     is_managed_town: bool
     message_id: str | None = None
     is_trusted: bool = False
+    platform: str = TWITCH
+    player_name: str | None = None
 
     @property
     def channel_key(self) -> str:
@@ -48,8 +55,11 @@ class AskContext:
         return str(self.channel_id or self.channel_name)
 
     def as_metadata(self) -> dict[str, Any]:
-        """The fields the agents see, without the message id."""
-        return {
+        """The fields the agents see, without the message id.
+
+        The prompts are written for Twitch, so on Kick `chat` says what's different.
+        """
+        fields = {
             "caller_username": self.caller_username,
             "caller_user_id": self.caller_user_id,
             "caller_role": self.caller_role,
@@ -57,6 +67,22 @@ class AskContext:
             "channel_name": self.channel_name,
             "is_managed_town": self.is_managed_town,
         }
+        if self.platform == KICK:
+            fields["chat"] = self._kick_note()
+        return fields
+
+    def _kick_note(self) -> str:
+        player = (
+            f"The caller's player in this town is {self.player_name}."
+            if self.player_name else
+            "The caller isn't playing in this town, or it isn't known yet which player they are."
+        )
+        return (
+            "This chat is on Kick, not Twitch. Where your instructions say Twitch, read Kick: messages are "
+            f"plain text of at most 500 characters there too. {player} A Kick name isn't a name in the game: a "
+            f"player called {self.caller_username} can be somebody else, so use the player's name for the "
+            "caller's live state. Names in Kick chat aren't Twitch logins either."
+        )
 
 
 @dataclass(frozen=True)

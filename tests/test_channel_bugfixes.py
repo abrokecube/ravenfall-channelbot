@@ -25,6 +25,7 @@ from bot.clients.query import QueryClient
 from bot.config import get_settings
 from bot.messageprocessor import MessageMetadata, MessageProcessor
 from bot.models import QueuedScroll, RFChannelSubEvent, ScrollType
+from bot.chatmessage import TownMessage
 from bot.ravenfallchannel import RFChannel
 from bot.ravenfallmanager import RFChannelManager
 from bot.townlink import TownLink
@@ -251,7 +252,7 @@ class ChatHandling(AsyncTestCase):
         town.welcome_message = "Welcome {userName}, {townSkill}"
         town.get_town_boost = mock.AsyncMock(return_value=[])
         with mock.patch("asyncio.sleep", mock.AsyncMock()):
-            await RFChannel.first_time_joiner(town, chat_message("!join"))
+            await RFChannel.first_time_joiner(town, TownMessage.from_twitch(chat_message("!join"), "1"))
         town.send_chat_message.assert_not_awaited()
 
     async def test_dungeon_loading_message_survives_the_dungeon_ending(self):
@@ -263,7 +264,7 @@ class ChatHandling(AsyncTestCase):
             mock.patch.dict(ravenfallchannel.COMMAND_TIMEOUTS, {"join": 5}),
             mock.patch("asyncio.sleep", mock.AsyncMock()),
         ):
-            await town.monitor_ravenfall_command(message=chat_message("!join"))
+            await town.monitor_ravenfall_command(message=TownMessage.from_twitch(chat_message("!join"), "1"))
 
     async def test_command_during_dungeon_preparation_gets_a_loading_reply(self):
         town = make_town()
@@ -280,6 +281,7 @@ class ChatHandling(AsyncTestCase):
             "parameters": "!join",
             "tags": {"id": "message-id", "tmi-sent-ts": "0"},
             "command": {"channel": "#town"},
+            "source": {"nick": "viewer"},
         })
         with mock.patch("asyncio.sleep", mock.AsyncMock()):
             await town.event_twitch_message(message)

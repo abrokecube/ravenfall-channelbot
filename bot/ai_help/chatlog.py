@@ -1,7 +1,7 @@
 """Chat log storage and lookback for AI help.
 
-The bot keeps the last 24 hours of every channel's Twitch chat in SQLite. Older
-days are read on demand from public log mirrors, which all expose the same
+The bot keeps the last 24 hours of every channel's chat, Twitch's and Kick's, in
+SQLite. `!ask`'s `on_message` listener feeds it. Older days of Twitch chat are read on demand from public log mirrors, which all expose the same
 plain-text format at `/channel/<login>/<year>/<month>/<day>`:
 
     [2026-12-04 00:00:37] #channel login: message
@@ -453,7 +453,10 @@ class ChatLogReader:
         max_lines: int = DEFAULT_MAX_LINES,
         max_chars: int = DEFAULT_MAX_CHARS,
         clock: Callable[[], float] = time.time,
+        has_mirror: Callable[[str], bool] = lambda channel_id: True,
     ):
+        """`has_mirror` says whether the mirrors have a channel (by id): they only know Twitch's."""
+        self.has_mirror = has_mirror
         self.store = store
         self.mirror = mirror
         self.buffer = buffer
@@ -571,7 +574,8 @@ class ChatLogReader:
                 entries.extend(buffered_matches)
                 sources.append("local")
 
-        if since_ts < local_start:
+        mirrored = self.has_mirror(str(channel_id))
+        if since_ts < local_start and mirrored:
             fetched, fetched_sources, fetched_errors = await self.mirror.fetch_range(
                 channel_name, since_ts, local_start,
             )
@@ -610,6 +614,8 @@ class ChatLogReader:
             note = "No chat was logged for that range."
         elif errors:
             note = "Some older chat could not be fetched: " + "; ".join(errors[:3])
+        if not mirrored and since_ts < now - self.retention_hours * 3600:
+            note = f"{note or ''} This channel is on Kick, whose chat is only kept for {self.retention_hours} hours.".strip()
 
         oldest_iso = (
             datetime.fromtimestamp(selected[0].timestamp, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")

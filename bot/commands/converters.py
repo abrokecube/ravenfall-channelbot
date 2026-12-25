@@ -2,7 +2,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, NamedTuple, Any, List, Dict
 if TYPE_CHECKING:
     from ..commands.global_context import GlobalContext
-from .events import CommandEvent, TwitchMessageEvent
+from .events import CommandEvent, KickMessageEvent, TwitchMessageEvent
 
 from ravenpy import ravenpy
 from ravenpy.ravenpy import Item as RFItem
@@ -189,7 +189,7 @@ class RFChannelConverter(BaseConverter):
     @staticmethod
     async def convert(g_ctx: GlobalContext, ctx: CommandEvent, arg: str) -> RFChannel:
         if arg == 'this':
-            if isinstance(ctx.message, TwitchMessageEvent):
+            if isinstance(ctx.message, (TwitchMessageEvent, KickMessageEvent)):
                 query = ctx.message.room_name
             else:
                 raise ArgumentConversionError("A channel must be specified.")
@@ -230,17 +230,37 @@ def is_twitch_username(text: str, pre_filter=False):
     else:
         return bool(tw_username_re.match(text))
 
+# A Kick login has no fixed shape in Kick's docs: some have a '-', and bots' begin with an '@'
+kick_username_re = re.compile(r"^@?[\w-]{1,30}$")
+
 class TwitchUsername(BaseConverter):
-    title = "Twitch username"
-    short_help = "A valid Twitch username"
-    help = "A valid Twitch username"
+    """A player's name: their Twitch login, or in Kick chat what the game calls them. It names a
+    player, not an account: use `find_user` for whatever goes by who somebody is."""
+    title = "Username"
+    short_help = "A username"
+    help = "A player's username"
     
     @staticmethod
     async def convert(g_ctx: GlobalContext, ctx: CommandEvent, arg: str):
-        is_valid = is_twitch_username(arg)
+        if isinstance(ctx.message, KickMessageEvent):
+            arg = arg.replace("\U000e0000", '')
+            is_valid = bool(kick_username_re.match(arg))
+        else:
+            is_valid = is_twitch_username(arg)
         if not is_valid:
             raise ArgumentConversionError("Not a valid username.")
         return arg.lstrip("@").replace("\U000e0000", '').replace("|","").replace("/","")
+
+class AccountName(TwitchUsername):
+    """`name`, `kick:name` or `twitch:name`, for `find_user`."""
+    help = "A username, or kick:name or twitch:name"
+
+    @staticmethod
+    async def convert(g_ctx: GlobalContext, ctx: CommandEvent, arg: str):
+        platform, sep, name = arg.partition(":")
+        if sep and platform.lower() in ("kick", "twitch") and kick_username_re.match(name):
+            return arg
+        return await TwitchUsername.convert(g_ctx, ctx, arg)
 
 class _RFSkill(Choice):
     def __init__(self, case_sensitive=False):

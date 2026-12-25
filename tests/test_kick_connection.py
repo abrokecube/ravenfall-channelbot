@@ -167,6 +167,41 @@ class Receiving(AsyncTestCase):
         await asyncio.sleep(0)
         self.assertTrue(self.heard[0].is_own)
 
+    async def test_the_setting_is_another_account_than_kick_posts_from(self):
+        """Kick posts from the app's own @ account, whose id people don't know. The log has to say it."""
+        self.receiver.add_listener(self.heard.append)
+        posting = self.receiver.is_posting = mock.Mock(return_value=False)
+        for number, told_first in enumerate((True, False)):
+            with self.subTest(told_first):
+                self.receiver.own_kick_id = "900"
+                self.heard.clear()
+                posting.return_value = not told_first  # it came back before Kick's answer to the post
+                first, second = f"own-{number}", f"later-{number}"
+                with self.assertLogs("bot.kick.receiver", "WARNING") as logs:
+                    if told_first:
+                        self.receiver.sent(first)
+                    await self.receiver.handle(self.line(first, payload=message(message_id=first)))
+                    if not told_first:
+                        self.receiver.sent(first)
+                self.assertIn("Kick user 555, but KICK_BOT_USER_ID is 900", logs.output[0])
+                self.assertIn("KICK_BOT_USER_ID=555", logs.output[0])
+                posting.return_value = False
+                with self.assertNoLogs("bot.kick.receiver", "WARNING"):
+                    await self.receiver.handle(self.line(second, payload=message(message_id=second)))
+                    # Who the setting named is a person after all
+                    other = message(message_id=f"x-{number}", sender={"user_id": 900})
+                    await self.receiver.handle(self.line(f"x-{number}", payload=other))
+                await asyncio.sleep(0)
+                self.assertEqual([m.is_own for m in self.heard], [True, True, False])
+
+    async def test_the_log_has_the_id_of_the_bots_account(self):
+        with self.assertLogs("bot.kick.receiver", "INFO") as logs:
+            await self.receiver.handle(self.line(payload=message(sender={"user_id": 900})))
+        self.assertIn("(the bot, 900)", logs.output[0])
+        self.assertEqual(self.receiver.own_name, "Some_User")
+        self.assertTrue(self.receiver.has_seen("msg-1"))
+        self.assertFalse(self.receiver.has_seen("msg-9"))
+
     async def test_what_it_does_not_understand(self):
         with self.assertLogs("bot.kick.receiver", "WARNING"):
             self.assertTrue(await self.receiver.handle({"id": "x"}))
@@ -348,6 +383,111 @@ class Connection(KickCase):
         }))
         await until(lambda: heard)
         self.assertEqual(heard[0].town, "town")
+
+
+class FakeSite:
+    """The push channel to the site, for `can_chat`."""
+
+    def __init__(self):
+        self.gone_for = 0.0
+
+    def connected_within(self, seconds):
+        return self.gone_for <= seconds
+
+
+class CanChat(KickCase):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.site = FakeSite()
+        self.enterContext(mock.patch.object(sitepush, "publisher", lambda: self.site))
+        self.enterContext(mock.patch.object(sending, "INTERVAL_S", 0.001))
+        self.connection = KickConnection([kick_channel()], kick_settings(), api=self.api)
+        self.addAsyncCleanup(self.connection.stop)
+        self.addCleanup(sitepush.set_event_handler, None)
+
+    async def start(self):
+        await self.save()
+        self.connection.start()
+        await until(lambda: self.connection.can_chat("1"))
+
+    async def test_only_with_a_login_and_a_subscription(self):
+        self.assertFalse(self.connection.can_chat("1"), "before the start")
+        self.kick.answers["list"] = [(500, "x")]
+        await self.save()
+        with mock.patch.object(connection_module, "RETRY_FIRST", 0.2):
+            self.connection.start()
+            await until(lambda: self.connection._towns["1"].login.works)
+            await until(lambda: self.kick.called("list"))
+            self.assertFalse(self.connection.can_chat("1"), "Kick hasn't said it sends the chat")
+            await until(lambda: self.connection.can_chat("1"))
+        self.assertFalse(self.connection.can_chat("2"))
+        login = self.connection._towns["1"].login
+        with mock.patch.object(login, "_refused", "no"):
+            self.assertFalse(self.connection.can_chat("1"))
+        await self.connection.stop()
+        self.assertFalse(self.connection.can_chat("1"))
+
+    async def test_off(self):
+        connection = KickConnection([kick_channel()], kick_settings(kick_enabled=False), api=self.api)
+        connection.start()
+        self.assertFalse(connection.can_chat("1"))
+        self.assertEqual((connection._tasks, sitepush._event_handler), ([], None))
+
+    async def test_a_short_restart_of_the_site_changes_nothing(self):
+        await self.start()
+        for gone_for, expected in ((5, True), (59, True), (61, False), (0, True)):
+            self.site.gone_for = gone_for
+            self.assertEqual(self.connection.can_chat("1"), expected, gone_for)
+        self.site = None
+        self.assertFalse(self.connection.can_chat("1"))
+
+    async def test_a_ban_stops_it_and_a_refused_text_does_not(self):
+        await self.start()
+        with self.assertLogs("bot.kick", "WARNING"):
+            self.kick.answers["chat"] = [(400, {"message": "bad text"})] * 4
+            for _ in range(4):
+                self.assertFalse((await self.connection.send("1", "x")).ok)
+            self.assertTrue(self.connection.can_chat("1"))
+            self.kick.answers["chat"] = [(403, {"message": "banned"}), None, (403, {}), (403, {})]
+            await self.connection.send("1", "x")
+            self.assertTrue(self.connection.can_chat("1"), "one can be about the message")
+            self.assertTrue((await self.connection.send("1", "x")).ok)
+            await self.connection.send("1", "x")
+            self.assertTrue(self.connection.can_chat("1"))
+            await self.connection.send("1", "x")
+        self.assertFalse(self.connection.can_chat("1"))
+        sender = self.connection._towns["1"].sender
+        sender._refused_at -= sending.REFUSED_S
+        self.assertTrue(self.connection.can_chat("1"), "it tries again")
+
+    async def test_events_that_never_arrive(self):
+        """Kick's subscription looks fine, but nothing comes, not even what the bot said."""
+        await self.start()
+        town = self.connection._towns["1"]
+        for _ in range(3):
+            self.assertTrue((await self.connection.send("1", "x")).ok)
+        self.assertTrue(self.connection.can_chat("1"), "they may be on their way")
+        town.unheard_since -= 100
+        self.assertFalse(self.connection.can_chat("1"))
+        town.unheard_since -= 600
+        self.assertTrue(self.connection.can_chat("1"), "it tries again")
+        town.unheard_since += 600
+        await sitepush._event_handler({
+            "source": "kick", "id": "e1", "kind": CHAT, "version": "1", "at": time.time(), "payload": message(),
+        })
+        self.assertTrue(self.connection.can_chat("1"))
+        self.assertEqual(town.unheard, 0)
+
+    async def test_the_changes_are_logged(self):
+        with mock.patch.object(connection_module, "WATCH_EVERY", 0.01):
+            with self.assertLogs("bot.kick.connection", "INFO") as logs:
+                await self.start()
+                await until(lambda: any("The bot chats in town on Kick" in x for x in logs.output))
+                self.site.gone_for = 100
+                await until(lambda: any(x.startswith("WARNING") and "No Kick chat in town: the site" in x for x in logs.output))
+                count = len(logs.output)
+                await asyncio.sleep(0.05)
+                self.assertEqual(len(logs.output), count)
 
 
 if __name__ == "__main__":

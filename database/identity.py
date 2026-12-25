@@ -21,7 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from database.models import (
     AiHelpTrustedUser, AiHelpUserPreference, AutoJoinRefund, AutoJoinRefundClaim, Character, ChatMessage,
-    CommandBan, ExchangeSession, IdentityChange, KickIdentity, LootRecord, PendingExchangeDelivery, Reminder,
+    CommandBan, ExchangeSession, IdentityChange, KickIdentity, KickRedemption, LootRecord, PendingExchangeDelivery, Reminder,
     User, UserCredits, UserCreditTransaction,
 )
 
@@ -36,6 +36,7 @@ MOVED_COLUMNS = (
     # With the refunds, so that linking doesn't start a new 12-hour limit
     AutoJoinRefundClaim.twitch_id,
     AiHelpTrustedUser.user_id,
+    KickRedemption.user_id,
 )
 
 

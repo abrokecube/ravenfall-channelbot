@@ -663,6 +663,8 @@ def _changed_metadata(before: dict[str, Any], after: dict[str, Any]) -> dict[str
     changed = {k: v for k, v in after.items() if before.get(k) != v}
     if before.get("pending_tasks") and "pending_tasks" not in after:
         changed["pending_tasks"] = []
+    if "chat" in before and "chat" not in after:
+        changed["chat"] = "This chat is on Twitch."
     return changed
 
 
@@ -1427,7 +1429,10 @@ class Orchestrator:
                 result.document_content = doc.content
                 result.document_widgets = [w.to_state() for w in doc.widgets]
             # A steer from another channel moved the conversation: save where it is now.
-            final_meta = {**meta, **session.latest_context().as_metadata()} if session is not None else meta
+            final_meta = (
+                {**{k: v for k, v in meta.items() if k != "chat"}, **session.latest_context().as_metadata()}
+                if session is not None else meta
+            )
             # Fresh, so this turn's own `user_pref_*` calls (already in the conversation)
             # aren't announced again next turn.
             end_prefs = await self._load_user_prefs(ctx)
@@ -1549,6 +1554,7 @@ class Orchestrator:
             user_preferences = await self._writer_user_prefs(ctx)
             writer_result = await self.writer.write(
                 question=question,
+                platform=ctx.platform,
                 brief=content,
                 budget=budget,
                 steers=steers,
@@ -1643,6 +1649,7 @@ class Orchestrator:
             user_preferences = await self._writer_user_prefs(latest_ctx)
             writer_result = await self.writer.write(
                 question=question,
+                platform=latest_ctx.platform,
                 brief=plain_source,
                 budget=single_budget,
                 steers=steers,
@@ -1771,6 +1778,7 @@ class Orchestrator:
 
         writer_result = await self.writer.write(
             question=question,
+            platform=ctx.platform,
             brief=published.brief,
             budget=budget,
             steers=steers,

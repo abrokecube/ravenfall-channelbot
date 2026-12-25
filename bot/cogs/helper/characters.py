@@ -27,7 +27,6 @@ from utils.helper_utils import (
     format_timedelta,
     get_char_identifier,
     get_item_split_query,
-    is_twitch_username,
     pl,
     split_arguments,
     strenclose,
@@ -138,7 +137,7 @@ class HelperCharactersCog(Cog):
     - **Overview & advice:** `?character` shows training, island, rest time, EXP rate, and active effects; `?recommend` suggests where to train and what gear to equip (`?recsymbols` explains the armor codes); `?inspect` links each character's Ravenfall profile.
     - **Quick checks:** `?training`, `?where`, `?auto`, `?rested`, `?status`, and `?desync`.
     - **Stats & inventory:** `?stats` shows skill levels, `?items` counts specific items across all characters, and `?resources` totals coins and vendor inventory value.
-    - **Targeting characters:** Most commands accept an optional Twitch username (defaults to you; prefix with `@` if a username matches a character name). `?character` and `?stats` also accept a character name, slot number (`1`–`3`), or `all`.
+    - **Targeting characters:** Most commands accept an optional username (defaults to you; prefix with `@` if a username matches a character name). `?character` and `?stats` also accept a character name, slot number (`1`–`3`), or `all`.
     """
 
     @command(name="character", aliases=["char", "chars", "characters"])
@@ -146,15 +145,15 @@ class HelperCharactersCog(Cog):
     async def character(self, ctx: CommandEvent, query: str = ''):
         """Show a player's characters, training, location, rest time, and active effects.
 
-        Pass a Twitch username, a character name or slot (1–3), or both
-        (username first). Prefix a name with `@` to force a Twitch username
+        Pass a username, a character name or slot (1–3), or both
+        (username first). Prefix a name with `@` to force a username
         lookup.
 
         Args:
-            query: Optional Twitch username and/or character name or slot (1–3). Defaults to all of your characters.
+            query: Optional username and/or character name or slot (1–3). Defaults to all of your characters.
         """
         args = query.split()
-        result = await charutils.search_user_characters(self.g_ctx.ravennest, ctx, *args)
+        result = await charutils.search_user_characters(self.g_ctx.ravennest, ctx, *args, g_ctx=self.g_ctx)
         if result is None:
             return
         user_chars = result.chars
@@ -178,9 +177,9 @@ class HelperCharactersCog(Cog):
         recommendations.
 
         Args:
-            user: Twitch username to check (defaults to you).
+            user: Username to check (defaults to you).
         """
-        user_chars = await charutils.get_user_characters(self.g_ctx.ravennest, ctx, user)
+        user_chars = await charutils.get_user_characters(self.g_ctx.ravennest, ctx, user, g_ctx=self.g_ctx)
         if user_chars is None:
             return
 
@@ -216,9 +215,9 @@ class HelperCharactersCog(Cog):
         """Show Ravenfall web inspect links for all of a player's characters.
 
         Args:
-            user: Twitch username to check (defaults to you).
+            user: Username to check (defaults to you).
         """
-        user_chars = await charutils.get_user_characters(self.g_ctx.ravennest, ctx, user)
+        user_chars = await charutils.get_user_characters(self.g_ctx.ravennest, ctx, user, g_ctx=self.g_ctx)
         if user_chars is None:
             return
 
@@ -238,9 +237,9 @@ class HelperCharactersCog(Cog):
         """Show a player's coins, per-character inventory vendor value, and total net worth.
 
         Args:
-            user: Twitch username to check (defaults to you).
+            user: Username to check (defaults to you).
         """
-        user_chars = await charutils.get_user_characters(self.g_ctx.ravennest, ctx, user)
+        user_chars = await charutils.get_user_characters(self.g_ctx.ravennest, ctx, user, g_ctx=self.g_ctx)
         if user_chars is None:
             return
         user_name = unping(user_chars[0].user_name)
@@ -266,9 +265,9 @@ class HelperCharactersCog(Cog):
         """Show which skill each of a player's characters is currently training.
 
         Args:
-            user: Twitch username to check (defaults to you).
+            user: Username to check (defaults to you).
         """
-        user_chars = await charutils.get_user_characters(self.g_ctx.ravennest, ctx, user)
+        user_chars = await charutils.get_user_characters(self.g_ctx.ravennest, ctx, user, g_ctx=self.g_ctx)
         if user_chars is None:
             return
         user_name = unping(user_chars[0].user_name)
@@ -283,9 +282,9 @@ class HelperCharactersCog(Cog):
         """Show each character's current island, event, ferry, or onsen location.
 
         Args:
-            user: Twitch username to check (defaults to you).
+            user: Username to check (defaults to you).
         """
-        user_chars = await charutils.get_user_characters(self.g_ctx.ravennest, ctx, user)
+        user_chars = await charutils.get_user_characters(self.g_ctx.ravennest, ctx, user, g_ctx=self.g_ctx)
         if user_chars is None:
             return
         user_name = unping(user_chars[0].user_name)
@@ -336,9 +335,9 @@ class HelperCharactersCog(Cog):
         """Show each character's auto-join dungeon, raid, and auto-rest settings.
 
         Args:
-            user: Twitch username to check (defaults to you).
+            user: Username to check (defaults to you).
         """
-        user_chars = await charutils.get_user_characters(self.g_ctx.ravennest, ctx, user)
+        user_chars = await charutils.get_user_characters(self.g_ctx.ravennest, ctx, user, g_ctx=self.g_ctx)
         if user_chars is None:
             return
         user_name = unping(user_chars[0].user_name)
@@ -377,9 +376,9 @@ class HelperCharactersCog(Cog):
         """Show active potion and food status effects and remaining durations.
 
         Args:
-            user: Twitch username to check (defaults to you).
+            user: Username to check (defaults to you).
         """
-        user_chars = await charutils.get_user_characters(self.g_ctx.ravennest, ctx, user)
+        user_chars = await charutils.get_user_characters(self.g_ctx.ravennest, ctx, user, g_ctx=self.g_ctx)
         if user_chars is None:
             return
         user_name = unping(user_chars[0].user_name)
@@ -408,9 +407,9 @@ class HelperCharactersCog(Cog):
         """Show each character's rested time and auto-rest schedule.
 
         Args:
-            user: Twitch username to check (defaults to you).
+            user: Username to check (defaults to you).
         """
-        user_chars = await charutils.get_user_characters(self.g_ctx.ravennest, ctx, user)
+        user_chars = await charutils.get_user_characters(self.g_ctx.ravennest, ctx, user, g_ctx=self.g_ctx)
         if user_chars is None:
             return
         user_name = unping(user_chars[0].user_name)
@@ -451,9 +450,9 @@ class HelperCharactersCog(Cog):
         """Estimate how far behind RavenNest's character data is (time since last sync).
 
         Args:
-            user: Twitch username to check (defaults to you).
+            user: Username to check (defaults to you).
         """
-        user_chars = await charutils.get_user_characters(self.g_ctx.ravennest, ctx, user)
+        user_chars = await charutils.get_user_characters(self.g_ctx.ravennest, ctx, user, g_ctx=self.g_ctx)
         if user_chars is None:
             return
         user_name = unping(user_chars[0].user_name)
@@ -492,7 +491,7 @@ class HelperCharactersCog(Cog):
     async def stats(self, ctx: CommandEvent, query: str = ''):
         """Show skill levels and EXP progress for one or more characters.
 
-        Pass an optional Twitch username, character name or slot (1–3 or `all`),
+        Pass an optional username, character name or slot (1–3 or `all`),
         and up to 10 skills or groups (`level`, `combat`, `resource`, `every`).
 
         Args:
@@ -501,7 +500,7 @@ class HelperCharactersCog(Cog):
         args = query.split()
         result = await charutils.search_user_characters(
             self.g_ctx.ravennest, ctx, *args,
-            author_chars_fallback=True,
+            author_chars_fallback=True, g_ctx=self.g_ctx,
             all_chars_fallback=True
         )
         if result is None:
@@ -650,7 +649,7 @@ class HelperCharactersCog(Cog):
         (e.g. `?items @player rune sword iron ore`).
 
         Args:
-            query: Optional Twitch username followed by up to 10 item names.
+            query: Optional username followed by up to 10 item names.
         """
         args = query.split()
         if not args:
@@ -658,7 +657,7 @@ class HelperCharactersCog(Cog):
             return
         args_filtered = list(args)
         user_q = ''
-        if args_filtered[0][0] == '@' and is_twitch_username(args_filtered[0]):
+        if args_filtered[0][0] == '@' and charutils.names_user(ctx, args_filtered[0]):
             user_q = args_filtered.pop(0)
         item_query = get_item_split_query()
         item_query.match_threshold = 85
@@ -702,7 +701,7 @@ class HelperCharactersCog(Cog):
         items_q = {}
         for thing in [x.text for x in result[1::2] if x.text]:
             items_q[thing] = None
-        user_chars = await charutils.get_user_characters(self.g_ctx.ravennest, ctx, user_q)
+        user_chars = await charutils.get_user_characters(self.g_ctx.ravennest, ctx, user_q, g_ctx=self.g_ctx)
         if user_chars is None:
             return
 

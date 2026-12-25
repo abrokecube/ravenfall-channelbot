@@ -775,7 +775,7 @@ class GameCog(Cog):
         """Focus the in-game camera on a player's character.
 
         Args:
-            user: Twitch username of the player to observe.
+            user: Name of the player to observe.
             channel: Target channel (defaults to the current channel).
         """
         if not user or not isinstance(user, str) or len(user) == 0:

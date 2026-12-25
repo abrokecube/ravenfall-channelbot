@@ -5,7 +5,7 @@ Contains simple ping/hi commands and test redeems used in development.
 
 from typing import Optional, Dict, Any
 from ..commands.cog import Cog
-from ..commands.events import CommandEvent, TwitchRedemptionEvent
+from ..commands.events import CommandEvent, KickRedemptionEvent, TwitchRedemptionEvent
 from ..commands.exceptions import CommandError
 from ..commands.decorators import command, on_twitch_redeem, checks
 from ..commands.checks import MinPermissionLevel
@@ -35,12 +35,12 @@ class TestingCog(Cog):
         """Raise a CommandError to test command error listener handling."""
         raise CommandError("Test error but cool")
     
-    @on_twitch_redeem(lambda e: e.redeem_name.lower() == "test redeem")
-    async def test_redeem(self, ctx: TwitchRedemptionEvent, match_result: bool):
+    @on_twitch_redeem(lambda e: e.redeem_name.lower() == "test redeem", refund_after_crash=True)
+    async def test_redeem(self, ctx: TwitchRedemptionEvent | KickRedemptionEvent, match_result: bool):
         await ctx.reply(f"Test redeem text: {ctx.text}")
 
-    @on_twitch_redeem(lambda e: e.redeem_name.lower() == "test error redeem")
-    async def test_error_redeem(self, ctx: TwitchRedemptionEvent, match_result: bool):
+    @on_twitch_redeem(lambda e: e.redeem_name.lower() == "test error redeem", refund_after_crash=True)
+    async def test_error_redeem(self, ctx: TwitchRedemptionEvent | KickRedemptionEvent, match_result: bool):
         raise CommandError("boom i exploded")
 
     @command(name="ping", prefixes=Prefixes.BOTH)

@@ -2,7 +2,8 @@ from .modals import Flag
 import re
 
 DELIMETERS = ('=', ':')
-RE_FLAG = re.compile(r'[-a-zA-Z]{2}[a-zA-Z]+[:=]+.+|-[a-zA-Z]\b|--[a-zA-Z_]+\b')
+# kick:name and twitch:name are people (converters.AccountName), not flags
+RE_FLAG = re.compile(r'(?!(?i:kick|twitch):)[-a-zA-Z]{2}[a-zA-Z]+[:=]+.+|-[a-zA-Z]\b|--[a-zA-Z_]+\b')
 
 class CommandArgs:
     def __init__(self, text: str):

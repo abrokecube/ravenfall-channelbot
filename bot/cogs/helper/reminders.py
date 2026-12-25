@@ -2,9 +2,9 @@
 
 Ported from the helper's ``components/reminders.py``. A reminder is kept in
 memory in an end-time heap, so the earliest one fires first, and in the
-``reminders`` table so it survives a restart. The timer sends through
-``twitchAPI``'s chat by channel name; a send that fails is retried until it
-works. A stored reminder for a channel the bot no longer sits in is dropped.
+``reminders`` table so it survives a restart. It goes to the chat it was set in:
+through ``twitchAPI``'s chat by channel name, or ``KickConnection`` by the town's
+key. A send that fails is retried until it works. A stored reminder for a channel the bot no longer sits in is dropped.
 """
 
 from __future__ import annotations
@@ -28,7 +28,9 @@ from ...commands.cog import Cog
 from ...commands.decorators import command, cooldown
 from ...commands.enums import Prefixes
 from ...commands.events import CommandEvent
-from ...identity import UserChange, subscribe
+from ...config import KICK, TWITCH
+from ...identity import UserChange, chat_platform, subscribe
+from ...kick.sending import SendStatus
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +54,7 @@ class Reminder:
     start_time: datetime
     end_time: datetime
     id: int = None
+    platform: str = TWITCH
 
     def to_model_obj(self) -> models.Reminder:
         return models.Reminder(
@@ -62,6 +65,7 @@ class Reminder:
             user_name=self.user_name,
             channel_id=self.channel_id,
             channel_name=self.channel_name,
+            platform=None if self.platform == TWITCH else self.platform,
         )
 
     @staticmethod
@@ -75,6 +79,7 @@ class Reminder:
             start_time=obj.start_time,
             end_time=obj.end_time,
             id=obj.id,
+            platform=obj.platform or TWITCH,
         )
 
     def __lt__(self, value: "Reminder"):
@@ -85,6 +90,8 @@ class UnsentMessage(NamedTuple):
     channel_name: str
     reminder_id: int
     message_content: str
+    channel_id: str = ""
+    platform: str = TWITCH
 
 
 class ReminderCog(Cog):
@@ -132,9 +139,10 @@ class ReminderCog(Cog):
         self._tasks.add(asyncio.create_task(self.unsent_message_task()))
 
     async def stop(self):
-        for task in self._tasks:
+        tasks = list(self._tasks)
+        for task in tasks:
             task.cancel()
-        await asyncio.gather(*self._tasks, return_exceptions=True)
+        await asyncio.gather(*tasks, return_exceptions=True)
         self._tasks.clear()
 
     # Channels and reminders in memory
@@ -158,8 +166,11 @@ class ReminderCog(Cog):
             names |= {channel.channel_name.lower() for channel in manager.channels}
         return names
 
-    def _can_reach(self, channel_name: str) -> bool:
-        """Whether a message can be sent to the channel right now."""
+    def _can_reach(self, message: UnsentMessage) -> bool:
+        """Whether a message can be sent to its channel right now."""
+        if message.platform == KICK:
+            return self.g_ctx.kick is not None and self.g_ctx.kick.can_chat(message.channel_id)
+        channel_name = message.channel_name
         chat = self.g_ctx.twitch_chat
         return (
             chat is not None and chat.is_ready and chat.is_connected()
@@ -259,8 +270,14 @@ class ReminderCog(Cog):
 
     # Sending
 
-    async def _send_channel_message(self, channel_name: str, text: str):
-        await self.g_ctx.twitch_chat.send_message(channel_name, text)
+    async def _send_channel_message(self, message: UnsentMessage):
+        if message.platform != KICK:
+            await self.g_ctx.twitch_chat.send_message(message.channel_name, message.message_content)
+            return
+        result = await self.g_ctx.kick.send(message.channel_id, message.message_content)
+        # One that may have been posted isn't sent again
+        if not (result.ok or result.message_ids or result.status is SendStatus.UNKNOWN):
+            raise RuntimeError(f"Kick didn't post it: {result.error}")
 
     async def _fire(self, reminder: Reminder):
         description = reminder.description or "Reminder!"
@@ -268,24 +285,35 @@ class ReminderCog(Cog):
             (reminder.end_time - reminder.start_time).total_seconds(),
             include_zero=False,
         )
-        message_text = f"/me @{reminder.user_name} dinkDonk {description} ({duration})"
-        if not self._can_reach(reminder.channel_name):
+        if reminder.platform == KICK:  # it has no /me
+            message_text = f"@{reminder.user_name} ⏰ {description} ({duration})"
+        else:
+            message_text = f"/me @{reminder.user_name} dinkDonk {description} ({duration})"
+        message = UnsentMessage(
+            reminder.channel_name, reminder.id, message_text, reminder.channel_id, reminder.platform,
+        )
+        if not self._can_reach(message):
             # Kept in the database too, and sent once the channel can be reached
             logger.info("Holding reminder %s: no chat in %s right now", reminder.id, reminder.channel_name)
-            self.unsent_messages.append(
-                UnsentMessage(reminder.channel_name, reminder.id, message_text)
-            )
+            self.unsent_messages.append(message)
             return
+        if reminder.platform == KICK:
+            # Kick takes one message at a time, so the other reminders don't wait for it
+            task = asyncio.create_task(self._send_reminder(reminder, message))
+            self._tasks.add(task)
+            task.add_done_callback(self._tasks.discard)
+        else:
+            await self._send_reminder(reminder, message)
+
+    async def _send_reminder(self, reminder: Reminder, message: UnsentMessage):
         try:
-            await self._send_channel_message(reminder.channel_name, message_text)
+            await self._send_channel_message(message)
         except Exception as e:
             logger.error(
                 "Failed to send a reminder message. Channel: %s/%s. Exception: %s",
                 reminder.channel_name, reminder.channel_id, e,
             )
-            self.unsent_messages.append(
-                UnsentMessage(reminder.channel_name, reminder.id, message_text)
-            )
+            self.unsent_messages.append(message)
         else:
             await self.delete_reminder_from_db(reminder)
 
@@ -307,10 +335,10 @@ class ReminderCog(Cog):
                 self.unsent_messages.remove(message)
                 await self.delete_reminder_from_db(id=message.reminder_id)
                 continue
-            if not self._can_reach(message.channel_name):
+            if not self._can_reach(message):
                 continue
             try:
-                await self._send_channel_message(message.channel_name, message.message_content)
+                await self._send_channel_message(message)
             except Exception as e:
                 logger.warning(
                     "Could not resend a reminder for channel %s: %s",
@@ -374,6 +402,7 @@ class ReminderCog(Cog):
             description=description,
             start_time=now,
             end_time=now + timedelta(seconds=seconds),
+            platform=chat_platform(ctx.message),
         )
 
         await self.save_reminder_to_db(reminder)

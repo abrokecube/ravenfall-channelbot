@@ -18,12 +18,21 @@ from urllib.parse import quote, urlencode, urlsplit
 import aiohttp
 
 from bot.clients.session import get_session
+from bot.kick.events import parse_time
 
 API_URL = "https://api.kick.com"
 LOGIN_URL = "https://id.kick.com"
 TIMEOUT = aiohttp.ClientTimeout(total=20, connect=10)
 MAX_RESPONSE_BYTES = 1 << 20
 DEFAULT_TOKEN_LIFE_S = 3600
+
+# Kick's limits for channel rewards
+MAX_REWARDS = 50
+MAX_REWARD_TITLE = 50
+MAX_REWARD_DESCRIPTION = 200
+MIN_REWARD_COST = 1
+MAX_SETTLED_AT_ONCE = 25
+MAX_PAGES = 100
 
 
 class KickError(Exception):
@@ -48,6 +57,10 @@ class KickRateLimited(KickError):
 
 class KickTokenRefused(KickError):
     """The access token isn't good (any more)."""
+
+
+class KickForbidden(KickError):
+    """The token is good but may not do this, like writing in a channel that banned the bot."""
 
 
 class KickLoginRefused(KickError):
@@ -83,6 +96,35 @@ class Subscription:
 
 
 @dataclass(frozen=True)
+class Reward:
+    """A channel reward. Kick doesn't say here which app made it."""
+
+    id: str
+    title: str
+    cost: int
+    description: str = ""
+    enabled: bool = True
+    paused: bool = False
+    needs_input: bool = False
+    skips_queue: bool = False  # its redemptions are accepted at once, and can't be refunded
+
+
+@dataclass(frozen=True)
+class Redemption:
+    """Someone's use of a channel reward. Kick gives the user's id here, not their name."""
+
+    id: str
+    status: str  # pending, accepted or rejected
+    redeemed_at: float | None  # Unix time
+    kick_user_id: str
+    text: str
+    reward_id: str
+    reward_title: str
+    reward_cost: int
+    can_manage: bool  # whether this app made the reward, and so can accept and reject this
+
+
+@dataclass(frozen=True)
 class _Response:
     status: int
     body: Any  # the JSON, None if it wasn't any
@@ -108,6 +150,24 @@ def _int(value: Any, default: int) -> int:
         return int(value)
     except (TypeError, ValueError):
         return default
+
+
+def _reward(data: Any) -> Reward:
+    if not isinstance(data, dict) or not data.get("id"):
+        raise KickUnavailable("Kick's answer has no reward in it")
+    return Reward(
+        id=str(data["id"]), title=str(data.get("title") or ""), cost=_int(data.get("cost"), 0),
+        description=str(data.get("description") or ""), enabled=data.get("is_enabled") is not False,
+        paused=bool(data.get("is_paused")), needs_input=bool(data.get("is_user_input_required")),
+        skips_queue=bool(data.get("should_redemptions_skip_request_queue")),
+    )
+
+
+def _items(answer: Any, what: str) -> list[dict[str, Any]]:
+    """The list in an answer's `data`, where null is an empty one."""
+    if not isinstance(answer, dict) or "data" not in answer or not isinstance(answer["data"], list | None):
+        raise KickUnavailable(f"Kick didn't say {what}")
+    return [x for x in answer["data"] or [] if isinstance(x, dict)]
 
 
 class KickApi:
@@ -164,6 +224,8 @@ class KickApi:
             raise KickTokenRefused(f"Kick refused the token ({reason})")
         if response.status >= 500:
             raise KickUnavailable(f"Kick has a problem ({reason})")
+        if response.status == 403:
+            raise KickForbidden(f"Kick doesn't allow it ({reason})")
         raise KickError(f"Kick refused the request ({reason})")
 
     async def _call(self, method: str, path: str, token: str, **kwargs: Any) -> Any:
@@ -252,6 +314,93 @@ class KickApi:
         if not data["is_sent"]:
             raise KickError("Kick didn't post the message and didn't say why")
         return str(data.get("message_id") or "")
+
+    async def user_names(self, token: str, user_ids: Iterable[str]) -> dict[str, str]:
+        """The names of users, by id. Those Kick doesn't know are left out."""
+        params = [("id", x) for x in user_ids]
+        if not params:
+            return {}
+        users = _items(await self._call("GET", "/public/v1/users", token, params=params), "who they are")
+        return {str(x["user_id"]): str(x["name"]) for x in users if x.get("user_id") and x.get("name")}
+
+    # Channel rewards. Each is about the channel the token belongs to, and needs its
+    # channel:rewards:read or channel:rewards:write
+
+    async def rewards(self, token: str) -> list[Reward]:
+        """The channel's rewards, whoever made them."""
+        return [_reward(x) for x in _items(await self._call("GET", "/public/v1/channels/rewards", token), "which rewards there are")]
+
+    async def create_reward(self, token: str, title: str, cost: int, description: str = "") -> Reward:
+        """Makes a reward whose redemptions wait to be accepted or rejected."""
+        body: dict[str, Any] = {"title": title, "cost": cost, "should_redemptions_skip_request_queue": False}
+        if description:
+            body["description"] = description
+        answer = await self._call("POST", "/public/v1/channels/rewards", token, json=body)
+        return _reward(answer.get("data") if isinstance(answer, dict) else None)
+
+    async def update_reward(self, token: str, reward_id: str, **changes: Any) -> Reward:
+        """Changes a reward this app made. `changes` has Kick's own names (`cost`, `is_paused`, ...)."""
+        answer = await self._call("PATCH", f"/public/v1/channels/rewards/{quote(reward_id, safe='')}", token, json=changes)
+        return _reward(answer.get("data") if isinstance(answer, dict) else None)
+
+    async def delete_reward(self, token: str, reward_id: str) -> None:
+        """Deletes a reward this app made."""
+        await self._call("DELETE", f"/public/v1/channels/rewards/{quote(reward_id, safe='')}", token)
+
+    async def redemptions(
+        self, token: str, *, status: str | None = None, ids: Iterable[str] = (),
+    ) -> list[Redemption]:
+        """The channel's redemptions with a status (pending if none is given), or those with these ids."""
+        # Kick takes no other filter together with ids
+        wanted = [("id", x) for x in ids]
+        params = wanted or ([("status", status)] if status else [])
+        found: dict[str, Redemption] = {}
+        cursors: set[str] = set()
+        cursor = ""
+        while True:
+            answer = await self._call(
+                "GET", "/public/v1/channels/rewards/redemptions", token,
+                params=[*params, ("cursor", cursor)] if cursor else params,
+            )
+            for group in _items(answer, "which redemptions there are"):
+                reward = group.get("reward")
+                if not isinstance(reward, dict) or not isinstance(group.get("redemptions"), list | None):
+                    raise KickUnavailable("Kick's list of redemptions isn't one")
+                for x in group["redemptions"] or []:
+                    if not isinstance(x, dict) or not x.get("id"):
+                        continue
+                    redeemer = x.get("redeemer") if isinstance(x.get("redeemer"), dict) else {}
+                    found[str(x["id"])] = Redemption(
+                        id=str(x["id"]), status=str(x.get("status") or "").lower(),
+                        redeemed_at=parse_time(x.get("redeemed_at")), kick_user_id=str(redeemer.get("user_id") or ""),
+                        text=str(x.get("user_input") or ""), reward_id=str(reward.get("id") or ""),
+                        reward_title=str(reward.get("title") or ""), reward_cost=_int(reward.get("cost"), 0),
+                        can_manage=reward.get("can_manage") is True,
+                    )
+            pagination = answer.get("pagination")
+            cursor = str(pagination.get("next_cursor") or "") if isinstance(pagination, dict) else ""
+            if not cursor or cursor in cursors or len(cursors) >= MAX_PAGES:
+                return list(found.values())
+            cursors.add(cursor)
+
+    async def accept_redemptions(self, token: str, ids: list[str]) -> dict[str, str]:
+        """Accepts up to 25 redemptions. Returns the ones that weren't, with Kick's reason:
+        NOT_PENDING, NOT_FOUND, NOT_OWNED or UNKNOWN."""
+        return await self._settle(token, "accept", ids)
+
+    async def reject_redemptions(self, token: str, ids: list[str]) -> dict[str, str]:
+        """Rejects up to 25 redemptions, which gives the points back. Returns like `accept_redemptions`."""
+        return await self._settle(token, "reject", ids)
+
+    async def _settle(self, token: str, how: str, ids: list[str]) -> dict[str, str]:
+        if not 0 < len(ids) <= MAX_SETTLED_AT_ONCE:
+            raise ValueError(f"Kick takes 1 to {MAX_SETTLED_AT_ONCE} redemptions at a time, not {len(ids)}")
+        answer = await self._call(
+            "POST", f"/public/v1/channels/rewards/redemptions/{how}", token, json={"ids": list(dict.fromkeys(ids))},
+        )
+        # Only the failed ones are listed. An answer that isn't a list says nothing about them
+        failed = _items({"data": None, **answer} if isinstance(answer, dict) else None, f"whether it could {how} them")
+        return {str(x.get("id") or ""): str(x.get("reason") or "UNKNOWN").upper() for x in failed}
 
     # Events
 

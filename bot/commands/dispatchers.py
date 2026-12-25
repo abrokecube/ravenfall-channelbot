@@ -2,6 +2,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, List, Set, Dict, Callable, Awaitable
 import logging
 import dataclasses
+from types import SimpleNamespace
 
 if TYPE_CHECKING:
     from .listeners import BaseListener
@@ -17,6 +18,7 @@ from .listeners import (
 )
 from .events import (
     CommandEvent,
+    KickRedemptionEvent,
     TwitchRedemptionEvent
 )
 from .enums import EventCategory, Dispatcher, BucketType
@@ -122,11 +124,27 @@ class SimpleDispatcher(BaseDispatcher):
                 await self._invoke_listener(l, global_context, event, match_result)
 
 class TwitchRedeemDispatcher(SimpleDispatcher):
+    """Channel rewards, Twitch's and Kick's."""
+
     def __init__(self):
         super().__init__()
         self._id = Dispatcher.TwitchRedeem
+
+    def handlers_for(self, title: str) -> List[BaseListener]:
+        """The listeners that handle a reward with this title."""
+        found = []
+        for listener in self.listeners.values():
+            try:
+                if listener.match_fn(SimpleNamespace(redeem_name=title)):
+                    found.append(listener)
+            except Exception:
+                LOGGER.exception(f"{listener.func.__name__} can't say whether it handles the reward {title!r}")
+        return found
         
-    async def on_invoke_error(self, global_context, event: TwitchRedemptionEvent, error):
+    async def on_invoke_error(self, global_context, event: TwitchRedemptionEvent | KickRedemptionEvent, error):
+        if isinstance(event, KickRedemptionEvent):
+            await event.failed(error)
+            return
         if isinstance(error, CommandError):
             await event.send(f"❌ {error.message.rstrip('.')}. (Points refunded)")
         else:

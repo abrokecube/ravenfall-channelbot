@@ -1,10 +1,11 @@
+from dataclasses import dataclass
 from typing import List, Callable, Type, Sequence
 from .enums import EventCategory, EventSource, Dispatcher, BucketType, Prefixes, prefixes_to_dispatchers
 from .modals import MetaFilter
 from .cooldown import Cooldown
 from .converters import BaseConverter
 from .checks import BaseCheck, FunctionCheck
-from .events import BaseEvent, TwitchRedemptionEvent, MessageEvent
+from .events import BaseEvent, KickRedemptionEvent, TwitchRedemptionEvent, MessageEvent
 from .global_context import GlobalContext
 from .listeners import LambdaListener, GenericListener
 
@@ -56,10 +57,38 @@ def on_message(match_fn: Callable[[MessageEvent], bool]):
         [MessageEvent], match_fn, dispatcher_type=Dispatcher.Generic
     )
 
-def on_twitch_redeem(match_fn: Callable[[TwitchRedemptionEvent], bool]):
-    return _lambda_filter_decorator(
-        [TwitchRedemptionEvent], match_fn, dispatcher_type=Dispatcher.TwitchRedeem
+@dataclass(frozen=True)
+class RedeemRules:
+    """What bot/kick/rewards.py has to know about a redeem handler. Twitch's redeems don't use it."""
+
+    # Seconds after which it's refunded instead of run, None for never
+    max_age: float | None = 3600.0
+    # Whether nothing can have been given if the bot stopped while the handler ran. Then the points
+    # go back. Otherwise a person has to look.
+    refund_after_crash: bool = False
+    # Handlers with the same name here run one at a time in a town. "" for one of its own.
+    lane: str = ""
+
+
+def on_twitch_redeem(
+    match_fn: Callable[[TwitchRedemptionEvent | KickRedemptionEvent], bool], *,
+    max_age: float | None = RedeemRules.max_age, refund_after_crash: bool = RedeemRules.refund_after_crash,
+    lane: str = RedeemRules.lane,
+):
+    """Handle a channel reward, on Twitch and on Kick.
+
+    `match_fn` may only look at the event's `redeem_name`: on Kick it's also asked about rewards
+    nobody has redeemed. The other arguments are for Kick, see `RedeemRules`. There, a handler that
+    returns without `fulfill()` or `cancel()` has fulfilled the redemption.
+    """
+    decorate = _lambda_filter_decorator(
+        [TwitchRedemptionEvent, KickRedemptionEvent], match_fn, dispatcher_type=Dispatcher.TwitchRedeem
     )
+
+    def decorator(func):
+        func._redeem_rules = RedeemRules(max_age, refund_after_crash, lane)
+        return decorate(func)
+    return decorator
 
 def command(
     name: str | None = None, short_help: str | None = None, help: str | None = None,

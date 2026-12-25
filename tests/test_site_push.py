@@ -289,5 +289,22 @@ class LivePayload(unittest.TestCase):
         json.dumps(payload)
 
 
+class Connected(AsyncTestCase):
+    async def test_a_short_break_does_not_count(self):
+        site = FakeSite()
+        await site.start()
+        pub = SitePublisher("127.0.0.1", site.port, "token")
+        self.assertFalse(pub.connected_within(1000), "it never was")
+        pub.start()
+        self.addAsyncCleanup(pub.stop)
+        await site.wait_for(lambda: pub.connected)
+        self.assertTrue(pub.connected_within(0))
+        await site.stop()
+        await site.wait_for(lambda: not pub.connected)
+        self.assertTrue(pub.connected_within(60))
+        pub._lost_at -= 61
+        self.assertFalse(pub.connected_within(60))
+
+
 if __name__ == "__main__":
     unittest.main()

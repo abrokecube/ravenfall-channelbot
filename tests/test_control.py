@@ -35,6 +35,7 @@ from database.models import Base, ControlLog, SenderData
 from database.utils import get_recent_control_logs
 from tests.test_channel_bugfixes import set_env
 from tests.async_case import AsyncTestCase
+from bot.townlink import TownLink
 from tests.fake_multichat import multichat_source
 
 
@@ -46,6 +47,7 @@ class FakeTown:
         self.players = ["ownerchar", "stock1", "stock2", "bob", "stranger", "unseen"]
         self.query_error = False
         self.on_twitch = True
+        self.link = TownLink(self.middleman_connection_id)
 
     async def get_players(self):
         if self.query_error:

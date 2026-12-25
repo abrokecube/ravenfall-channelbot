@@ -2,7 +2,7 @@ from typing import List, Tuple, Callable, TypeVar, Generic, Optional, Deque, Dic
 import asyncio
 import time
 from collections import deque
-from twitchAPI.chat import ChatMessage
+from .chatmessage import TownMessage
 from .models import RavenBotMessage, RavenfallMessage
 
 T = TypeVar('T')
@@ -99,8 +99,8 @@ class BaseMessageWaiter(Generic[T]):
             self.waiting_messages = remaining
 
 
-class MessageWaiter(BaseMessageWaiter[ChatMessage]):
-    """Waits for and processes Twitch chat messages."""
+class MessageWaiter(BaseMessageWaiter[TownMessage]):
+    """Waits for and processes chat messages. All of one waiter's must come from the same event loop."""
     pass
 
 

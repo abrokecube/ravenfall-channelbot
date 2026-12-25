@@ -16,6 +16,7 @@ MAX_BYTES = 2048  # UTF-8
 
 _CONTROL = re.compile(r"[\x00-\x1f\x7f\u2028\u2029]+")
 _ZWJ = "\u200d"
+_COMMAND_GUARD = "\u00b7 "  # before a later part that would otherwise be a command
 
 
 def _extends(ch: str) -> bool:
@@ -103,7 +104,11 @@ def _fitting(clusters: list[str], max_bytes: int) -> list[str]:
 
 
 def split_message(text: str, max_chars: int = MAX_CHARS, max_bytes: int = MAX_BYTES) -> list[str]:
-    """The text as messages that each fit, cut between words where it can. Empty for a blank text."""
+    """The text as messages that each fit, cut between words where it can. Empty for a blank text.
+
+    The official RavenBot runs commands from every account, the bot's too. Whoever writes the text
+    sees to its start, but only this knows where a later part starts, so none starts with a `!` or `?`.
+    """
     clusters = _fitting(graphemes(clean(text)), max_bytes)
     parts: list[str] = []
     start = 0
@@ -111,8 +116,9 @@ def split_message(text: str, max_chars: int = MAX_CHARS, max_bytes: int = MAX_BY
         if clusters[start] == " ":
             start += 1
             continue
-        end, size, space = start, 0, 0
-        while end < len(clusters) and end - start < max_chars:
+        guard = _COMMAND_GUARD if parts and clusters[start][0] in "!?" and max_chars > len(_COMMAND_GUARD) else ""
+        end, size, space = start, len(guard.encode("utf-8")), 0
+        while end < len(clusters) and end - start < max_chars - len(guard):
             size += len(clusters[end].encode("utf-8"))
             if size > max_bytes:
                 break
@@ -122,6 +128,7 @@ def split_message(text: str, max_chars: int = MAX_CHARS, max_bytes: int = MAX_BY
         # A space right after the last character that fits is as good a place to cut
         if end < len(clusters) and clusters[end] != " " and space:
             end = space
-        parts.append("".join(clusters[start:end]).rstrip(" "))
+        end = max(end, start + 1)
+        parts.append(guard + "".join(clusters[start:end]).rstrip(" "))
         start = end
     return parts
