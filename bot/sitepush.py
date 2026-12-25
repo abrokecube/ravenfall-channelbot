@@ -46,7 +46,8 @@ Topics:
 - `ai.jobs` (key `all`): the open `!ask` turns and the queued and running
   research and audit jobs. See `AiHelpService.live_payload()`.
 - `players` (key: town name): a town's players for `/p/<town>`, every 10 s
-  while demanded. `players.towns` (key `all`): the towns the bot runs.
+  while demanded. `players.towns` (key `all`): the towns the bot runs,
+  and (key `platforms`) where each one streams, `{town: ["twitch", "kick"]}`.
   `players.history` (key `<town>@<seconds>`): a town's graphs over a longer
   range, every 1 to 5 minutes while demanded. See `bot/playerfeed.py`.
 - `stock` (key: town name): a town's stock counts and coins for `/items`, every

@@ -462,7 +462,8 @@ lock (`ravenfall-site`) and writes its pid to `site.pid` for the watchdog.
 - **Player lists.** With the site on, `!playerlist` links `https://rf.borkedcube.moe/p/<town>`,
   with its sort, grouping, columns and name filter in the query string, instead of
   querying the game and uploading a paste (`--paste` still uploads one). The bot
-  publishes its towns on `players.towns`. `web/players.py`'s `PlayerHub` counts each
+  publishes its towns on `players.towns`, with where each streams (the homepage's
+  Twitch and Kick links). `web/players.py`'s `PlayerHub` counts each
   town's viewers (`GET /p/<town>/events`, a WebSocket) and sends the watched
   towns as `players` demand. `bot/playerfeed.py`'s `PlayerFeed` polls each demanded
   town every 10 s, stopping 30 s after its last viewer leaves, never two polls of a

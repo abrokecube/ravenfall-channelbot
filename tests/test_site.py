@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import html
 import json
+import re
 import tempfile
 import time
 import unittest
@@ -249,6 +250,21 @@ class Pages(SiteCase):
         body = await (await self.client.get("/")).text()
         self.assertIn('href="/p/abrokecube"', body)
         self.assertIn('href="https://twitch.tv/abrokecube"', body)
+
+    async def test_home_page_links_each_towns_platforms(self):
+        self.store.begin_sync()
+        self.store.put("players.towns", "all", ["both", "kicked", "twitched"])
+        self.store.put("players.towns", "platforms",
+                       {"both": ["twitch", "kick"], "kicked": ["kick", "a<b>c"], "twitched": ["twitch"]})
+        self.store.synced()
+        for state in ("connected", "disconnected"):
+            with self.subTest(state):
+                body = await (await self.client.get("/")).text()
+                links = re.findall(r'href="(https://(?:twitch\.tv|kick\.com)/[^"]*)"', body)
+                self.assertEqual(links, ["https://twitch.tv/both", "https://kick.com/both",
+                                         "https://kick.com/kicked", "https://twitch.tv/twitched"])
+                self.assertNotIn("a<b>c", body)
+            self.store.disconnected()
 
 
 class Live(SiteCase):

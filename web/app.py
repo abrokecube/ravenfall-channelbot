@@ -45,7 +45,7 @@ import logging
 import re
 import time
 from collections import OrderedDict, deque
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Awaitable, Callable
@@ -306,24 +306,39 @@ def not_found_page(retention_days: int) -> str:
     return _page("Not found", body, top_left='<span>404</span>', top_right='<a href="/" class="button">[home]</a>')
 
 
-def home_page(towns: Iterable[str] | None = None) -> str:
-    """The site's homepage: town player lists, Twitch links, the command list and the item reference.
+# Where a town's channel is on each platform. A town has the same name on all of them.
+_CHANNEL_URLS = {"twitch": "https://twitch.tv/", "kick": "https://kick.com/"}
+
+
+def _channel_links(town: str, platforms: Iterable[str]) -> str:
+    """Links to a town's channel on each platform it streams on."""
+    return "".join(
+        f'<a class="button home-ext" href="{_CHANNEL_URLS[platform]}{html.escape(town, quote=True)}"'
+        f' target="_blank" rel="noopener noreferrer">[{platform}]</a>'
+        for platform in platforms if platform in _CHANNEL_URLS
+    )
+
+
+def home_page(towns: Iterable[str] | None = None,
+              platforms: Mapping[str, Iterable[str]] | None = None) -> str:
+    """The site's homepage: town player lists, Twitch and Kick links, the command list and the item reference.
 
     Args:
         towns: The towns the bot runs, or None before the bot has connected.
+        platforms: Where each town streams. A town that isn't in it is on Twitch (an older bot).
 
     Returns:
         The page's HTML.
     """
     names = sorted({t for t in towns or () if TOWN_RE.match(t)})
+    platforms = platforms or {}
     if names:
         rows = "\n".join(
             f'                <li class="home-row">'
             f'<a class="home-link" href="/p/{html.escape(name, quote=True)}">'
             f'<span class="home-name">{html.escape(name)}</span>'
             f'<span class="muted home-path">/p/{html.escape(name)}</span></a>'
-            f'<a class="button home-ext" href="https://twitch.tv/{html.escape(name, quote=True)}"'
-            f' target="_blank" rel="noopener noreferrer">[twitch]</a></li>'
+            f'{_channel_links(name, platforms.get(name, ("twitch",)))}</li>'
             for name in names
         )
         towns_html = f'            <ul class="home-list">\n{rows}\n            </ul>'
@@ -514,7 +529,7 @@ class Site:
         return web.Response(status=404, text=not_found_page(self.config.retention_days), content_type="text/html")
 
     async def home(self, _request: web.Request) -> web.Response:
-        return web.Response(text=home_page(self.players.towns()), content_type="text/html")
+        return web.Response(text=home_page(self.players.towns(), self.players.platforms()), content_type="text/html")
 
     # Documents
 

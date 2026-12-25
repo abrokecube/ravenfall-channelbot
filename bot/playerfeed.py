@@ -321,7 +321,9 @@ class PlayerFeed:
             return
         towns = self.towns()
         if not self._towns_published:
-            self._towns_published = self._publish(TOWNS_TOPIC, "all", sorted(towns))
+            platforms = {name: list(c.link.platforms) for name, c in sorted(towns.items())}
+            self._towns_published = (self._publish(TOWNS_TOPIC, "platforms", platforms)
+                                     and self._publish(TOWNS_TOPIC, "all", sorted(towns)))
         now = self.clock()
         for key in set(self._demand()) & towns.keys():
             if key not in self._last_demanded:

@@ -141,6 +141,7 @@ class PlayerHub:
         self._history_left: dict[str, float] = {}
         self.clock: Callable[[], float] = time.monotonic
         self._towns: frozenset[str] | None = None
+        self._platforms: dict[str, tuple[str, ...]] = {}
         # town -> the payload last sent to its viewers (kept while the bot is away),
         # and its number: a delta goes from one number to the next
         self._latest: dict[str, dict[str, Any]] = {}
@@ -173,6 +174,14 @@ class PlayerHub:
         if isinstance(towns, list):
             self._towns = frozenset(str(t).lower() for t in towns)
         return self._towns
+
+    def platforms(self) -> dict[str, tuple[str, ...]]:
+        """Where each town streams ("twitch", "kick"), as the bot last said. Older bots don't say."""
+        platforms = self.store.get(TOWNS_TOPIC, "platforms")
+        if isinstance(platforms, dict):
+            self._platforms = {str(town).lower(): tuple(str(x) for x in names)
+                               for town, names in platforms.items() if isinstance(names, list)}
+        return self._platforms
 
     def known(self, town: str) -> bool:
         """Whether `town` is one of the bot's. Before the bot has said, any well-formed name is let through."""

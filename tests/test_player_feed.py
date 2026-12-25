@@ -27,6 +27,7 @@ class Town:
 
     def __init__(self, *names: str):
         self.channel_name = "Town1"
+        self.link = SimpleNamespace(platforms=("twitch",))
         self.rows: list[dict] | None = [_v0983_row(name=n, id=n) for n in names]
         self.multiplier: dict | None = None
         self.tower: dict | None = None

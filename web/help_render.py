@@ -18,7 +18,7 @@ from bot.helppage import HelpCategory, HelpCommand, HelpPage
 from web.doc_render import render_markdown
 
 # Bump when the HTML output changes, so cached pages and ETags change too.
-HELP_RENDER_VERSION = 3
+HELP_RENDER_VERSION = 4
 # The category whose guide (the syntax primer) starts open.
 OPEN_GUIDE = "Help"
 _RESTRICTED = ' class="restricted" title="Restricted command"'
@@ -168,7 +168,7 @@ def help_page(page: HelpPage, *, show_all: bool) -> str:
 {_sidebar(groups, shown)}
     <main class="markdown-content doc help" id="doc">
         <h1>{_esc(title)}</h1>
-        <p>Use these in a town's Twitch chat. Run {help_cmd} in chat for a one-line usage summary.</p>
+        <p>Use these in a town's Twitch or Kick chat. Run {help_cmd} in chat for a one-line usage summary.</p>
         <p class="muted help-scope">{scope}</p>
         <p class="muted" id="help-empty" hidden>No matching commands.</p>
 {body}

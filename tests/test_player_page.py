@@ -447,6 +447,7 @@ class PayloadTest(unittest.TestCase):
 class FakeChannel:
     def __init__(self, name: str):
         self.channel_name = name
+        self.link = SimpleNamespace(platforms=("twitch",))
         self.restarting = False
 
     def is_restarting(self) -> bool:
@@ -494,9 +495,13 @@ class FeedTest(AsyncTestCase):
             await asyncio.sleep(0)
 
     async def test_polls_only_watched_towns_at_the_interval(self):
+        self.manager.channels[1].link.platforms = ("twitch", "kick")
         self.feed.tick()
         await self.settle()
-        self.assertEqual(self.published, [(TOWNS_TOPIC, "all", ["town1", "town2"])])
+        self.assertEqual(self.published, [
+            (TOWNS_TOPIC, "platforms", {"town1": ["twitch"], "town2": ["twitch", "kick"]}),
+            (TOWNS_TOPIC, "all", ["town1", "town2"]),
+        ])
         self.assertEqual(self.fetched, [])
 
         self.demand = {"town1", "unknown"}
