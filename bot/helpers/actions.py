@@ -1185,9 +1185,11 @@ class HelperActions:
 
     @staticmethod
     async def _show(channel: RFChannel, reply: _Reply) -> bool:
-        """Have the town's RavenBot post a reply. The hosted one didn't see the command, so it isn't sent any."""
-        if channel.link.hosted or not reply.text or reply.raw is None:
+        """Have the town's RavenBot post a reply. The hosted one didn't see the command, so there the bot does."""
+        if not reply.text or reply.raw is None:
             return False
+        if channel.link.hosted:
+            return await channel.say_game_answer(reply.raw, reply.text)
         message = {**reply.raw, "CorrelationId": None, "Format": reply.text, "Args": []}
         return bool((await channel.link.send_to_ravenbot(json.dumps(message))).get("success"))
 

@@ -107,6 +107,7 @@ class FakeTown:
         }
         self.sent: list[tuple[str, dict, object]] = []  # (identifier, sender, content)
         self.shown: list[str] = []
+        self.say_game_answer = mock.AsyncMock(return_value=True)  # hosted towns only
         self.commands = {"leave": self.leaves, "join": self.joins}
         self.link = SimpleNamespace(
             hosted=False, send_to_game=self.to_game, send_join=self.to_game,
@@ -549,13 +550,17 @@ class UseScroll(ActionsCase):
         self.assertResult(await self.actions.use_scroll(self.town, TOWER), BLOCKED)
         self.assertEqual((self.stock("alice1", "tower"), self.town.ravenfall_message_listeners), (1, []))
 
-    async def test_hosted_town_gets_no_reply_forwarded(self):
+    async def test_on_a_hosted_town_the_bot_says_the_reply(self):
         self.town.link.hosted = True
         self.add("alice", "10", raid=1)
         self.town.commands["raid_force"] = reply("raid_scroll_used")
         result = await self.actions.use_scroll(self.town, RAID)
         self.assertResult(result, USED, 1)
-        self.assertEqual((result.shown, self.town.shown), (False, []))
+        self.assertEqual((result.shown, self.town.shown), (True, []))
+        self.assertEqual(self.town.say_game_answer.await_args.args[1], result.message)
+        self.town.say_game_answer.return_value = False
+        self.add("bob", "11", raid=1)
+        self.assertFalse((await self.actions.use_scroll(self.town, RAID)).shown)
 
     async def test_one_at_a_time_in_a_town(self):
         self.add("alice", "10", raid=3)

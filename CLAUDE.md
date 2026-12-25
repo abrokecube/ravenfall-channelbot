@@ -167,6 +167,8 @@ Sibling repos in the parent folder: `ravenfall-middleman` (Go), `ravenfall-multi
   `bot/kick/store.py`. Never resend a Kick message whose result is `UNKNOWN`: it may have been posted.
 - In a town whose `helper_commands` is `bot`, nothing may send multichat a command, nor post one in chat instead
   (`RFChannel.multichat` refuses). A command that may have worked is never sent again: check what the game shows.
+- The hosted RavenBot isn't given the game's answers to what the bot sends. Send a command whose answer belongs in
+  chat with `RFChannel.command_game` or `send_ravenfall(forward=True)`, which say it, not `link.send_to_game`.
 - On hosted towns the game says `session` only right after connecting. Nothing may
   hold it back, and nothing may reconnect the middleman.
 - RavenBot lost replies come from its chat limit, not the game (the bot now resends

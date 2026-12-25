@@ -406,7 +406,7 @@ class InfoCog(Cog):
             target_user = player.name if player else ctx.message.author_login
         elif ctx.invoked_with.lower() == "show":
             # RavenBot only moves the camera to another player for moderators.
-            await channel.link.send_to_game(RavenBotTemplates.observe(
+            await channel.command_game(RavenBotTemplates.observe(
                 username=target_user,
                 sender=player.sender if player else await channel.get_sender_data(target_user.lower()),
             ))
@@ -420,7 +420,7 @@ class InfoCog(Cog):
 
     async def _scale_player(self, ctx: CommandEvent, target_user: TwitchUsername | None, channel: RFChannel, scale: float):
         if player := await _player_meant(ctx, channel, target_user):
-            await channel.link.send_to_game(
+            await channel.command_game(
                 RavenBotTemplates.set_player_scale(player.name, scale, sender=player.sender)
             )
             return
@@ -432,7 +432,7 @@ class InfoCog(Cog):
             return
         # RavenBot only scales another player for the broadcaster or a moderator;
         # the game scales whoever is the sender, so the target goes there.
-        await channel.link.send_to_game(RavenBotTemplates.set_player_scale(
+        await channel.command_game(RavenBotTemplates.set_player_scale(
             target_user, scale, sender=await channel.get_sender_data(target_user.lower())
         ))
 

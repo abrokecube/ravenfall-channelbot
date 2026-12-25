@@ -668,7 +668,6 @@ class ControlCog(Cog):
             await self._refuse(ctx, channel, char_lower, raw_text, "Could not process that command.")
             return
 
-        reply = ""
         sender_target = (game_cmd.sender_name or char_lower).lower()
 
         async with AsyncExitStack() as stack:
@@ -694,8 +693,7 @@ class ControlCog(Cog):
                 else DEFAULT_COMMAND_TIMEOUT
             )
             try:
-                response = await send_ravenfall(channel, payload, timeout=timeout, forward=True)
-                reply = response.formatted_response if channel.link.hosted is True else ""
+                await send_ravenfall(channel, payload, timeout=timeout, forward=True)
             except GameTimeoutError as e:
                 if game_cmd.identifier not in SILENT_IDENTIFIERS:
                     await self._log_attempt(
@@ -737,6 +735,3 @@ class ControlCog(Cog):
             sender_name=sender_target,
             refusal_reason=None,
         )
-        if reply:
-            # The hosted RavenBot isn't given the game's answer to what the bot sent
-            await ctx.message.reply(reply)

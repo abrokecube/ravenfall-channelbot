@@ -631,8 +631,8 @@ that only produce a RavenBot chat reply (`!help`, `!pubsub`) and the debug-only
 - **Sending and replies**: builds the wire payload with `RavenBotMessageBuilder`
   and `get_sender_str(channel, target, safe=True)` (swapping `target` to
   `GameCommand.sender_name` for `!inspect <player>`), then calls
-  `send_ravenfall(..., forward=True)` so RavenBot posts the game's reply without
-  a duplicate bot confirmation. Visual-only commands that emit no reply
+  `send_ravenfall(..., forward=True)` so RavenBot (or the bot,
+  on hosted towns) posts the game's reply without a duplicate bot confirmation. Visual-only commands that emit no reply
   (`observe`, `set_player_scale`) use a short timeout and treat a timeout as
   completed. Refusals reply directly with the `CommandRefused` reason.
 - **Limits**: no cooldown. A per-character `asyncio.Lock` makes one character

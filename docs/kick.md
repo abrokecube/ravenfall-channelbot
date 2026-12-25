@@ -99,15 +99,17 @@ everything and the game answers everything.
   game's message is only kept from RavenBot while the bot can chat. If Kick then doesn't take the
   bot's message, or the chat goes away in between, the bot hands the text to RavenBot, which posts it.
   Not when it may be posted already.
-- **Gifts from stock** (`!giftto`, purchases, coin rewards, `!exchange`): the official RavenBot isn't
-  given the game's answer to the bot's own messages, so the bot says who gifted what, a line per giver
-  (`say_gift` in `bot/gifting.py`).
+- **What the game answers to the bot's own messages** (gifts from stock, `!control`, `?say`, scrolls,
+  `!big`, ...): the official RavenBot isn't given it, so the bot says it, as `@name <answer>` like
+  RavenBot on Twitch (`RFChannel.say_game_answer`). Not what is blocked or has an empty translation,
+  and not when all helpers join or turn on auto raid, which would hold up chat.
 - **`!inspect`** is answered when RavenBot's command for it arrives, not from the chat message: that
   one says who the chatter is in the game. **`!loot`, `!tower close` and `!tower rush stop`** are
   answered from chat. If the chat message hasn't arrived 10 seconds after RavenBot's command, the
   game gets the command after all.
 - **Commands of the streamer** (`!town <skill>`, `!dungeon stop`, ...) go straight to the game,
-  because the official RavenBot would take them for a viewer's. Then the bot says so in chat.
+  because the official RavenBot would take them for a viewer's. Then the bot says the
+  game's answer in chat, or that it was sent if there is none.
 - **A town on Twitch and Kick**: what the bot says goes to both, an answer only to the chat the
   question is in. The game's announcements are only replaced while the bot can write in both.
 

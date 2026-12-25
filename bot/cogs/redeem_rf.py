@@ -346,7 +346,6 @@ class RedeemRFCog(Cog):
             await self._leave_coins_open(ctx, owner, repr(e))
             return
         await ctx.fulfill()
-        # On Twitch RavenBot posts the game's answer. The hosted one isn't given it
         await ctx.reply(f"{amount:,} coins have been sent to {player.name}.")
 
     @staticmethod

@@ -110,7 +110,7 @@ async def send_ravenfall(channel: RFChannel, message: str, timeout: int = 15, fo
 
     With `forward` the game's reply is passed on to RavenBot, which posts it in
     chat. Turn it off for checks the user doesn't need to see. The hosted RavenBot
-    is never sent one: it didn't see the command.
+    didn't see the command and is never sent one, so there the bot posts it.
 
     Raises:
         CouldNotSendMessageError: If communication failed.
@@ -130,7 +130,9 @@ async def send_ravenfall(channel: RFChannel, message: str, timeout: int = 15, fo
     edited_response["CorrelationId"] = None
     edited_response["Format"] = formatted_response
     edited_response["Args"] = []
-    if forward and not channel.link.hosted:
+    if forward and channel.link.hosted:
+        await channel.say_game_answer(response_dict, formatted_response)
+    elif forward:
         await channel.link.send_to_ravenbot(json.dumps(edited_response))
 
     response_id = None

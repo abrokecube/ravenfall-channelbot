@@ -310,14 +310,14 @@ class KickTown(AsyncTestCase):
         await town.run_streamer_command("tower rush stop", "tower_command", "rush stop")
         await town.run_streamer_command("dungeon stop", "dungeon_stop")
         await town.set_town_boost("Mining")
-        sent = [json.loads(c.args[1]) for c in calls.send_to_client.await_args_list]
+        await asyncio.sleep(0.05)
+        sent = [json.loads(c.args[1]) for c in calls.send_to_client_and_wait_response.await_args_list]
         self.assertEqual(
             [(m["Identifier"], json.loads(m["Content"])) for m in sent],
             [("tower_command", "rush stop"), ("dungeon_stop", {}), ("set_village_huts", "mining")],
         )
         self.assertTrue(all(m["Sender"]["IsBroadcaster"] and m["Sender"]["Platform"] is None for m in sent))
         self.assertEqual(len({m["CorrelationId"] for m in sent}), 3)
-        town.send_chat_message.assert_not_awaited()
 
     async def test_streamer_commands_are_said_in_twitch_chat(self):
         town = make_town()
@@ -338,6 +338,27 @@ class KickTown(AsyncTestCase):
         result = await gameio.send_ravenfall(kick_town(), json.dumps(command(sender=TWITCH_SENDER)))
         self.assertEqual(result.formatted_response, "Hi")
         calls.send_to_server.assert_not_awaited()
+
+    async def test_the_bot_says_the_answers_ravenbot_is_not_given(self):
+        answers = []
+        patch_middleman(self, send_to_client_and_wait_response={"success": True, "timeout": False, "responses": answers})
+        town = kick_town()
+        message = json.dumps(command(sender=TWITCH_SENDER))
+        with mock.patch.object(type(town), "has_chat", True):
+            for answer, forward, said in (
+                (game_message("You gifted {giftCount}x {itemName} to {player}!", None, (5, "Rune", "bob")), True, "@alice You gifted 5x Rune to bob!"),
+                (game_message("Hi"), False, None),
+                (game_message(" "), True, None),
+            ):
+                answers[:] = [answer]
+                town.send_chat_message = mock.AsyncMock()
+                await gameio.send_ravenfall(town, message, forward=forward)
+                self.assertEqual([c.args[0] for c in town.send_chat_message.await_args_list], [said] if said else [])
+            # What was sent has happened, whatever chat does
+            town.send_chat_message = mock.AsyncMock(side_effect=RuntimeError("no chat"))
+            answers[:] = [game_message("Hi")]
+            with self.assertLogs(ravenfallchannel.logger, "WARNING"):
+                self.assertEqual((await gameio.send_ravenfall(town, message)).formatted_response, "Hi")
 
 
 class NoLocalRavenBot(AsyncTestCase):

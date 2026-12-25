@@ -151,17 +151,39 @@ class Saying(AsyncTestCase):
 
     async def test_streamer_commands(self):
         await self.town.set_town_boost("Mining")
-        sent = json.loads(self.calls.send_to_client.await_args.args[1])
+        await settle()
+        sent = json.loads(self.calls.send_to_client_and_wait_response.await_args.args[1])
         self.assertEqual((sent["Identifier"], sent["Sender"]["IsBroadcaster"]), ("set_village_huts", True))
         self.assertEqual(self.kick.said, [("Sent !town mining to the game.", None)])
-        self.calls.send_to_client.return_value = {"success": False, "error": "x"}
-        await self.town.set_town_boost("Mining")
-        self.assertEqual(len(self.kick.said), 1)
+        for answer, said in (
+            ({"success": False, "error": "x"}, []),
+            ({"success": True, "timeout": True}, ["Sent !town mining to the game."]),
+            ({"success": True, "timeout": False, "responses": [game_message("Done")]}, ["@alice Done"]),
+        ):
+            self.kick.said.clear()
+            self.calls.send_to_client_and_wait_response.return_value = answer
+            await self.town.set_town_boost("Mining")
+            await settle()
+            self.assertEqual(self.kick.said, [(text, None) for text in said])
 
         both = chatty(kick_town(), BOTH, twitch=True)
         await both.set_town_boost("Mining")
         both.manager.chat.send_message.assert_awaited_once_with("town", "!town mining", reply_id=None)
         self.assertEqual(both.manager.kick.said, [])
+
+    async def test_a_blocked_answer_is_not_said(self):
+        self.calls.send_to_client_and_wait_response.return_value = {
+            "success": True, "timeout": False, "responses": [game_message("secret"), game_message("Moved to {place}", args=["Kyo"])],
+        }
+        process = self.town.process_ravenfall_message
+
+        async def blocks_one(message, metadata):
+            return {"block": True} if message["Format"] == "secret" else await process(message, metadata)
+
+        self.town.process_ravenfall_message = blocks_one
+        await self.town.command_game(json.dumps(command("observe")))
+        await settle()
+        self.assertEqual(self.kick.said, [("@alice Moved to Kyo", None)])
 
     async def test_a_town_on_both(self):
         town = chatty(kick_town(), BOTH, twitch=True)
@@ -378,9 +400,10 @@ class ChatMessages(AsyncTestCase):
         town.monitoring_paused = True
         town.get_sender_data = mock.AsyncMock(side_effect=lambda name: {"Username": name})
         for flag, count in ((None, 1), ("is_broadcaster", 0), ("is_moderator", 0)):
-            calls.send_to_client.reset_mock()
+            calls.send_to_client_and_wait_response.reset_mock()
             await town.event_kick_message(incoming("!show @Bob", **({flag: True} if flag else {})))
-            self.assertEqual(calls.send_to_client.await_count, count, flag)
+            await settle()
+            self.assertEqual(calls.send_to_client_and_wait_response.await_count, count, flag)
 
     async def test_the_game_is_loading(self):
         town = chatty(kick_town())

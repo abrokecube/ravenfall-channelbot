@@ -781,7 +781,7 @@ class GameCog(Cog):
         if not user or not isinstance(user, str) or len(user) == 0:
             raise CommandError("You must specify a username.")
         msg = RavenBotTemplates.observe(username=user)
-        await channel.link.send_to_game(msg)
+        await channel.command_game(msg)
 
     @command(name="restockscrolls")
     @parameter("channel", aliases=["channel", "c"], converter=RFChannelConverter)

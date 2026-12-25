@@ -133,6 +133,8 @@ INSPECT_FIRST_WAIT = 3  # Seconds an !inspect waits for the game before checking
 INSPECT_MAX_WAIT = 180  # Seconds an !inspect waits for a hung game (gate or break preparation)
 INSPECT_GRACE = 1  # Seconds an !inspect still waits after a query says the player isn't in town
 CHAT_COMMAND_WAIT = 10  # Seconds a command kept from the game may take to show up in Kick chat
+# Seconds to wait for the game's answer to a command that may get none
+COMMAND_ANSWER_WAIT = 5
 # Seconds a message still goes out through the hosted RavenBot when the bot can't post it on Kick:
 # after it last kept something from RavenBot to say it itself. A burst of drops is held for two minutes
 KICK_OWED_SECONDS = 150
@@ -737,17 +739,66 @@ class RFChannel:
         _background.add(task)
         task.add_done_callback(_background.discard)
 
+    async def say_game_answer(self, answer: dict, text: str) -> bool:
+        """Says what the game answered to something the bot sent, as RavenBot does on Twitch: "@name text".
+
+        For hosted towns, whose RavenBot isn't given those answers. Never raises, because what was
+        sent has happened. Returns False if chat can't have it.
+        """
+        name = ((answer.get('Recipent') or {}).get('PlatformUserName') or '').lstrip('@')
+        text = text.strip()
+        if not text or not self.has_chat:
+            return False
+        try:
+            await self.send_chat_message(f"@{name} {text}" if name else text, ignore_error=True)
+        except Exception:
+            logger.warning(f"{self.channel_name}: could not say the game's answer: {text}", exc_info=True)
+            return False
+        return True
+
+    async def command_game(self, message: str) -> None:
+        """Sends the game a command whose answer, if there is one, belongs in chat. Doesn't wait for it."""
+        if self.link.hosted:
+            self._in_background(self._command_and_say(message))
+        else:
+            await self.link.send_to_game(message)  # RavenBot gets the answer
+
+    async def _command_and_say(self, message: str, unanswered: str = "") -> None:
+        """`command_game` on a hosted town. Says `unanswered` if the game took it and said nothing."""
+        response = await self.link.send_to_game_and_wait(message, timeout=COMMAND_ANSWER_WAIT)
+        if not response.get('success'):
+            logger.warning(f"{self.channel_name}: could not send a command to the game: {response.get('error')}")
+            return
+        answers = [] if response.get('timeout') else response.get('responses') or []
+        for answer in answers:
+            # As if it came the usual way, which translates it, or blocks it
+            out = await self.process_ravenfall_message(
+                {**answer}, MessageMetadata(source="client", connection_id=self.link.connection_id, is_api=True),
+            )
+            if out is None or out.get('block') is True:
+                continue
+            text = out.get('Format') or ''
+            if out.get('Args'):
+                text = self.rfloc.translate_string(text, out['Args'], self.rfloc.identify_string(text))
+            await self.say_game_answer(out, text)
+        if not answers and unanswered:
+            await self.send_chat_message(unanswered, ignore_error=True)
+
     async def run_streamer_command(self, command: str, identifier: str, content: Any = None, ignore_error: bool = False):
         """Run a game command only the streamer or a moderator may: `command` ("tower rush stop")
         said in Twitch chat where everyone sees it, or, while the bot isn't there, sent to the game
         as the streamer with the `identifier` and `content` RavenBot would send. On Kick the official
-        RavenBot takes what the bot says for a viewer's, so there chat only hears what was done."""
+        RavenBot takes what the bot says for a viewer's, so there chat only hears the game's answer,
+        or what was done."""
         if self.can_chat_on(TWITCH):
             await self.send_chat_message(f"{self.ravenbot_prefixes[0]}{command}", **({"ignore_error": True} if ignore_error else {}))
             return
-        response = await self.link.send_to_game(
-            RavenBotTemplates.command(await self.streamer_sender(), identifier, content)
-        )
+        message = RavenBotTemplates.command(await self.streamer_sender(), identifier, content)
+        if self.link.hosted:
+            logger.info(f"{self.channel_name}: sending !{command} to the game as the streamer")
+            self._in_background(self._command_and_say(message, f"Sent {self.ravenbot_prefixes[0]}{command} to the game."))
+            return
+        response = await self.link.send_to_game(message)
         if response.get('success'):
             logger.info(f"{self.channel_name}: sent !{command} to the game as the streamer")
             if self.can_chat_on(KICK):
@@ -1150,7 +1201,7 @@ class RFChannel:
         if self.link.hosted and correlation_id:
             self._in_background(self._ask_for_ravenbot(message, correlation_id))
         else:
-            await self.link.send_to_game(message)
+            await self.command_game(message)
 
     def refuses_tower_rush(self, message: RavenBotMessage) -> bool:
         """Whether to keep a `!tower rush` from the game: any that starts a rush while a
@@ -1187,7 +1238,7 @@ class RFChannel:
         if is_mod or (message.is_vip and target in RAVENBOT_SHOW_ISLANDS):
             return
         self.named_observes.append(message.id)
-        await self.link.send_to_game(
+        await self.command_game(
             RavenBotTemplates.observe(
                 username=target,
                 correlation_id=message.id,
